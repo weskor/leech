@@ -535,6 +535,8 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     if s.text.visibility != "visible" || r.w <= 0.0 && r.h <= 0.0 { return }
     let round: Corners = corners(s, r)
     let edge: [f64; 4] = s.border
+    let kind: str = if f.frames[id.to_u64()].node != NO_NODE && d.nodes[f.frames[id.to_u64()].node.to_u64()].tag == "button" { "push" } else { f.frames[id.to_u64()].control.clone() }
+    if is_native(kind, s) { paint_native(mut p, d, f, id, s, r); return }
     if !first { edge[3] = 0.0; for k in [0u64, 3u64] { round.x[k] = 0.0; round.y[k] = 0.0 } }
     if !last { edge[1] = 0.0; for k in [1u64, 2u64] { round.x[k] = 0.0; round.y[k] = 0.0 } }
     let shape: svg.PathBuf = box_path(r, round)
@@ -548,11 +550,73 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inner, shrunk(round, edge)) } }
     // Shared table borders are drawn by the table; rows and groups never have their own.
     if s.display.starts_with("table-") && !(s.display is "table-cell" | "table-caption") || (s.text.collapse == "collapse" && s.display is "table" | "inline-table" | "table-cell") { return }
+    let gap: u32 = f.frames[id.to_u64()].legend
+    if gap == NO_NODE { border(mut p, d, mut f, id, s, r, round, edge); return }
+    // The border stops for the legend.
+    let all: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+    let old: svg.Canvas = fresh(mut p)
+    copy_area(mut old, p.cv, all)
     border(mut p, d, mut f, id, s, r, round, edge)
+    let hole: svg.Canvas = mask_of(mut p, box_path(frame_rect(f, gap), Corners {}))
+    for y in all.y0..all.y1 { for x in all.x0..all.x1 { let m: u32 = px_at(hole, x, y) >> 24; if m > 0 { px_put(mut p.cv, x, y, dim(px_at(p.cv, x, y), 255 - m) + dim(px_at(old, x, y), m)) } } }
+    hand_back(mut p, move hole, all)
+    hand_back(mut p, move old, all)
+}
+
+/// Borders that look raised or sunk, and double ones: an outer and an inner one, each of plain colours.
+@inline(never)
+priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4]) {
+    let (out, inn): (Style, Style) = (s.clone(), s.clone())
+    let (far, near, skip): ([f64; 4], [f64; 4], [f64; 4]) = (edge, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
+    let rule: bool = f.frames[id.to_u64()].node != NO_NODE && d.nodes[f.frames[id.to_u64()].node.to_u64()].tag == "hr"
+    for k in 0..4 {
+        let kind: str = s.border_style[k].clone()
+        let w: f64 = edge[k]
+        if !(kind is "double" | "groove" | "ridge" | "inset" | "outset") { continue }
+        out.border_style[k] = "solid"
+        inn.border_style[k] = "solid"
+        if kind == "double" {
+            if w < 3.0 { continue }
+            far[k] = std.f64.round(w / 3.0)
+            near[k] = far[k]
+            skip[k] = w - far[k]
+            continue
+        }
+        let c: Color = ink_color(s.border_color[k], s.text.color)
+        // Chromium draws a plain `<hr>` lighter than it says.
+        if rule && (c.r - 0.502).abs() < 0.001 && c.g == c.r && c.b == c.r { c = Color { r: 0.9333, g: 0.9333, b: 0.9333, a: c.a } }
+        if kind is "groove" | "ridge" && w < 2.0 { continue }
+        let (low, up): (Color, Color) = (sunk(c), raised_color(c))
+        let sinks: bool = (k == 0 || k == 3) == (kind is "inset" | "groove")
+        out.border_color[k] = .Is(if sinks { low } else { up })
+        inn.border_color[k] = .Is(if sinks { up } else { low })
+        if kind is "groove" | "ridge" { far[k] = std.f64.ceil(w / 2.0); near[k] = w - far[k]; skip[k] = far[k] }
+    }
+    border(mut p, d, mut f, id, out, r, round, far)
+    if near[0] + near[1] + near[2] + near[3] > 0.0 { border(mut p, d, mut f, id, inn, inset(r, skip), shrunk(round, skip), near) }
+}
+
+priv fn nearly_black(c: Color) -> bool { c.r * c.r + c.g * c.g + c.b * c.b <= 3.0 * 0.1255 * 0.1255 }
+
+/// A third darker or lighter, by the brightest part.
+priv fn shaded(c: Color, by: f64) -> Color {
+    let v: f64 = std.f64.max(c.r, std.f64.max(c.g, c.b))
+    if v <= 0.0 { return if by > 0.0 { Color { r: by, g: by, b: by, a: c.a } } else { c } }
+    let k: f64 = std.f64.clamp(v + by, 0.0, 1.0) / v
+    Color { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a }
+}
+
+priv fn sunk(c: Color) -> Color { shaded(c, if nearly_black(c) { 0.33 } else { -0.33 }) }
+
+priv fn raised_color(c: Color) -> Color {
+    if nearly_black(c) { return shaded(shaded(c, 0.33), 0.33) }
+    let far: f64 = (1.0 - c.r) * (1.0 - c.r) + (1.0 - c.g) * (1.0 - c.g) + (1.0 - c.b) * (1.0 - c.b)
+    if far > 3.0 * 0.0784 * 0.0784 { shaded(c, 0.33) } else { c }
 }
 
 priv fn border(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4]) {
     if edge[0] + edge[1] + edge[2] + edge[3] <= 0.0 { return }
+    for k in 0..4 { if edge[k] > 0.0 && s.border_style[k] is "double" | "groove" | "ridge" | "inset" | "outset" { border_twice(mut p, d, mut f, id, s, r, round, edge); return } }
     let color: [Color; 4] = [Color { a: 0.0 }, Color { a: 0.0 }, Color { a: 0.0 }, Color { a: 0.0 }]
     let one: Option<Color> = .None
     let same: bool = true
@@ -827,6 +891,7 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
         }
         paint_dots(mut p, f, id, lines[k])
     }
+    outline_parts(mut p, d, mut f, id, parts)
     f.frames[i].cells = move cells
     f.frames[i].parts = move parts
     f.frames[i].lines = move lines
@@ -853,6 +918,48 @@ priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cel
             continue
         }
         decorate(mut p, d, mut f, q.frame, s, snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h }), q.first, q.last)
+    }
+}
+
+/// The outlines of inline elements. One in pieces on several lines gets a single line around all of them.
+@inline(never)
+priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<Part>) {
+    let (x, y): (f64, f64) = (f.frames[id.to_u64()].x, f.frames[id.to_u64()].y)
+    let done: Map<u32, bool> = Map.new()
+    for q in parts {
+        if f.look(q.frame).outline_style == "none" || done.contains(q.frame) { continue }
+        done.insert(q.frame, true)
+        let own: Vec<Rect> = [snapped(Rect { x: x + z.x, y: y + z.y, w: z.w, h: z.h }) for z in parts if z.frame == q.frame]
+        let s: Style = f.look(q.frame).to_owned()
+        let color: Color = ink_color(s.outline_color, s.text.color)
+        color.a = color.a * inline_opacity(f, q.frame, id)
+        s.outline_color = .Is(color)
+        if own.len() == 1 { outline(mut p, d, mut f, q.frame, s, own[0]); continue }
+        if s.outline <= 0.0 || s.text.visibility != "visible" { continue }
+        if !(s.outline_style is "solid" | "auto") { report(mut f, d, q.frame, "`outline-style: ${s.outline_style}` is drawn as `solid`") }
+        let all: Rect = grown(own[0], s.outline + s.outline_offset)
+        let outer: svg.PathBuf = svg.path_buf_new(64)
+        let inner: svg.PathBuf = svg.path_buf_new(64)
+        for r in own {
+            all = around_both(all, grown(r, s.outline + s.outline_offset))
+            add_box(mut outer, grown(r, s.outline + s.outline_offset), Corners {})
+            add_box(mut inner, grown(r, s.outline_offset), Corners {})
+        }
+        // Pieces whose outlines touch become one.
+        for n in 1..own.len() {
+            let (up, low): (Rect, Rect) = (grown(own[n - 1], s.outline_offset), grown(own[n], s.outline_offset))
+            let left: f64 = std.f64.max(up.x, low.x)
+            let right: f64 = std.f64.min(up.x + up.w, low.x + low.w)
+            if right > left && low.y > up.y + up.h && low.y - s.outline <= up.y + up.h + s.outline { add_box(mut inner, Rect { x: left, y: up.y, w: right - left, h: low.y + low.h - up.y }, Corners {}) }
+        }
+        let a: Area = reach_of(p, all)
+        if no_area(a) { continue }
+        let far: svg.Canvas = mask_of(mut p, outer)
+        let near: svg.Canvas = mask_of(mut p, inner)
+        let c: u32 = packed(color)
+        for j in a.y0..a.y1 { for i in a.x0..a.x1 { let m: u32 = px_at(far, i, j) >> 24; let n: u32 = 255 - (px_at(near, i, j) >> 24); if m > 0 && n > 0 { px_put(mut p.cv, i, j, over(px_at(p.cv, i, j), dim(dim(c, m), n))) } } }
+        hand_back(mut p, move far, a)
+        hand_back(mut p, move near, a)
     }
 }
 
@@ -1075,48 +1182,3 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     hand_back(mut p, move mask, whole)
 }
 
-priv fn paint_control(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
-    let node: u32 = f.frames[id.to_u64()].node
-    let n: view Node = d.nodes[node.to_u64()]
-    let kind: str = f.frames[id.to_u64()].control.clone()
-    let s: Style = f.look(id).to_owned()
-    let r: Rect = snapped(frame_rect(f, id))
-    if s.appearance == "none" && kind is "tick" | "select" { return }
-    let grey: Color = Color { r: 0.4627, g: 0.4627, b: 0.4627 }
-    if kind == "select" {
-        // The arrow, in the colour of the text.
-        let x: f64 = if s.text.rtl { r.x + s.border[3] + 11.0 } else { r.x + r.w - s.border[1] - 11.0 }
-        let y: f64 = r.y + r.h / 2.0
-        arrow(mut p, [[x - 4.0, y - 2.0], [x, y + 2.0], [x + 4.0, y - 2.0]], 1.6, s.text.color)
-        return
-    }
-    if kind != "tick" { return }
-    let on: bool = n.attr("checked") is .Some(_)
-    let radio: bool = lower(n.attr("type") ?? "") == "radio"
-    let accent: Color = match s.accent { .Is(c) => c, _ => Color { r: 0.0, g: 0.4588, b: 1.0 } }
-    let side: f64 = std.f64.min(r.w, r.h)
-    let h: f64 = if radio { side / 2.0 } else { std.f64.min(2.0 * side / 13.0, 4.0) }
-    let round: Corners = Corners { x: [h, h, h, h], y: [h, h, h, h] }
-    let line: f64 = std.f64.max(1.0, std.f64.floor(side / 13.0))
-    if on && !radio {
-        fill(mut p, box_path(r, round), accent)
-        arrow(mut p, [[r.x + side * 0.19, r.y + side * 0.53], [r.x + side * 0.41, r.y + side * 0.73], [r.x + side * 0.8, r.y + side * 0.23]], side * 0.16, Color { r: 1.0, g: 1.0, b: 1.0 })
-        return
-    }
-    fill(mut p, box_path(r, round), Color { r: 1.0, g: 1.0, b: 1.0 })
-    let ring: svg.PathBuf = ring_of(r, round, grown(r, -line), widened(round, -line))
-    fill(mut p, ring, if on { accent } else { grey })
-    if on { let dot: Rect = grown(r, -std.f64.round(side * 2.5 / 13.0)); fill(mut p, box_path(dot, fitted(Corners { x: [side, side, side, side], y: [side, side, side, side] }, dot)), accent) }
-}
-
-/// Two strokes that meet in a point.
-priv fn arrow(mut p: Painter, at: [[f64; 2]; 3], width: f64, c: Color) {
-    let line: svg.PathBuf = svg.path_buf_new(4)
-    line.move_to(at[0][0], at[0][1])
-    line.line_to(at[1][0], at[1][1])
-    line.line_to(at[2][0], at[2][1])
-    let out: svg.PathBuf = svg.path_buf_new(64)
-    let sc: svg.StrokeScratch = svg.stroke_scratch_new()
-    svg.expand_stroke(line, svg.StrokeStyle { width, cap: .Butt, join: .Miter, miter_limit: 4.0 }, 0.1, mut sc, mut out)
-    fill(mut p, out, c)
-}

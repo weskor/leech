@@ -69,6 +69,8 @@ priv struct Lookup {
     priv places: bool,
     /// A joiner between two letters does not keep them from being replaced together.
     priv loose: bool,
+    /// Which one to take where a glyph has several other forms, counting from 1.
+    priv pick: u32 = 1,
     /// One bit for the lower byte of every glyph it can start at.
     priv starts: [u64; 4] = [0, 0, 0, 0],
 }
@@ -77,6 +79,10 @@ priv struct Lookup {
 priv struct Plan {
     priv script: u64,
     priv backward: bool,
+    /// What the text asks of the font by hand, as `wishes` has it.
+    priv wish: str = "",
+    /// Kerning is turned off.
+    priv loose_pairs: bool = false,
     /// Whether the font has rules for places; without them marks are stacked by their boxes.
     priv places_all: bool = false,
     /// Lookups that go together, in the font's own order.
@@ -171,32 +177,45 @@ priv fn stage_of(tag: u64, joining: bool, backward: bool) -> Option<(u64, u32)> 
 }
 
 /// Works out what a font does for a script, which is then kept with it.
-priv fn make_plan(f: Font, script: u64, backward: bool) -> Plan {
+priv fn make_plan(f: Font, script: u64, backward: bool, wish: str) -> Plan {
     let d: [u8] = f.data.view_of()
-    let out: Plan = Plan { script, backward }
+    let asked: Vec<(u64, u32)> = read_wishes(wish)
+    let kerned: bool = (wish_for(asked, four('k', 'e', 'r', 'n')) ?? 1) > 0
+    let out: Plan = Plan { script, backward, wish: wish.clone(), loose_pairs: !kerned }
     let left: u64 = 200_000
     let joining: bool = joins_letters(script)
-    let wanted: Vec<Vec<(u32, u32, bool)>> = [[] for _ in 0..11]
+    let wanted: Vec<Vec<Wanted>> = [[] for _ in 0..11]
     for one in features_of(d, f.gsub, SCRIPTS[script], mut left).view_of() {
         let (tag, x): (u64, u32) = one
-        let .Some(where) = stage_of(tag, joining, backward) else { continue }
+        let own: Option<(u64, u32)> = stage_of(tag, joining, backward)
+        let pick: u32 = 1
+        // What is asked for by hand counts for every letter, also where the letters are set apart.
+        if tag != 0 && wish_for(asked, tag) is .Some(n) {
+            if n == 0 { continue }
+            pick = n
+            let (stage, mask): (u64, u32) = own ?? (if joining { 10u64 } else { 0u64 }, ALWAYS)
+            own = .Some((stage, if mask is JOINS | DIGITS { ALWAYS } else { mask }))
+        }
+        let .Some(where) = own else { continue }
         let (stage, mask): (u64, u32) = where
         if mask >= ISOL { out.forms = true }
         let loose: bool = !joining || tag == four('l', 'i', 'g', 'a') || tag == four('c', 'l', 'i', 'g')
-        wanted[stage].push((x, mask, loose))
+        wanted[stage].push(Wanted { x, mask, loose, pick })
     }
     for stage in wanted {
         let looks: Vec<Lookup> = plan_lookups(f, f.gsub, false, stage, mut left)
         if looks.len() > 0 { out.stages.push(move looks) }
     }
-    let placed: Vec<(u32, u32, bool)> = []
+    let placed: Vec<Wanted> = []
     // Hebrew is only placed by rules made for it, as in HarfBuzz.
     out.places_all = f.gpos > 0 && (SCRIPTS[script] != 0x68656272 || has_script(d, f.gpos, SCRIPTS[script]))
     if !out.places_all { return out }
     for one in features_of(d, f.gpos, SCRIPTS[script], mut left).view_of() {
         let (tag, x): (u64, u32) = one
         if tag == four('k', 'e', 'r', 'n') { out.kerns = true }
-        if tag == 0 || tag == four('k', 'e', 'r', 'n') || tag == four('m', 'a', 'r', 'k') || tag == four('m', 'k', 'm', 'k') || tag == four('c', 'u', 'r', 's') || tag == four('d', 'i', 's', 't') || tag == four('a', 'b', 'v', 'm') || tag == four('b', 'l', 'w', 'm') { placed.push((x, ALWAYS, true)) }
+        let own: bool = tag == 0 || tag == four('k', 'e', 'r', 'n') || tag == four('m', 'a', 'r', 'k') || tag == four('m', 'k', 'm', 'k') || tag == four('c', 'u', 'r', 's') || tag == four('d', 'i', 's', 't') || tag == four('a', 'b', 'v', 'm') || tag == four('b', 'l', 'w', 'm')
+        if tag != 0 && wish_for(asked, tag) is .Some(n) { own = n > 0 }
+        if own { placed.push(Wanted { x, mask: ALWAYS, loose: true }) }
     }
     out.places = plan_lookups(f, f.gpos, true, placed, mut left)
     out
@@ -208,17 +227,21 @@ priv fn has_script(d: [u8], t: u64, script: u32) -> bool {
     false
 }
 
+/// A lookup to be planned: its number, whom it is for, and what `Lookup` says of the rest.
+@derive(Copy)
+priv struct Wanted { priv x: u32, priv mask: u32, priv loose: bool, priv pick: u32 = 1 }
+
 /// The lookups of one stage in the font's order, each of them once.
-priv fn plan_lookups(f: Font, t: u64, places: bool, list: Vec<(u32, u32, bool)>, mut left: u64) -> Vec<Lookup> {
+priv fn plan_lookups(f: Font, t: u64, places: bool, list: Vec<Wanted>, mut left: u64) -> Vec<Lookup> {
     let out: Vec<Lookup> = []
-    let order: Vec<(u32, u32, bool)> = list.clone()
-    order.sort_by { (a: (u32, u32, bool), b: (u32, u32, bool)) -> Ordering => a.0.cmp(b.0) }
+    let order: Vec<Wanted> = list.clone()
+    order.sort_by { (a: Wanted, b: Wanted) -> Ordering => a.x.cmp(b.x) }
     let last: u32 = 0xFFFF_FFFF
     for one in order.view_of() {
-        let (x, mask, loose): (u32, u32, bool) = one
-        if x == last { let n: u64 = out.len(); out[n - 1].mask |= mask; out[n - 1].loose = out[n - 1].loose && loose; continue }
-        last = x
-        let look: Lookup = look_at(f, t, places, x, mask, loose)
+        if one.x == last { let n: u64 = out.len(); out[n - 1].mask |= one.mask; out[n - 1].loose = out[n - 1].loose && one.loose; out[n - 1].pick = if one.pick > out[n - 1].pick { one.pick } else { out[n - 1].pick }; continue }
+        last = one.x
+        let look: Lookup = look_at(f, t, places, one.x, one.mask, one.loose)
+        look.pick = one.pick
         look.starts = starts_of(f.data.view_of(), look, mut left)
         out.push(look)
     }
@@ -596,8 +619,7 @@ priv fn swap_at(f: Font, look: Lookup, mut w: Work, i: u64, depth: u64) -> Optio
         }
         if ix >= b16(d, sub + 4) { continue }
         let set: u64 = sub + b16(d, sub + 6 + ix * 2)
-        // Of several forms to choose from, the first.
-        if kind == 3 { if b16(d, set) == 0 { continue }; turn_into(f, mut w.run[i], b16(d, set + 2), 0); return .Some(i + 1) }
+        if kind == 3 { if b16(d, set) < look.pick.to_u64() { continue }; turn_into(f, mut w.run[i], b16(d, set + look.pick.to_u64() * 2), 0); return .Some(i + 1) }
         if kind == 2 { if swap_for_more(f, mut w, i, set) is .Some(to) { return .Some(to) }; continue }
         for k in 0..b16(d, set) {
             if w.left == 0 { return .None }
@@ -736,6 +758,7 @@ priv fn in_context(f: Font, look: Lookup, chained: bool, sub: u64, mut w: Work, 
             if q >= at.len() || at[q] >= w.run.len() || w.left == 0 { continue }
             let long: u64 = w.run.len()
             let inner: Lookup = look_at(f, look.table, look.places, b16(d, records + k * 4 + 2).to_u32(), look.mask, look.loose)
+            inner.pick = look.pick
             let _ = if look.places { place_at(f, inner, mut w, at[q], depth + 1) } else { swap_at(f, inner, mut w, at[q], depth + 1) }
             if w.run.len() == long { continue }
             // What follows has moved, and glyphs that were joined are gone.

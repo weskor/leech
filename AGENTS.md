@@ -35,6 +35,8 @@ Done:
   letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
   the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
   apart. The work is counted, and past the limit the rest is left as it is, with a report.
+- `feature.blood`: `font-feature-settings`, `font-variant-*` and `font-kerning`, turned into one text of wishes; every font keeps a plan per script,
+  direction and wish. Small capitals and raised letters come from the font or not at all, with a report.
 - `place.blood`: where glyphs go, from GPOS, the old `kern` table, or by the size of the accents where a font has neither. One
   difference from HarfBuzz on purpose: an accent on an accent that moves goes along.
 - `unicode.blood`, `unicode_data.blood`: what a character is. `perl bench/unicode.pl > unicode_data.blood` writes the tables.
@@ -50,7 +52,7 @@ Done:
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
   `@property`, `@container`. `@keyframes` is reported. `:has()` is worked out for the whole page before anything is styled.
 - `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
-  true nor false. Style and scroll queries of containers are reported.
+  true nor false. The page is one without motion (`prefers-reduced-motion: reduce`), as a still picture is. Style and scroll queries of containers are reported.
 - `value.blood`: lengths, `calc()` and most of its functions, every colour notation but relative colours, `color-mix()`. `min()`, `max()`
   and `clamp()` of percentages and pixels stay open as `Size.Bound` until the base is known: one limit on each side, more is refused.
 - `style.blood`: matching, the cascade, inheritance, custom properties, a browser sheet, and computed
@@ -94,6 +96,8 @@ Done:
   Every finding has `from`: the declarations behind it, through inheritance and `var()`. `inspect` lists for each
   box the author's rules that count, with the declarations that won. Colours of pseudo-elements are followed in
   findings only. `inspect` leaves out the browser's rules and custom properties that nothing on the element takes.
+- `control.blood`: what form controls show, how wide they are and their native look as Chromium's on Linux: text fields, buttons, lists, sliders, progress
+  bars, meters, file and colour fields. Fields for dates are plain text, with a report. A `<legend>` is placed by `place_legend` in `layout.blood`.
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
   transform moves it.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and pictures in; `report`, `inspect`, `styles`,
@@ -107,7 +111,7 @@ Done:
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens, `text-wrap: pretty`,
 colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
-dotted underlines, sliders and date fields. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+dotted underlines. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -148,8 +152,8 @@ is empty itself beside a float without a height, a `<br clear>` at the end of an
 only padding at the end of a full line.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw, in 0.03 to 0.22 s and
-18 to 161 MB. The pages and the scripts that save and compare them are not kept here. On 6 of
-the 19 that were compared more than 95% of the boxes are within a pixel of Chromium's place for them. Over all 21,000 boxes it is 57%, as one wrong height moves
+18 to 161 MB. The pages and the scripts that save and compare them are not kept here. On 8 of
+the 19 that were compared more than 95% of the boxes are within a pixel of Chromium's place for them. Over all 21,000 boxes it is 67%, as one wrong height moves
 everything under it. One is written for quirks mode and cannot come out right.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
