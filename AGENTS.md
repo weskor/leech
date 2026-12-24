@@ -91,6 +91,7 @@ Done:
   is open, a block with the rest.
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
   a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
+  `content` with one picture puts it in the place of an ordinary element (`put_by_rule`); words there do nothing, as the standard has it.
   The marks per language were asked of Chromium for every code of two or three letters, and for all regions of those of two.
 - `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
@@ -169,7 +170,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -235,8 +236,9 @@ and inline elements in pieces, 24,000 more damaged pages: none either; with shad
 on a blur of a billion pixels.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
-that save and compare them are not kept here. Of all 21,083 boxes 93.7% are within a pixel of Chromium's place for them, and on 17 of the 19 that were compared
-more than 95%. What is left: Hacker News, which is written for quirks mode and cannot come out right, and letters of other scripts on Wikipedia, for which Chromium takes fonts of the machine. In the saved copies `content-visibility: auto`
+that save and compare them are not kept here. Of all 21,083 boxes 93.8% are within a pixel of Chromium's place for them, and on 17 of the 19 that were compared
+more than 98%. What is left: Hacker News, which is written for quirks mode and cannot come out right, letters of other scripts on Wikipedia, the BBC and Tailwind, for which Chromium takes fonts of the machine, and what those
+sites ask by obsolete attributes or hide without scripts. In the saved copies `content-visibility: auto`
 was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen;
 and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxes in shadow trees are not among those counted.
 
@@ -349,6 +351,7 @@ and net, providers supplied by the host, a very fast cold start.
 - `svg` gradients are linear, mix in sRGB and have 256 colours, so give oklab ones many stops worked out beforehand. Chromium mixes in Oklab as
   soon as one stop has a newer notation (`is_vivid`), in an SVG as well. `path_bbox` goes around the points that steer a curve: `box_over` does not.
 - Don't hand whole SVGs to `svg`: it knows no CSS, clips, masks, radial gradients or dashes, and says nothing about that.
+- `check.sh` can end with `unreadable ELF input` and `refused=1` when two of its test builds write the same object at once (seen once). No test failed then: run it again.
 - Fuzzing runs in a VM with a memory limit, so a fuzz test that builds a whole `Cascade` stops after some
   30 cases. Take a plain `seed` for those and sweep them natively, as `style_tests.blood` does.
 - `flex: 1` has a basis of `0%`, which counts as `content` where the height is open. `Style.basis` holds
