@@ -133,7 +133,7 @@ Done:
 - `crisp.blood`: `shape-rendering` without soft edges: the outline becomes rectangles of whole pixels, which any paint can fill. A line thinner than a pixel is one pixel wide and fainter; Chromium makes it soft again
   as soon as it has a `stroke-linecap` or `-linejoin`, and this does not. `vector-effect: non-scaling-stroke` widens the path in the measures of the outer SVG (`Drawing.base`).
 - `effect.blood`: `<filter>`, on parts of a drawing and on boxes of the page: blur, offset, flood, blend, composite, merge, colours, morphology, shadow, tile, noise,
-  displacement and `feImage` with a file. Light, `feConvolveMatrix` and `stitchTiles` are reported, and so is what works along the screen in a turned drawing. `Pane` is a picture on the way,
+  displacement and `feImage` with a file. What works along the screen in a turned drawing is reported. Light and `feConvolveMatrix` are in `light.blood`. `Pane` is a picture on the way,
   with its colours as light or as written. Blurs are true Gaussians, where Chromium takes three boxes and leaves blurs under 0.8 pixels out.
 - `inlay.blood`: `<image>` in a drawing. `picture_pixels` unpacks a picture for all; an SVG as a picture shows the `data:` pictures in it, up to 4 deep.
 - `guest.blood`: `<foreignObject>`. What is in it is laid out as a box of the page after everything else (`lay_guests`), with the way through the drawing as its transform, so `inspect` and the checks know it.
@@ -173,7 +173,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: the light filters.
+Next: soft hyphens, and what else the list above names.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -273,6 +273,8 @@ scale, allowing a shift of one pixel, and 2 of the 3,444 boxes in them are off. 
 Of filters: 480 random drawings of 100 by 100 with one to four steps each, half with clips too, counted the same way: 27 have more than 20 pixels off, 7 of them more than 100. Of 240
 with CSS transforms 62 and 19, as Chromium filters a turned drawing before it turns it. On purpose different: `feTile` stays inside the region of the filter. Of 240 with
 `<image>` 63 have, 2 more than 100; those looked at were edges that Chromium puts on whole pixels. 9,000 damaged drawings with both: no failures.
+Of light, `feConvolveMatrix` and stitched noise: 600 random ones of the first two, one is off, and of 100 with noise none, even when a twelfth of the scale counts. On purpose different: a shape with hard edges gets
+its bevel, where Chromium looks no further than the shape itself. 12,000 damaged ones: no failures.
 
 Of dashes: 1,200 random drawings of 100 by 100 against Chromium's pixels. 135 have more than 20 pixels off by over a quarter of the scale,
 nearly all by small amounts: dense dashes on curves, which Chromium measures more coarsely (measuring finer here changes nothing), and strokes that

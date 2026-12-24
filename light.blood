@@ -1,0 +1,154 @@
+/// Light on a picture as if its alpha were a relief, and other sums over the pixels around each one: `<feDiffuseLighting>`,
+/// `<feSpecularLighting>` and `<feConvolveMatrix>`.
+namespace leech
+
+/// A lamp, in pixels of the pictures. With a cone it is a spot, and without a place it shines from far away.
+priv struct Lamp {
+    /// Where it is, or for one far away which way it stands.
+    priv at: [f64; 3],
+    priv far: bool = false,
+    /// Which way a spot looks, how much weaker it gets off the middle, and the cosine where it ends.
+    priv aim: Option<[f64; 3]> = .None,
+    priv fade: f64 = 1.0,
+    priv edge: f64 = 0.0,
+}
+
+priv fn unit3(v: [f64; 3]) -> [f64; 3] {
+    let long: f64 = std.f64.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if long > 0.0 && long.is_finite() { [v[0] / long, v[1] / long, v[2] / long] } else { [0.0, 0.0, 0.0] }
+}
+
+/// The lamp of a step; nothing when it has none.
+priv fn lamp_of(d: Dom, b: Bench, n: Node, tall: f64) -> Option<Lamp> {
+    for k in n.kids {
+        let one: view Node = d.nodes[k.to_u64()]
+        let round: f64 = std.f64.PI / 180.0
+        if one.tag == "fedistantlight" {
+            let (turn, up): (f64, f64) = (far(one, "azimuth", 1.0, 0.0) * round, far(one, "elevation", 1.0, 0.0) * round)
+            let flat: [f64; 2] = [std.f64.cos(turn), std.f64.sin(turn)]
+            // It goes along when the drawing is turned, but not when it is made larger.
+            let way: [f64; 2] = [flat[0] * b.tf.a + flat[1] * b.tf.c, flat[0] * b.tf.b + flat[1] * b.tf.d]
+            let long: f64 = std.f64.sqrt(way[0] * way[0] + way[1] * way[1])
+            if long > 0.0 { flat = [way[0] / long, way[1] / long] }
+            return .Some(Lamp { at: [flat[0] * std.f64.cos(up), flat[1] * std.f64.cos(up), std.f64.sin(up)], far: true })
+        }
+        if one.tag is "fepointlight" | "fespotlight" {
+            let at: [f64; 3] = lamp_point(b, one, ["x", "y", "z"], tall)
+            if one.tag == "fepointlight" { return .Some(Lamp { at }) }
+            let to: [f64; 3] = lamp_point(b, one, ["pointsAtX", "pointsAtY", "pointsAtZ"], tall)
+            let cone: f64 = far(one, "limitingConeAngle", 1.0, 90.0).abs()
+            if cone == 0.0 || cone > 90.0 { cone = 90.0 }
+            return .Some(Lamp { at, aim: .Some(unit3([to[0] - at[0], to[1] - at[1], to[2] - at[2]])), fade: std.f64.clamp(far(one, "specularExponent", 1.0, 1.0), 1.0, 128.0), edge: std.f64.cos(cone * round) })
+        }
+    }
+    .None
+}
+
+/// A place in the measures of the filter as one in its pictures.
+priv fn lamp_point(b: Bench, n: Node, names: [str; 3], tall: f64) -> [f64; 3] {
+    let v: [f64; 3] = [far(n, names[0], 1.0, 0.0), far(n, names[1], 1.0, 0.0), far(n, names[2], 1.0, 0.0)]
+    if b.parts { v = [b.box.x + v[0] * b.box.w, b.box.y + v[1] * b.box.h, v[2] * std.f64.sqrt((b.box.w * b.box.w + b.box.h * b.box.h) / 2.0)] }
+    let p: svg.Pt = b.tf.apply(v[0], v[1])
+    [p.x - b.x, p.y - b.y, v[2] * tall]
+}
+
+/// Lights the relief that the alpha of `from` makes. `inside` is where that picture may have something.
+@inline(never)
+priv fn lit(d: Dom, mut f: Flow, b: Bench, n: Node, s: Style, from: Pane, inside: Area, linear: bool) -> Pane {
+    let out: Pane = Pane { px: Vec.filled<u32>(b.w * b.h, 0), linear }
+    let shiny: bool = n.tag == "fespecularlighting"
+    let tall: f64 = std.f64.sqrt((b.tf.a * b.tf.a + b.tf.b * b.tf.b + b.tf.c * b.tf.c + b.tf.d * b.tf.d) / 2.0)
+    let .Some(lamp) = lamp_of(d, b, n, tall) else { f.css.say(n.line, "`<${n.tag}>` has no light in it"); return out }
+    let c: Color = ink_color(s.lighting, s.text.color)
+    let light: [f64; 3] = if linear { [to_linear(c.r), to_linear(c.g), to_linear(c.b)] } else { [c.r, c.g, c.b] }
+    let high: f64 = far(n, "surfaceScale", 1.0, 1.0) * tall
+    let much: f64 = std.f64.max(0.0, if shiny { far(n, "specularConstant", 1.0, 1.0) } else { far(n, "diffuseConstant", 1.0, 1.0) })
+    let sharp: f64 = std.f64.clamp(far(n, "specularExponent", 1.0, 1.0), 1.0, 128.0)
+    if inside.x1 <= inside.x0 || inside.y1 <= inside.y0 { return out }
+    for y in inside.y0..inside.y1 { for x in inside.x0..inside.x1 {
+        // The slope, from the pixels around, those further away counting less. At an edge there is only one side. The standard counts a step of
+        // two pixels as one.
+        let (x0, x1): (u64, u64) = (std.num.max(x, inside.x0 + 1) - 1, std.num.min(x + 1, inside.x1 - 1))
+        let (y0, y1): (u64, u64) = (std.num.max(y, inside.y0 + 1) - 1, std.num.min(y + 1, inside.y1 - 1))
+        let (gx, gy, wx, wy): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+        for k in y0..y1 + 1 { let w: f64 = if k == y { 2.0 } else { 1.0 }; wx += w; gx += w * (relief(from, b, x1, k) - relief(from, b, x0, k)) }
+        for k in x0..x1 + 1 { let w: f64 = if k == x { 2.0 } else { 1.0 }; wy += w; gy += w * (relief(from, b, k, y1) - relief(from, b, k, y0)) }
+        if x1 > x0 { gx *= 2.0 / (wx * (x1 - x0).to_f64()) }
+        if y1 > y0 { gy *= 2.0 / (wy * (y1 - y0).to_f64()) }
+        let up: [f64; 3] = unit3([-high * gx, -high * gy, 1.0])
+        let to: [f64; 3] = lamp.at
+        if !lamp.far { to = unit3([to[0] - x.to_f64() - 0.5, to[1] - y.to_f64() - 0.5, to[2] - high * relief(from, b, x, y)]) }
+        let strong: f64 = 1.0
+        if lamp.aim is .Some(aim) {
+            let cone: f64 = -(to[0] * aim[0] + to[1] * aim[1] + to[2] * aim[2])
+            // Its edge is a little soft, as Chromium has it.
+            strong = if cone < lamp.edge || cone <= 0.0 { 0.0 } else { std.f64.pow(cone, lamp.fade) * std.f64.min(1.0, (cone - lamp.edge) / 0.016) }
+        }
+        let falls: f64 = if shiny {
+            let half: [f64; 3] = unit3([to[0], to[1], to[2] + 1.0])
+            std.f64.pow(std.f64.max(0.0, up[0] * half[0] + up[1] * half[1] + up[2] * half[2]), sharp)
+        } else { std.f64.max(0.0, up[0] * to[0] + up[1] * to[1] + up[2] * to[2]) }
+        let v: [u32; 3] = [0, 0, 0]
+        for k in 0..3 { v[k] = byte_of(std.f64.clamp(much * falls * strong * light[k], 0.0, 1.0)) }
+        let a: u32 = if shiny { std.num.max(v[0], std.num.max(v[1], v[2])) } else { 255 }
+        out.px[y * b.w + x] = v[0] | (v[1] << 8) | (v[2] << 16) | (a << 24)
+    } }
+    out
+}
+
+priv fn relief(p: Pane, b: Bench, x: u64, y: u64) -> f64 { (p.px[y * b.w + x] >> 24).to_f64() / 255.0 }
+
+/// Every pixel becomes a sum of those around it, each times a number of the matrix.
+@inline(never)
+priv fn convolved(mut f: Flow, b: Bench, n: Node, from: Pane, inside: Area) -> Pane {
+    let blank: Pane = Pane { px: Vec.filled<u32>(b.w * b.h, 0), linear: from.linear }
+    let order: [f64; 2] = two_of(n, "order", 3.0)
+    let v: Vec<f64> = numbers_in(n.attr("kernelMatrix") ?? "")
+    if order[0] < 1.0 || order[1] < 1.0 || order[0] != std.f64.floor(order[0]) || order[1] != std.f64.floor(order[1]) || order[0] * order[1] != v.len().to_f64() {
+        f.css.say(n.line, "`<feConvolveMatrix>` takes as many numbers in `kernelMatrix` as `order` says (${order[0]} by ${order[1]}), and here are ${v.len()}")
+        return blank
+    }
+    let (wide, high): (u64, u64) = (order[0].to_u64(), order[1].to_u64())
+    let sum: f64 = 0.0
+    for x in v { sum += x }
+    let by: f64 = far(n, "divisor", 1.0, 0.0)
+    if by == 0.0 { by = if sum == 0.0 { 1.0 } else { sum } }
+    let more: f64 = far(n, "bias", 1.0, 0.0)
+    let (tx, ty): (f64, f64) = (far(n, "targetX", 1.0, std.f64.floor(order[0] / 2.0)), far(n, "targetY", 1.0, std.f64.floor(order[1] / 2.0)))
+    if tx < 0.0 || ty < 0.0 || tx >= order[0] || ty >= order[1] { f.css.say(n.line, "`targetX` and `targetY` of `<feConvolveMatrix>` have to be inside its matrix"); return blank }
+    let mode: str = (n.attr("edgeMode") ?? "duplicate").clone()
+    if !(mode is "duplicate" | "wrap" | "none") { f.css.say(n.line, "`edgeMode=\"$mode\"` is not known"); mode = "duplicate" }
+    let keep: bool = n.attr("preserveAlpha") == .Some("true")
+    // Paid for by the number.
+    if !afford(mut f, n.line, Area { x0: 0, y0: 0, x1: b.w * (v.len() / 4 + 1), y1: b.h }) { return blank }
+    // The steps go over the measures of the drawing; each number takes the nearest pixel.
+    let steps: Vec<(i64, i64, f64)> = []
+    for i in 0..high { for j in 0..wide {
+        let k: f64 = v[(high - 1 - i) * wide + (wide - 1 - j)] / by
+        let at: [f64; 2] = [j.to_f64() - tx, i.to_f64() - ty]
+        let to: [f64; 2] = [at[0] * b.tf.a + at[1] * b.tf.c, at[0] * b.tf.b + at[1] * b.tf.d]
+        if k != 0.0 && to[0].abs() < 1e6 && to[1].abs() < 1e6 { steps.push((std.f64.round(to[0]).to_i64(), std.f64.round(to[1]).to_i64(), k)) }
+    } }
+    let (x0, y0, x1, y1): (i64, i64, i64, i64) = (inside.x0.to_i64(), inside.y0.to_i64(), inside.x1.to_i64(), inside.y1.to_i64())
+    if x1 <= x0 || y1 <= y0 { return blank }
+    for y in y0..y1 { for x in x0..x1 {
+        let own: u32 = from.px[(y * b.w.to_i64() + x).to_u64()]
+        let c: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for (dx, dy, k) in steps {
+            let (px, py): (i64, i64) = (x + dx, y + dy)
+            if px < x0 || py < y0 || px >= x1 || py >= y1 {
+                if mode == "none" { continue }
+                if mode == "wrap" { px = x0 + ((px - x0) % (x1 - x0) + x1 - x0) % (x1 - x0); py = y0 + ((py - y0) % (y1 - y0) + y1 - y0) % (y1 - y0) } else { px = std.num.min(std.num.max(px, x0), x1 - 1); py = std.num.min(std.num.max(py, y0), y1 - 1) }
+            }
+            let one: u32 = from.px[(py * b.w.to_i64() + px).to_u64()]
+            if one == 0 { continue }
+            if keep { let q: Color = unpacked(one); c[0] += k * q.r; c[1] += k * q.g; c[2] += k * q.b } else { for i in 0..4u32 { c[i.to_u64()] += k * ((one >> (i * 8)) & 255).to_f64() / 255.0 } }
+        }
+        blank.px[(y * b.w.to_i64() + x).to_u64()] = if keep { packed(Color { r: std.f64.clamp(c[0] + more, 0.0, 1.0), g: std.f64.clamp(c[1] + more, 0.0, 1.0), b: std.f64.clamp(c[2] + more, 0.0, 1.0), a: (own >> 24).to_f64() / 255.0 }) } else {
+            let a: f64 = std.f64.clamp(c[3] + more, 0.0, 1.0)
+            // No colour is stronger than its alpha.
+            byte_of(std.f64.clamp(c[0] + more, 0.0, a)) | (byte_of(std.f64.clamp(c[1] + more, 0.0, a)) << 8) | (byte_of(std.f64.clamp(c[2] + more, 0.0, a)) << 16) | (byte_of(a) << 24)
+        }
+    } }
+    blank
+}
