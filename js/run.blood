@@ -1,0 +1,1088 @@
+namespace leech.js
+
+/// What calling something led to: a new frame that has to be run, or an answer.
+enum Entered { Going, Done(Val) }
+
+/// Calls `f`, whatever it is, and waits for the answer.
+pub fn call<H: Host>(mut e: Engine<H>, f: Val, this: Val, args: [Val]) -> Val fails { Halt } {
+    let floor: u64 = e.stack.len()
+    e.stack.push(f)
+    e.stack.push(this)
+    for v in args { e.stack.push(v) }
+    call_here(mut e, floor, args.len, .Undef, false)?
+}
+
+/// `new f(..)`
+pub fn make<H: Host>(mut e: Engine<H>, f: Val, args: [Val], target: Val) -> Val fails { Halt } {
+    let floor: u64 = e.stack.len()
+    e.stack.push(f)
+    e.stack.push(.Undef)
+    for v in args { e.stack.push(v) }
+    call_here(mut e, floor, args.len, target, true)?
+}
+
+/// Calls what lies on the stack from `floor` on: the function, `this` and its arguments.
+fn call_here<H: Host>(mut e: Engine<H>, floor: u64, n: u64, target: Val, makes: bool) -> Val fails { Halt } {
+    if e.nested >= e.deepest { e.stack.truncate(floor); fail e.error(.RangeError, "too many functions in each other") }
+    let watched: bool = e.heap.watched
+    e.nested += 1
+    e.heap.watched = false
+    let out: Val = both_ways(mut e, floor, n, target, makes) catch {
+        Halt.Thrown(v) => { e.nested -= 1; e.heap.watched = watched; e.stack.truncate(floor); if watched { e.heap.born.push(v) }; fail Halt.Thrown(v) },
+        Halt.Stopped => { e.nested -= 1; e.heap.watched = watched; e.stack.truncate(floor); fail Halt.Stopped },
+    }
+    e.nested -= 1
+    e.heap.watched = watched
+    e.stack.truncate(floor)
+    held(mut e, out)
+}
+
+fn both_ways<H: Host>(mut e: Engine<H>, floor: u64, n: u64, target: Val, makes: bool) -> Val fails { Halt } {
+    let got: Entered = enter(mut e, floor, n, target, makes)?
+    match got { .Done(v) => v, .Going => { let k: u64 = e.frames.len() - 1; run(mut e, k)? } }
+}
+
+/// Starts calling what lies on the stack from `floor` on.
+fn enter<H: Host>(mut e: Engine<H>, floor: u64, n: u64, target: Val, makes: bool) -> Entered fails { Halt } {
+    let f: Val = e.stack[floor]
+    let .Obj(id) = f else { fail no_function(mut e, floor, makes) }
+    let i: u64 = id.to_u64()
+    if e.heap.things[i].kind != .Closure { return .Done(enter_other(mut e, floor, n, id, target, makes)?) }
+    let code: u32 = e.heap.things[i].len
+    let c: u64 = code.to_u64()
+    let flag: u32 = e.program.codes[c].flag
+    let aim: Val = target
+    if makes {
+        if flag & (ARROW | METHOD | ASYNC | GENERATOR) != 0 && flag & MAKER == 0 { fail no_function(mut e, floor, true) }
+        if aim == .Undef { aim = f }
+        if flag & DERIVED != 0 { e.stack[floor + 1] = .Hole } else { let up: u32 = proto_for(mut e, aim, .Object)?; e.stack[floor + 1] = .Obj(e.heap.object(up)) }
+    } else {
+        if flag & MAKER != 0 { fail e.type_error("a class can only be called with `new`") }
+        if flag & (STRICT | ARROW) == 0 {
+            // Outside strict code `this` is always an object.
+            if is_missing(e.stack[floor + 1]) { e.stack[floor + 1] = .Obj(e.global) } else if !(e.stack[floor + 1] is .Obj(_)) { let v: Val = e.stack[floor + 1]; e.stack[floor + 1] = .Obj(to_object(mut e, v)?) }
+        }
+    }
+    if e.frames.len() >= 10000 { fail e.error(.RangeError, "too much recursion") }
+    let args: Vec<Val> = if e.program.codes[c].all_args { e.stack[floor + 2..floor + 2 + n].to_vec() } else { [] }
+    let base: u64 = floor + 2
+    let (takes, places): (u64, u64) = (e.program.codes[c].takes.to_u64(), e.program.codes[c].places.to_u64())
+    if n > takes { e.stack.truncate(base + takes) }
+    while e.stack.len() < base + places { e.stack.push(.Undef) }
+    let paused: u32 = NOTHING
+    if flag & (ASYNC | GENERATOR) != 0 { paused = new_paused(mut e, id, flag)? }
+    let (this, from): (Val, u64) = (e.stack[floor + 1], e.program.codes[c].from)
+    e.frames.push(Frame { code, at: from, base, floor, func: id, this, target: if makes { aim } else { .Undef }, makes, tries: e.tries.len(), args: move args, paused })
+    .Going
+}
+
+@cold
+fn no_function<H: Host>(mut e: Engine<H>, floor: u64, makes: bool) -> Halt {
+    let s: str = e.show(e.stack[floor])
+    // What was called, when the code says it.
+    let name: str = ""
+    if e.frames.len() > 0 {
+        let k: u64 = e.frames.len() - 1
+        let c: u64 = e.frames[k].code.to_u64()
+        let at: u64 = e.frames[k].at
+        let from: u64 = e.program.codes[c].from
+        let depth: i64 = 0
+        while at > from && at > 1 {
+            at -= 1
+            let one: Ins = e.program.all[at]
+            if one.does is .Method | .Global && at + 24 > e.frames[k].at { name = e.key_text(one.a); break }
+        }
+        let _ = depth
+    }
+    let what: str = if name == "" { s } else { "`$name`, which is $s," }
+    e.type_error(if makes { "$what is no class" } else { "$what is no function" })
+}
+
+/// The `prototype` for what `new` makes.
+pub fn proto_for<H: Host>(mut e: Engine<H>, target: Val, usual: Core) -> u32 fails { Halt } {
+    if target is .Obj(_) { let p: Val = get_of(mut e, target, e.k.prototype)?; if p is .Obj(id) { return id } }
+    e.core_id(usual)
+}
+
+@inline
+fn any_native<H: Host>(mut e: Engine<H>, which: u32, c: Call) -> Val fails { Halt } { if which >= HOST { H.host_call(mut e, which, c)? } else { native_call(mut e, which, c)? } }
+
+/// Functions in Blood, bound ones and proxies.
+fn enter_other<H: Host>(mut e: Engine<H>, floor: u64, n: u64, id: u32, target: Val, makes: bool) -> Val fails { Halt } {
+    let i: u64 = id.to_u64()
+    let more: u32 = e.heap.things[i].more
+    if e.heap.things[i].kind == .Proxy { return proxy_call(mut e, id, floor, n, target, makes)? }
+    if e.heap.things[i].kind != .Func { fail no_function(mut e, floor, makes) }
+    let bound: Option<(u32, Val, Vec<Val>)> = match e.heap.more[more.to_u64()] { .Bound { to, this, args } => .Some((to, this, args.clone())), _ => .None }
+    if move bound is .Some(b) {
+        let (to, this, args): (u32, Val, Vec<Val>) = b
+        for k in 0..n { args.push(e.stack[floor + 2 + k]) }
+        if makes { return make(mut e, .Obj(to), args, if target == .Undef || target == .Obj(id) { .Undef } else { target })? }
+        return call(mut e, .Obj(to), this, args)?
+    }
+    let .Native { id: which, a, b, maker } = e.heap.more[more.to_u64()] else { fail no_function(mut e, floor, makes) }
+    if makes && !maker { fail no_function(mut e, floor, true) }
+    if e.nested >= e.deepest { fail e.error(.RangeError, "too many functions in each other") }
+    let c: Call = Call { this: e.stack[floor + 1], at: floor + 2, n, target: if makes { if target == .Undef { .Obj(id) } else { target } } else { .Undef }, a, b, me: id }
+    let (watched, mark): (bool, u64) = (e.heap.watched, e.heap.born.len())
+    e.heap.watched = true
+    e.nested += 1
+    let out: Val = any_native(mut e, which, c) catch {
+        Halt.Thrown(v) => { e.heap.born.truncate(mark); e.heap.watched = watched; e.nested -= 1; fail Halt.Thrown(held(mut e, v)) },
+        Halt.Stopped => { e.heap.born.truncate(mark); e.heap.watched = watched; e.nested -= 1; fail Halt.Stopped },
+    }
+    e.heap.born.truncate(mark)
+    e.heap.watched = watched
+    e.nested -= 1
+    held(mut e, out)
+}
+
+/// Runs until the frame at `floor` is done, and answers with what it gave.
+fn run<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
+    let mark: u64 = e.heap.born.len()
+    loop {
+        let thrown: Val = .Hole
+        let out: Val = steps(mut e, floor) catch { Halt.Thrown(v) => { thrown = v; .Hole }, Halt.Stopped => { let k: u64 = floor; while e.frames.len() > k { let _ = e.frames.pop() ?? NO_FRAME() }; fail Halt.Stopped } }
+        if thrown == .Hole { return out }
+        e.heap.watched = false
+        e.heap.born.truncate(mark)
+        let got: Option<Val> = unwind(mut e, thrown, floor)?
+        if got is .Some(v) { return v }
+    }
+}
+
+fn NO_FRAME() -> Frame { Frame { code: 0, at: 0, base: 0, floor: 0, func: 0, this: .Undef, target: .Undef } }
+
+/// Finds who catches what was thrown. Async functions turn it into a promise that was turned down.
+fn unwind<H: Host>(mut e: Engine<H>, v: Val, floor: u64) -> Option<Val> fails { Halt } {
+    loop {
+        let k: u64 = e.frames.len() - 1
+        if e.tries.len() > e.frames[k].tries {
+            let n: u64 = e.tries.len() - 1
+            let t: Catcher = e.tries[n]
+            e.tries.truncate(n)
+            e.stack.truncate(t.height)
+            e.stack.push(v)
+            e.frames[k].at = t.at
+            return .None
+        }
+        let paused: u32 = e.frames[k].paused
+        let bottom: u64 = e.frames[k].floor
+        e.frames.truncate(k)
+        e.stack.truncate(bottom)
+        if paused != NOTHING {
+            let flag: u32 = end_paused(mut e, paused)
+            if flag & ASYNC != 0 {
+                let answer: Val = if flag & GENERATOR != 0 { answer_first(mut e, paused, 1, v)?; .Undef } else { let p: Val = e.paused_promise(paused); if p is .Obj(id) { settle(mut e, id, 2, v) }; p }
+                if k == floor { return .Some(answer) }
+                e.stack.push(answer)
+                return .None
+            }
+        }
+        if k == floor { fail Halt.Thrown(v) }
+    }
+}
+
+@inline
+fn top<H>(mut e: Engine<H>) -> Val { let n: u64 = e.stack.len() - 1; let v: Val = e.stack[n]; e.stack.truncate(n); v }
+
+@inline(never)
+fn held_top<H>(mut e: Engine<H>) -> Val { let v: Val = top(mut e); held(mut e, v) }
+
+/// Steps back and calls are counted, so that a page that never ends can be stopped, and what is not in use is cleaned up here.
+@cold
+fn breathe<H: Host>(mut e: Engine<H>) fails { Halt } {
+    if e.fuel == 0 { fail Halt.Stopped }
+    if e.heap.fresh > e.heap.limit { clean(mut e) }
+}
+
+pub fn clean<H: Host>(mut e: Engine<H>) {
+    let m: Marker = Marker {}
+    e.heap.start_marks(mut m)
+    e.heap.mark_all(mut m, e.stack)
+    e.heap.mark_all(mut m, e.program.consts)
+    for f in e.frames { e.heap.mark(mut m, .Obj(f.func)); e.heap.mark(mut m, f.this); e.heap.mark(mut m, f.target); e.heap.mark_all(mut m, f.args); if f.paused != NOTHING { e.heap.mark(mut m, .Obj(f.paused)) } }
+    for s in e.program.sites { e.heap.mark(mut m, s.made); e.heap.mark_all(mut m, s.texts) }
+    for id in e.core { if id != 0 || e.heap.things.len() > 0 { e.heap.mark(mut m, .Obj(id)) } }
+    e.heap.mark(mut m, .Obj(e.global))
+    for x in e.modules { for c in x.cells { e.heap.mark_cell(mut m, c) }; e.heap.mark(mut m, x.space); e.heap.mark(mut m, x.promise); e.heap.mark(mut m, x.meta); e.heap.mark(mut m, x.why); e.heap.mark(mut m, x.ran) }
+    for a in e.asks { e.heap.mark(mut m, a.1) }
+    for id in e.lonely { e.heap.mark(mut m, .Obj(id)) }
+    let cells: Vec<u32> = []
+    e.lets.for_each { _, v => cells.push(v.0) }
+    for c in cells { e.heap.mark_cell(mut m, c) }
+    for k in 0..e.jobs.len() { if e.jobs.get(k) is .Some(j) { e.heap.mark(mut m, j.f); e.heap.mark(mut m, j.v); e.heap.mark(mut m, j.to) } }
+    H.host_marks(mut e, mut m)
+    e.heap.follow(mut m)
+    e.heap.sweep()
+    e.cleaned += 1
+}
+
+fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
+    loop {
+        // What of the frame is asked for all the time.
+        let f: u64 = e.frames.len() - 1
+        let at: u64 = e.frames[f].at
+        let base: u64 = e.frames[f].base
+        let func: u64 = e.frames[f].func.to_u64()
+        loop {
+            let x: Ins = e.program.all[at]
+            at += 1
+            match x.does {
+                .Load => { let v: Val = e.stack[base + x.a.to_u64()]; e.stack.push(v) },
+                .Store => { let v: Val = top(mut e); e.stack[base + x.a.to_u64()] = v },
+                .Keep => { let v: Val = e.stack[e.stack.len() - 1]; e.stack[base + x.a.to_u64()] = v },
+                .Int => e.stack.push(.Num(x.a.to_f64())),
+                .Const => { let v: Val = e.program.consts[x.a.to_u64()]; e.stack.push(v) },
+                .Undef => e.stack.push(.Undef),
+                .Null => e.stack.push(.Null),
+                .True => e.stack.push(.Bool(true)),
+                .False => e.stack.push(.Bool(false)),
+                .Hole => e.stack.push(.Hole),
+                .Pop => { let n: u64 = e.stack.len(); e.stack.truncate(n - 1) },
+                .Dup => { let v: Val = e.stack[e.stack.len() - 1]; e.stack.push(v) },
+                .Dup2 => { let n: u64 = e.stack.len(); let (a, b): (Val, Val) = (e.stack[n - 2], e.stack[n - 1]); e.stack.push(a); e.stack.push(b) },
+                .Swap => { let n: u64 = e.stack.len(); let v: Val = e.stack[n - 1]; e.stack[n - 1] = e.stack[n - 2]; e.stack[n - 2] = v },
+                .Turn => { let n: u64 = e.stack.len(); let v: Val = e.stack[n - 1]; e.stack[n - 1] = e.stack[n - 2]; e.stack[n - 2] = e.stack[n - 3]; e.stack[n - 3] = v },
+                .LoadIn => { let v: Val = if e.stack[base + x.a.to_u64()] is .Cell(c) { e.heap.cells[c.to_u64()] } else { .Undef }; e.stack.push(v) },
+                .StoreIn => { let v: Val = top(mut e); if e.stack[base + x.a.to_u64()] is .Cell(c) { e.heap.cells[c.to_u64()] = v } },
+                .LoadOut => { let v: Val = if e.heap.things[func].items[x.a.to_u64()] is .Cell(c) { e.heap.cells[c.to_u64()] } else { .Undef }; e.stack.push(v) },
+                .StoreOut => { let v: Val = top(mut e); if e.heap.things[func].items[x.a.to_u64()] is .Cell(c) { e.heap.cells[c.to_u64()] = v } },
+                .NewHole => e.stack[base + x.a.to_u64()] = .Hole,
+                .NewCell => { let c: u32 = e.heap.cell(if x.b == 1 { .Hole } else { .Undef }); e.stack[base + x.a.to_u64()] = .Cell(c) },
+                .BoxUp => { let v: Val = e.stack[base + x.a.to_u64()]; let c: u32 = e.heap.cell(v); e.stack[base + x.a.to_u64()] = .Cell(c) },
+                .FreshCell => { let v: Val = if e.stack[base + x.a.to_u64()] is .Cell(c) { e.heap.cells[c.to_u64()] } else { .Undef }; let c: u32 = e.heap.cell(v); e.stack[base + x.a.to_u64()] = .Cell(c) },
+                .Jump => {
+                    let to: u64 = x.a.to_u64()
+                    if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit { e.frames[f].at = at; breathe(mut e)? } }
+                    at = to
+                },
+                .IfTrue => { let v: Val = top(mut e); if (if v is .Bool(b) { b } else { truthy(e.heap, v) }) { if x.a.to_u64() < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit { e.frames[f].at = at; breathe(mut e)? } }; at = x.a.to_u64() } },
+                .IfFalse => { let v: Val = top(mut e); if !(if v is .Bool(b) { b } else { truthy(e.heap, v) }) { at = x.a.to_u64() } },
+                .AndJump => { let v: Val = e.stack[e.stack.len() - 1]; if truthy(e.heap, v) { let n: u64 = e.stack.len(); e.stack.truncate(n - 1) } else { at = x.a.to_u64() } },
+                .OrJump => { let v: Val = e.stack[e.stack.len() - 1]; if !truthy(e.heap, v) { let n: u64 = e.stack.len(); e.stack.truncate(n - 1) } else { at = x.a.to_u64() } },
+                .GivenJump => { let v: Val = e.stack[e.stack.len() - 1]; if is_missing(v) { let n: u64 = e.stack.len(); e.stack.truncate(n - 1) } else { at = x.a.to_u64() } },
+                .DefinedJump => { let v: Val = e.stack[e.stack.len() - 1]; if v == .Undef { let n: u64 = e.stack.len(); e.stack.truncate(n - 1) } else { at = x.a.to_u64() } },
+                .ChainJump => { let n: u64 = e.stack.len(); if is_missing(e.stack[n - 1]) { e.stack[n - 1] = .Undef; at = x.a.to_u64() } },
+                .Add => {
+                    let n: u64 = e.stack.len()
+                    if e.stack[n - 2] is .Num(a) && e.stack[n - 1] is .Num(b) { e.stack[n - 2] = .Num(a + b); e.stack.truncate(n - 1) } else { e.frames[f].at = at; let v: Val = plus(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 2] = v; e.stack.truncate(n - 1) }
+                },
+                .Sub | .Mul | .Div => {
+                    let n: u64 = e.stack.len()
+                    if e.stack[n - 2] is .Num(a) && e.stack[n - 1] is .Num(b) { e.stack[n - 2] = .Num(if x.does == .Sub { a - b } else if x.does == .Mul { a * b } else { a / b }); e.stack.truncate(n - 1) } else { e.frames[f].at = at; let v: Val = sums(mut e, x.does, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 2] = v; e.stack.truncate(n - 1) }
+                },
+                .Mod | .Pow | .Ushr => { e.frames[f].at = at; let n: u64 = e.stack.len(); let v: Val = sums(mut e, x.does, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 2] = v; e.stack.truncate(n - 1) },
+                .BitAnd | .BitOr | .BitXor | .Shl | .Shr => {
+                    let n: u64 = e.stack.len()
+                    if e.stack[n - 2] is .Num(p) && e.stack[n - 1] is .Num(q) { e.stack[n - 2] = .Num(bits(x.does, to_int32(p), to_int32(q)).to_f64()); e.stack.truncate(n - 1) } else { e.frames[f].at = at; let v: Val = sums(mut e, x.does, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 2] = v; e.stack.truncate(n - 1) }
+                },
+                .Less | .Greater | .LessSame | .GreaterSame => {
+                    let n: u64 = e.stack.len()
+                    let yes: bool = false
+                    if e.stack[n - 2] is .Num(a) && e.stack[n - 1] is .Num(b) { yes = match x.does { .Less => a < b, .Greater => a > b, .LessSame => a <= b, _ => a >= b } } else {
+                        e.frames[f].at = at
+                        let o: Option<i32> = order(mut e, e.stack[n - 2], e.stack[n - 1], true)?
+                        yes = match o { .None => false, .Some(k) => match x.does { .Less => k < 0, .Greater => k > 0, .LessSame => k <= 0, _ => k >= 0 } }
+                    }
+                    e.stack[n - 2] = .Bool(yes)
+                    e.stack.truncate(n - 1)
+                },
+                .Same | .NotSame => {
+                    let n: u64 = e.stack.len()
+                    let (a, b): (Val, Val) = (e.stack[n - 2], e.stack[n - 1])
+                    let yes: bool = if a is .Num(p) && b is .Num(q) { p == q } else { same(mut e, a, b) }
+                    e.stack[n - 2] = .Bool(yes == (x.does == .Same))
+                    e.stack.truncate(n - 1)
+                },
+                .Like | .Unlike => { e.frames[f].at = at; let n: u64 = e.stack.len(); let yes: bool = like(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 2] = .Bool(yes == (x.does == .Like)); e.stack.truncate(n - 1) },
+                .Inc | .Dec => { let n: u64 = e.stack.len() - 1; if e.stack[n] is .Num(a) { e.stack[n] = .Num(if x.does == .Inc { a + 1.0 } else { a - 1.0 }) } else { e.frames[f].at = at; let v: Val = step_one(mut e, e.stack[n], x.does)?; e.stack[n] = v } },
+                .Numeric => { let n: u64 = e.stack.len() - 1; if !(e.stack[n] is .Num(_)) { e.frames[f].at = at; let v: Val = to_numeric(mut e, e.stack[n])?; e.stack[n] = v } },
+                .Not => { let n: u64 = e.stack.len() - 1; let yes: bool = truthy(e.heap, e.stack[n]); e.stack[n] = .Bool(!yes) },
+                .Get => {
+                    let n: u64 = e.stack.len() - 1
+                    let v: Val = e.stack[n]
+                    let got: Option<Val> = quick_get(e, v, x)
+                    if got is .Some(w) { e.stack[n] = w } else { e.frames[f].at = at; let w: Val = slow_get(mut e, v, x)?; e.stack[n] = w }
+                },
+                .Method => {
+                    let n: u64 = e.stack.len() - 1
+                    let v: Val = e.stack[n]
+                    let got: Option<Val> = quick_get(e, v, x)
+                    let w: Val = if got is .Some(w) { w } else { e.frames[f].at = at; slow_get(mut e, v, x)? }
+                    e.stack[n] = w
+                    e.stack.push(v)
+                },
+                .GetKeep => {
+                    let v: Val = e.stack[e.stack.len() - 1]
+                    let got: Option<Val> = quick_get(e, v, x)
+                    let w: Val = if got is .Some(w) { w } else { e.frames[f].at = at; slow_get(mut e, v, x)? }
+                    e.stack.push(w)
+                },
+                .Set => {
+                    let n: u64 = e.stack.len()
+                    if !quick_set(mut e, e.stack[n - 2], x, e.stack[n - 1]) { e.frames[f].at = at; slow_set(mut e, e.stack[n - 2], x, e.stack[n - 1], e.program.codes[e.frames[f].code.to_u64()].flag & STRICT != 0)? }
+                    e.stack[n - 2] = e.stack[n - 1]
+                    e.stack.truncate(n - 1)
+                },
+                .GetAt => {
+                    let n: u64 = e.stack.len()
+                    let got: Option<Val> = quick_item(e, e.stack[n - 2], e.stack[n - 1])
+                    if got is .Some(w) { e.stack[n - 2] = w } else { e.frames[f].at = at; let w: Val = get_at(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 2] = w }
+                    e.stack.truncate(n - 1)
+                },
+                .SetAt => {
+                    let n: u64 = e.stack.len()
+                    let done: bool = false
+                    if e.stack[n - 3] is .Obj(o) && e.stack[n - 2] is .Num(k) && k >= 0.0 {
+                        let i: u64 = o.to_u64()
+                        let j: u64 = if k < 4294967296.0 { k.to_u64() } else { 0xFFFFFFFFFF }
+                        if e.heap.things[i].kind == .Array && j < e.heap.things[i].items.len() && j.to_f64() == k && !e.heap.things[i].frozen && e.heap.things[i].items[j] != .Hole { e.heap.things[i].items[j] = e.stack[n - 1]; done = true }
+                    }
+                    if !done { e.frames[f].at = at; set_at(mut e, e.stack[n - 3], e.stack[n - 2], e.stack[n - 1], e.program.codes[e.frames[f].code.to_u64()].flag & STRICT != 0)? }
+                    e.stack[n - 3] = e.stack[n - 1]
+                    e.stack.truncate(n - 2)
+                },
+                .Global => {
+                    let c: Found = e.program.found[x.b.to_u64()]
+                    if c.turn == e.heap.turns && c.shape == NOTHING - 1 { let v: Val = e.heap.things[e.global.to_u64()].slots[c.slot.to_u64()]; e.stack.push(v) } else if c.shape == NOTHING - 2 && e.heap.cells[c.slot.to_u64()] != .Hole { let v: Val = e.heap.cells[c.slot.to_u64()]; e.stack.push(v) } else { e.frames[f].at = at; let v: Val = global(mut e, x, false)?; e.stack.push(v) }
+                },
+                .Call => {
+                    e.frames[f].at = at
+                    e.fuel -= 1
+                    if e.fuel == 0 || e.heap.fresh > e.heap.limit { breathe(mut e)? }
+                    let n: u64 = x.a.to_u64()
+                    let bottom: u64 = e.stack.len() - n - 2
+                    let got: Entered = enter(mut e, bottom, n, .Undef, false)?
+                    if got is .Done(v) { e.stack.truncate(bottom); e.stack.push(v) } else { break }
+                },
+                .New | .Super => {
+                    e.frames[f].at = at
+                    e.fuel -= 1
+                    if e.fuel == 0 || e.heap.fresh > e.heap.limit { breathe(mut e)? }
+                    let n: u64 = x.a.to_u64()
+                    let bottom: u64 = e.stack.len() - n - 2
+                    if x.does == .Super { super_up(mut e, bottom)? }
+                    let target: Val = if x.does == .Super { e.stack[bottom + 1] } else { .Undef }
+                    let got: Entered = enter(mut e, bottom, n, target, true)?
+                    if got is .Done(v) { e.stack.truncate(bottom); e.stack.push(v) } else { break }
+                },
+                .Return => {
+                    let v: Val = top(mut e)
+                    if e.frames[f].makes && !(v is .Obj(_)) { v = e.frames[f].this }
+                    let (bottom, paused, tries): (u64, u32, u64) = (e.frames[f].floor, e.frames[f].paused, e.frames[f].tries)
+                    e.tries.truncate(tries)
+                    e.frames.truncate(f)
+                    e.stack.truncate(bottom)
+                    if paused != NOTHING { v = finish_paused(mut e, paused, v)? }
+                    if f == floor { return v }
+                    e.stack.push(v)
+                    break
+                },
+                .Throw => { e.frames[f].at = at; fail Halt.Thrown(top(mut e)) },
+                .Try => e.tries.push(Catcher { frame: f, at: x.a.to_u64(), height: e.stack.len() }),
+                .EndTry => { let n: u64 = e.tries.len(); e.tries.truncate(n - 1) },
+                .Closure => { let c: Val = closure(mut e, x.a, base, func); e.stack.push(c) },
+                .Object => { let o: u32 = e.plain(); e.stack.push(.Obj(o)) },
+                .Array => { let n: u64 = e.stack.len() - x.a.to_u64(); let list: Vec<Val> = e.stack[n..].to_vec(); e.stack.truncate(n); let v: Val = e.array(move list); e.stack.push(v) },
+                .Push => { let v: Val = top(mut e); if e.stack[e.stack.len() - 1] is .Obj(o) { e.heap.fresh += 16; e.heap.things[o.to_u64()].items.push(v); e.heap.things[o.to_u64()].len += 1 } },
+                .Put => {
+                    let v: Val = top(mut e)
+                    if e.stack[e.stack.len() - 1] is .Obj(o) {
+                        let c: Found = e.program.found[x.b.to_u64()]
+                        let i: u64 = o.to_u64()
+                        if c.shape == e.heap.things[i].shape && c.shape != 0 { e.heap.things[i].shape = c.holder; e.heap.things[i].slots.push(v); e.heap.fresh += 16 } else {
+                            let old: u32 = e.heap.things[i].shape
+                            let n: u64 = e.heap.things[i].slots.len()
+                            e.put(o, x.a, v)
+                            if old != 0 && e.heap.things[i].shape != old && e.heap.things[i].shape != 0 && e.heap.things[i].slots.len() == n + 1 { e.program.found[x.b.to_u64()] = Found { shape: old, holder: e.heap.things[i].shape } }
+                        }
+                    }
+                },
+                .IterStep => {
+                    let i: u64 = base + x.a.to_u64()
+                    // An array that is gone over in the usual way needs no iterator at all.
+                    if e.stack[i + 3] is .Num(_) && e.stack[i] is .Obj(o) && e.stack[i + 1] is .Num(k) {
+                        let (j, t): (u64, u64) = (k.to_u64(), o.to_u64())
+                        if j >= e.heap.things[t].len.to_u64() { e.stack[i + 2] = .Bool(true); at = x.b.to_u64() } else {
+                            e.stack[i + 1] = .Num(k + 1.0)
+                            let v: Val = if j < e.heap.things[t].items.len() { e.heap.things[t].items[j] } else { .Hole }
+                            if v == .Hole { e.frames[f].at = at; v = get(mut e, o, j.to_u32(), .Obj(o))? }
+                            e.stack.push(v)
+                        }
+                    } else { e.frames[f].at = at; let v: Option<Val> = iter_next(mut e, i)?; if v is .Some(w) { e.stack.push(w) } else { at = x.b.to_u64() } }
+                },
+                .Await => {
+                    e.frames[f].at = at
+                    let v: Val = top(mut e)
+                    let answer: Val = wait_for(mut e, f, v)?
+                    if f == floor { return answer }
+                    e.stack.push(answer)
+                    break
+                },
+                .Yield | .Begin => {
+                    e.frames[f].at = at
+                    let v: Val = if x.does == .Yield { top(mut e) } else { .Undef }
+                    let answer: Val = pause(mut e, f, v, x.does == .Begin)?
+                    if f == floor { return answer }
+                    e.stack.push(answer)
+                    break
+                },
+                .KeysStep | .IterTake | .IterTakeAll => { e.frames[f].at = at; if step_over(mut e, x, base)? { at = x.b.to_u64() } },
+                _ => {
+                    e.frames[f].at = at
+                    // Whatever such a step has in its hands is kept until it is done.
+                    let mark: u64 = e.heap.born.len()
+                    e.heap.watched = true
+                    other(mut e, x, f, base)?
+                    e.heap.watched = false
+                    e.heap.born.truncate(mark)
+                },
+            }
+        }
+    }
+}
+
+@inline
+fn bits(does: Do, a: i32, b: i32) -> i32 {
+    match does {
+        .BitAnd => a & b, .BitOr => a | b, .BitXor => a ^ b,
+        .Shl => low32(a.to_i64() << (b & 31).to_i64()),
+        _ => a >> (b & 31),
+    }
+}
+
+@inline
+fn low32(v: i64) -> i32 { let u: i64 = v & 0xFFFFFFFF; (if u >= 0x80000000 { u - 0x100000000 } else { u }).to_i32() }
+
+// ── properties, the quick way ──────────────────────────────────────────────────────────────
+
+/// A property that is where it was the last time.
+@inline
+fn quick_get<H>(e: Engine<H>, v: Val, x: Ins) -> Option<Val> {
+    let .Obj(o) = v else { return .None }
+    let t: view Thing = e.heap.things[o.to_u64()]
+    if x.a == e.k.length && t.kind == .Array { return .Some(.Num(t.len.to_f64())) }
+    let c: Found = e.program.found[x.b.to_u64()]
+    if t.shape != c.shape || t.shape == 0 { return .None }
+    if c.holder == NOTHING { return .Some(t.slots[c.slot.to_u64()]) }
+    if c.turn != e.heap.turns { return .None }
+    .Some(e.heap.things[c.holder.to_u64()].slots[c.slot.to_u64()])
+}
+
+fn slow_get<H: Host>(mut e: Engine<H>, v: Val, x: Ins) -> Val fails { Halt } {
+    if v is .Obj(o) && !is_index(x.a) {
+        let i: u64 = o.to_u64()
+        if e.heap.things[i].green { e.ripen(o) }
+        // Remember where it is, when looking there is all there is to it.
+        let at: u32 = o
+        while at != NOTHING {
+            let t: u64 = at.to_u64()
+            if e.heap.things[t].kind == .Proxy || e.heap.things[t].hooked || (e.heap.things[t].kind == .Boxed && x.a == e.k.length) { break }
+            if e.heap.things[t].green { e.ripen(at) }
+            if e.heap.find(at, x.a) is .Some((slot, flags)) {
+                if flags & PAIR == 0 && e.heap.things[i].shape != 0 && !(at == o && e.heap.things[t].dict != NOTHING) && !(at != o && x.a == e.k.length) {
+                    if at != o { e.heap.things[t].above = true }
+                    e.program.found[x.b.to_u64()] = Found { shape: e.heap.things[i].shape, holder: if at == o { NOTHING } else { at }, slot, turn: e.heap.turns }
+                }
+                break
+            }
+            at = e.heap.things[t].proto
+        }
+    }
+    get_of(mut e, v, x.a)?
+}
+
+@inline
+fn quick_set<H>(mut e: Engine<H>, v: Val, x: Ins, to: Val) -> bool {
+    let .Obj(o) = v else { return false }
+    let i: u64 = o.to_u64()
+    let c: Found = e.program.found[x.b.to_u64()]
+    let shape: u32 = e.heap.things[i].shape
+    if shape != c.shape || shape == 0 { return false }
+    if c.holder == NOTHING { e.heap.things[i].slots[c.slot.to_u64()] = to; return true }
+    // It gets one property more, as another like it did.
+    if c.turn != e.heap.turns || e.heap.things[i].above || e.heap.things[i].shut { return false }
+    e.heap.things[i].shape = c.holder
+    e.heap.things[i].slots.push(to)
+    e.heap.fresh += 16
+    true
+}
+
+fn slow_set<H: Host>(mut e: Engine<H>, v: Val, x: Ins, to: Val, strict: bool) fails { Halt } {
+    let .Obj(o) = v else { set_plain(mut e, v, x.a, to, strict)?; return }
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].green { e.ripen(o) }
+    let (old, n): (u32, u64) = (e.heap.things[i].shape, e.heap.things[i].slots.len())
+    let there: Option<(u32, u8)> = if is_index(x.a) { .None } else { e.heap.find(o, x.a) }
+    if !set(mut e, o, x.a, to, v)? { if strict { let k: str = e.key_text(x.a); fail e.type_error("`$k` cannot be changed") }; return }
+    let usual: bool = !e.heap.things[i].hooked && !is_index(x.a) && !(e.heap.things[i].kind is .Proxy | .Array) && old != 0
+    if !usual { return }
+    if there is .Some((slot, flags)) { if flags & PAIR == 0 && flags & WRITE != 0 && e.heap.things[i].shape == old { e.program.found[x.b.to_u64()] = Found { shape: old, slot } }; return }
+    if e.heap.things[i].shape != 0 && e.heap.things[i].shape != old && e.heap.things[i].slots.len() == n + 1 && plain_above(e, o) { e.program.found[x.b.to_u64()] = Found { shape: old, holder: e.heap.things[i].shape, turn: e.heap.turns } }
+}
+
+/// Whether nothing above an object could want to know that it gets a property more.
+fn plain_above<H>(e: Engine<H>, id: u32) -> bool {
+    let at: u32 = e.heap.things[id.to_u64()].proto
+    while at != NOTHING { if e.heap.things[at.to_u64()].kind == .Proxy || e.heap.things[at.to_u64()].hooked || !e.heap.things[at.to_u64()].above { return false }; at = e.heap.things[at.to_u64()].proto }
+    true
+}
+
+fn set_plain<H: Host>(mut e: Engine<H>, v: Val, key: u32, to: Val, strict: bool) fails { Halt } {
+    if is_missing(v) { let (s, k): (str, str) = (e.show(v), e.key_text(key)); fail e.type_error("cannot set `$k` of $s") }
+    // A `set` above it is called; anything else is lost.
+    let up: u32 = e.proto_of(v)
+    let done: bool = set(mut e, up, key, to, v)?
+    if !done && strict { let (s, k): (str, str) = (e.show(v), e.key_text(key)); fail e.type_error("cannot set `$k` of $s") }
+}
+
+@inline
+fn quick_item<H>(e: Engine<H>, v: Val, k: Val) -> Option<Val> {
+    let .Num(n) = k else { return .None }
+    let .Obj(o) = v else { return .None }
+    if !(n >= 0.0) || n >= 4294967296.0 { return .None }
+    let j: u64 = n.to_u64()
+    let t: view Thing = e.heap.things[o.to_u64()]
+    if t.kind == .View { return if j.to_f64() == n { view_get(e, o, j) } else { .None } }
+    if j >= t.items.len() || j.to_f64() != n || t.kind is .Closure | .Proxy || t.hooked { return .None }
+    let out: Val = t.items[j]
+    if out == .Hole { .None } else { .Some(out) }
+}
+
+pub fn get_at<H: Host>(mut e: Engine<H>, v: Val, k: Val) -> Val fails { Halt } {
+    if v is .Str(t) && k is .Num(n) && n >= 0.0 && n < e.heap.text_len(t).to_f64() && n == std.f64.floor(n) { return e.heap.part(t, n.to_u64(), n.to_u64() + 1) }
+    if is_missing(v) { let (s, q): (str, str) = (e.show(v), if k is .Obj(_) { "an object" } else { e.show(k) }); fail e.type_error("cannot read $q of $s") }
+    let key: u32 = to_key(mut e, k)?
+    get_of(mut e, v, key)?
+}
+
+pub fn set_at<H: Host>(mut e: Engine<H>, v: Val, k: Val, to: Val, strict: bool) fails { Halt } {
+    let key: u32 = to_key(mut e, k)?
+    let .Obj(o) = v else { set_plain(mut e, v, key, to, strict)?; return }
+    if !set(mut e, o, key, to, v)? && strict { let s: str = e.key_text(key); fail e.type_error("`$s` cannot be changed") }
+}
+
+/// A name that no function around knows: one of a script, or a property of the page.
+fn global<H: Host>(mut e: Engine<H>, x: Ins, maybe: bool) -> Val fails { Halt } {
+    let one: Option<(u32, bool)> = try e.lets.get(x.a)
+    if one is .Some((c, _)) {
+        let v: Val = e.heap.cells[c.to_u64()]
+        if v == .Hole { let s: str = e.key_text(x.a); fail e.error(.ReferenceError, "`$s` has no value yet") }
+        e.program.found[x.b.to_u64()] = Found { shape: NOTHING - 2, slot: c }
+        return v
+    }
+    if e.heap.find(e.global, x.a) is .Some((slot, flags)) && flags & PAIR == 0 {
+        e.heap.things[e.global.to_u64()].above = true
+        e.program.found[x.b.to_u64()] = Found { shape: NOTHING - 1, slot, turn: e.heap.turns }
+        return e.heap.things[e.global.to_u64()].slots[slot.to_u64()]
+    }
+    if has(mut e, e.global, x.a)? { return get(mut e, e.global, x.a, .Obj(e.global))? }
+    if maybe { return .Undef }
+    let s: str = e.key_text(x.a)
+    fail e.error(.ReferenceError, "`$s` is not defined")
+}
+
+// ── signs ──────────────────────────────────────────────────────────────────────────────────
+
+pub fn plus<H: Host>(mut e: Engine<H>, a: Val, b: Val) -> Val fails { Halt } {
+    if a is .Str(x) && b is .Str(y) { return joined(mut e, x, y)? }
+    let (p, q): (Val, Val) = (to_plain(mut e, a, 0)?, .Undef)
+    // On the stack nothing gets lost.
+    e.stack.push(p)
+    q = to_plain(mut e, b, 0)?
+    if p is .Str(_) || q is .Str(_) { let x: u32 = to_text(mut e, p)?; let y: u32 = to_text(mut e, q)?; return joined(mut e, x, y)? }
+    if p is .Big(_) && q is .Big(_) { return big_sum(mut e, .Add, p, q)? }
+    if p is .Big(_) || q is .Big(_) { fail e.type_error("a BigInt and another number cannot be added") }
+    .Num(to_number(mut e, p)? + to_number(mut e, q)?)
+}
+
+pub fn joined<H>(mut e: Engine<H>, a: u32, b: u32) -> Val fails { Halt } { let out: Option<u32> = e.heap.join(a, b); if out is .Some(id) { .Str(id) } else { fail e.error(.RangeError, "a text that is too long") } }
+
+fn sums<H: Host>(mut e: Engine<H>, does: Do, a: Val, b: Val) -> Val fails { Halt } {
+    let p: Val = to_numeric(mut e, a)?
+    e.stack.push(p)
+    let q: Val = to_numeric(mut e, b)?
+    if p is .Num(x) && q is .Num(y) {
+        return .Num(match does {
+            .Sub => x - y, .Mul => x * y, .Div => x / y, .Mod => remainder(x, y), .Pow => power(x, y),
+            .Ushr => (to_uint32(x) >> (to_uint32(y) & 31)).to_f64(),
+            _ => bits(does, to_int32(x), to_int32(y)).to_f64(),
+        })
+    }
+    if p is .Big(_) && q is .Big(_) { return big_sum(mut e, does, p, q)? }
+    fail e.type_error("a BigInt and another number do not mix")
+}
+
+/// `%`, with the sign of the left side.
+pub fn remainder(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x != x || y != y || x.abs() == std.f64.INFINITY { return std.f64.NAN }
+    if y.abs() == std.f64.INFINITY || x == 0.0 { return x }
+    if x >= 0.0 && y > 0.0 && x < 9007199254740992.0 && y < 9007199254740992.0 && x == std.f64.floor(x) && y == std.f64.floor(y) { return (x.to_u64() % y.to_u64()).to_f64() }
+    let out: f64 = std.f64.rem_euclid(x.abs(), y.abs())
+    if x < 0.0 { -out } else { out }
+}
+
+pub fn power(x: f64, y: f64) -> f64 {
+    if y != y { return std.f64.NAN }
+    if y == 0.0 { return 1.0 }
+    if x.abs() == 1.0 && y.abs() == std.f64.INFINITY { return std.f64.NAN }
+    std.f64.pow(x, y)
+}
+
+fn step_one<H: Host>(mut e: Engine<H>, v: Val, does: Do) -> Val fails { Halt } {
+    let n: Val = to_numeric(mut e, v)?
+    if n is .Num(x) { return .Num(if does == .Inc { x + 1.0 } else { x - 1.0 }) }
+    let one: Val = e.heap.big(std.bigint.BigInt.one())
+    big_sum(mut e, if does == .Inc { .Add } else { .Sub }, n, one)?
+}
+
+// ── functions and classes ──────────────────────────────────────────────────────────────────
+
+/// A function in JavaScript with the cells it holds on to: places of the function around it, or cells that one holds.
+fn closure<H>(mut e: Engine<H>, code: u32, base: u64, func: u64) -> Val {
+    let up: u32 = e.core_id(.Function)
+    let shape: u32 = e.heap.root_of(up)
+    let items: Vec<Val> = []
+    for (near, k) in e.program.codes[code.to_u64()].cells { items.push(if near { e.stack[base + k.to_u64()] } else { e.heap.things[func].items[k.to_u64()] }) }
+    .Obj(e.heap.add(Thing { kind: .Closure, proto: up, shape, items: move items, len: code, green: true }))
+}
+
+/// What a method or class has besides its code.
+fn closure_more<H>(mut e: Engine<H>, id: u32) -> u64 {
+    let more: u32 = e.heap.things[id.to_u64()].more
+    if more != NOTHING { return more.to_u64() }
+    let made: u32 = e.heap.add_more(.Closure { home: NOTHING, fields: [] })
+    e.heap.things[id.to_u64()].more = made
+    made.to_u64()
+}
+
+fn set_home<H>(mut e: Engine<H>, f: Val, home: u32) { if f is .Obj(id) && e.heap.things[id.to_u64()].kind == .Closure { let k: u64 = closure_more(mut e, id); if e.heap.more[k] is .Closure { fields, .. } { let list: Vec<Val> = fields.clone(); e.heap.more[k] = .Closure { home, fields: move list } } } }
+
+fn home_of<H>(e: Engine<H>, f: Val) -> u32 {
+    let .Obj(id) = f else { return NOTHING }
+    let more: u32 = e.heap.things[id.to_u64()].more
+    if more == NOTHING { return NOTHING }
+    match e.heap.more[more.to_u64()] { .Closure { home, .. } => home, _ => NOTHING }
+}
+
+/// `super(..)`: what is on the stack as the class itself becomes the class above it.
+fn super_up<H: Host>(mut e: Engine<H>, bottom: u64) fails { Halt } {
+    let .Obj(me) = e.stack[bottom] else { fail e.type_error("`super()` outside a class") }
+    let up: u32 = proto_from(mut e, me)?
+    if up == NOTHING || !e.is_callable(.Obj(up)) { fail e.type_error("the class above this one is no class") }
+    e.stack[bottom] = .Obj(up)
+}
+
+/// Gives a new object the fields of its class.
+fn start_fields<H: Host>(mut e: Engine<H>, me: Val, this: Val) fails { Halt } {
+    let .Obj(id) = me else { return }
+    let more: u32 = e.heap.things[id.to_u64()].more
+    if more == NOTHING { return }
+    let list: Vec<Val> = match e.heap.more[more.to_u64()] { .Closure { fields, .. } => fields.clone(), _ => [] }
+    let .Obj(o) = this else { return }
+    let k: u64 = 0
+    // Methods come before fields, whichever stands first.
+    for round in 0..2u32 {
+        k = 0
+        while k < list.len() {
+            let (key, f, flag): (Val, Val, u32) = (list[k], list[k + 1], if list[k + 2] is .Num(n) { n.to_u32() } else { 0 })
+            k += 3
+            if (flag & FIELD == 0) == (round == 0) { put_field(mut e, o, key, f, flag, this)? }
+        }
+    }
+}
+
+/// One field or `#x` of an object, or of the class itself for `static`.
+fn put_field<H: Host>(mut e: Engine<H>, o: u32, key: Val, f: Val, flag: u32, this: Val) fails { Halt } {
+    let name: u32 = to_key(mut e, key)?
+    let hidden: bool = key is .Sym(s) && e.heap.symbols[s.to_u64()].inner
+    if flag & FIELD != 0 {
+        let v: Val = if f == .Undef { .Undef } else { call(mut e, f, this, [])? }
+        if hidden { if e.heap.find(o, name) is .Some(_) { fail e.type_error("an object gets the same `#` field twice") }; e.heap.put_new(o, name, WRITE, v, .Undef) } else { if !define_one(mut e, o, name, Prop { flags: ALL, a: v })? { fail e.type_error("a field cannot be added to this object") } }
+        return
+    }
+    if flag & (GETTER | SETTER) != 0 {
+        let old: Option<(u32, u8)> = e.heap.find(o, name)
+        let (a, b): (Val, Val) = (.Undef, .Undef)
+        if old is .Some((slot, _)) { a = e.heap.things[o.to_u64()].slots[slot.to_u64()]; b = e.heap.things[o.to_u64()].slots[slot.to_u64() + 1] }
+        if flag & GETTER != 0 { a = f } else { b = f }
+        e.heap.put_over(o, name, PAIR, a, b)
+        return
+    }
+    if e.heap.find(o, name) is .Some(_) { fail e.type_error("an object gets the same `#` method twice") }
+    e.heap.put_new(o, name, 0, f, .Undef)
+}
+
+/// A property that is defined, not set. Proxies and arrays have their say.
+pub fn define_one<H: Host>(mut e: Engine<H>, o: u32, key: u32, p: Prop) -> bool fails { Halt } {
+    if e.heap.things[o.to_u64()].kind == .Proxy { return proxy_define_prop(mut e, o, key, p)? }
+    let old: Option<Prop> = own(mut e, o, key)?
+    if old is .None && e.heap.things[o.to_u64()].shut { return false }
+    if old is .Some(q) && q.flags & CHANGE == 0 {
+        // What is fixed can only be given the value it has, or lose the right to be written to.
+        if p.flags & CHANGE != 0 || (p.flags ^ q.flags) & (LIST | PAIR) != 0 { return false }
+        if p.flags & PAIR != 0 { if p.a != q.a || p.b != q.b { return false } } else if q.flags & WRITE == 0 && (p.flags & WRITE != 0 || !same_value(mut e, p.a, q.a)) { return false }
+    }
+    if key == e.k.length && e.heap.things[o.to_u64()].kind == .Array {
+        let n: f64 = to_number(mut e, p.a)?
+        if n != to_uint32(n).to_f64() { fail e.error(.RangeError, "an array cannot be that long") }
+        let done: bool = e.set_length(o, n.to_u32())
+        if p.flags & WRITE == 0 { e.heap.things[o.to_u64()].fixed = true }
+        return done
+    }
+    if e.heap.things[o.to_u64()].kind == .View && is_index(key) { view_set(mut e, o, key.to_u64(), p.a)?; return true }
+    if is_index(key) && e.heap.things[o.to_u64()].kind == .Array && e.heap.things[o.to_u64()].fixed && key >= e.heap.things[o.to_u64()].len { return false }
+    e.define(o, key, p)
+    true
+}
+
+fn get_hash<H: Host>(mut e: Engine<H>, v: Val, key: Val) -> Val fails { Halt } {
+    let .Sym(s) = key else { fail e.type_error("a `#` name that is not there yet") }
+    if v is .Obj(o) && e.heap.find(o, SYMBOL | s) is .Some((slot, flags)) {
+        let got: Val = e.heap.things[o.to_u64()].slots[slot.to_u64()]
+        if flags & PAIR == 0 { return got }
+        if got == .Undef { let k: str = hash_name(mut e, s); fail e.type_error("`$k` cannot be read") }
+        return call(mut e, got, v, [])?
+    }
+    let k: str = hash_name(mut e, s)
+    fail e.type_error("an object without `$k`, which its class does not know")
+}
+
+fn hash_name<H>(mut e: Engine<H>, s: u32) -> str { if e.heap.symbols[s.to_u64()].text is .Str(t) { e.heap.str_of(t) } else { "#" } }
+
+fn set_hash<H: Host>(mut e: Engine<H>, v: Val, key: Val, to: Val) fails { Halt } {
+    let .Sym(s) = key else { fail e.type_error("a `#` name that is not there yet") }
+    let k: str = hash_name(mut e, s)
+    if v is .Obj(o) && e.heap.find(o, SYMBOL | s) is .Some((slot, flags)) {
+        if flags & PAIR != 0 {
+            let f: Val = e.heap.things[o.to_u64()].slots[slot.to_u64() + 1]
+            if f == .Undef { fail e.type_error("`$k` cannot be changed") }
+            let _ = call(mut e, f, v, [to])?
+            return
+        }
+        if flags & WRITE == 0 { fail e.type_error("`$k` cannot be changed") }
+        e.heap.things[o.to_u64()].slots[slot.to_u64()] = to
+        return
+    }
+    fail e.type_error("an object without `$k`, which its class does not know")
+}
+
+/// [above maker] -> [class proto]
+fn make_class<H: Host>(mut e: Engine<H>) fails { Halt } {
+    let n: u64 = e.stack.len()
+    let (above, maker): (Val, Val) = (e.stack[n - 2], e.stack[n - 1])
+    let .Obj(id) = maker else { return }
+    let up: u32 = e.core_id(.Object)
+    if above == .Null { up = NOTHING } else if above != .Hole {
+        if !is_maker(e, above) { let s: str = e.show(above); fail e.type_error("a class cannot extend $s") }
+        up = match get_of(mut e, above, e.k.prototype)? { .Obj(p) => p, .Null => NOTHING, _ => fail e.type_error("the class above has no `prototype`") }
+        if above is .Obj(a) { e.heap.set_proto(id, a) }
+    }
+    let proto: u32 = e.heap.object(up)
+    if e.heap.things[id.to_u64()].green { e.ripen(id) }
+    e.heap.put_over(id, e.k.prototype, 0, .Obj(proto), .Undef)
+    e.heap.put_new(proto, e.k.constructor, WRITE | CHANGE, maker, .Undef)
+    set_home(mut e, maker, proto)
+    e.stack[n - 2] = maker
+    e.stack[n - 1] = .Obj(proto)
+}
+
+/// Whether `new` works on it.
+pub fn is_maker<H>(e: Engine<H>, v: Val) -> bool {
+    let .Obj(id) = v else { return false }
+    let i: u64 = id.to_u64()
+    match e.heap.things[i].kind {
+        .Closure => { let flag: u32 = e.program.codes[e.heap.things[i].len.to_u64()].flag; flag & MAKER != 0 || flag & (ARROW | METHOD | ASYNC | GENERATOR) == 0 },
+        .Func => match e.heap.more[e.heap.things[i].more.to_u64()] { .Native { maker, .. } => maker, .Bound { to, .. } => is_maker(e, .Obj(to)), _ => false },
+        .Proxy => match e.heap.more[e.heap.things[i].more.to_u64()] { .Proxy { target, .. } => is_maker(e, target), _ => false },
+        _ => false,
+    }
+}
+
+/// [o k f] -> [o] for an object, [class proto k f] -> [class proto] for a class.
+fn put_method<H: Host>(mut e: Engine<H>, flag: u32, list: u8) fails { Halt } {
+    let n: u64 = e.stack.len()
+    let (k, f): (Val, Val) = (e.stack[n - 2], e.stack[n - 1])
+    let .Obj(o) = e.stack[if flag & STATIC != 0 { n - 4 } else { n - 3 }] else { return }
+    let key: u32 = to_key(mut e, k)?
+    set_home(mut e, f, o)
+    if flag & (GETTER | SETTER) != 0 {
+        let old: Option<Prop> = own(mut e, o, key)?
+        let p: Prop = Prop { flags: PAIR | CHANGE | list, a: .Undef }
+        if old is .Some(q) && q.flags & PAIR != 0 { p.a = q.a; p.b = q.b }
+        if flag & GETTER != 0 { p.a = f } else { p.b = f }
+        e.define(o, key, p)
+    } else { if !define_one(mut e, o, key, Prop { flags: WRITE | CHANGE | list, a: f })? { fail e.type_error("a class cannot have a `static prototype`") } }
+    e.stack.truncate(n - 2)
+}
+
+/// A field or `#` method: written down with the class for every object, or done now for `static`.
+fn put_member<H: Host>(mut e: Engine<H>, flag: u32) fails { Halt } {
+    let n: u64 = e.stack.len()
+    let (k, f): (Val, Val) = (e.stack[n - 2], e.stack[n - 1])
+    let .Obj(me) = e.stack[n - 4] else { return }
+    let .Obj(proto) = e.stack[n - 3] else { return }
+    set_home(mut e, f, if flag & STATIC != 0 { me } else { proto })
+    if flag & STATIC != 0 { put_field(mut e, me, k, f, flag, .Obj(me))? } else {
+        let m: u64 = closure_more(mut e, me)
+        let (home, list): (u32, Vec<Val>) = match e.heap.more[m] { .Closure { home, fields } => (home, fields.clone()), _ => (proto, []) }
+        list.push(k)
+        list.push(f)
+        list.push(.Num(flag.to_f64()))
+        e.heap.more[m] = .Closure { home, fields: move list }
+    }
+    e.stack.truncate(n - 2)
+}
+
+// ── the steps that are not taken all the time ──────────────────────────────────────────────
+
+fn args_in<H>(e: Engine<H>, v: Val) -> Vec<Val> { match v { .Obj(o) => [if x == .Hole { .Undef } else { x } for x in e.heap.things[o.to_u64()].items], _ => [] } }
+
+/// Calls with the arguments in the array on top of the stack.
+fn call_all<H: Host>(mut e: Engine<H>, does: Do) fails { Halt } {
+    let args: Vec<Val> = args_in(e, top(mut e))
+    let bottom: u64 = e.stack.len() - 2
+    if does == .SuperAll { super_up(mut e, bottom)? }
+    let (f, second): (Val, Val) = (e.stack[bottom], e.stack[bottom + 1])
+    let out: Val = match does { .CallAll => call(mut e, f, second, args)?, .NewAll => make(mut e, f, args, .Undef)?, _ => make(mut e, f, args, second)? }
+    e.stack.truncate(bottom)
+    e.stack.push(out)
+}
+
+@inline(never)
+fn other<H: Host>(mut e: Engine<H>, x: Ins, f: u64, base: u64) fails { Halt } {
+    let n: u64 = e.stack.len()
+    match x.does {
+        .Nothing => {},
+        .Check => { if e.stack[n - 1] == .Hole { let s: str = e.key_text(x.a); fail e.error(.ReferenceError, "`$s` has no value yet") } },
+        .CheckThis => { if e.stack[n - 1] == .Hole { fail e.error(.ReferenceError, "`this` before `super()`") } },
+        .CheckNew => {
+            // [v this] -> [v]: after `super()` there may be no `this` yet, and at `return` there has to be one.
+            let (v, this): (Val, Val) = (e.stack[n - 2], e.stack[n - 1])
+            e.stack.truncate(n - 1)
+            if e.program.all[e.frames[f].at].does == .Return { if !(v is .Obj(_)) { if v != .Undef { fail e.type_error("the constructor of a class with `extends` returns something else than an object") }; if this == .Hole { fail e.error(.ReferenceError, "a constructor ends without `super()`") }; e.stack[n - 2] = this } } else if this != .Hole { fail e.error(.ReferenceError, "`super()` was called twice") }
+        },
+        .GlobalMaybe => { let v: Val = global(mut e, x, true)?; e.stack.push(v) },
+        .SetGlobal => {
+            let v: Val = held_top(mut e)
+            let one: Option<(u32, bool)> = try e.lets.get(x.a)
+            if one is .Some((c, fixed)) {
+                let s: str = e.key_text(x.a)
+                if e.heap.cells[c.to_u64()] == .Hole { fail e.error(.ReferenceError, "`$s` has no value yet") }
+                if fixed { fail e.type_error("`$s` is a `const`") }
+                e.heap.cells[c.to_u64()] = v
+                return
+            }
+            if x.b == 1 && !has(mut e, e.global, x.a)? { let s: str = e.key_text(x.a); fail e.error(.ReferenceError, "`$s` is not defined") }
+            let g: u32 = e.global
+            let _ = set(mut e, g, x.a, v, .Obj(g))?
+        },
+        .DefineGlobal => { if e.lets.contains(x.a) { let s: str = e.key_text(x.a); fail e.error(.SyntaxError, "`$s` is declared twice") }; let g: u32 = e.global; if own(mut e, g, x.a)? is .None { e.add_prop(g, x.a, WRITE | LIST, .Undef) } },
+        .DefineLet => {
+            let s: str = e.key_text(x.a)
+            if e.lets.contains(x.a) { fail e.error(.SyntaxError, "`$s` is declared twice") }
+            if own(mut e, e.global, x.a)? is .Some(p) && p.flags & CHANGE == 0 { fail e.error(.SyntaxError, "`$s` is declared twice") }
+            let c: u32 = e.heap.cell(.Hole)
+            e.lets.insert(x.a, (c, x.b == 1))
+            // Places that found it on the page have to look again.
+            e.heap.turns += 1
+        },
+        .InitLet => { let v: Val = held_top(mut e); let one: Option<(u32, bool)> = try e.lets.get(x.a); if one is .Some((c, _)) { e.heap.cells[c.to_u64()] = v } },
+        .This => { let v: Val = e.frames[f].this; e.stack.push(v) },
+        .Target => { let v: Val = e.frames[f].target; e.stack.push(v) },
+        .Callee => { let v: u32 = e.frames[f].func; e.stack.push(.Obj(v)) },
+        .GetAtKeep => { let v: Val = get_at(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack.push(v) },
+        .MethodAt => { let v: Val = get_at(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack[n - 1] = e.stack[n - 2]; e.stack[n - 2] = v },
+        .Delete | .DeleteAt => {
+            let key: u32 = x.a
+            if x.does == .DeleteAt { let k: Val = held_top(mut e); key = to_key(mut e, k)? }
+            let v: Val = held_top(mut e)
+            let o: u32 = to_object(mut e, v)?
+            let done: bool = remove(mut e, o, key)?
+            if !done && x.b == 1 { let s: str = e.key_text(key); fail e.type_error("`$s` cannot be taken away") }
+            e.stack.push(.Bool(done))
+        },
+        .GetSuper | .SetSuper => {
+            let to: Val = if x.does == .SetSuper { held_top(mut e) } else { .Undef }
+            let k: Val = held_top(mut e)
+            let this: Val = held_top(mut e)
+            let key: u32 = to_key(mut e, k)?
+            let home: u32 = super_home(e, f)
+            let up: u32 = if home == NOTHING { NOTHING } else { proto_from(mut e, home)? }
+            if x.does == .GetSuper { let v: Val = if up == NOTHING { .Undef } else { get(mut e, up, key, this)? }; e.stack.push(v) } else {
+                if this is .Obj(me) { let _ = if up == NOTHING { set(mut e, me, key, to, this)? } else { set(mut e, up, key, to, this)? } }
+                e.stack.push(to)
+            }
+        },
+        .GetHash => { let v: Val = get_hash(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack.truncate(n - 1); e.stack[n - 2] = v },
+        .GetHashKeep => { let v: Val = get_hash(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack.push(v) },
+        .SetHash => { let v: Val = e.stack[n - 1]; set_hash(mut e, e.stack[n - 3], e.stack[n - 2], v)?; e.stack.truncate(n - 2); e.stack[n - 3] = v },
+        .HasHash => { let .Obj(o) = e.stack[n - 1] else { fail e.type_error("the right side of `in` is no object") }; let yes: bool = if e.stack[n - 2] is .Sym(s) { e.heap.find(o, SYMBOL | s) is .Some(_) } else { false }; e.stack.truncate(n - 1); e.stack[n - 2] = .Bool(yes) },
+        .In => { let .Obj(o) = e.stack[n - 1] else { fail e.type_error("the right side of `in` is no object") }; let key: u32 = to_key(mut e, e.stack[n - 2])?; let yes: bool = has(mut e, o, key)?; e.stack.truncate(n - 1); e.stack[n - 2] = .Bool(yes) },
+        .InstanceOf => { let yes: bool = instance_of(mut e, e.stack[n - 2], e.stack[n - 1])?; e.stack.truncate(n - 1); e.stack[n - 2] = .Bool(yes) },
+        .Neg | .BitNot => {
+            let v: Val = to_numeric(mut e, e.stack[n - 1])?
+            e.stack[n - 1] = if v is .Num(k) { .Num(if x.does == .Neg { -k } else { (-1 - to_int32(k)).to_f64() }) } else { big_turn(mut e, v, x.does == .Neg) }
+        },
+        .Plus => { let k: f64 = to_number(mut e, e.stack[n - 1])?; e.stack[n - 1] = .Num(k) },
+        .TypeOf => { let s: str = e.type_name(e.stack[n - 1]); e.stack[n - 1] = e.heap.text(s) },
+        .PushHole => { if e.stack[n - 1] is .Obj(o) { e.heap.things[o.to_u64()].items.push(.Hole); e.heap.things[o.to_u64()].len += 1 } },
+        .PushAll => { let v: Val = held_top(mut e); let list: Vec<Val> = list_from(mut e, v)?; if e.stack[n - 2] is .Obj(o) { let i: u64 = o.to_u64(); e.heap.fresh += 16 * list.len(); e.heap.things[i].len += list.len().to_u32(); for one in list { e.heap.things[i].items.push(one) } } },
+        .PutAt => { let .Obj(o) = e.stack[n - 3] else { return }; let key: u32 = to_key(mut e, e.stack[n - 2])?; e.put(o, key, e.stack[n - 1]); e.stack.truncate(n - 2) },
+        .PutAll => { let v: Val = held_top(mut e); if e.stack[n - 2] is .Obj(o) { copy_all(mut e, o, v, [])? } },
+        .PutProto => { let v: Val = held_top(mut e); if e.stack[n - 2] is .Obj(o) { if v is .Obj(up) { e.heap.set_proto(o, up) } else if v == .Null { e.heap.set_proto(o, NOTHING) } } },
+        .PutMethod => put_method(mut e, x.a, x.b.to_u8())?,
+        .GiveName => {
+            let key: u32 = to_key(mut e, e.stack[n - 2])?
+            if e.stack[n - 1] is .Obj(o) && e.heap.things[o.to_u64()].kind == .Closure {
+                if e.heap.things[o.to_u64()].green { e.ripen(o) }
+                let s: str = if key >= SYMBOL { let t: str = e.key_text(key); let inner: str = t[7..t.len() - 1]; if inner == "" { "" } else { "[$inner]" } } else { e.key_text(key) }
+                let v: Val = e.heap.text(if x.a & GETTER != 0 { "get $s" } else if x.a & SETTER != 0 { "set $s" } else { s })
+                // A class with a `static name` keeps that.
+                if e.heap.find(o, e.k.name) is .Some((_, flags)) && flags == CHANGE { e.heap.put_over(o, e.k.name, CHANGE, v, .Undef) }
+            }
+        },
+        .CallAll | .NewAll | .SuperAll => call_all(mut e, x.does)?,
+        .ThrowConst => { let s: str = e.key_text(x.a); fail e.type_error("`$s` is a `const`") },
+        .IterStart => { let v: Val = held_top(mut e); iter_start(mut e, base + x.a.to_u64(), v)? },
+        .IterStartAsync => { let v: Val = held_top(mut e); iter_start_async(mut e, base + x.a.to_u64(), v)? },
+        .IterNext => { let v: Option<Val> = if e.stack[base + x.a.to_u64() + 2] == .Bool(true) { .None } else { iter_next(mut e, base + x.a.to_u64())? }; e.stack.push(if v is .Some(w) { w } else { .Undef }) },
+        .IterRest => {
+            let list: Vec<Val> = []
+            let i: u64 = base + x.a.to_u64()
+            while e.stack[i + 2] != .Bool(true) { let v: Option<Val> = iter_next(mut e, i)?; if v is .Some(w) { list.push(w); e.stack.push(w) } }
+            e.stack.truncate(n)
+            let v: Val = e.array(move list)
+            e.stack.push(v)
+        },
+        .IterClose => { if e.stack[base + x.a.to_u64() + 2] != .Bool(true) { let got: Val = iter_close(mut e, base + x.a.to_u64())?; if !(got is .Obj(_)) && got != .Hole { fail e.type_error("`return` of an iterator gave no object") } } },
+        .IterCloseQuiet => { if e.stack[base + x.a.to_u64() + 2] != .Bool(true) { let _ = iter_close(mut e, base + x.a.to_u64()) catch { Halt.Thrown(_) => .Undef, Halt.Stopped => fail Halt.Stopped }; e.stack.truncate(n) } },
+        .IterCloseAsync => { let v: Val = iter_close(mut e, base + x.a.to_u64())?; e.stack.push(if v == .Hole { .Undef } else { v }) },
+        .IterCall => { let v: Val = iter_call(mut e, base + x.a.to_u64(), .Undef)?; e.stack.push(v) },
+        .YieldAll => { let w: Val = held_top(mut e); let v: Val = iter_call(mut e, base + x.a.to_u64(), w)?; e.stack.push(v) },
+        .KeysStart => { let v: Val = held_top(mut e); let list: Vec<Val> = if is_missing(v) { [] } else { let o: u32 = to_object(mut e, v)?; e.stack[base + x.a.to_u64() + 2] = .Obj(o); all_names(mut e, o)? }; let a: Val = e.array(move list); e.stack[base + x.a.to_u64()] = a; e.stack[base + x.a.to_u64() + 1] = .Num(0.0) },
+        .Class => make_class(mut e)?,
+        .Field => put_member(mut e, x.a)?,
+        .StartFields => { if x.a == 1 { let (me, this): (Val, Val) = (e.stack[n - 2], e.stack[n - 1]); e.stack.truncate(n - 2); start_fields(mut e, me, this)? } else { let (me, this): (u32, Val) = (e.frames[f].func, e.frames[f].this); start_fields(mut e, .Obj(me), this)? } },
+        .RunStatic => { let g: Val = held_top(mut e); let me: Val = e.stack[n - 3]; if me is .Obj(id) { set_home(mut e, g, id) }; e.stack.push(g); let _ = call(mut e, g, me, [])?; let _ = held_top(mut e) },
+        .NewHash => { let v: Val = e.program.consts[x.a.to_u64()]; let s: u32 = e.heap.symbol(v, false); e.heap.symbols[s.to_u64()].inner = true; e.stack.push(.Sym(s)) },
+        .RestObject => {
+            let k: u64 = x.a.to_u64()
+            let skip: Vec<u32> = []
+            for i in 0..k { skip.push(to_key(mut e, e.stack[n - k + i])?) }
+            e.stack.truncate(n - k)
+            let o: u32 = e.plain()
+            e.stack.push(.Obj(o))
+            copy_all(mut e, o, e.stack[n - k - 1], skip)?
+        },
+        .NeedObject => { if is_missing(e.stack[n - 1]) { let s: str = e.show(e.stack[n - 1]); fail e.type_error("$s cannot be taken apart") } },
+        .ToKey => { let key: u32 = to_key(mut e, e.stack[n - 1])?; e.stack[n - 1] = e.heap.key_value(key) },
+        .Regex => { let (a, b): (Val, Val) = (e.program.consts[x.a.to_u64()], e.program.consts[x.b.to_u64()]); let v: Val = make_regex(mut e, a, b, .Undef)?; e.stack.push(v) },
+        .Site => { let v: Val = site(mut e, x.a.to_u64()); e.stack.push(v) },
+        .JoinText => {
+            let k: u64 = n - x.a.to_u64()
+            let out: u32 = NOTHING
+            for i in k..n { let t: u32 = to_text(mut e, e.stack[i])?; if out == NOTHING { out = t } else { let .Str(j) = joined(mut e, out, t)? else { return }; out = j }; e.stack[k] = .Str(out) }
+            if out == NOTHING { let v: Val = e.heap.text(""); e.stack.push(v) } else { e.stack.truncate(k + 1) }
+        },
+        .RestArgs => { let list: Vec<Val> = []; for i in x.a.to_u64()..std.num.max(x.a.to_u64(), e.frames[f].args.len()) { list.push(e.frames[f].args[i]) }; let v: Val = e.array(move list); e.stack.push(v) },
+        .Arguments => { let v: Val = arguments_of(mut e, f); e.stack.push(v) },
+        .ImportCall => { let v: Val = held_top(mut e); let p: Val = import_later(mut e, v, x.a); e.stack.push(p) },
+        .ImportMeta => { let v: Val = import_meta(mut e, x.a); e.stack.push(v) },
+        _ => fail e.type_error("a step the machine does not know"),
+    }
+}
+
+/// The object `super` starts from: that of the nearest method around, which arrow functions reach through `%func`.
+fn super_home<H>(e: Engine<H>, f: u64) -> u32 {
+    let id: u32 = e.frames[f].func
+    let home: u32 = home_of(e, .Obj(id))
+    if home != NOTHING { return home }
+    // An arrow function holds on to the function around it.
+    for v in e.heap.things[id.to_u64()].items { if v is .Cell(c) { let k: u32 = home_of(e, e.heap.cells[c.to_u64()]); if k != NOTHING { return k } } }
+    NOTHING
+}
+
+fn arguments_of<H>(mut e: Engine<H>, f: u64) -> Val {
+    let up: u32 = e.core_id(.Object)
+    let o: u32 = e.heap.thing(.Arguments, up)
+    let list: Vec<Val> = e.frames[f].args.clone()
+    let n: f64 = list.len().to_f64()
+    e.heap.things[o.to_u64()].items = move list
+    e.heap.put_new(o, e.k.length, WRITE | CHANGE, .Num(n), .Undef)
+    let values: u32 = e.core_id(.Values)
+    e.heap.put_new(o, e.k.iterator, WRITE | CHANGE, .Obj(values), .Undef)
+    .Obj(o)
+}
+
+/// The texts of a tagged template, the same object every time.
+fn site<H>(mut e: Engine<H>, k: u64) -> Val {
+    if e.program.sites[k].made != .Undef { return e.program.sites[k].made }
+    let (plain, raw): (Vec<Val>, Vec<Val>) = ([], [])
+    for i in 0..e.program.sites[k].texts.len() { if i % 2 == 0 { plain.push(e.program.sites[k].texts[i]) } else { raw.push(e.program.sites[k].texts[i]) } }
+    let (a, b): (Val, Val) = (e.array(move plain), .Undef)
+    e.program.sites[k].made = a
+    b = e.array(move raw)
+    if a is .Obj(o) && b is .Obj(r) { e.heap.put_new(o, e.k.raw, 0, b, .Undef); for id in [o, r] { e.heap.things[id.to_u64()].frozen = true; e.heap.things[id.to_u64()].sealed = true; e.heap.things[id.to_u64()].shut = true } }
+    a
+}
+
+/// `{...v}`: gives `o` the properties of `v` that can be listed, but for those in `skip`.
+pub fn copy_all<H: Host>(mut e: Engine<H>, o: u32, v: Val, skip: [u32]) fails { Halt } {
+    if is_missing(v) { return }
+    let from: u32 = to_object(mut e, v)?
+    for key in keys_of(mut e, from)? {
+        let leave: bool = false
+        for k in skip { if k == key { leave = true } }
+        if leave { continue }
+        let p: Option<Prop> = own_any(mut e, from, key)?
+        if p is .Some(q) && q.flags & LIST != 0 { let w: Val = if q.flags & PAIR == 0 { q.a } else { get(mut e, from, key, .Obj(from))? }; e.put(o, key, w) }
+    }
+}
+
+/// As `own`, for proxies too.
+pub fn own_any<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> Option<Prop> fails { Halt } { if e.heap.things[id.to_u64()].kind == .Proxy { proxy_own(mut e, id, key)? } else { own(mut e, id, key)? } }
+
+/// What `for (x in o)` goes over: the names of an object and of all above it, each once.
+fn all_names<H: Host>(mut e: Engine<H>, from: u32) -> Vec<Val> fails { Halt } {
+    let out: Vec<Val> = []
+    let seen: Map<u32, bool> = Map.new()
+    let id: u32 = from
+    while id != NOTHING {
+        for key in keys_of(mut e, id)? {
+            if is_symbol(key) || seen.contains(key) { continue }
+            let p: Option<Prop> = own_any(mut e, id, key)?
+            if p is .Some(q) { seen.insert(key, true); if q.flags & LIST != 0 { let v: Val = e.heap.key_value(key); out.push(v); e.heap.born.push(v) } }
+        }
+        id = proto_from(mut e, id)?
+    }
+    let n: u64 = e.heap.born.len() - out.len()
+    if !e.heap.watched { e.heap.born.truncate(n) }
+    out
+}
+
+/// The steps that may go elsewhere. True when they do.
+fn step_over<H: Host>(mut e: Engine<H>, x: Ins, base: u64) -> bool fails { Halt } {
+    let i: u64 = base + x.a.to_u64()
+    if x.does == .KeysStep {
+        let .Obj(list) = e.stack[i] else { return true }
+        loop {
+            let .Num(k) = e.stack[i + 1] else { return true }
+            if k.to_u64() >= e.heap.things[list.to_u64()].items.len() { return true }
+            e.stack[i + 1] = .Num(k + 1.0)
+            let v: Val = e.heap.things[list.to_u64()].items[k.to_u64()]
+            // What was taken away in the meantime is passed over.
+            let key: u32 = to_key(mut e, v)?
+            if e.stack[i + 2] is .Obj(o) && has(mut e, o, key)? { e.stack.push(v); return false }
+        }
+    }
+    let got: Val = top(mut e)
+    if !(got is .Obj(_)) { fail e.type_error("`next` of an iterator gave no object") }
+    let end: Val = get_of(mut e, got, e.k.done)?
+    let done: bool = truthy(e.heap, end)
+    if done { e.stack[i + 2] = .Bool(true); if x.does == .IterTake { return true } }
+    let v: Val = get_of(mut e, got, e.k.value)?
+    e.stack.push(v)
+    done
+}

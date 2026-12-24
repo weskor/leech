@@ -1,0 +1,718 @@
+namespace leech.js
+
+/// What ends a piece of work early: something was thrown, or the host's patience is over.
+pub enum Halt { Thrown(Val), Stopped }
+
+/// What the engine asks of the world around it, such as a page.
+pub trait Host {
+    /// Calls function `id` of the host.
+    fn host_call(mut e: Engine<Self>, id: u32, c: Call) -> Val fails { Halt }
+    /// The property `key` of an object of the host that has properties of its own making, or nothing.
+    fn host_get(mut e: Engine<Self>, id: u32, key: u32) -> Option<Val> fails { Halt }
+    /// True when the host has taken the value.
+    fn host_set(mut e: Engine<Self>, id: u32, key: u32, v: Val) -> bool fails { Halt }
+    fn host_keys(mut e: Engine<Self>, id: u32) -> Vec<u32>
+    /// Marks what the host holds on to.
+    fn host_marks(mut e: Engine<Self>, mut m: Marker)
+    /// Something the page should hear about, as `console.log` or an error nobody caught.
+    fn host_says(mut e: Engine<Self>, kind: str, text: str)
+    /// The file that `name` means, seen from `from`.
+    fn host_file(mut e: Engine<Self>, name: str, from: str) -> str
+    fn host_now(mut e: Engine<Self>) -> f64
+    fn host_random(mut e: Engine<Self>) -> f64
+}
+
+/// How a function in Blood is called: `this`, where its arguments are on the stack, and what goes with it.
+@derive(Copy)
+pub struct Call { pub this: Val, pub at: u64, pub n: u64, pub target: Val = .Undef, pub a: Val = .Undef, pub b: Val = .Undef, pub me: u32 = NOTHING }
+
+pub struct Frame {
+    code: u32, at: u64, base: u64,
+    /// Where the answer goes.
+    floor: u64,
+    func: u32, this: Val, target: Val,
+    /// `new`: what is not an object gives way to `this`.
+    makes: bool = false,
+    /// How many `try`s there were before.
+    tries: u64 = 0,
+    args: Vec<Val> = [],
+    /// The generator or async function this is a part of.
+    paused: u32 = NOTHING,
+}
+
+/// Where to go when something is thrown: which frame, the place in the code, and how high the stack was.
+@derive(Copy)
+pub struct Catcher { frame: u64, at: u64, height: u64 }
+
+/// Something that waits for its turn: a promise that was settled, or a promise that follows another.
+@derive(Copy)
+pub struct Job { pub kind: u8, pub f: Val, pub v: Val, pub to: Val, pub ok: bool }
+
+pub struct Engine<H> {
+    pub host: H,
+    pub heap: Heap,
+    pub program: Program = Program {},
+    pub stack: Vec<Val> = [],
+    pub frames: Vec<Frame> = [],
+    tries: Vec<Catcher> = [],
+    pub jobs: std.VecDeque<Job> = std.VecDeque.new(),
+    pub global: u32 = 0,
+    /// The prototypes and other objects the engine itself needs, by `Core`.
+    pub core: Vec<u32> = [],
+    view_protos: Vec<u32> = [],
+    map_walk: u32 = 0,
+    set_walk: u32 = 0,
+    text_walk: u32 = 0,
+    regex_walk: u32 = 0,
+    /// Arrays that are being turned into text right now.
+    joining: Vec<u32> = [],
+    /// `let`, `const` and classes of scripts: the cell and whether it can change.
+    lets: Map<u32, (u32, bool)> = Map.new(),
+    pub k: Keys = Keys {},
+    /// How many functions in Blood wait for ones in JavaScript.
+    nested: u32 = 0,
+    /// How many steps back and calls there may still be; the host sets it.
+    pub fuel: u64 = 0xFFFFFFFFFFFFFFFF,
+    pub modules: Vec<Module> = [],
+    /// `import(..)`s that wait for a file: its name, and the promise.
+    pub asks: Vec<(str, Val)> = [],
+    /// Promises that were turned down without anyone to hear it.
+    pub lonely: Vec<u32> = [],
+    /// What a generator hands out: true when it stopped at `yield` or `await`, not at its end.
+    stopped: u8 = 0,
+    regexes: Vec<Pattern> = [],
+    regex_known: Map<str, u32> = Map.new(),
+    /// How many functions in Blood may wait for each other: each takes a piece of the real stack.
+    pub deepest: u32 = 300,
+    /// How often everything was gone over to find what is no longer in use.
+    pub cleaned: u64 = 0,
+}
+
+/// Names that are asked for all the time.
+@derive(Copy)
+pub struct Keys {
+    pub length: u32 = 0, pub prototype: u32 = 0, pub constructor: u32 = 0, pub name: u32 = 0, pub message: u32 = 0, pub stack: u32 = 0, pub cause: u32 = 0,
+    pub value: u32 = 0, pub done: u32 = 0, pub next: u32 = 0, pub back: u32 = 0, pub throws: u32 = 0, pub get: u32 = 0, pub set: u32 = 0,
+    pub writable: u32 = 0, pub enumerable: u32 = 0, pub configurable: u32 = 0, pub text: u32 = 0, pub plain: u32 = 0, pub then: u32 = 0, pub index: u32 = 0, pub input: u32 = 0, pub groups: u32 = 0, pub last: u32 = 0, pub raw: u32 = 0, pub callee: u32 = 0, pub errors: u32 = 0,
+    /// The symbols the language knows.
+    pub iterator: u32 = 0, pub async_iterator: u32 = 0, pub has_instance: u32 = 0, pub to_primitive: u32 = 0, pub tag: u32 = 0, pub species: u32 = 0, pub spreadable: u32 = 0, pub matches: u32 = 0, pub match_all: u32 = 0, pub replace: u32 = 0, pub search: u32 = 0, pub split: u32 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum Core { Object, Function, Array, Text, Number, Bool, Symbol, Big, Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, UriError, Aggregate, Iterator, ArrayIterator, Generator, AsyncGenerator, AsyncIterator, Promise, Regex, Date, Map, Set, WeakMap, WeakSet, WeakRef, Buffer, View, Views, PromiseMaker, ArrayMaker, Last, Values, Next, IteratorNext, Helper, WrapIterator, RegexExec }
+
+pub const CORES: u64 = 64
+
+pub fn Engine.core_id<H>(e: Engine<H>, c: Core) -> u32 { e.core[core_at(c)] }
+
+pub fn core_at(c: Core) -> u64 {
+    match c {
+        .Object => 0, .Function => 1, .Array => 2, .Text => 3, .Number => 4, .Bool => 5, .Symbol => 6, .Big => 7, .Error => 8, .TypeError => 9, .RangeError => 10, .SyntaxError => 11, .ReferenceError => 12, .EvalError => 13, .UriError => 14, .Aggregate => 15,
+        .Iterator => 16, .ArrayIterator => 17, .Generator => 18, .AsyncGenerator => 19, .AsyncIterator => 20, .Promise => 21, .Regex => 22, .Date => 23, .Map => 24, .Set => 25, .WeakMap => 26, .WeakSet => 27, .WeakRef => 28, .Buffer => 29, .View => 30, .Views => 31, .PromiseMaker => 32, .ArrayMaker => 33, .Last => 34, .Values => 35, .Next => 36, .IteratorNext => 37, .Helper => 38, .WrapIterator => 39, .RegexExec => 40,
+    }
+}
+
+// ── errors ─────────────────────────────────────────────────────────────────────────────────
+
+/// An error of the language with where it came from.
+pub fn Engine.error<H>(mut e: Engine<H>, kind: Core, why: str) -> Halt {
+    let proto: u32 = e.core_id(kind)
+    let id: u32 = e.heap.thing(.Error, proto)
+    let text: Val = e.heap.text(why)
+    e.heap.put_new(id, e.k.message, WRITE | CHANGE, text, .Undef)
+    e.trace(id)
+    .Thrown(.Obj(id))
+}
+
+pub fn Engine.type_error<H>(mut e: Engine<H>, why: str) -> Halt { e.error(.TypeError, why) }
+
+/// Writes down on an error where it was made: `stack`, as V8 has it but for its first line.
+pub fn Engine.trace<H>(mut e: Engine<H>, id: u32) {
+    let out: str = ""
+    let k: u64 = e.frames.len()
+    let n: u64 = 0
+    while k > 0 && n < 10 {
+        k -= 1
+        n += 1
+        let (code, at): (u64, u64) = (e.frames[k].code.to_u64(), e.frames[k].at)
+        let line: u32 = line_at(e.program.codes[code], at)
+        let name: str = if e.program.codes[code].name == NO_KEY { "" } else { e.key_text(e.program.codes[code].name) }
+        let file: str = e.program.sources[e.program.codes[code].source.to_u64()].name.clone()
+        out.push(if name == "" { "\n    at $file:$line" } else { "\n    at $name ($file:$line)" })
+    }
+    let v: Val = e.heap.text(out)
+    e.heap.put_new(id, e.k.stack, WRITE | CHANGE, v, .Undef)
+}
+
+pub fn line_at(c: Code, at: u64) -> u32 {
+    let out: u32 = 0
+    for x in c.lines { if x.0.to_u64() >= at { break }; out = x.1 }
+    out
+}
+
+/// The name of a property to show in a message.
+pub fn Engine.key_text<H>(mut e: Engine<H>, key: u32) -> str {
+    if is_symbol(key) { let v: Val = e.heap.symbols[(key & 0x3FFFFFFF).to_u64()].text; let t: str = if v is .Str(id) { e.heap.str_of(id) } else { "" }; return "Symbol($t)" }
+    if key >= ATOM { let id: u32 = e.heap.names[(key & 0x3FFFFFFF).to_u64()]; return e.heap.str_of(id) }
+    "$key"
+}
+
+// ── kinds of value ─────────────────────────────────────────────────────────────────────────
+
+pub fn truthy(h: Heap, v: Val) -> bool {
+    match v { .Bool(b) => b, .Undef | .Null | .Hole => false, .Num(n) => n == n && n != 0.0, .Str(id) => h.texts[id.to_u64()].len > 0, .Big(id) => !std.bigint.BigInt.is_zero(h.bigs[id.to_u64()]), _ => true }
+}
+
+pub fn is_missing(v: Val) -> bool { v is .Undef | .Null | .Hole }
+
+pub fn Engine.is_callable<H>(e: Engine<H>, v: Val) -> bool {
+    let .Obj(id) = v else { return false }
+    match e.heap.things[id.to_u64()].kind {
+        .Closure | .Func => true,
+        .Proxy => match e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] { .Proxy { calls, .. } => calls, _ => false },
+        _ => false,
+    }
+}
+
+pub fn Engine.kind<H>(e: Engine<H>, v: Val) -> Kind { match v { .Obj(id) => e.heap.things[id.to_u64()].kind, _ => .Free } }
+
+pub fn Engine.type_name<H>(e: Engine<H>, v: Val) -> str {
+    match v { .Undef | .Hole | .Cell(_) => "undefined", .Null => "object", .Bool(_) => "boolean", .Num(_) => "number", .Str(_) => "string", .Sym(_) => "symbol", .Big(_) => "bigint", .Obj(_) => if e.is_callable(v) { "function" } else { "object" } }
+}
+
+/// A value for a message.
+pub fn Engine.show<H>(mut e: Engine<H>, v: Val) -> str {
+    match v {
+        .Undef | .Hole | .Cell(_) => "undefined", .Null => "null", .Bool(b) => if b { "true" } else { "false" }, .Num(n) => number_text(n),
+        .Str(id) => { let s: str = e.heap.str_of(id); "\"$s\"" },
+        .Sym(id) => e.key_text(SYMBOL | id), .Big(id) => big_text(e.heap.bigs[id.to_u64()], 10),
+        .Obj(id) => match e.heap.things[id.to_u64()].kind { .Closure | .Func => "a function", .Array => "an array", _ => "an object" },
+    }
+}
+
+// ── numbers as text and back ───────────────────────────────────────────────────────────────
+
+/// The digits of a number that is above zero, and the place of its point: 0.00123 is `123` and -2.
+pub fn digits_of(n: f64) -> (str, i64) {
+    let s: str = "$n"
+    let (digits, exp, point, seen): (str, i64, i64, bool) = ("", 0, 0, false)
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == '.' { seen = true } else if b is 'e' | 'E' {
+            let t: str = s[i + 1..s.len()]
+            if t.starts_with("+") { t = t[1..t.len()] }
+            exp = std.num.parse_i64_radix(t, 10) ?? 0
+            break
+        } else if is_digit(b) { digits.push(s[i..i + 1]); if !seen { point += 1 } }
+        i += 1
+    }
+    let lead: u64 = 0
+    while lead + 1 < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let end: u64 = digits.len()
+    while end > lead + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    (digits[lead..end].clone(), point + exp - lead.to_i64())
+}
+
+pub fn zeros(n: i64) -> str { let out: str = ""; for _ in 0..n { out.push("0") }; out }
+
+pub fn number_text(n: f64) -> str {
+    if n != n { return "NaN" }
+    if n == 0.0 { return "0" }
+    if n < 0.0 { let t: str = number_text(-n); return "-$t" }
+    if n == std.f64.INFINITY { return "Infinity" }
+    if n < 9007199254740992.0 && n == std.f64.floor(n) { return "${n.to_u64()}" }
+    let (d, p): (str, i64) = digits_of(n)
+    let k: i64 = d.len().to_i64()
+    if p > 0 && p <= 21 {
+        if k <= p { let z: str = zeros(p - k); return "$d$z" }
+        return "${d[0..p.to_u64()]}.${d[p.to_u64()..d.len()]}"
+    }
+    if p > -6 && p <= 0 { let z: str = zeros(-p); return "0.$z$d" }
+    let x: i64 = p - 1
+    let tail: str = if k > 1 { ".${d[1..d.len()]}" } else { "" }
+    "${d[0..1]}${tail}e${if x < 0 { "-" } else { "+" }}${x.abs()}"
+}
+
+/// A text as a number, by the rules of `Number("..")`.
+pub fn text_number(u: [u16]) -> f64 {
+    let (a, b): (u64, u64) = (0, u.len)
+    while a < b && (is_space(u[a].to_u32()) || is_break(u[a].to_u32())) { a += 1 }
+    while b > a && (is_space(u[b - 1].to_u32()) || is_break(u[b - 1].to_u32())) { b -= 1 }
+    if a == b { return 0.0 }
+    let s: str = ""
+    for k in a..b { if u[k] > 126 { return std.f64.NAN }; push_ascii(mut s, u[k].to_u8()) }
+    if s.len() > 2 && s.byte(0) == '0' {
+        let base: u32 = match s.byte(1) { 'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, _ => 0 }
+        if base != 0 { let t: str = s[2..s.len()]; for k in 0..t.len() { let .Some(d) = hex_of(t.byte(k)) else { return std.f64.NAN }; if d >= base { return std.f64.NAN } }; return whole_number(t, base) }
+    }
+    let (n, used): (f64, u64) = lead_number(s)
+    if used == s.len() { n } else { std.f64.NAN }
+}
+
+pub fn push_ascii(mut s: str, b: u8) { s.push_char(std.text.Char(b.to_u32())) }
+
+/// The number a text starts with, and how many characters it took; none when there is no number.
+pub fn lead_number(s: str) -> (f64, u64) {
+    let i: u64 = 0
+    let minus: bool = false
+    if s.len() > 0 && s.byte(0) is '+' | '-' { minus = s.byte(0) == '-'; i = 1 }
+    if s[i..s.len()].starts_with("Infinity") { return (if minus { -std.f64.INFINITY } else { std.f64.INFINITY }, i + 8) }
+    let from: u64 = i
+    let any: bool = false
+    while i < s.len() && is_digit(s.byte(i)) { i += 1; any = true }
+    let whole: u64 = i
+    if i < s.len() && s.byte(i) == '.' { let k: u64 = i + 1; while k < s.len() && is_digit(s.byte(k)) { k += 1; any = true }; if any { i = k } }
+    if !any { return (std.f64.NAN, 0) }
+    let end: u64 = i
+    let exp: str = ""
+    if i < s.len() && s.byte(i) is 'e' | 'E' {
+        let k: u64 = i + 1
+        if k < s.len() && s.byte(k) is '+' | '-' { k += 1 }
+        if k < s.len() && is_digit(s.byte(k)) { while k < s.len() && is_digit(s.byte(k)) { k += 1 }; exp = s[i..k]; i = k }
+    }
+    // `.5` and `5.` are fine here, but not for whoever reads it.
+    let left: str = if whole == from { "0" } else { s[from..whole] }
+    let right: str = if end > whole + 1 { s[whole..end] } else { "" }
+    let n: f64 = std.num.parse_f64("$left$right$exp") ?? std.f64.NAN
+    (if minus { -n } else { n }, i)
+}
+
+/// Whole numbers of 32 bits, going round as the signs `|` and `<<` have it.
+@inline
+pub fn to_int32(n: f64) -> i32 {
+    if n >= -2147483648.0 && n <= 2147483647.0 { return n.to_i32() }
+    if n != n || n.abs() == std.f64.INFINITY { return 0 }
+    let m: f64 = std.f64.rem_euclid(std.f64.trunc(n), 4294967296.0)
+    let u: u64 = m.to_u64()
+    if u >= 2147483648 { (u.to_i64() - 4294967296).to_i32() } else { u.to_i32() }
+}
+
+@inline
+pub fn to_uint32(n: f64) -> u32 {
+    if n >= 0.0 && n <= 4294967295.0 { return n.to_u32() }
+    let k: i64 = to_int32(n).to_i64()
+    (if k < 0 { k + 4294967296 } else { k }).to_u32()
+}
+
+// ── changing one kind into another ─────────────────────────────────────────────────────────
+
+/// An object as a plain value. `hint`: 0 none, 1 a number, 2 a text.
+pub fn to_plain<H: Host>(mut e: Engine<H>, v: Val, hint: u8) -> Val fails { Halt } {
+    let .Obj(id) = v else { return v }
+    let own: Val = get_of(mut e, v, e.k.to_primitive)?
+    if !is_missing(own) {
+        let word: Val = e.heap.text(match hint { 1 => "number", 2 => "string", _ => "default" })
+        let got: Val = call(mut e, own, v, [word])?
+        if got is .Obj(_) { fail e.type_error("cannot turn an object into a plain value") }
+        return got
+    }
+    let order: [u32; 2] = if hint == 2 { [e.k.text, e.k.plain] } else { [e.k.plain, e.k.text] }
+    for key in order {
+        let f: Val = get_of(mut e, v, key)?
+        if !e.is_callable(f) { continue }
+        let got: Val = call(mut e, f, v, [])?
+        if !(got is .Obj(_)) { return got }
+    }
+    let _ = id
+    fail e.type_error("cannot turn an object into a plain value")
+}
+
+pub fn to_number<H: Host>(mut e: Engine<H>, v: Val) -> f64 fails { Halt } {
+    match v {
+        .Num(n) => n, .Undef | .Hole | .Cell(_) => std.f64.NAN, .Null => 0.0, .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Str(id) => { let u: Vec<u16> = e.heap.units(id); text_number(u) },
+        .Sym(_) => fail e.type_error("cannot turn a symbol into a number"),
+        .Big(_) => fail e.type_error("cannot turn a BigInt into a number here"),
+        .Obj(_) => { let p: Val = to_plain(mut e, v, 1)?; to_number(mut e, p)? },
+    }
+}
+
+/// A number or a big number.
+pub fn to_numeric<H: Host>(mut e: Engine<H>, v: Val) -> Val fails { Halt } {
+    let p: Val = to_plain(mut e, v, 1)?
+    if p is .Big(_) { return p }
+    .Num(to_number(mut e, p)?)
+}
+
+/// Without its fraction; what is no number is 0.
+pub fn to_whole<H: Host>(mut e: Engine<H>, v: Val) -> f64 fails { Halt } { let n: f64 = to_number(mut e, v)?; if n != n { 0.0 } else { std.f64.trunc(n) + 0.0 } }
+
+pub fn to_length<H: Host>(mut e: Engine<H>, v: Val) -> u64 fails { Halt } { let n: f64 = to_whole(mut e, v)?; std.f64.clamp(n, 0.0, 9007199254740991.0).to_u64() }
+
+/// Any value as a text, by its number in the heap.
+pub fn to_text<H: Host>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } {
+    let s: str = match v {
+        .Str(id) => return id,
+        .Obj(_) => { let p: Val = to_plain(mut e, v, 2)?; return to_text(mut e, p)? },
+        .Sym(_) => fail e.type_error("cannot turn a symbol into a text"),
+        .Undef | .Hole | .Cell(_) => "undefined", .Null => "null", .Bool(b) => if b { "true" } else { "false" }, .Num(n) => number_text(n), .Big(id) => big_text(e.heap.bigs[id.to_u64()], 10),
+    }
+    if e.heap.text(s) is .Str(id) { id } else { 0 }
+}
+
+pub fn to_str<H: Host>(mut e: Engine<H>, v: Val) -> str fails { Halt } { let id: u32 = to_text(mut e, v)?; e.heap.str_of(id) }
+
+pub fn to_key<H: Host>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } {
+    match v {
+        .Num(n) => { if n >= 0.0 && n < 2147483648.0 && n == std.f64.floor(n) { return n.to_u32() } },
+        .Str(id) => return e.heap.key_of_text(id),
+        .Sym(id) => return SYMBOL | id,
+        .Obj(_) => { let p: Val = to_plain(mut e, v, 2)?; return to_key(mut e, p)? },
+        _ => {},
+    }
+    let id: u32 = to_text(mut e, v)?
+    e.heap.key_of_text(id)
+}
+
+pub fn to_object<H: Host>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } {
+    let proto: Core = match v {
+        .Obj(id) => return id,
+        .Undef | .Null | .Hole | .Cell(_) => { let s: str = e.show(v); fail e.type_error("$s is no object") },
+        .Bool(_) => .Bool, .Num(_) => .Number, .Str(_) => .Text, .Sym(_) => .Symbol, .Big(_) => .Big,
+    }
+    let up: u32 = e.core_id(proto)
+    let id: u32 = e.heap.thing(.Boxed, up)
+    let more: u32 = e.heap.add_more(.Value(v))
+    e.heap.things[id.to_u64()].more = more
+    id
+}
+
+/// The prototype that a plain value looks its properties up in.
+pub fn Engine.proto_of<H>(e: Engine<H>, v: Val) -> u32 {
+    match v { .Obj(id) => e.heap.things[id.to_u64()].proto, .Str(_) => e.core_id(.Text), .Num(_) => e.core_id(.Number), .Bool(_) => e.core_id(.Bool), .Sym(_) => e.core_id(.Symbol), .Big(_) => e.core_id(.Big), _ => NOTHING }
+}
+
+// ── properties ─────────────────────────────────────────────────────────────────────────────
+
+/// What a property is: what may be done with it, and its value or its two functions.
+@derive(Copy)
+pub struct Prop { pub flags: u8, pub a: Val, pub b: Val = .Undef }
+
+/// Makes the properties a function starts out with.
+pub fn Engine.ripen<H>(mut e: Engine<H>, id: u32) {
+    let i: u64 = id.to_u64()
+    e.heap.things[i].green = false
+    let code: u64 = e.heap.things[i].len.to_u64()
+    let (length, name, flag): (u32, u32, u32) = (e.program.codes[code].length, e.program.codes[code].name, e.program.codes[code].flag)
+    e.heap.put_new(id, e.k.length, CHANGE, .Num(length.to_f64()), .Undef)
+    let said: Val = if name == NO_KEY { e.heap.text("") } else { e.heap.key_value(name) }
+    e.heap.put_new(id, e.k.name, CHANGE, said, .Undef)
+    if flag & MAKER != 0 || flag & (ARROW | METHOD) != 0 || flag & (ASYNC | GENERATOR) == ASYNC { return }
+    let up: u32 = if flag & GENERATOR == 0 { e.core_id(.Object) } else if flag & ASYNC != 0 { e.core_id(.AsyncGenerator) } else { e.core_id(.Generator) }
+    let proto: u32 = e.heap.object(up)
+    if flag & GENERATOR == 0 { e.heap.put_new(proto, e.k.constructor, WRITE | CHANGE, .Obj(id), .Undef) }
+    e.heap.put_new(id, e.k.prototype, WRITE, .Obj(proto), .Undef)
+}
+
+/// What an object itself has under `key`. Proxies are not asked here.
+pub fn own<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> Option<Prop> fails { Halt } {
+    let i: u64 = id.to_u64()
+    let kind: Kind = e.heap.things[i].kind
+    if is_index(key) {
+        if kind == .View { return match view_get(e, id, key.to_u64()) { .Some(v) => .Some(Prop { flags: ALL, a: v }), .None => .None } }
+        if kind != .Closure && key.to_u64() < e.heap.things[i].items.len() {
+            let v: Val = e.heap.things[i].items[key.to_u64()]
+            if v != .Hole { return .Some(Prop { a: v, flags: if e.heap.things[i].frozen { LIST } else if e.heap.things[i].sealed { WRITE | LIST } else { ALL } }) }
+        }
+        if kind == .Boxed && e.boxed_text(id) is .Some(t) && key.to_u64() < e.heap.text_len(t) { let v: Val = e.heap.part(t, key.to_u64(), key.to_u64() + 1); return .Some(Prop { flags: LIST, a: v }) }
+    } else if key == e.k.length {
+        if kind == .Array { return .Some(Prop { flags: if e.heap.things[i].fixed || e.heap.things[i].frozen { 0 } else { WRITE }, a: .Num(e.heap.things[i].len.to_f64()) }) }
+        if kind == .Boxed && e.boxed_text(id) is .Some(t) { return .Some(Prop { flags: 0, a: .Num(e.heap.text_len(t).to_f64()) }) }
+    }
+    if e.heap.things[i].green { e.ripen(id) }
+    if e.heap.find(id, key) is .Some((slot, flags)) { let k: u64 = slot.to_u64(); return .Some(Prop { flags, a: e.heap.things[i].slots[k], b: if flags & PAIR != 0 { e.heap.things[i].slots[k + 1] } else { .Undef } }) }
+    if e.heap.things[i].hooked { let got: Option<Val> = H.host_get(mut e, id, key)?; if got is .Some(v) { return .Some(Prop { flags: ALL, a: v }) } }
+    .None
+}
+
+pub fn Engine.boxed_text<H>(e: Engine<H>, id: u32) -> Option<u32> {
+    let more: u32 = e.heap.things[id.to_u64()].more
+    if more == NOTHING { return .None }
+    match e.heap.more[more.to_u64()] { .Value(v) => if v is .Str(t) { .Some(t) } else { .None }, _ => .None }
+}
+
+pub fn get_of<H: Host>(mut e: Engine<H>, v: Val, key: u32) -> Val fails { Halt } {
+    match v {
+        .Obj(id) => return get(mut e, id, key, v)?,
+        .Str(id) => {
+            if key == e.k.length { return .Num(e.heap.text_len(id).to_f64()) }
+            if is_index(key) { return if key.to_u64() < e.heap.text_len(id) { e.heap.part(id, key.to_u64(), key.to_u64() + 1) } else { .Undef } }
+        },
+        .Undef | .Null | .Hole | .Cell(_) => { let (s, k): (str, str) = (e.show(v), e.key_text(key)); fail e.type_error("cannot read `$k` of $s") },
+        _ => {},
+    }
+    let up: u32 = e.proto_of(v)
+    get(mut e, up, key, v)?
+}
+
+/// Looks `key` up in an object and those above it. `this` is what a `get` function is called with.
+pub fn get<H: Host>(mut e: Engine<H>, from: u32, key: u32, this: Val) -> Val fails { Halt } {
+    let id: u32 = from
+    let steps: u64 = 0
+    while id != NOTHING {
+        let i: u64 = id.to_u64()
+        if e.heap.things[i].kind == .Plain && e.heap.things[i].items.len() == 0 {
+            // The usual case, without making anything of it.
+            if e.heap.find(id, key) is .Some((slot, flags)) {
+                let v: Val = e.heap.things[i].slots[slot.to_u64()]
+                if flags & PAIR == 0 { return held(mut e, v) }
+                return if v == .Undef { .Undef } else { call(mut e, v, this, [])? }
+            }
+        } else {
+            if e.heap.things[i].kind == .Proxy { return proxy_get(mut e, id, key, this)? }
+            if own(mut e, id, key)? is .Some(p) {
+                if p.flags & PAIR == 0 { return held(mut e, p.a) }
+                return if p.a == .Undef { .Undef } else { call(mut e, p.a, this, [])? }
+            }
+            // The place outside a typed array is nowhere, also not above it.
+            if e.heap.things[i].kind == .View && is_index(key) { return .Undef }
+        }
+        id = e.heap.things[i].proto
+        steps += 1
+        if steps > 10000 { fail e.error(.RangeError, "more than 10000 prototypes above each other") }
+    }
+    .Undef
+}
+
+/// Keeps a value that a function in Blood has in its hands from being cleaned up.
+@inline
+pub fn held<H>(mut e: Engine<H>, v: Val) -> Val { if e.heap.watched && v is .Obj(_) | .Str(_) | .Big(_) { e.heap.born.push(v) }; v }
+
+pub fn get_str<H: Host>(mut e: Engine<H>, v: Val, name: str) -> Val fails { Halt } { let key: u32 = e.heap.key(name); get_of(mut e, v, key)? }
+
+/// Gives a property a value, as `o.key = v` does. False when that may not be.
+pub fn set<H: Host>(mut e: Engine<H>, id: u32, key: u32, v: Val, this: Val) -> bool fails { Halt } {
+    let at: u32 = id
+    let steps: u64 = 0
+    while at != NOTHING {
+        let i: u64 = at.to_u64()
+        if e.heap.things[i].kind == .Proxy { return proxy_set(mut e, at, key, v, this)? }
+        if e.heap.things[i].kind == .View && is_index(key) { if at == id { view_set(mut e, id, key.to_u64(), v)? }; return true }
+        if e.heap.things[i].hooked && at == id { if H.host_set(mut e, at, key, v)? { return true } }
+        if own(mut e, at, key)? is .Some(p) {
+            if p.flags & PAIR != 0 { if p.b == .Undef { return false }; let _ = call(mut e, p.b, this, [v])?; return true }
+            if p.flags & WRITE == 0 { return false }
+            if this is .Obj(me) && me == at { return e.put_value(at, key, v) }
+            break
+        }
+        at = e.heap.things[i].proto
+        steps += 1
+        if steps > 10000 { break }
+    }
+    let .Obj(me) = this else { return false }
+    if e.heap.things[me.to_u64()].kind == .Proxy { return proxy_define(mut e, me, key, v)? }
+    if me != id || at != NOTHING {
+        // What is written to has perhaps one of its own.
+        if own(mut e, me, key)? is .Some(p) { if p.flags & PAIR != 0 || p.flags & WRITE == 0 { return false }; return e.put_value(me, key, v) }
+    }
+    if e.heap.things[me.to_u64()].shut { return false }
+    e.add_prop(me, key, ALL, v)
+    true
+}
+
+/// Writes to a property that is there and may be written to.
+pub fn Engine.put_value<H>(mut e: Engine<H>, id: u32, key: u32, v: Val) -> bool {
+    let i: u64 = id.to_u64()
+    if is_index(key) && key.to_u64() < e.heap.things[i].items.len() && e.heap.things[i].kind != .Closure && e.heap.things[i].items[key.to_u64()] != .Hole { e.heap.things[i].items[key.to_u64()] = v; return true }
+    if key == e.k.length && e.heap.things[i].kind == .Array {
+        let .Num(n) = v else { return false }
+        return e.set_length(id, n.to_u32())
+    }
+    if e.heap.find(id, key) is .Some((slot, _)) { e.heap.things[i].slots[slot.to_u64()] = v }
+    true
+}
+
+/// Makes an array shorter or longer.
+pub fn Engine.set_length<H>(mut e: Engine<H>, id: u32, n: u32) -> bool {
+    let i: u64 = id.to_u64()
+    if n < e.heap.things[i].len {
+        if e.heap.things[i].sealed { return false }
+        if n.to_u64() < e.heap.things[i].items.len() { e.heap.things[i].items.truncate(n.to_u64()) }
+        if e.heap.things[i].dict != NOTHING || e.heap.things[i].shape != 0 { for k in e.heap.own_keys(id) { if is_index(k) && k >= n && k.to_u64() >= e.heap.things[i].items.len() { e.heap.take_away(id, k) } } }
+    }
+    e.heap.things[i].len = n
+    true
+}
+
+/// Adds a property that is not there yet.
+pub fn Engine.add_prop<H>(mut e: Engine<H>, id: u32, key: u32, flags: u8, v: Val) {
+    let i: u64 = id.to_u64()
+    if is_index(key) && e.heap.things[i].kind != .Closure {
+        let k: u64 = key.to_u64()
+        let n: u64 = e.heap.things[i].items.len()
+        // Gaps are fine as long as most of it is there.
+        if flags == ALL && (k <= n || k < n * 2 + 64) {
+            e.heap.fresh += 16
+            if k < n { e.heap.things[i].items[k] = v } else { while e.heap.things[i].items.len() < k { e.heap.things[i].items.push(.Hole); e.heap.fresh += 16 }; e.heap.things[i].items.push(v) }
+            // One that stood apart before is now among the others.
+        } else { e.heap.put_new(id, key, flags, v, .Undef) }
+        if e.heap.things[i].kind == .Array && key >= e.heap.things[i].len { e.heap.things[i].len = key + 1 }
+        return
+    }
+    e.heap.put_new(id, key, flags, v, .Undef)
+}
+
+/// Gives an object a property whatever was there: as in `{a: 1}`.
+pub fn Engine.put<H>(mut e: Engine<H>, id: u32, key: u32, v: Val) { e.define(id, key, Prop { flags: ALL, a: v }) }
+
+pub fn Engine.define<H>(mut e: Engine<H>, id: u32, key: u32, p: Prop) {
+    let i: u64 = id.to_u64()
+    if e.heap.things[i].green { e.ripen(id) }
+    if is_index(key) && e.heap.things[i].kind != .Closure {
+        let there: bool = key.to_u64() < e.heap.things[i].items.len() && e.heap.things[i].items[key.to_u64()] != .Hole
+        if p.flags == ALL && (there || e.heap.find(id, key) is .None) { if there { e.heap.things[i].items[key.to_u64()] = p.a } else { e.add_prop(id, key, ALL, p.a) }; return }
+        // One with rules of its own stands apart from the items.
+        if there { e.heap.things[i].items[key.to_u64()] = .Hole }
+        e.heap.put_over(id, key, p.flags, p.a, p.b)
+        if e.heap.things[i].kind == .Array && key >= e.heap.things[i].len { e.heap.things[i].len = key + 1 }
+        return
+    }
+    e.heap.put_over(id, key, p.flags, p.a, p.b)
+}
+
+pub fn Engine.put_str<H>(mut e: Engine<H>, id: u32, name: str, v: Val) { let key: u32 = e.heap.key(name); e.put(id, key, v) }
+
+pub fn has<H: Host>(mut e: Engine<H>, from: u32, key: u32) -> bool fails { Halt } {
+    let id: u32 = from
+    while id != NOTHING {
+        if e.heap.things[id.to_u64()].kind == .Proxy { return proxy_has(mut e, id, key)? }
+        if own(mut e, id, key)? is .Some(_) { return true }
+        id = e.heap.things[id.to_u64()].proto
+    }
+    false
+}
+
+/// Takes a property away. False when it has to stay.
+pub fn remove<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> bool fails { Halt } {
+    if e.heap.things[id.to_u64()].kind == .Proxy { return proxy_remove(mut e, id, key)? }
+    let .Some(p) = own(mut e, id, key)? else { return true }
+    if p.flags & CHANGE == 0 { return false }
+    let i: u64 = id.to_u64()
+    if is_index(key) && e.heap.things[i].kind != .Closure && key.to_u64() < e.heap.things[i].items.len() && e.heap.things[i].items[key.to_u64()] != .Hole {
+        e.heap.things[i].items[key.to_u64()] = .Hole
+        return true
+    }
+    if e.heap.things[i].hooked && e.heap.find(id, key) is .None { return H.host_set(mut e, id, key, .Hole)? }
+    e.heap.take_away(id, key)
+    true
+}
+
+/// The names of all an object has itself.
+pub fn keys_of<H: Host>(mut e: Engine<H>, id: u32) -> Vec<u32> fails { Halt } {
+    let i: u64 = id.to_u64()
+    if e.heap.things[i].green { e.ripen(id) }
+    match e.heap.things[i].kind {
+        .Proxy => return proxy_keys(mut e, id)?,
+        .View => { let out: Vec<u32> = [k.to_u32() for k in 0..view_len(e, id)]; for k in e.heap.own_keys(id) { out.push(k) }; return out },
+        .Host if e.heap.things[i].hooked => { let out: Vec<u32> = H.host_keys(mut e, id); for k in e.heap.own_keys(id) { out.push(k) }; return out },
+        .Array => { let out: Vec<u32> = e.heap.own_keys(id); let at: u64 = 0; while at < out.len() && is_index(out[at]) { at += 1 }; let all: Vec<u32> = out[0..at].to_vec(); all.push(e.k.length); for k in at..out.len() { all.push(out[k]) }; return all },
+        .Boxed => if e.boxed_text(id) is .Some(t) { let out: Vec<u32> = [k.to_u32() for k in 0..e.heap.text_len(t)]; for k in e.heap.own_keys(id) { out.push(k) }; out.push(e.k.length); return out },
+        _ => {},
+    }
+    e.heap.own_keys(id)
+}
+
+// ── making things ──────────────────────────────────────────────────────────────────────────
+
+pub fn Engine.plain<H>(mut e: Engine<H>) -> u32 { let up: u32 = e.core_id(.Object); e.heap.object(up) }
+
+pub fn Engine.array<H>(mut e: Engine<H>, move items: Vec<Val>) -> Val {
+    let up: u32 = e.core_id(.Array)
+    let shape: u32 = e.heap.root_of(up)
+    let len: u32 = items.len().to_u32()
+    .Obj(e.heap.add(Thing { kind: .Array, proto: up, shape, items: move items, len }))
+}
+
+/// A function in Blood. Its number is looked up in `native`, or by the host from `HOST` on.
+pub fn Engine.native<H>(mut e: Engine<H>, name: str, length: u32, id: u32, a: Val, b: Val, maker: bool) -> u32 {
+    let up: u32 = e.core_id(.Function)
+    let f: u32 = e.heap.thing(.Func, up)
+    let more: u32 = e.heap.add_more(.Native { id, a, b, maker })
+    e.heap.things[f.to_u64()].more = more
+    e.heap.put_new(f, e.k.length, CHANGE, .Num(length.to_f64()), .Undef)
+    let said: Val = e.heap.text(name)
+    e.heap.put_new(f, e.k.name, CHANGE, said, .Undef)
+    f
+}
+
+pub const HOST: u32 = 100000
+
+/// `{value, done}`
+pub fn Engine.step<H>(mut e: Engine<H>, v: Val, done: bool) -> Val {
+    let o: u32 = e.plain()
+    e.heap.put_new(o, e.k.value, ALL, v, .Undef)
+    e.heap.put_new(o, e.k.done, ALL, .Bool(done), .Undef)
+    .Obj(o)
+}
+
+@inline
+pub fn Engine.arg<H>(e: Engine<H>, c: Call, k: u64) -> Val { if k < c.n { e.stack[c.at + k] } else { .Undef } }
+
+// ── what is the same ───────────────────────────────────────────────────────────────────────
+
+/// `===`
+pub fn same<H>(mut e: Engine<H>, a: Val, b: Val) -> bool {
+    match a {
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Str(x) => if b is .Str(y) { e.heap.same_text(x, y) } else { false },
+        .Big(_) => e.heap.same_key(a, b),
+        _ => a == b,
+    }
+}
+
+/// `Object.is`
+pub fn same_value<H>(mut e: Engine<H>, a: Val, b: Val) -> bool {
+    if a is .Num(x) && b is .Num(y) { return (x != x && y != y) || (x == y && (x != 0.0 || std.f64.to_bits(x) == std.f64.to_bits(y))) }
+    same(mut e, a, b)
+}
+
+/// `==`
+pub fn like<H: Host>(mut e: Engine<H>, a: Val, b: Val) -> bool fails { Halt } {
+    if is_missing(a) || is_missing(b) { return is_missing(a) && is_missing(b) }
+    match a {
+        .Num(_) => { if b is .Num(_) { return same(mut e, a, b) } },
+        .Str(_) => { if b is .Str(_) { return same(mut e, a, b) } },
+        .Bool(x) => { if b is .Bool(y) { return x == y }; return like(mut e, .Num(if x { 1.0 } else { 0.0 }), b)? },
+        .Obj(_) | .Sym(_) => { if b is .Obj(_) | .Sym(_) && !(a is .Obj(_) && b is .Sym(_)) && !(a is .Sym(_) && b is .Obj(_)) { return a == b } },
+        .Big(_) => { if b is .Big(_) { return same(mut e, a, b) } },
+        _ => {},
+    }
+    if b is .Bool(y) { return like(mut e, a, .Num(if y { 1.0 } else { 0.0 }))? }
+    if a is .Obj(_) { let p: Val = to_plain(mut e, a, 0)?; return like(mut e, p, b)? }
+    if b is .Obj(_) { let p: Val = to_plain(mut e, b, 0)?; return like(mut e, a, p)? }
+    if a is .Sym(_) || b is .Sym(_) { return false }
+    if a is .Big(_) || b is .Big(_) { return big_order(mut e, a, b)? == .Some(0) }
+    to_number(mut e, a)? == to_number(mut e, b)?
+}
+
+/// Which of two comes first: below, at or above zero, or nothing when one is no number.
+pub fn order<H: Host>(mut e: Engine<H>, a: Val, b: Val, left_first: bool) -> Option<i32> fails { Halt } {
+    let (x, y): (Val, Val) = (a, b)
+    if left_first { x = to_plain(mut e, a, 1)?; y = to_plain(mut e, b, 1)? } else { y = to_plain(mut e, b, 1)?; x = to_plain(mut e, a, 1)? }
+    if x is .Str(p) && y is .Str(q) { return .Some(e.heap.order(p, q)) }
+    if x is .Big(_) || y is .Big(_) { return big_order(mut e, x, y)? }
+    let (m, n): (f64, f64) = (to_number(mut e, x)?, to_number(mut e, y)?)
+    if m < n { .Some(-1) } else if m > n { .Some(1) } else if m == n { .Some(0) } else { .None }
+}
+
+/// `v instanceof c`
+pub fn instance_of<H: Host>(mut e: Engine<H>, v: Val, c: Val) -> bool fails { Halt } {
+    let .Obj(id) = c else { fail e.type_error("the right side of `instanceof` is no function") }
+    let own: Val = get_of(mut e, c, e.k.has_instance)?
+    if !is_missing(own) && own != .Obj(e.core[core_at(.Last)]) { let got: Val = call(mut e, own, c, [v])?; return truthy(e.heap, got) }
+    if !e.is_callable(c) { fail e.type_error("the right side of `instanceof` is no function") }
+    plain_instance(mut e, v, id)?
+}
+
+pub fn plain_instance<H: Host>(mut e: Engine<H>, v: Val, c: u32) -> bool fails { Halt } {
+    let more: u32 = e.heap.things[c.to_u64()].more
+    if more != NOTHING { let to: u32 = match e.heap.more[more.to_u64()] { .Bound { to, .. } => to, _ => NOTHING }; if to != NOTHING { return instance_of(mut e, v, .Obj(to))? } }
+    let .Obj(id) = v else { return false }
+    let .Obj(proto) = get_of(mut e, .Obj(c), e.k.prototype)? else { fail e.type_error("a function without a `prototype` after `instanceof`") }
+    let at: u32 = proto_from(mut e, id)?
+    while at != NOTHING { if at == proto { return true }; at = proto_from(mut e, at)? }
+    false
+}
+
+pub fn proto_from<H: Host>(mut e: Engine<H>, id: u32) -> u32 fails { Halt } { if e.heap.things[id.to_u64()].kind == .Proxy { proxy_proto(mut e, id)? } else { e.heap.things[id.to_u64()].proto } }

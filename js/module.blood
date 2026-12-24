@@ -1,0 +1,275 @@
+namespace leech.js
+
+// Scripts and modules: from text to something that runs.
+
+pub struct Module {
+    pub name: str, pub code: u32 = 0, pub links: Links = Links {},
+    /// The files it takes from, as the host calls them.
+    pub files: Vec<str> = [],
+    pub cells: Vec<u32> = [],
+    /// 0 read, 1 its cells are there, 2 it runs or has run, 4 it cannot run.
+    pub state: u8 = 0,
+    pub space: Val = .Undef, pub promise: Val = .Undef, pub meta: Val = .Undef, pub why: Val = .Undef,
+    /// The promise of the code itself.
+    pub ran: Val = .Undef,
+}
+
+/// Reads a text and makes code of it. A mistake is a `SyntaxError` with its line.
+pub fn compile<H: Host>(mut e: Engine<H>, name: str, text: str, module: bool, mut links: Links) -> u32 fails { Halt } {
+    let p: Parser = Parser.new()
+    let root: u32 = parse(mut p, text, module)
+    let source: u32 = e.program.sources.len().to_u32()
+    e.program.sources.push(Source { name: name.clone(), text: text.clone() })
+    let (why, line): (str, u32) = (p.why.clone(), p.why_line)
+    let code: u32 = 0
+    if why == "" { let leaves: Vec<Leaf> = std.mem.take(mut p.leaves); code = make_code(mut e.program, mut e.heap, move leaves, root, source, module, mut links, mut why, mut line) }
+    if why != "" { fail syntax_error(mut e, why, name, line) }
+    code
+}
+
+fn syntax_error<H>(mut e: Engine<H>, why: str, name: str, line: u32) -> Halt {
+    let out: Halt = e.error(.SyntaxError, why)
+    if out is .Thrown(v) && v is .Obj(id) { let s: Val = e.heap.text("\n    at $name:$line"); e.heap.put_over(id, e.k.stack, WRITE | CHANGE, s, .Undef) }
+    out
+}
+
+/// Runs a script. Its value is that of its last statement.
+pub fn run_script<H: Host>(mut e: Engine<H>, name: str, text: str) -> Val fails { Halt } {
+    let links: Links = Links {}
+    let code: u32 = compile(mut e, name, text, false, mut links)?
+    let f: Val = bare(mut e, code, [])
+    let g: u32 = e.global
+    call(mut e, f, .Obj(g), [])?
+}
+
+fn bare<H>(mut e: Engine<H>, code: u32, move cells: Vec<Val>) -> Val {
+    let up: u32 = e.core_id(.Function)
+    let shape: u32 = e.heap.root_of(up)
+    .Obj(e.heap.add(Thing { kind: .Closure, proto: up, shape, items: move cells, len: code, green: true }))
+}
+
+fn Engine.module_at<H>(e: Engine<H>, name: str) -> u64 { for k in 0..e.modules.len() { if e.modules[k].name == name { return k } }; NOTHING.to_u64() }
+
+/// Hands over the text of a module. What is wrong with it comes out when it is to run.
+pub fn add_module<H: Host>(mut e: Engine<H>, name: str, text: str) fails { Halt } {
+    if e.module_at(name) != NOTHING.to_u64() { return }
+    let links: Links = Links {}
+    let why: Val = .Undef
+    let code: u32 = compile(mut e, name, text, true, mut links) catch { Halt.Thrown(v) => { why = v; 0 }, Halt.Stopped => fail Halt.Stopped }
+    let files: Vec<str> = []
+    for f in links.files { files.push(H.host_file(mut e, f, name)) }
+    e.modules.push(Module { name: name.clone(), code, links: move links, files: move files, state: if why == .Undef { 0 } else { 4 }, why })
+}
+
+/// A module that the host could not get.
+pub fn miss_module<H>(mut e: Engine<H>, name: str) {
+    if e.module_at(name) != NOTHING.to_u64() { return }
+    let why: Val = match e.type_error("the module `$name` could not be loaded") { .Thrown(v) => v, .Stopped => .Undef }
+    e.modules.push(Module { name: name.clone(), state: 4, why })
+}
+
+/// The files that modules ask for and that are not there yet.
+pub fn wanted_modules<H>(e: Engine<H>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in e.modules { for f in m.files { if e.module_at(f) == NOTHING.to_u64() && !out.contains(f) { out.push(f.clone()) } } }
+    for a in e.asks { if e.module_at(a.0) == NOTHING.to_u64() && !out.contains(a.0) { out.push(a.0.clone()) } }
+    out
+}
+
+/// Every module that `k` needs, itself last, in the order they run. Nothing when one is missing still.
+fn needed<H>(e: Engine<H>, k: u64, mut seen: Vec<u64>, mut out: Vec<u64>) -> bool {
+    if seen.contains(k) { return true }
+    seen.push(k)
+    for f in e.modules[k].files { let j: u64 = e.module_at(f); if j == NOTHING.to_u64() || !needed(e, j, mut seen, mut out) { return false } }
+    out.push(k)
+    true
+}
+
+/// Runs a module and all it needs. The answer is a promise for its end; nothing when files are missing still.
+pub fn run_module<H: Host>(mut e: Engine<H>, name: str) -> Option<Val> fails { Halt } {
+    let k: u64 = e.module_at(name)
+    if k == NOTHING.to_u64() { return .None }
+    let (seen, order): (Vec<u64>, Vec<u64>) = ([], [])
+    if !needed(e, k, mut seen, mut order) { return .None }
+    let p: Val = e.promise()
+    e.modules[k].promise = if e.modules[k].promise == .Undef { p } else { e.modules[k].promise }
+    e.heap.born.push(p)
+    let list: Vec<Val> = [p]
+    for j in order { list.push(.Num(j.to_f64())) }
+    let rest: Val = e.array(move list)
+    e.heap.born.push(rest)
+    start_modules(mut e, order, rest) catch { Halt.Thrown(v) => module_failed(mut e, rest, v), Halt.Stopped => fail Halt.Stopped }
+    e.heap.born.truncate(e.heap.born.len() - 2)
+    .Some(p)
+}
+
+fn module_failed<H>(mut e: Engine<H>, rest: Val, v: Val) {
+    let .Obj(r) = rest else { return }
+    // Whoever needs it later hears the same.
+    if e.heap.things[r.to_u64()].items.len() > 1 && e.heap.things[r.to_u64()].items[1] is .Num(k) { e.modules[k.to_u64()].state = 4; e.modules[k.to_u64()].why = v }
+    if e.heap.things[r.to_u64()].items[0] is .Obj(p) { settle(mut e, p, 2, v) }
+}
+
+fn start_modules<H: Host>(mut e: Engine<H>, order: [u64], rest: Val) fails { Halt } {
+    for k in order { if e.modules[k].state == 4 { fail Halt.Thrown(e.modules[k].why) } }
+    // Every variable gets its cell first, so that modules can take from each other in a circle.
+    let fresh: Vec<u64> = []
+    for k in order {
+        if e.modules[k].state != 0 { continue }
+        fresh.push(k)
+        e.modules[k].state = 1
+        let n: u64 = e.program.codes[e.modules[k].code.to_u64()].cells.len()
+        for _ in 0..n { let c: u32 = e.heap.cell(.Hole); e.modules[k].cells.push(c) }
+    }
+    for k in fresh {
+        for i in 0..e.modules[k].links.takes.len() {
+            let (file, there, place): (u32, str, u32) = (e.modules[k].links.takes[i].0, e.modules[k].links.takes[i].1.clone(), e.modules[k].links.takes[i].2)
+            let from: str = e.modules[k].files[file.to_u64()].clone()
+            let j: u64 = e.module_at(from)
+            let got: u32 = NOTHING
+            if there == "*" { let s: Val = space_of(mut e, j); got = e.heap.cell(s) } else { let seen: Vec<(u64, str)> = []; got = find_export(mut e, j, there, mut seen) }
+            if got == NOTHING { let here: str = e.modules[k].name.clone(); fail syntax_error(mut e, "`$from` does not export `$there`", here, 1) }
+            e.modules[k].cells[place.to_u64()] = got
+        }
+    }
+    run_rest(mut e, rest)?
+}
+
+/// The cell that holds what module `k` exports as `name`.
+fn find_export<H>(mut e: Engine<H>, k: u64, name: str, mut seen: Vec<(u64, str)>) -> u32 {
+    for s in seen { if s.0 == k && s.1 == name { return NOTHING } }
+    seen.push((k, name.clone()))
+    for g in e.modules[k].links.gives {
+        if g.0 != name { continue }
+        for t in e.modules[k].links.takes {
+            if t.2 != g.1 || t.1 == "*" { continue }
+            let (from, there): (str, str) = (e.modules[k].files[t.0.to_u64()].clone(), t.1.clone())
+            let j: u64 = e.module_at(from)
+            return find_export(mut e, j, there, mut seen)
+        }
+        return e.modules[k].cells[g.1.to_u64()]
+    }
+    for i in 0..e.modules[k].links.passes.len() {
+        let (there, file, real): (str, u32, str) = (e.modules[k].links.passes[i].0.clone(), e.modules[k].links.passes[i].1, e.modules[k].links.passes[i].2.clone())
+        if there != name { continue }
+        let from: str = e.modules[k].files[file.to_u64()].clone()
+        let j: u64 = e.module_at(from)
+        if real == "*" { let s: Val = space_of(mut e, j); return e.heap.cell(s) }
+        return find_export(mut e, j, real, mut seen)
+    }
+    if name == "default" { return NOTHING }
+    for i in 0..e.modules[k].links.passes.len() {
+        if e.modules[k].links.passes[i].0 != "" { continue }
+        let from: str = e.modules[k].files[e.modules[k].links.passes[i].1.to_u64()].clone()
+        let j: u64 = e.module_at(from)
+        let got: u32 = find_export(mut e, j, name, mut seen)
+        if got != NOTHING { return got }
+    }
+    NOTHING
+}
+
+fn export_names<H>(e: Engine<H>, k: u64, mut seen: Vec<u64>, mut out: Vec<str>) {
+    if seen.contains(k) { return }
+    let first: bool = seen.len() == 0
+    seen.push(k)
+    for g in e.modules[k].links.gives { if (first || g.0 != "default") && !out.contains(g.0) { out.push(g.0.clone()) } }
+    for p in e.modules[k].links.passes { if p.0 != "" { if (first || p.0 != "default") && !out.contains(p.0) { out.push(p.0.clone()) } } else { let j: u64 = e.module_at(e.modules[k].files[p.1.to_u64()]); export_names(e, j, mut seen, mut out) } }
+}
+
+/// All a module exports, as an object: `import * as`.
+fn space_of<H>(mut e: Engine<H>, k: u64) -> Val {
+    if e.modules[k].space != .Undef { return e.modules[k].space }
+    let o: u32 = e.heap.object(NOTHING)
+    e.modules[k].space = .Obj(o)
+    let (seen, names): (Vec<u64>, Vec<str>) = ([], [])
+    export_names(e, k, mut seen, mut names)
+    names.sort()
+    for n in names {
+        let been: Vec<(u64, str)> = []
+        let c: u32 = find_export(mut e, k, n, mut been)
+        if c == NOTHING { continue }
+        let f: u32 = e.native("", 0, N_READ_CELL, .Cell(c), .Undef, false)
+        let key: u32 = e.heap.key(n)
+        e.heap.put_new(o, key, LIST | PAIR, .Obj(f), .Undef)
+    }
+    let word: Val = e.heap.text("Module")
+    e.heap.put_new(o, e.k.tag, 0, word, .Undef)
+    e.heap.things[o.to_u64()].shut = true
+    .Obj(o)
+}
+
+/// js: %read_cell 0
+fn read_cell<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let v: Val = if c.a is .Cell(k) { e.heap.cells[k.to_u64()] } else { .Undef }
+    if v == .Hole { fail e.error(.ReferenceError, "an import that has no value yet") }
+    v
+}
+
+/// Runs the modules that are left, one after the other; one that waits for something holds up the rest.
+fn run_rest<H: Host>(mut e: Engine<H>, rest: Val) fails { Halt } {
+    let .Obj(r) = rest else { return }
+    loop {
+        if e.heap.things[r.to_u64()].items.len() < 2 { break }
+        let .Num(n) = e.heap.things[r.to_u64()].items[1] else { break }
+        let k: u64 = n.to_u64()
+        if e.modules[k].state == 4 { module_failed(mut e, rest, e.modules[k].why); return }
+        let p: Val = e.modules[k].promise
+        if e.modules[k].state == 1 {
+            e.modules[k].state = 2
+            let cells: Vec<Val> = [Val.Cell(c) for c in e.modules[k].cells]
+            let f: Val = bare(mut e, e.modules[k].code, move cells)
+            let out: Val = call(mut e, f, .Undef, [])?
+            p = out
+            e.modules[k].ran = out
+        } else { p = e.modules[k].ran }
+        let (state, v): (u8, Val) = e.promise_state(p)
+        if state == 2 { react(mut e, p, .Undef, .Undef, .Undef, 0); module_failed(mut e, rest, v); return }
+        if state == 0 { react(mut e, p, .Undef, .Undef, rest, 6); return }
+        let _ = try e.heap.things[r.to_u64()].items.remove(1)
+        e.heap.things[r.to_u64()].len -= 1
+    }
+    if e.heap.things[r.to_u64()].items[0] is .Obj(p) { settle(mut e, p, 1, .Undef) }
+}
+
+/// `import(..)`: the host gets the file when it is not there.
+fn import_later<H: Host>(mut e: Engine<H>, v: Val, source: u32) -> Val {
+    let p: Val = e.promise()
+    let .Obj(id) = p else { return p }
+    let name: str = to_str(mut e, v) catch { Halt.Thrown(w) => { settle(mut e, id, 2, w); return p }, Halt.Stopped => return p }
+    let here: str = e.program.sources[source.to_u64()].name.clone()
+    let file: str = H.host_file(mut e, name, here)
+    e.asks.push((file, p))
+    p
+}
+
+/// Goes on with every `import(..)` whose files are there. True when there was one.
+pub fn answer_imports<H: Host>(mut e: Engine<H>) -> bool fails { Halt } {
+    let any: bool = false
+    let k: u64 = 0
+    while k < e.asks.len() {
+        let (name, p): (str, Val) = (e.asks[k].0.clone(), e.asks[k].1)
+        let got: Option<Val> = run_module(mut e, name)?
+        let .Some(done) = got else { k += 1; continue }
+        let at: u64 = e.module_at(name)
+        let _ = try e.asks.remove(k)
+        any = true
+        e.heap.born.push(p)
+        e.heap.born.push(done)
+        let space: Val = if e.modules[at].state == 4 { .Undef } else { space_of(mut e, at) }
+        let f: Val = .Obj(e.native("", 0, N_GIVE, space, .Undef, false))
+        react(mut e, done, f, .Undef, p, 0)
+        e.heap.born.truncate(e.heap.born.len() - 2)
+    }
+    any
+}
+
+fn import_meta<H: Host>(mut e: Engine<H>, source: u32) -> Val {
+    let name: str = e.program.sources[source.to_u64()].name.clone()
+    let k: u64 = e.module_at(name)
+    if k != NOTHING.to_u64() && e.modules[k].meta != .Undef { return e.modules[k].meta }
+    let o: u32 = e.heap.object(NOTHING)
+    let v: Val = e.heap.text(name)
+    e.put_str(o, "url", v)
+    if k != NOTHING.to_u64() { e.modules[k].meta = .Obj(o) }
+    .Obj(o)
+}

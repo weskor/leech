@@ -1,0 +1,669 @@
+namespace leech.js
+
+// What goes on over time: iterators, generators, promises and async functions.
+
+// ── going over things ──────────────────────────────────────────────────────────────────────
+
+/// Whether an array is gone over the usual way, so that no iterator is needed.
+fn usual_list<H: Host>(mut e: Engine<H>, v: Val) -> bool {
+    let .Obj(o) = v else { return false }
+    if !(e.heap.things[o.to_u64()].kind is .Array | .Arguments) || e.heap.things[o.to_u64()].hooked { return false }
+    let at: u32 = o
+    while at != NOTHING {
+        if e.heap.things[at.to_u64()].kind == .Proxy { return false }
+        if e.heap.find(at, e.k.iterator) is .Some((slot, _)) {
+            if e.heap.things[at.to_u64()].slots[slot.to_u64()] != .Obj(e.core_id(.Values)) { return false }
+            let up: u32 = e.core_id(.ArrayIterator)
+            return if e.heap.find(up, e.k.next) is .Some((k, _)) { e.heap.things[up.to_u64()].slots[k.to_u64()] == .Obj(e.core_id(.IteratorNext)) } else { false }
+        }
+        at = e.heap.things[at.to_u64()].proto
+    }
+    false
+}
+
+/// Four places: what is gone over, its `next` or how far it is, whether it is done, and a number for an array that needs no iterator.
+fn iter_start<H: Host>(mut e: Engine<H>, i: u64, v: Val) fails { Halt } {
+    if usual_list(mut e, v) && e.kind(v) == .Array { e.stack[i] = v; e.stack[i + 1] = .Num(0.0); e.stack[i + 2] = .Bool(false); e.stack[i + 3] = .Num(1.0); return }
+    // Until all is well it counts as done, so that nobody closes it.
+    e.stack[i] = v
+    e.stack[i + 2] = .Bool(true)
+    e.stack[i + 3] = .Undef
+    let f: Val = if is_missing(v) { .Undef } else { get_of(mut e, v, e.k.iterator)? }
+    if !e.is_callable(f) { let s: str = e.show(v); fail e.type_error("$s cannot be gone over") }
+    let it: Val = call(mut e, f, v, [])?
+    iter_have(mut e, i, it)?
+}
+
+fn iter_have<H: Host>(mut e: Engine<H>, i: u64, it: Val) fails { Halt } {
+    if !(it is .Obj(_)) { fail e.type_error("an iterator that is no object") }
+    e.stack[i] = it
+    e.stack[i + 1] = get_of(mut e, it, e.k.next)?
+    e.stack[i + 2] = .Bool(false)
+}
+
+fn iter_start_async<H: Host>(mut e: Engine<H>, i: u64, v: Val) fails { Halt } {
+    e.stack[i] = v
+    e.stack[i + 2] = .Bool(true)
+    e.stack[i + 3] = .Undef
+    let f: Val = if is_missing(v) { .Undef } else { get_of(mut e, v, e.k.async_iterator)? }
+    if is_missing(f) {
+        // One that does not wait: each value is waited for by itself.
+        f = if is_missing(v) { .Undef } else { get_of(mut e, v, e.k.iterator)? }
+        if !e.is_callable(f) { let s: str = e.show(v); fail e.type_error("$s cannot be gone over") }
+        let it: Val = call(mut e, f, v, [])?
+        iter_have(mut e, i, it)?
+        e.stack[i + 3] = .Bool(true)
+        return
+    }
+    let it: Val = call(mut e, f, v, [])?
+    iter_have(mut e, i, it)?
+}
+
+/// The next value, or nothing at the end.
+fn iter_next<H: Host>(mut e: Engine<H>, i: u64) -> Option<Val> fails { Halt } {
+    if e.stack[i + 3] is .Num(_) && e.stack[i] is .Obj(o) && e.stack[i + 1] is .Num(k) {
+        let j: u64 = k.to_u64()
+        if j >= e.heap.things[o.to_u64()].len.to_u64() { e.stack[i + 2] = .Bool(true); return .None }
+        e.stack[i + 1] = .Num(k + 1.0)
+        let v: Val = if j < e.heap.things[o.to_u64()].items.len() { e.heap.things[o.to_u64()].items[j] } else { .Hole }
+        return .Some(if v == .Hole { get(mut e, o, j.to_u32(), .Obj(o))? } else { v })
+    }
+    let (it, f): (Val, Val) = (e.stack[i], e.stack[i + 1])
+    // Whatever goes wrong in here ends it.
+    e.stack[i + 2] = .Bool(true)
+    if it is .Obj(g) && f == .Obj(e.core_id(.Next)) && e.heap.things[g.to_u64()].kind == .Generator {
+        let v: Val = resume(mut e, g, 0, .Undef)?
+        if e.stopped == 0 { return .None }
+        e.stack[i + 2] = .Bool(false)
+        return .Some(v)
+    }
+    if !e.is_callable(f) { fail e.type_error("an iterator without `next`") }
+    let got: Val = call(mut e, f, it, [])?
+    if !(got is .Obj(_)) { fail e.type_error("`next` of an iterator gave no object") }
+    e.stack.push(got)
+    let end: Val = get_of(mut e, got, e.k.done)?
+    if truthy(e.heap, end) { let _ = top(mut e); return .None }
+    let v: Val = get_of(mut e, got, e.k.value)?
+    let _ = top(mut e)
+    e.stack[i + 2] = .Bool(false)
+    .Some(v)
+}
+
+/// Ends what is gone over before it is done. `Hole` when there was nothing to do.
+fn iter_close<H: Host>(mut e: Engine<H>, i: u64) -> Val fails { Halt } {
+    e.stack[i + 2] = .Bool(true)
+    if e.stack[i + 3] is .Num(_) { return .Hole }
+    let it: Val = e.stack[i]
+    let f: Val = get_of(mut e, it, e.k.back)?
+    if is_missing(f) { return .Hole }
+    call(mut e, f, it, [])?
+}
+
+/// `next(v)` for those who wait for the answer, or look at it themselves.
+fn iter_call<H: Host>(mut e: Engine<H>, i: u64, v: Val) -> Val fails { Halt } {
+    if e.stack[i + 3] is .Num(_) { let got: Option<Val> = iter_next(mut e, i)?; return if got is .Some(w) { e.step(w, false) } else { e.step(.Undef, true) } }
+    let got: Val = call(mut e, e.stack[i + 1], e.stack[i], [v])?
+    if e.stack[i + 3] != .Bool(true) { return got }
+    if !(got is .Obj(_)) { fail e.type_error("`next` of an iterator gave no object") }
+    e.stack.push(got)
+    let end: Val = get_of(mut e, got, e.k.done)?
+    let done: bool = truthy(e.heap, end)
+    let w: Val = get_of(mut e, got, e.k.value)?
+    let p: Val = as_promise(mut e, w)?
+    e.stack.push(p)
+    let out: Val = e.promise()
+    react(mut e, p, .Bool(done), .Undef, out, 4)
+    let _ = top(mut e)
+    let _ = top(mut e)
+    out
+}
+
+/// All there is in something that can be gone over.
+pub fn list_from<H: Host>(mut e: Engine<H>, v: Val) -> Vec<Val> fails { Halt } {
+    if usual_list(mut e, v) && v is .Obj(o) {
+        let out: Vec<Val> = []
+        for k in 0..e.heap.things[o.to_u64()].len.to_u64() { let w: Val = if k < e.heap.things[o.to_u64()].items.len() { e.heap.things[o.to_u64()].items[k] } else { .Undef }; out.push(if w == .Hole { get(mut e, o, k.to_u32(), v)? } else { w }) }
+        return out
+    }
+    let i: u64 = e.stack.len()
+    for _ in 0..4 { e.stack.push(.Undef) }
+    iter_start(mut e, i, v)?
+    loop { let got: Option<Val> = iter_next(mut e, i)?; if got is .Some(w) { e.stack.push(w) } else { break } }
+    let out: Vec<Val> = e.stack[i + 4..].to_vec()
+    e.stack.truncate(i)
+    if e.heap.watched { for w in out { e.heap.born.push(w) } }
+    out
+}
+
+// ── functions that stop half way ───────────────────────────────────────────────────────────
+
+fn new_paused<H: Host>(mut e: Engine<H>, func: u32, flag: u32) -> u32 fails { Halt } {
+    let up: u32 = NOTHING
+    if flag & GENERATOR != 0 { up = proto_for(mut e, .Obj(func), if flag & ASYNC != 0 { .AsyncGenerator } else { .Generator })? }
+    let id: u32 = e.heap.thing(.Generator, up)
+    let p: Paused = Paused { state: 2, func }
+    if flag & (ASYNC | GENERATOR) == ASYNC { p.promise = e.promise() }
+    let more: u32 = e.heap.add_paused(move p)
+    e.heap.things[id.to_u64()].more = more
+    id
+}
+
+fn Engine.paused_flag<H>(e: Engine<H>, id: u32) -> u32 {
+    let f: u32 = { let k: u64 = e.heap.pool(id); if k >= e.heap.paused.len() { return 0 }; e.heap.paused[k].func }
+    e.program.codes[e.heap.things[f.to_u64()].len.to_u64()].flag
+}
+
+fn Engine.paused_promise<H>(e: Engine<H>, id: u32) -> Val { e.heap.paused[e.heap.pool(id)].promise }
+
+fn Engine.paused_state<H>(e: Engine<H>, id: u32) -> u8 { e.heap.paused[e.heap.pool(id)].state }
+
+fn Engine.set_state<H>(mut e: Engine<H>, id: u32, state: u8) { let k: u64 = e.heap.pool(id); e.heap.paused[k].state = state }
+
+/// Puts away the frame at `f`, which is the last one.
+fn put_away<H>(mut e: Engine<H>, f: u64, state: u8) {
+    let id: u32 = e.frames[f].paused
+    let base: u64 = e.frames[f].base
+    let values: Vec<Val> = e.stack[base..].to_vec()
+    let tries: Vec<(u64, u64)> = []
+    for k in e.frames[f].tries..e.tries.len() { tries.push((e.tries[k].at, e.tries[k].height - base)) }
+    e.tries.truncate(e.frames[f].tries)
+    let got: Option<Frame> = try e.frames.pop()
+    let .Some(one) = move got else { return }
+    e.stack.truncate(one.floor)
+    let k: u64 = e.heap.pool(id)
+    e.heap.fresh += 16 * values.len()
+    e.heap.paused[k].state = state
+    e.heap.paused[k].at = one.at
+    e.heap.paused[k].this = one.this
+    e.heap.paused[k].target = one.target
+    e.heap.paused[k].args = one.args.clone()
+    e.heap.paused[k].values = move values
+    e.heap.paused[k].tries = move tries
+}
+
+/// `yield`, or the start of a generator. Answers with what goes to whoever waits.
+fn pause<H: Host>(mut e: Engine<H>, f: u64, v: Val, starts: bool) -> Val fails { Halt } {
+    let id: u32 = e.frames[f].paused
+    put_away(mut e, f, if starts { 0 } else { 1 })
+    if starts { return .Obj(id) }
+    if e.paused_flag(id) & ASYNC != 0 { answer_first(mut e, id, 0, v)? }
+    e.stopped = 1
+    v
+}
+
+/// `await`: goes on when the promise is settled. The first time an async function answers with its own promise.
+fn wait_for<H: Host>(mut e: Engine<H>, f: u64, v: Val) -> Val fails { Halt } {
+    let id: u32 = e.frames[f].paused
+    e.stack.push(v)
+    let p: Val = as_promise(mut e, v)?
+    let _ = top(mut e)
+    e.heap.born.push(p)
+    put_away(mut e, f, 4)
+    react(mut e, p, .Undef, .Undef, .Obj(id), 1)
+    e.heap.born.truncate(e.heap.born.len() - 1)
+    e.stopped = 2
+    e.paused_promise(id)
+}
+
+/// Goes on with a function that stopped. `how`: 0 with a value, 1 with an error, 2 to its end.
+fn resume<H: Host>(mut e: Engine<H>, id: u32, how: u8, v: Val) -> Val fails { Halt } {
+    let k: u64 = e.heap.pool(id)
+    let state: u8 = e.paused_state(id)
+    if state == 2 { fail e.type_error("a generator that is running already") }
+    if state == 3 || (state == 0 && how != 0) {
+        e.set_state(id, 3)
+        e.stopped = 0
+        if how == 1 { fail Halt.Thrown(v) }
+        return if how == 2 { v } else { .Undef }
+    }
+    if e.nested >= e.deepest || e.frames.len() >= 10000 { fail e.error(.RangeError, "too many functions in each other") }
+    let floor: u64 = e.stack.len()
+    let frame: Frame = NO_FRAME()
+    frame.base = floor
+    frame.floor = floor
+    frame.tries = e.tries.len()
+    frame.paused = id
+    e.heap.paused[k].state = 2
+    frame.func = e.heap.paused[k].func
+    frame.at = e.heap.paused[k].at
+    frame.this = e.heap.paused[k].this
+    frame.target = e.heap.paused[k].target
+    frame.args = std.mem.take(mut e.heap.paused[k].args)
+    for w in std.mem.take(mut e.heap.paused[k].values) { e.stack.push(w) }
+    for t in std.mem.take(mut e.heap.paused[k].tries) { e.tries.push(Catcher { frame: e.frames.len(), at: t.0, height: t.1 + floor }) }
+    frame.code = e.heap.things[frame.func.to_u64()].len
+    e.frames.push(move frame)
+    let f: u64 = e.frames.len() - 1
+    let (watched, mark): (bool, u64) = (e.heap.watched, e.heap.born.len())
+    e.heap.watched = false
+    e.nested += 1
+    e.stopped = 0
+    let out: Val = go_on(mut e, f, state, how, v) catch {
+        Halt.Thrown(w) => { e.nested -= 1; e.heap.watched = watched; e.heap.born.truncate(mark); fail Halt.Thrown(held(mut e, w)) },
+        Halt.Stopped => { e.nested -= 1; e.heap.watched = watched; fail Halt.Stopped },
+    }
+    e.nested -= 1
+    e.heap.watched = watched
+    e.heap.born.truncate(mark)
+    held(mut e, out)
+}
+
+fn go_on<H: Host>(mut e: Engine<H>, f: u64, state: u8, how: u8, v: Val) -> Val fails { Halt } {
+    if how == 1 { let got: Option<Val> = unwind(mut e, v, f)?; if got is .Some(w) { return w } } else if state != 0 { e.stack.push(v); if state == 1 { e.stack.push(.Bool(how == 2)) } }
+    run(mut e, f)?
+}
+
+/// The function has come to its end.
+fn finish_paused<H: Host>(mut e: Engine<H>, id: u32, v: Val) -> Val fails { Halt } {
+    let flag: u32 = end_paused(mut e, id)
+    if flag & ASYNC == 0 { return v }
+    if flag & GENERATOR != 0 { answer_first(mut e, id, 2, v)?; return .Undef }
+    let p: Val = e.paused_promise(id)
+    e.heap.born.push(p)
+    if p is .Obj(o) { resolve(mut e, o, v)? }
+    e.heap.born.truncate(e.heap.born.len() - 1)
+    p
+}
+
+fn end_paused<H>(mut e: Engine<H>, id: u32) -> u32 { e.set_state(id, 3); e.stopped = 0; e.paused_flag(id) }
+
+/// Settles the first promise that waits for an async generator: 0 a value, 1 an error, 2 its end.
+fn answer_first<H: Host>(mut e: Engine<H>, id: u32, how: u8, v: Val) fails { Halt } {
+    let k: u64 = e.heap.pool(id)
+    let first: Val = .Undef
+    if e.heap.paused[k].queue.len() > 0 { first = e.heap.paused[k].queue[0].2; let _ = try e.heap.paused[k].queue.remove(0) }
+    let .Obj(o) = first else { return }
+    e.heap.born.push(first)
+    e.heap.born.push(v)
+    if how == 1 { settle(mut e, o, 2, v) } else { let s: Val = e.step(v, how == 2); resolve(mut e, o, s)? }
+    e.heap.born.truncate(e.heap.born.len() - 2)
+}
+
+/// `next`, `throw` and `return` of an async generator wait for their turn.
+fn ask_async<H: Host>(mut e: Engine<H>, it: Val, how: u8, v: Val) -> Val fails { Halt } {
+    let p: Val = e.promise()
+    let .Obj(id) = it else { return p }
+    if e.heap.things[id.to_u64()].kind != .Generator || e.paused_flag(id) & (ASYNC | GENERATOR) != ASYNC | GENERATOR {
+        let why: Val = match e.type_error("this is no async generator") { .Thrown(w) => w, .Stopped => .Undef }
+        if p is .Obj(o) { settle(mut e, o, 2, why) }
+        return p
+    }
+    let k: u64 = e.heap.pool(id)
+    e.heap.paused[k].queue.push((how, v, p))
+    drain(mut e, id)?
+    p
+}
+
+fn drain<H: Host>(mut e: Engine<H>, id: u32) fails { Halt } {
+    loop {
+        let (state, first): (u8, Option<(u8, Val, Val)>) = { let k: u64 = e.heap.pool(id); (e.heap.paused[k].state, if e.heap.paused[k].queue.len() > 0 { .Some(e.heap.paused[k].queue[0]) } else { .None }) }
+        let .Some((how, v, _)) = first else { return }
+        if state is 2 | 4 { return }
+        if state == 3 || (state == 0 && how != 0) {
+            e.set_state(id, 3)
+            if how == 0 { answer_first(mut e, id, 2, .Undef)?; continue }
+            if how == 1 { answer_first(mut e, id, 1, v)?; continue }
+            // `return(v)` waits for its value.
+            e.set_state(id, 4)
+            let p: Val = as_promise(mut e, v)?
+            react(mut e, p, .Undef, .Undef, .Obj(id), 3)
+            return
+        }
+        let _ = resume(mut e, id, how, v)?
+    }
+}
+
+// ── promises ───────────────────────────────────────────────────────────────────────────────
+
+/// A function that counts only the first time: what it was made with is gone after that.
+fn Engine.spend<H>(mut e: Engine<H>, f: u32) { let k: u64 = e.heap.things[f.to_u64()].more.to_u64(); let (id, a): (u32, Val) = match e.heap.more[k] { .Native { id, a, .. } => (id, a), _ => return }; e.heap.more[k] = .Native { id, a, b: .Undef, maker: false } }
+
+pub fn Engine.promise<H>(mut e: Engine<H>) -> Val { let up: u32 = e.core_id(.Promise); e.promise_with(up) }
+
+pub fn Engine.promise_with<H>(mut e: Engine<H>, up: u32) -> Val {
+    let id: u32 = e.heap.thing(.Promise, up)
+    let more: u32 = e.heap.add_more(.Promise { state: 0, value: .Undef, then: [], seen: false })
+    e.heap.things[id.to_u64()].more = more
+    held(mut e, .Obj(id))
+}
+
+pub fn Engine.promise_state<H>(e: Engine<H>, v: Val) -> (u8, Val) {
+    let .Obj(id) = v else { return (0, .Undef) }
+    if e.heap.things[id.to_u64()].kind != .Promise { return (0, .Undef) }
+    match e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] { .Promise { state, value, .. } => (state, value), _ => (0, .Undef) }
+}
+
+/// Gives a promise its value: 1 it went well, 2 it did not.
+pub fn settle<H>(mut e: Engine<H>, id: u32, how: u8, v: Val) {
+    let k: u64 = e.heap.things[id.to_u64()].more.to_u64()
+    let list: Vec<Reaction> = []
+    let alone: bool = false
+    if e.promise_state(.Obj(id)).0 != 0 { return }
+    let old: More = std.mem.replace(mut e.heap.more[k], .Promise { state: how, value: v, then: [], seen: false })
+    if move old is .Promise { then, seen, .. } { list = move then; alone = !seen }
+    for r in list { e.jobs.push_back(Job { kind: r.kind, f: if how == 1 || r.kind == 4 { r.done } else { r.failed }, v, to: r.to, ok: how == 1 }) }
+    if how == 2 && alone { e.lonely.push(id) }
+}
+
+/// `resolve(v)`: a promise follows another.
+pub fn resolve<H: Host>(mut e: Engine<H>, id: u32, v: Val) fails { Halt } {
+    let .Obj(o) = v else { settle(mut e, id, 1, v); return }
+    if o == id { let why: Val = match e.type_error("a promise that waits for itself") { .Thrown(w) => w, .Stopped => .Undef }; settle(mut e, id, 2, why); return }
+    let then: Val = get_of(mut e, v, e.k.then) catch { Halt.Thrown(w) => { settle(mut e, id, 2, w); return }, Halt.Stopped => fail Halt.Stopped }
+    if !e.is_callable(then) { settle(mut e, id, 1, v); return }
+    e.jobs.push_back(Job { kind: 2, f: then, v, to: .Obj(id), ok: true })
+}
+
+/// A promise for any value: the value itself when it is one.
+pub fn as_promise<H: Host>(mut e: Engine<H>, v: Val) -> Val fails { Halt } {
+    if e.kind(v) == .Promise { let c: Val = get_of(mut e, v, e.k.constructor)?; if c == .Obj(e.core_id(.PromiseMaker)) { return v } }
+    let p: Val = e.promise()
+    if p is .Obj(id) { e.heap.born.push(p); resolve(mut e, id, v)?; e.heap.born.truncate(e.heap.born.len() - 1) }
+    p
+}
+
+/// Has something done when a promise is settled. `kind` as in `Job`.
+pub fn react<H>(mut e: Engine<H>, p: Val, done: Val, failed: Val, to: Val, kind: u8) {
+    let .Obj(id) = p else { return }
+    let k: u64 = e.heap.things[id.to_u64()].more.to_u64()
+    let now: Option<Job> = .None
+    let (state, value): (u8, Val) = e.promise_state(p)
+    let old: More = std.mem.replace(mut e.heap.more[k], .None)
+    let then: Vec<Reaction> = if move old is .Promise { then: list, .. } { list } else { [] }
+    if state == 0 { then.push(Reaction { done, failed, to, kind }) } else { now = .Some(Job { kind, f: if state == 1 || kind == 4 { done } else { failed }, v: value, to, ok: state == 1 }) }
+    e.heap.more[k] = .Promise { state, value, then: move then, seen: true }
+    if now is .Some(j) { e.jobs.push_back(j); if !j.ok { let left: Vec<u32> = [x for x in e.lonely if x != id]; e.lonely = move left } }
+}
+
+/// Does all that waits for its turn. What a function of `queueMicrotask` throws goes to the host.
+pub fn run_jobs<H: Host>(mut e: Engine<H>) fails { Halt } {
+    loop {
+        loop {
+            let next: Option<Job> = e.jobs.pop_front()
+            let .Some(j) = next else { break }
+            let mark: u64 = e.heap.born.len()
+            for v in [j.f, j.v, j.to] { e.heap.born.push(v) }
+            let floor: u64 = e.stack.len()
+            one_job(mut e, j) catch { Halt.Thrown(v) => report(mut e, v, "Uncaught "), Halt.Stopped => { e.jobs.clear(); fail Halt.Stopped } }
+            e.stack.truncate(floor)
+            e.heap.born.truncate(mark)
+        }
+        let alone: Vec<u32> = std.mem.take(mut e.lonely)
+        if alone.len() == 0 { return }
+        for id in alone { let (_, v): (u8, Val) = e.promise_state(.Obj(id)); report(mut e, v, "Uncaught (in promise) ") }
+    }
+}
+
+/// Tells the host about an error nobody caught.
+pub fn report<H: Host>(mut e: Engine<H>, v: Val, how: str) {
+    let s: str = error_text(mut e, v)
+    H.host_says(mut e, "error", "$how$s")
+}
+
+/// An error with where it came from, or any other value as text.
+pub fn error_text<H: Host>(mut e: Engine<H>, v: Val) -> str {
+    e.heap.born.push(v)
+    let out: str = ""
+    if e.kind(v) == .Error {
+        let (s, t): (str, str) = (safe_text(mut e, v), "")
+        if v is .Obj(id) && e.heap.find(id, e.k.stack) is .Some((slot, _)) && e.heap.things[id.to_u64()].slots[slot.to_u64()] is .Str(k) { t = e.heap.str_of(k) }
+        out = if t.starts_with("\n") { "$s$t" } else if t == "" { s } else { t }
+    } else { out = if v is .Str(id) { e.heap.str_of(id) } else { safe_text(mut e, v) } }
+    e.heap.born.truncate(e.heap.born.len() - 1)
+    out
+}
+
+fn safe_text<H: Host>(mut e: Engine<H>, v: Val) -> str { to_str(mut e, v) catch { Halt.Thrown(_) => e.show(v), Halt.Stopped => "" } }
+
+fn one_job<H: Host>(mut e: Engine<H>, j: Job) fails { Halt } {
+    match j.kind {
+        0 => {
+            if !e.is_callable(j.f) { pass_on(mut e, j.to, j.ok, j.v)?; return }
+            let out: Val = call(mut e, j.f, .Undef, [j.v]) catch { Halt.Thrown(v) => { pass_on(mut e, j.to, false, v)?; return }, Halt.Stopped => fail Halt.Stopped }
+            e.stack.push(out)
+            pass_on(mut e, j.to, true, out)?
+        },
+        1 => { if j.to is .Obj(id) { let _ = resume(mut e, id, if j.ok { 0 } else { 1 }, j.v)?; if e.paused_flag(id) & GENERATOR != 0 { drain(mut e, id)? } } },
+        2 => {
+            let (yes, no): (Val, Val) = deciders(mut e, j.to)
+            let _ = call(mut e, j.f, j.v, [yes, no]) catch { Halt.Thrown(v) => call(mut e, no, .Undef, [v])?, Halt.Stopped => fail Halt.Stopped }
+        },
+        3 => { if j.to is .Obj(id) { e.set_state(id, 3); answer_first(mut e, id, if j.ok { 2 } else { 1 }, j.v)?; drain(mut e, id)? } },
+        4 => { if j.to is .Obj(id) { if j.ok { let s: Val = e.step(j.v, j.f == .Bool(true)); resolve(mut e, id, s)? } else { settle(mut e, id, 2, j.v) } } },
+        5 => { let _ = call(mut e, j.f, .Undef, [])? },
+        _ => { if j.ok { run_rest(mut e, j.to)? } else { module_failed(mut e, j.to, j.v) } },
+    }
+}
+
+/// Gives the outcome to the promise that `then` made, or to the functions of one of another class.
+fn pass_on<H: Host>(mut e: Engine<H>, to: Val, ok: bool, v: Val) fails { Halt } {
+    let .Obj(id) = to else { return }
+    if e.heap.things[id.to_u64()].kind == .Promise { if ok { resolve(mut e, id, v)? } else { settle(mut e, id, 2, v) }; return }
+    let f: Val = e.heap.things[id.to_u64()].items[if ok { 1u64 } else { 2 }]
+    let _ = call(mut e, f, .Undef, [v])?
+}
+
+/// The two functions that settle a promise; only the first call of either counts.
+pub fn deciders<H>(mut e: Engine<H>, p: Val) -> (Val, Val) {
+    let once: Val = e.array([.Bool(false)])
+    e.heap.born.push(once)
+    let yes: u32 = e.native("", 1, N_DECIDE_YES, p, once, false)
+    e.heap.born.push(.Obj(yes))
+    let no: u32 = e.native("", 1, N_DECIDE_NO, p, once, false)
+    let _ = e.heap.born.truncate(e.heap.born.len() - 2)
+    let _ = held(mut e, .Obj(yes))
+    (.Obj(yes), held(mut e, .Obj(no)))
+}
+
+/// js: %decide_yes 1 = 1
+/// js: %decide_no 1 = 0
+fn decide<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let .Obj(once) = c.b else { return .Undef }
+    if e.heap.things[once.to_u64()].items[0] == .Bool(true) { return .Undef }
+    e.heap.things[once.to_u64()].items[0] = .Bool(true)
+    let v: Val = e.arg(c, 0)
+    if c.a is .Obj(id) { if e.native_id(c.me) == N_DECIDE_YES { resolve(mut e, id, v)? } else { settle(mut e, id, 2, v) } }
+    .Undef
+}
+
+fn Engine.native_id<H>(e: Engine<H>, f: u32) -> u32 { match e.heap.more[e.heap.things[f.to_u64()].more.to_u64()] { .Native { id, .. } => id, _ => NOTHING } }
+
+/// js: Promise 1 maker
+fn promise_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if c.target == .Undef { fail e.type_error("`Promise` needs `new`") }
+    let f: Val = e.arg(c, 0)
+    if !e.is_callable(f) { fail e.type_error("`new Promise` needs a function") }
+    let up: u32 = proto_for(mut e, c.target, .Promise)?
+    let p: Val = e.promise_with(up)
+    let (yes, no): (Val, Val) = deciders(mut e, p)
+    let _ = call(mut e, f, .Undef, [yes, no]) catch { Halt.Thrown(v) => call(mut e, no, .Undef, [v])?, Halt.Stopped => fail Halt.Stopped }
+    p
+}
+
+/// What a class makes of a promise: the promise with its two functions, in an array, or one of our own.
+fn new_like<H: Host>(mut e: Engine<H>, maker: Val) -> Val fails { Halt } {
+    if maker == .Obj(e.core_id(.PromiseMaker)) { return e.promise() }
+    let box: Val = e.array([.Undef, .Undef, .Undef])
+    let f: Val = .Obj(e.native("", 2, N_KEEP_TWO, box, .Undef, false))
+    let _ = held(mut e, box)
+    let _ = held(mut e, f)
+    let p: Val = make(mut e, maker, [f], .Undef)?
+    if box is .Obj(b) { e.heap.things[b.to_u64()].items[0] = p; if !e.is_callable(e.heap.things[b.to_u64()].items[1]) || !e.is_callable(e.heap.things[b.to_u64()].items[2]) { fail e.type_error("a class of promises that gives no functions") } }
+    box
+}
+
+fn promise_in<H>(e: Engine<H>, v: Val) -> Val { if e.kind(v) == .Array && v is .Obj(b) { e.heap.things[b.to_u64()].items[0] } else { v } }
+
+/// js: %keep_two 2
+fn keep_two<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (a, b): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    if c.a is .Obj(box) { e.heap.things[box.to_u64()].items[1] = a; e.heap.things[box.to_u64()].items[2] = b }
+    .Undef
+}
+
+/// The class that methods make new things of: that of `this`, unless it says otherwise.
+pub fn species<H: Host>(mut e: Engine<H>, v: Val, usual: Val) -> Val fails { Halt } {
+    let c: Val = get_of(mut e, v, e.k.constructor)?
+    if c == .Undef || c == usual { return usual }
+    if !(c is .Obj(_)) { fail e.type_error("a `constructor` that is no object") }
+    let s: Val = get_of(mut e, c, e.k.species)?
+    if is_missing(s) { usual } else { s }
+}
+
+/// js: Promise.prototype.then 2
+fn promise_then<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if e.kind(c.this) != .Promise { fail e.type_error("`then` of something that is no promise") }
+    let usual: Val = .Obj(e.core_id(.PromiseMaker))
+    let maker: Val = species(mut e, c.this, usual)?
+    let to: Val = new_like(mut e, maker)?
+    react(mut e, c.this, e.arg(c, 0), e.arg(c, 1), to, 0)
+    promise_in(e, to)
+}
+
+/// js: Promise.prototype.catch 1
+fn promise_catch<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let f: Val = get_of(mut e, c.this, e.k.then)?; call(mut e, f, c.this, [.Undef, e.arg(c, 0)])? }
+
+/// js: Promise.prototype.finally 1
+fn promise_finally<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let f: Val = e.arg(c, 0)
+    let then: Val = get_of(mut e, c.this, e.k.then)?
+    if !e.is_callable(f) { return call(mut e, then, c.this, [f, f])? }
+    let yes: Val = held(mut e, .Obj(e.native("", 1, N_AFTER_YES, f, .Undef, false)))
+    let no: Val = held(mut e, .Obj(e.native("", 1, N_AFTER_NO, f, .Undef, false)))
+    call(mut e, then, c.this, [yes, no])?
+}
+
+/// js: %after_yes 1
+/// js: %after_no 1
+fn after_all<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let got: Val = call(mut e, c.a, .Undef, [])?
+    let p: Val = as_promise(mut e, got)?
+    let back: Val = held(mut e, .Obj(e.native("", 0, if e.native_id(c.me) == N_AFTER_YES { N_GIVE } else { N_THROW }, e.arg(c, 0), .Undef, false)))
+    let then: Val = get_of(mut e, p, e.k.then)?
+    call(mut e, then, p, [back])?
+}
+
+/// js: %give 0
+fn give<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let _ = e.nested; c.a }
+/// js: %throw 0
+fn throw_it<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let _ = e.nested; fail Halt.Thrown(c.a) }
+
+fn resolve_with<H: Host>(mut e: Engine<H>, maker: Val, v: Val) -> Val fails { Halt } {
+    if e.kind(v) == .Promise { let k: Val = get_of(mut e, v, e.k.constructor)?; if k == maker { return v } }
+    let to: Val = new_like(mut e, maker)?
+    pass_on(mut e, to, true, v)?
+    promise_in(e, to)
+}
+
+/// js: Promise.resolve 1
+fn promise_resolve<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if !(c.this is .Obj(_)) { fail e.type_error("`Promise.resolve` without `Promise`") }; resolve_with(mut e, c.this, e.arg(c, 0))? }
+
+/// js: Promise.reject 1
+fn promise_reject<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let to: Val = new_like(mut e, c.this)?; pass_on(mut e, to, false, e.arg(c, 0))?; promise_in(e, to) }
+
+/// js: Promise.try 1
+fn promise_try<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let to: Val = new_like(mut e, c.this)?
+    let args: Vec<Val> = [e.arg(c, k) for k in 1..std.num.max(1u64, c.n)]
+    let out: Val = call(mut e, e.arg(c, 0), .Undef, args) catch { Halt.Thrown(v) => { pass_on(mut e, to, false, v)?; return promise_in(e, to) }, Halt.Stopped => fail Halt.Stopped }
+    pass_on(mut e, to, true, out)?
+    promise_in(e, to)
+}
+
+/// js: Promise.withResolvers 0
+fn promise_parts<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let to: Val = new_like(mut e, c.this)?
+    let (yes, no): (Val, Val) = if e.kind(to) == .Array && to is .Obj(b) { (e.heap.things[b.to_u64()].items[1], e.heap.things[b.to_u64()].items[2]) } else { deciders(mut e, to) }
+    let o: u32 = e.plain()
+    let _ = held(mut e, .Obj(o))
+    e.put_str(o, "promise", promise_in(e, to))
+    e.put_str(o, "resolve", yes)
+    e.put_str(o, "reject", no)
+    .Obj(o)
+}
+
+/// js: Promise.all 1 = 0
+/// js: Promise.allSettled 1 = 1
+/// js: Promise.any 1 = 2
+/// js: Promise.race 1 = 3
+fn promise_all<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let how: Val = c.a
+    let to: Val = new_like(mut e, c.this)?
+    all_of(mut e, c, how, to) catch { Halt.Thrown(v) => pass_on(mut e, to, false, v)?, Halt.Stopped => fail Halt.Stopped }
+    promise_in(e, to)
+}
+
+fn all_of<H: Host>(mut e: Engine<H>, c: Call, how: Val, to: Val) fails { Halt } {
+    let step: Val = get_str(mut e, c.this, "resolve")?
+    if !e.is_callable(step) { fail e.type_error("a class of promises without `resolve`") }
+    let list: Vec<Val> = list_from(mut e, e.arg(c, 0))?
+    let n: u64 = list.len()
+    let out: Val = e.array(Vec.filled<Val>(n, .Undef))
+    let _ = held(mut e, out)
+    // [what is there so far, how many still to come, who to tell, how]
+    let state: Val = e.array([out, .Num(n.to_f64()), to, how])
+    let _ = held(mut e, state)
+    let (yes, no): (Val, Val) = if to is .Obj(b) && e.heap.things[b.to_u64()].kind == .Array { (e.heap.things[b.to_u64()].items[1], e.heap.things[b.to_u64()].items[2]) } else { deciders(mut e, to) }
+    for k in 0..n {
+        let p: Val = call(mut e, step, c.this, [list[k]])?
+        let good: Val = if how is .Num(h) && h < 2.0 { held(mut e, .Obj(e.native("", 1, N_ONE_GOOD, state, .Num(k.to_f64()), false))) } else { yes }
+        let bad: Val = if how == .Num(1.0) || how == .Num(2.0) { held(mut e, .Obj(e.native("", 1, N_ONE_BAD, state, .Num(k.to_f64()), false))) } else { no }
+        let then: Val = get_of(mut e, p, e.k.then)?
+        let _ = call(mut e, then, p, [good, bad])?
+    }
+    if n == 0 { all_there(mut e, state)? }
+}
+
+/// js: %one_good 1
+/// js: %one_bad 1
+fn one_there<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let .Obj(s) = c.a else { return .Undef }
+    // Each counts once.
+    let .Num(k) = c.b else { return .Undef }
+    let good: bool = e.native_id(c.me) == N_ONE_GOOD
+    e.spend(c.me)
+    let v: Val = e.arg(c, 0)
+    if e.heap.things[s.to_u64()].items[3] == .Num(1.0) {
+        let o: u32 = e.plain()
+        let word: Val = e.heap.text(if good { "fulfilled" } else { "rejected" })
+        e.put_str(o, "status", word)
+        e.put_str(o, if good { "value" } else { "reason" }, v)
+        v = .Obj(o)
+    }
+    if e.heap.things[s.to_u64()].items[0] is .Obj(out) { e.heap.things[out.to_u64()].items[k.to_u64()] = v }
+    if e.heap.things[s.to_u64()].items[1] is .Num(n) { e.heap.things[s.to_u64()].items[1] = .Num(n - 1.0); if n == 1.0 { all_there(mut e, c.a)? } }
+    .Undef
+}
+
+fn all_there<H: Host>(mut e: Engine<H>, state: Val) fails { Halt } {
+    let .Obj(s) = state else { return }
+    let (out, to): (Val, Val) = (e.heap.things[s.to_u64()].items[0], e.heap.things[s.to_u64()].items[2])
+    if e.heap.things[s.to_u64()].items[3] != .Num(2.0) { pass_on(mut e, to, true, out)?; return }
+    let why: Val = match e.error(.Aggregate, "All promises were rejected") { .Thrown(v) => v, .Stopped => .Undef }
+    if why is .Obj(id) { e.heap.put_over(id, e.k.errors, WRITE | CHANGE, out, .Undef) }
+    pass_on(mut e, to, false, why)?
+}
+
+/// js: queueMicrotask 1
+fn queue_job<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let f: Val = e.arg(c, 0)
+    if !e.is_callable(f) { fail e.type_error("`queueMicrotask` needs a function") }
+    e.jobs.push_back(Job { kind: 5, f, v: .Undef, to: .Undef, ok: true })
+    .Undef
+}
+
+/// js: %Generator.next 1 = 0
+/// js: %Generator.throw 1 = 1
+/// js: %Generator.return 1 = 2
+fn generator_step<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let .Obj(id) = c.this else { fail e.type_error("this is no generator") }
+    if e.heap.things[id.to_u64()].kind != .Generator || e.paused_flag(id) & ASYNC != 0 { fail e.type_error("this is no generator") }
+    let how: u8 = if c.a is .Num(n) { n.to_u8() } else { 0 }
+    let v: Val = resume(mut e, id, how, e.arg(c, 0))?
+    e.step(v, e.stopped == 0)
+}
+
+/// js: %AsyncGenerator.next 1 = 0
+/// js: %AsyncGenerator.throw 1 = 1
+/// js: %AsyncGenerator.return 1 = 2
+fn generator_ask<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { ask_async(mut e, c.this, if c.a is .Num(n) { n.to_u8() } else { 0 }, e.arg(c, 0))? }
