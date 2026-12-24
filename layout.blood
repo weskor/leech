@@ -232,6 +232,11 @@ pub struct Flow {
     /// The `overflow` of the page, from `<html>` or else `<body>`: it works on the window and not on that box.
     page_overflow: [str; 2] = ["visible", "visible"],
     pinned: Vec<u32> = [],
+    /// Boxes that wait for another to go by, the one that is being placed now, the boxes with a name, and where each comes on the page.
+    late: Vec<Late> = [],
+    now: u32 = NO_NODE,
+    anchors: Vec<Anchor> = [],
+    places: Vec<u32> = [],
     /// How many boxes are out of the flow.
     outs: u64 = 0,
     stuck: Vec<Stuck> = [],
@@ -268,7 +273,9 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     grow(d, mut f, root, .None)
     let _ = lay(d, mut f, root, vw, .Some(vh), Room { cb: vw })
     settle(d, mut f, root, 0.0, 0.0, Part { frame: root, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true }, vw, vh)
+    tie_all(d, mut f, vw, vh)
     lay_guests(d, mut f, vw, vh)
+    tie_all(d, mut f, vw, vh)
     join_torn(mut f)
     lead_all(d, mut f)
     for k in 0..f.stuck.len() { f.stuck[k].ends = scroll_ends(f, f.stuck[k].id) }
@@ -2506,7 +2513,7 @@ priv struct Item {
 priv fn align_of(f: Flow, id: u32, k: u32) -> str {
     let own: str = f.look(k).align_self.clone()
     let v: str = if own == "auto" { f.look(id).align_items.clone() } else { own }
-    match v { "normal" => "stretch", "self-start" | "flex-start" => "start", "self-end" | "flex-end" => "end", _ => v }
+    match v { "normal" => "stretch", "anchor-center" => "center", "self-start" | "flex-start" => "start", "self-end" | "flex-end" => "end", _ => v }
 }
 
 /// Kids by their `order`, and those with the same one as they are written.
@@ -2816,9 +2823,14 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, vw:
         v = f.frames[v.to_u64()].up
     }
     if f.frames[i].out {
+        let ties: bool = waits_for(f.look(id))
+        if ties && f.now != id { f.late.push(Late { id, ox, oy, around }); return }
         let fixed: bool = f.look(id).position == "fixed"
         let by: Part = if fixed { window_or(mut f, id, vw, vh) } else { block }
-        place_out(d, mut f, id, ox, oy, by)
+        if f.frames[i].area is .Some(a) {
+            if by.frame == f.frames[i].up { by = Part { x: if starts_right(f, by.frame) { by.x + by.w - a[0] - a[2] } else { by.x + a[0] }, y: by.y + a[1], w: a[2], h: a[3], ..by } }
+        }
+        if ties { place_tied(d, mut f, id, ox, oy, by) } else { let _ = place_out(d, mut f, id, ox, oy, by, .None) }
     } else {
         if f.look(id).position == "sticky" && !(f.frames[i].what is .Text | .Inline) { f.stuck.push(Stuck { id, x: 0.0, y: 0.0, ends: [0.0, 0.0] }) }
         f.frames[i].x += ox
@@ -2863,12 +2875,13 @@ priv fn window_or(mut f: Flow, id: u32, vw: f64, vh: f64) -> Part {
     Part { frame: k, x: one.x + s.border[3], y: one.y + s.border[0], w: one.w - s.border[3] - s.border[1], h: one.h - s.border[0] - s.border[2], first: true, last: true }
 }
 
-priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part) {
+/// `at`, moved so that `size` fits from `lo` to `hi`, with `lo` first. Without any room there it stays where it is.
+priv fn kept_in(at: f64, size: f64, lo: f64, hi: f64) -> f64 { if hi <= lo { at } else { std.f64.max(lo, std.f64.min(at, hi - size)) } }
+
+/// Lays a box out of the flow out in its block and places it. Answers whether it fits between its sides.
+priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, ties: Option<Tied>) -> bool {
     let block: Part = around
     let i: u64 = id.to_u64()
-    if f.frames[i].area is .Some(a) {
-        if block.frame == f.frames[i].up { block = Part { x: if starts_right(f, block.frame) { block.x + block.w - a[0] - a[2] } else { block.x + a[0] }, y: block.y + a[1], w: a[2], h: a[3], ..block } }
-    }
     let m: Edges = edges(f.look(id), block.w)
     let side: [Option<f64>; 4] = [.None, .None, .None, .None]
     for k in 0..4 { side[k] = px_of(f.look(id).inset[k], .Some(if k % 2 == 0 { block.h } else { block.w })) }
@@ -2898,7 +2911,8 @@ priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part) 
     let told: Flowed = lay(d, mut f, id, w, tall, limits)
     let s: view Style = f.look(id)
     let spare_x: f64 = room - w
-    let spare_y: f64 = block.h - (side[0] ?? 0.0) - (side[2] ?? 0.0) - m.mt - m.mb - told.h
+    let high: f64 = block.h - (side[0] ?? 0.0) - (side[2] ?? 0.0)
+    let spare_y: f64 = (if own_y { std.f64.max(0.0, high) } else { high }) - m.mt - m.mb - told.h
     let left: bool = s.margin[3] == .Auto
     let right: bool = s.margin[1] == .Auto
     let above: bool = s.margin[0] == .Auto
@@ -2917,10 +2931,25 @@ priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part) 
         _ => oy + f.frames[i].y - f.frames[i].pin[1] * (told.h + m.mt + m.mb) + m.mt,
     }
     // One that asks for a place and does not fit between its sides stays inside the block around it, if it can.
-    if own_x && both && spare_x < 0.0 && !left && !right {
+    let far: [bool; 2] = [spare_x < 0.0, spare_y < 0.0]
+    if ties is .Some(t) {
+        // In the middle of another box, but between its own sides if it can.
+        if t.mid[0] is .Some(v) { x = kept_in(v - (w + m.ml + m.mr) / 2.0, w + m.ml + m.mr, block.x + (side[3] ?? 0.0), block.x + block.w - (side[1] ?? 0.0)) + m.ml }
+        if t.mid[1] is .Some(v) { y = kept_in(v - (told.h + m.mt + m.mb) / 2.0, told.h + m.mt + m.mb, block.y + (side[0] ?? 0.0), block.y + block.h - (side[2] ?? 0.0)) + m.mt }
+        // Then inside the block around, with its margins.
+        if t.held[0] && far[0] { let e: f64 = t.limit.x + t.limit.w - w - m.mr; x = if starts_right(f, block.frame) { std.f64.min(e, std.f64.max(x, t.limit.x + m.ml)) } else { std.f64.max(t.limit.x + m.ml, std.f64.min(x, e)) }; far[0] = false }
+        if t.held[1] && far[1] { y = std.f64.max(t.limit.y + m.mt, std.f64.min(y, t.limit.y + t.limit.h - told.h - m.mb)); far[1] = false }
+        far = [far[0] && !t.free[0], far[1] && !t.free[1]]
+    }
+    if own_x && both && far[0] && !left && !right {
         x = if starts_right(f, block.frame) { std.f64.min(block.x + block.w - w, std.f64.max(x, block.x)) } else { std.f64.max(block.x, std.f64.min(x, block.x + block.w - w - m.mr)) }
     }
-    if own_y && side[0] is .Some(_) && side[2] is .Some(_) && spare_y < 0.0 && !above && !below { y = std.f64.max(block.y, std.f64.min(y, block.y + block.h - told.h - m.mb)) }
+    if own_y && side[0] is .Some(_) && side[2] is .Some(_) && far[1] && !above && !below { y = std.f64.max(block.y, std.f64.min(y, block.y + block.h - told.h - m.mb)) }
+    if side[0] is .None && side[2] is .None {
+        let from: f64 = oy + f.frames[i].y - block.y
+        spare_y = (if f.frames[i].pin[1] == 0.0 { block.h - from } else if f.frames[i].pin[1] == 1.0 { from } else { 2.0 * std.f64.min(from, block.h - from) }) - m.mt - m.mb - told.h
+    }
     f.frames[i].x = x
     f.frames[i].y = y
+    spare_x >= -HAIR && spare_y >= -HAIR
 }

@@ -78,6 +78,9 @@ Done:
   remembers its last answer. `Room` says what a box may be high and whether percentages inside have a height to refer to.
 - `float.blood`: floats, `clear`, lines and blocks beside them, by Chromium's rules. `Flow.floats` is the list of the box that keeps them in
   and `Flow.at` the place in it of what is being laid out. A page without floats goes past all of this.
+- `anchor.blood`: boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center`, `@position-try` and the ways to flip, `position-try-order`, `position-visibility`. Such a box waits
+  in `Flow.late` until all else has its place (`tie_all`). Then `worked_out` fills in its style for the box it goes by, once for everything there is to try, and `place_out` says whether it fits. A declaration with
+  `anchor()` is kept as text in `Ties.calls`. A fixed box tied to one of the page scrolls along with it. `anchors-valid` works here, and not in Chromium. A name that is nowhere is reported.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
   and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are not parted, with a report where that shows.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
@@ -177,7 +180,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -241,6 +244,9 @@ Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off.
 1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures. With masks, shapes
 and inline elements in pieces, 24,000 more damaged pages: none either; with shadows of text, counters, `contain` and animations 14,000, after one that hung
 on a blur of a billion pixels.
+
+Of boxes tied to another: 1,200 random ones with areas, sides, sizes, alignment and up to three things to try, a quarter from right to left: 6 are off, most of them with
+`anchor-center` next to a side of its own. 4,000 damaged layouts and 500 pages: no failures.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
 that save and compare them are not kept here. Of all 21,083 boxes 93.8% are within a pixel of Chromium's place for them, and on 17 of the 19 that were compared

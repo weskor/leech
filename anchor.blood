@@ -1,0 +1,589 @@
+/// Boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center` and what to try when there is no
+/// room. Such a box waits until the rest of the page has its place (`Flow.late`); then its style is worked out for the box it goes by.
+namespace leech
+
+pub struct Ties {
+    /// `anchor-name` and `anchor-scope`.
+    priv names: Vec<str> = [],
+    priv scope: Vec<str> = [],
+    /// `position-anchor`.
+    priv by: str = "",
+    /// `position-area` across and down. A `~` before a word goes by the direction of the box around, a `^` by its own.
+    priv area: Vec<str> = [],
+    priv tries: Vec<str> = [],
+    priv order: str = "normal",
+    priv shown: str = "anchors-visible",
+    /// Properties with `anchor()` or `anchor-size()` in them, as they are written.
+    priv calls: Vec<(str, str)> = [],
+}
+
+/// A box that waits, with what it was going to be placed by.
+@derive(Copy)
+priv struct Late { priv id: u32, priv ox: f64, priv oy: f64, priv around: Part }
+
+/// What placing a box by another one changes: a middle to go by, and on which axes it has to stay inside what.
+@derive(Copy)
+priv struct Tied { priv limit: Part, priv mid: [Option<f64>; 2], priv held: [bool; 2], priv free: [bool; 2] }
+
+@derive(Copy)
+priv struct Anchor { priv frame: u32, priv place: u32 }
+
+priv const TIED: str = "top right bottom left margin-top margin-right margin-bottom margin-left width height min-width min-height max-width max-height"
+
+priv fn has_anchor(v: str) -> bool { v.contains("anchor(") || v.contains("anchor-size(") }
+
+priv fn ties_of(mut s: Style) { if s.ties.len() == 0 { s.ties.push(Ties {}) } }
+
+/// Whether a box out of the flow has to wait for another.
+priv fn waits_for(s: Style) -> bool {
+    if s.align_self == "anchor-center" || s.justify_self == "anchor-center" { return true }
+    if s.ties.len() == 0 { return false }
+    let t: view Ties = s.ties[0]
+    t.calls.len() > 0 || t.area.len() > 0 || t.tries.len() > 0 || t.by != "" || t.shown == "no-overflow"
+}
+
+/// Keeps a value with `anchor()` for later. Answers whether it can be understood.
+priv fn tie_value(mut s: Style, name: str, v: str) -> bool {
+    let trial: Style = Style {}
+    let probe: Option<str> = fill_calls(v, name, 0) { (_: str, _: str, _: bool) -> Option<f64> => .Some(1.0) }
+    let .Some(plain_one) = probe else { return false }
+    if !(set(mut trial, Style {}, Around {}, name, plain_one) is .Yes) { return false }
+    let _ = set(mut s, Style {}, Around {}, name, "inherit")
+    ties_of(mut s)
+    s.ties[0].calls.push((name.clone(), v.clone()))
+    true
+}
+
+/// Forgets a value that waits, as another one takes its place.
+priv fn drop_call(mut s: Style, name: str) {
+    let left: Vec<(str, str)> = []
+    for x in s.ties[0].calls { if x.0 != name { left.push(x.clone()) } }
+    s.ties[0].calls = move left
+}
+
+/// The properties of this file.
+priv fn set_ties(mut s: Style, o: Style, name: str, v: str) -> bool {
+    ties_of(mut s)
+    let low: str = lower(v)
+    if v == "inherit" {
+        let from: Ties = if o.ties.len() > 0 { o.ties[0].clone() } else { Ties {} }
+        match name {
+            "anchor-name" => { s.ties[0].names = from.names.clone() }, "anchor-scope" => { s.ties[0].scope = from.scope.clone() }, "position-anchor" => { s.ties[0].by = from.by.clone() },
+            "position-area" => { s.ties[0].area = from.area.clone() }, "position-try-fallbacks" => { s.ties[0].tries = from.tries.clone() },
+            "position-try-order" => { s.ties[0].order = from.order.clone() }, "position-try" => { s.ties[0].order = from.order.clone(); s.ties[0].tries = from.tries.clone() }, _ => { s.ties[0].shown = from.shown.clone() },
+        }
+        return true
+    }
+    match name {
+        "anchor-name" | "anchor-scope" => {
+            let out: Vec<str> = []
+            if low != "none" { for t in split_top(v, ',') { let one: str = t.trim().clone(); if name == "anchor-scope" && lower(one) == "all" { one = "all" } else if !is_dashed(one) { return false }; out.push(one) } }
+            if name == "anchor-name" { s.ties[0].names = move out } else { s.ties[0].scope = move out }
+            true
+        },
+        "position-anchor" => { if low is "auto" | "none" | "normal" { s.ties[0].by = ""; return true }; s.ties[0].by = v.clone(); is_dashed(v) },
+        "position-area" => { if low == "none" { s.ties[0].area.clear(); return true }; match tie_area(low) { .Some(a) => { s.ties[0].area = a; true }, .None => false } },
+        "position-try-fallbacks" => {
+            let out: Vec<str> = []
+            if low != "none" { for t in split_top(v, ',') { if !is_try(t.trim()) { return false }; out.push(t.trim().clone()) } }
+            s.ties[0].tries = move out
+            true
+        },
+        "position-try-order" => { s.ties[0].order = low; has_word("normal most-width most-height most-inline-size most-block-size", s.ties[0].order) },
+        "position-try" => {
+            let t: Vec<str> = split_top(v, ' ')
+            if t.len() == 0 { return false }
+            let first: str = lower(t[0])
+            let ordered: bool = has_word("normal most-width most-height most-inline-size most-block-size", first)
+            s.ties[0].order = if ordered { first } else { "normal" }
+            set_ties(mut s, o, "position-try-fallbacks", if ordered { std.text.join(t[1..t.len()].to_vec(), " ") } else { v.clone() })
+        },
+        _ => {
+            for t in split_top(low, ' ') { if !(t is "always" | "anchors-visible" | "anchors-valid" | "no-overflow") { return false } }
+            if low == "" { return false }
+            s.ties[0].shown = low
+            true
+        },
+    }
+}
+
+priv fn is_dashed(s: str) -> bool { s.len() > 2 && s.starts_with("--") && ident_end(s, 0) == s.len() }
+
+/// One of the things to try: a named rule, ways to turn around, or another area.
+priv fn is_try(s: str) -> bool {
+    let named: bool = false
+    let t: Vec<str> = split_top(s, ' ')
+    for x in t { if is_dashed(x) { if named { return false }; named = true } else if !is_flip(lower(x)) { return t.len() > 0 && !named && tie_area(lower(s)) is .Some(_) } }
+    t.len() > 0
+}
+
+priv fn is_flip(s: str) -> bool { s is "flip-block" | "flip-inline" | "flip-start" | "flip-x" | "flip-y" }
+
+/// A word of `position-area`: 0 for across, 1 for down and 2 for either, what sort of word it is, and what it says.
+priv fn area_word(s: str) -> Option<(u8, u8, str)> {
+    if s == "center" { return .Some((2, 0, "center")) }
+    if s == "span-all" { return .Some((2, 0, "span-all")) }
+    let span: str = if s.starts_with("span-") { "span-" } else { "" }
+    let rest: str = s[span.len()..s.len()].clone()
+    let sign: str = "~"
+    if rest.starts_with("self-") { sign = "^"; rest = rest[5..rest.len()].clone() }
+    // Words with `self` in them only go with others that have it.
+    let own: u8 = if sign == "^" { 2 } else { 0 }
+    if sign == "~" { match rest { "left" => return .Some((0, 1, "${span}start")), "right" => return .Some((0, 1, "${span}end")), "top" => return .Some((1, 1, "${span}start")), "bottom" => return .Some((1, 1, "${span}end")), _ => {} } }
+    match rest {
+        "x-start" => .Some((0, 1, "$sign${span}start")), "x-end" => .Some((0, 1, "$sign${span}end")), "y-start" => .Some((1, 1, "$sign${span}start")), "y-end" => .Some((1, 1, "$sign${span}end")),
+        "inline-start" => .Some((0, own + 2, "$sign${span}start")), "inline-end" => .Some((0, own + 2, "$sign${span}end")), "block-start" => .Some((1, own + 2, "$sign${span}start")), "block-end" => .Some((1, own + 2, "$sign${span}end")),
+        "start" => .Some((2, own + 3, "$sign${span}start")), "end" => .Some((2, own + 3, "$sign${span}end")),
+        _ => .None,
+    }
+}
+
+priv fn tie_area(v: str) -> Option<Vec<str>> {
+    let t: Vec<str> = split_top(v, ' ')
+    if t.len() == 0 || t.len() > 2 { return .None }
+    let .Some((axis, sort, word)) = area_word(t[0]) else { return .None }
+    if t.len() == 1 { return .Some(match axis { 0 => [word, "span-all"], 1 => ["span-all", word], _ => [word.clone(), word] }) }
+    let .Some((axis2, sort2, word2)) = area_word(t[1]) else { return .None }
+    if (sort != 0 && sort2 != 0 && sort != sort2) || (axis == axis2 && axis != 2) { return .None }
+    // Where both could be either, the first is for down.
+    .Some(if axis == 0 || (axis == 2 && axis2 == 1) { [word, word2] } else { [word2, word] })
+}
+
+/// `text` with every `anchor()` and `anchor-size()` filled in. `look` is given the name of the box or nothing, the word that says which
+/// side or size, and whether it is a size. `None` when one is not there and has nothing to fall back on.
+priv fn fill_calls(text: str, name: str, depth: u64, look: (str, str, bool) -> Option<f64> from { look }) -> Option<str> {
+    if depth > 16 { return .None }
+    let b: [u8] = text
+    let out: str = ""
+    let (i, from): (u64, u64) = (0, 0)
+    while i < b.len {
+        if b[i] != 'a' || (i > 0 && is_word(b[i - 1])) || !(text[i..b.len].starts_with("anchor(") || text[i..b.len].starts_with("anchor-size(")) { i += 1; continue }
+        let sized: bool = b[i + 6] == '-'
+        let open: u64 = i + (if sized { 11u64 } else { 6u64 })
+        let past: u64 = past_close(b, open)
+        let parts: Vec<str> = split_top(text[open + 1..inner_end(b, open, past)], ',')
+        let (who, side): (str, str) = ("", "")
+        for t in split_top(if parts.len() > 0 { parts[0].clone() } else { "" }, ' ') {
+            if is_dashed(t) { if who != "" { return .None }; who = t.clone() } else { if side != "" { return .None }; side = lower(t) }
+        }
+        let known: bool = if sized { side is "" | "width" | "height" | "block" | "inline" | "self-block" | "self-inline" } else { side is "inside" | "outside" | "top" | "left" | "right" | "bottom" | "start" | "end" | "self-start" | "self-end" | "center" || (side.ends_with("%") && plain(side[0..side.len() - 1], Around {}) is .Some(_)) }
+        // A side has to lie along the property it is for.
+        let across: bool = name.contains("left") || name.contains("right")
+        let fits: bool = sized || (has_word("top right bottom left", name) && !(side is "top" | "bottom" && across) && !(side is "left" | "right" && !across))
+        if !known || parts.len() > 2 { return .None }
+        out.push(text[from..i])
+        match if fits { look(who, side, sized) } else { Option<f64>.None } {
+            .Some(v) => out.push("${short_px(v)}px"),
+            .None => {
+                if parts.len() < 2 { return .None }
+                match fill_calls(parts[1].trim(), name, depth + 1, look) { .Some(x) => out.push("($x)"), .None => return .None }
+            },
+        }
+        i = std.num.max(past, i + 1)
+        from = i
+    }
+    out.push(text[from..b.len])
+    // A value that is only what it falls back on has no brackets around it.
+    let all: str = out.trim().clone()
+    if all.starts_with("(") && past_close(all, 0) == all.len() { all = all[1..all.len() - 1].trim().clone() }
+    .Some(all)
+}
+
+priv fn short_px(v: f64) -> str { "${std.f64.round(v * 4096.0) / 4096.0}" }
+
+// ── the boxes to go by ──────────────────────────────────────────────────────────────────────
+
+/// Gives all boxes that wait their place, in the order of the page.
+@inline(never)
+priv fn tie_all(d: Dom, mut f: Flow, vw: f64, vh: f64) {
+    while f.late.len() > 0 {
+        // Boxes that depend on the size of a container are made anew when that changes.
+        if f.places.len() != f.frames.len() { find_named(mut f) }
+        let at: u64 = 0
+        for k in 1..f.late.len() { if f.places[f.late[k].id.to_u64()] < f.places[f.late[at].id.to_u64()] { at = k } }
+        let one: Late = f.late[at]
+        let last: u64 = f.late.len() - 1
+        f.late[at] = f.late[last]
+        f.late.truncate(last)
+        f.now = one.id
+        settle(d, mut f, one.id, one.ox, one.oy, one.around, vw, vh)
+    }
+    f.now = NO_NODE
+}
+
+/// Finds the boxes with an `anchor-name`, and where every box comes on the page.
+priv fn find_named(mut f: Flow) {
+    f.places = Vec.filled(f.frames.len(), 0)
+    f.anchors.clear()
+    let next: Vec<u32> = [0]
+    let n: u32 = 0
+    while next.len() > 0 {
+        let k: u32 = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        n += 1
+        f.places[k.to_u64()] = n
+        let one: view Frame = f.frames[k.to_u64()]
+        if !(one.what is .Text | .Break) && one.via == NO_NODE && f.look(k).ties.len() > 0 && f.look(k).ties[0].names.len() > 0 { f.anchors.push(Anchor { frame: k, place: n }) }
+        for j in 0..one.guests.len() { next.push(one.guests[one.guests.len() - 1 - j]) }
+        for j in 0..one.kids.len() { next.push(one.kids[one.kids.len() - 1 - j]) }
+    }
+}
+
+priv fn is_inside(f: Flow, id: u32, top: u32) -> bool { let k: u32 = id; while k != NO_NODE { if k == top { return true }; k = above(f, k) }; false }
+
+/// Whether box `id` can go by `a`: that has its place first, in the same block or further in.
+priv fn may_go_by(f: Flow, id: u32, a: Anchor, name: str) -> bool {
+    if a.frame == id { return false }
+    let home: u32 = holder_of(f, id)
+    let k: u32 = a.frame
+    while k != NO_NODE {
+        let next: u32 = if f.frames[k.to_u64()].out { holder_of(f, k) } else { above(f, k) }
+        if next == home || (next == NO_NODE && f.frames[k.to_u64()].out) { if next != home || (f.frames[k.to_u64()].out && f.places[k.to_u64()] >= f.places[id.to_u64()]) { return false }; break }
+        k = next
+    }
+    if k == NO_NODE && home != NO_NODE { return false }
+    // Names stay inside the box that keeps them to itself.
+    k = a.frame
+    while k != NO_NODE {
+        if !(f.frames[k.to_u64()].what is .Text | .Break) && f.look(k).ties.len() > 0 { let s: Vec<str> = f.look(k).ties[0].scope.clone(); if s.contains("all") || s.contains(name) { return is_inside(f, id, k) } }
+        k = above(f, k)
+    }
+    true
+}
+
+/// The box called `name` for box `id`: the last one that can be it.
+priv fn anchor_for(f: Flow, id: u32, name: str) -> u32 {
+    if name == "" { return NO_NODE }
+    for n in 0..f.anchors.len() {
+        let a: Anchor = f.anchors[f.anchors.len() - 1 - n]
+        if f.look(a.frame).ties[0].names.contains(name) && may_go_by(f, id, a, name) { return a.frame }
+    }
+    NO_NODE
+}
+
+/// Whether nothing is left of box `k` after what cuts it off on the way up to `home`.
+priv fn out_of_sight(f: Flow, from: u32, home: u32) -> bool {
+    let left: Rect = frame_rect(f, from)
+    let k: u32 = from
+    while k != home && k != NO_NODE {
+        let up: u32 = if f.frames[k.to_u64()].out { holder_of(f, k) } else { above(f, k) }
+        if up == home || up == NO_NODE { return false }
+        if f.frames[up.to_u64()].what != .Inline && clips(f.look(up)) {
+            let r: Rect = inset(frame_rect(f, up), f.look(up).border)
+            if left.x >= r.x + r.w || left.y >= r.y + r.h || left.x + left.w <= r.x || left.y + left.h <= r.y { return true }
+            left = shared_part(left, r)
+        }
+        k = up
+    }
+    false
+}
+
+// ── placing ─────────────────────────────────────────────────────────────────────────────────
+
+/// A word of `position-area` as it is on the screen; `flips` says that lines there start at the right.
+priv fn area_seen(word: str, around: bool, own: bool) -> str {
+    let flips: bool = (word.starts_with("~") && around) || (word.starts_with("^") && own)
+    let bare: str = word.replace("~", "").replace("^", "")
+    if flips { other_end(bare) } else { bare }
+}
+
+priv fn other_end(w: str) -> str { if w.contains("start") { w.replace("start", "end") } else { w.replace("end", "start") } }
+
+/// The stretch of a block that a word of `position-area` stands for, given where the block and the box to go by start and end.
+priv fn area_span(word: str, lo: f64, a: f64, b: f64, hi: f64) -> (f64, f64) {
+    let (first, last): (f64, f64) = (std.f64.min(lo, a), std.f64.max(hi, b))
+    match word { "start" => (first, a), "end" => (b, last), "center" => (a, b), "span-start" => (first, b), "span-end" => (a, last), _ => (first, last) }
+}
+
+/// Places a box by the one it asks for, or as its styles say when that does not work.
+@inline(never)
+priv fn place_tied(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part) {
+    let i: u64 = id.to_u64()
+    let spot: u64 = f.frames[i].style.to_u64()
+    let base: Style = f.look(id).to_owned()
+    let stood: [f64; 2] = [f.frames[i].x, f.frames[i].y]
+    let options: Vec<Style> = [base.clone()]
+    let line: u32 = line_of(f, d, id)
+    if base.ties.len() > 0 {
+        let by: str = base.ties[0].by.clone()
+        if by != "" && anchor_for(f, id, by) == NO_NODE { f.css.say(line, "there is no box called `$by` that this one can go by") }
+        for (name, text) in base.ties[0].calls {
+            let got: Option<str> = fill_calls(text, name, 0) { (who: str, _: str, _: bool) -> Option<f64> => if anchor_for(f, id, if who == "" { by } else { who }) == NO_NODE { .None } else { .Some(0.0) } }
+            if got is .None { f.css.say(line, "`$name: $text` finds no box to go by") }
+        }
+    }
+    if base.ties.len() > 0 { for t in base.ties[0].tries { if move tried(mut f, base, t, line) is .Some(s) { options.push(move s) } } }
+    let order: Vec<u64> = [k for k in 0..options.len()]
+    let wish: str = if base.ties.len() > 0 { base.ties[0].order.clone() } else { "normal" }
+    if wish != "normal" && options.len() > 1 {
+        // The one with the most room first.
+        let down: bool = wish is "most-height" | "most-block-size"
+        let rooms: Vec<f64> = []
+        for s in options { let (own, block, tied) = worked_out(f, id, s, around); let r: [f64; 2] = room_for(own, block, tied); rooms.push(if down { r[1] } else { r[0] }) }
+        order.sort_by { (a: u64, b: u64) -> Ordering => if rooms[a] == rooms[b] { a.cmp(b) } else if rooms[a] > rooms[b] { .Less } else { .Greater } }
+    }
+    let fits: bool = false
+    for n in 0..=order.len() {
+        // When nothing fits it stands as it asked first.
+        let k: u64 = if n < order.len() { order[n] } else { 0 }
+        if n == order.len() && order.len() == 1 { break }
+        let (own, block, tied) = worked_out(f, id, options[k], around)
+        f.styles[spot] = move own
+        f.frames[i].min_w = -1.0
+        f.frames[i].x = stood[0]
+        f.frames[i].y = stood[1]
+        fits = place_out(d, mut f, id, ox, oy, block, .Some(tied))
+        if fits { break }
+    }
+    if base.ties.len() == 0 { return }
+    // A fixed box tied to one that scrolls goes along with it.
+    if f.pinned.len() > 0 && f.pinned[f.pinned.len() - 1] == id && scrolls_off(f, id, base.ties[0]) { f.pinned.truncate(f.pinned.len() - 1) }
+    let shown: str = base.ties[0].shown.clone()
+    let gone: bool = false
+    let a: u32 = anchor_for(f, id, base.ties[0].by)
+    if shown.contains("anchors-visible") && a != NO_NODE { gone = out_of_sight(f, a, holder_of(f, id)) }
+    if shown.contains("anchors-valid") && a == NO_NODE { gone = true }
+    if shown.contains("no-overflow") && !fits { gone = true }
+    if gone { f.styles[spot].opacity = 0.0 }
+}
+
+/// Whether a box goes by one that moves when the page is scrolled.
+priv fn scrolls_off(f: Flow, id: u32, t: Ties) -> bool {
+    if t.area.len() == 0 && t.calls.len() == 0 { return false }
+    let k: u32 = anchor_for(f, id, t.by)
+    if k == NO_NODE { return false }
+    while k != NO_NODE { if f.pinned.contains(k) { return false }; k = if f.frames[k.to_u64()].out { holder_of(f, k) } else { above(f, k) } }
+    true
+}
+
+/// The style with everything filled in that goes by other boxes, the block it is then placed in, and what else changes.
+@inline(never)
+priv fn worked_out(f: Flow, id: u32, from: Style, around: Part) -> (Style, Part, Tied) {
+    let s: Style = from.clone()
+    let block: Part = around
+    let tied: Tied = Tied { limit: around, mid: [.None, .None], held: [false, false], free: [false, false] }
+    let t: Ties = if s.ties.len() > 0 { s.ties[0].clone() } else { Ties {} }
+    let back: bool = starts_right(f, around.frame)
+    let main: u32 = anchor_for(f, id, t.by)
+    let at: Rect = if main == NO_NODE { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { anchor_rect(f, id, main) }
+    let said: [bool; 2] = [!(s.justify_self is "auto" | "normal"), !(s.align_self is "auto" | "normal")]
+    if t.area.len() == 2 && main != NO_NODE {
+        let (x, y): (str, str) = (area_seen(t.area[0], back, s.text.rtl), area_seen(t.area[1], false, false))
+        let (x0, x1) = area_span(x, around.x, at.x, at.x + at.w, around.x + around.w)
+        let (y0, y1) = area_span(y, around.y, at.y, at.y + at.h, around.y + around.h)
+        block = Part { x: x0, y: y0, w: x1 - x0, h: y1 - y0, ..around }
+        tied.held = [true, true]
+        if s.justify_self is "auto" | "normal" { s.justify_self = toward(x); if back && s.justify_self is "start" | "end" { s.justify_self = other_end(s.justify_self) } }
+        if s.align_self is "auto" | "normal" { s.align_self = toward(y) }
+    }
+    let c: Around = Around { em: s.text.size, color: s.text.color, dark: s.text.dark, ..f.css.around }
+    let own_back: bool = s.text.rtl
+    if s.ties.len() > 0 { s.ties[0].calls.clear() }
+    for (name, text) in t.calls {
+        let got: Option<str> = fill_calls(text, name, 0) { (who: str, side: str, sized: bool) -> Option<f64> => {
+            let a: u32 = if who == "" { main } else { anchor_for(f, id, who) }
+            if a == NO_NODE { .None } else { .Some(measured(anchor_rect(f, id, a), name, side, sized, block, back, own_back)) }
+        } }
+        let fine: bool = match got { .Some(v) => set(mut s, Style {}, c, name, v) is .Yes, .None => false }
+        if !fine { let _ = set(mut s, Style {}, c, name, "inherit") }
+    }
+    for k in 0..2 {
+        let middle: bool = (if k == 0 { s.justify_self.clone() } else { s.align_self.clone() }) == "anchor-center"
+        if middle && main == NO_NODE { if k == 0 { s.justify_self = "center" } else { s.align_self = "center" }; continue }
+        if !middle && !tied.held[k] { continue }
+        let (a, b): (u64, u64) = if k == 0 { (3, 1) } else { (0, 2) }
+        let (from, size): (f64, f64) = if k == 0 { (block.x, block.w) } else { (block.y, block.h) }
+        let (first, last): (Option<f64>, Option<f64>) = (px_of(s.inset[a], .Some(size)), px_of(s.inset[b], .Some(size)))
+        // With one side of its own a box in an area stands at that side, unless it says how to stand.
+        let one: bool = (first is .Some(_)) != (last is .Some(_))
+        // One that stands at its own side may stick out.
+        tied.held[k] = said[k] || !one
+        tied.free[k] = !tied.held[k]
+        if !said[k] && one {
+            let start: bool = (first is .Some(_)) != (k == 0 && back)
+            if k == 0 { s.justify_self = if start { "start" } else { "end" } } else { s.align_self = if start { "start" } else { "end" } }
+        } else if middle {
+            tied.mid[k] = .Some(if k == 0 { at.x + at.w / 2.0 } else { at.y + at.h / 2.0 })
+        }
+        // Open sides are at the edge and open margins are nothing; sides that cross leave no room, from where a line starts.
+        let (lo, hi): (f64, f64) = (first ?? 0.0, last ?? 0.0)
+        if lo + hi > size { if k == 0 && back { lo = size - hi } else { hi = size - lo } }
+        s.inset[a] = .Len { px: lo, pct: 0.0 }
+        s.inset[b] = .Len { px: hi, pct: 0.0 }
+        if s.margin[a] == .Auto { s.margin[a] = .Len { px: 0.0, pct: 0.0 } }
+        if s.margin[b] == .Auto { s.margin[b] = .Len { px: 0.0, pct: 0.0 } }
+        let (x0, x1): (f64, f64) = (from + lo, from + size - hi)
+        if k == 0 {
+            let far: f64 = std.f64.max(x1, around.x + around.w)
+            tied.limit.x = std.f64.min(x0, around.x)
+            tied.limit.w = far - tied.limit.x
+        } else {
+            let far: f64 = std.f64.max(x1, around.y + around.h)
+            tied.limit.y = std.f64.min(x0, around.y)
+            tied.limit.h = far - tied.limit.y
+        }
+    }
+    (s, block, tied)
+}
+
+/// Where the box to go by is seen, with the transforms on the way up to the block that holds both.
+priv fn anchor_rect(f: Flow, id: u32, a: u32) -> Rect {
+    let r: Rect = frame_rect(f, a)
+    let home: u32 = holder_of(f, id)
+    let k: u32 = a
+    while k != NO_NODE && k != home {
+        if !(f.frames[k.to_u64()].what is .Text | .Inline | .Break) && moved(f.look(k)) { r = seen_outside(f, k, r) }
+        k = if f.frames[k.to_u64()].out { holder_of(f, k) } else { above(f, k) }
+    }
+    r
+}
+
+/// How a box stands in its part of the block when it does not say: next to the box it goes by.
+priv fn toward(area: str) -> str { match area { "start" | "span-start" => "end", "end" | "span-end" => "start", "center" => "center", _ => "anchor-center" } }
+
+/// What `anchor()` or `anchor-size()` comes to for the property `name`, with `r` for the box it goes by.
+priv fn measured(r: Rect, name: str, side: str, sized: bool, block: Part, back: bool, own_back: bool) -> f64 {
+    let across: bool = name.contains("left") || name.contains("right") || name.contains("width")
+    if sized { return match side { "width" | "inline" | "self-inline" => r.w, "height" | "block" | "self-block" => r.h, _ => if across { r.w } else { r.h } } }
+    let ends: bool = name is "right" | "bottom"
+    let share: f64 = match side {
+        "left" | "top" => 0.0, "right" | "bottom" => 1.0, "center" => 0.5,
+        "start" => if across && back { 1.0 } else { 0.0 }, "end" => if across && back { 0.0 } else { 1.0 },
+        "self-start" => if across && own_back { 1.0 } else { 0.0 }, "self-end" => if across && own_back { 0.0 } else { 1.0 },
+        "inside" => if ends { 1.0 } else { 0.0 }, "outside" => if ends { 0.0 } else { 1.0 },
+        _ => { let p: f64 = (plain(side[0..std.num.max(side.len(), 1) - 1], Around {}) ?? 0.0) / 100.0; if across && back { 1.0 - p } else { p } },
+    }
+    if across { let x: f64 = r.x + r.w * share; if ends { block.x + block.w - x } else { x - block.x } } else { let y: f64 = r.y + r.h * share; if ends { block.y + block.h - y } else { y - block.y } }
+}
+
+/// The room between the sides of a box in its block, across and down.
+priv fn room_for(s: Style, block: Part, tied: Tied) -> [f64; 2] {
+    [block.w - (px_of(s.inset[3], .Some(block.w)) ?? 0.0) - (px_of(s.inset[1], .Some(block.w)) ?? 0.0), block.h - (px_of(s.inset[0], .Some(block.h)) ?? 0.0) - (px_of(s.inset[2], .Some(block.h)) ?? 0.0)]
+}
+
+// ── what to try ─────────────────────────────────────────────────────────────────────────────
+
+/// The style with one of the `position-try-fallbacks` in it.
+@inline(never)
+priv fn tried(mut f: Flow, base: Style, what: str, line: u32) -> Option<Style> {
+    let s: Style = base.clone()
+    let t: Vec<str> = split_top(what, ' ')
+    if t.len() > 0 && !is_dashed(t[0]) && !is_flip(lower(t[0])) && !(t.len() > 1 && is_dashed(t[1])) {
+        // Another area, with all else as it is.
+        let .Some(a) = tie_area(lower(what)) else { return .None }
+        s.ties[0].area = a
+        return .Some(s)
+    }
+    for name in t {
+        if !is_dashed(name) { continue }
+        let .Some(rule) = f.css.sheet.tries.get_cloned(name) else { f.css.say(line, "there is no `@position-try $name`"); return .None }
+        let c: Around = Around { em: s.text.size, color: s.text.color, dark: s.text.dark, ..f.css.around }
+        for dec in rule {
+            let own: str = if dec.turns && s.text.rtl { turned(dec.name) } else { dec.name.clone() }
+            let v: str = dec.value.clone()
+            if v.contains("var(") { v = f.css.var_filled(v, s.scope) ?? "inherit" }
+            // Values of the whole page have no parent here, so what goes back goes to the first value.
+            if lower(v) is "initial" | "unset" | "revert" | "revert-layer" { v = "inherit" }
+            if !(set(mut s, Style {}, c, own, v) is .Yes) { f.css.say(dec.line, "`${dec.name}: ${dec.value}` does nothing in `@position-try`") }
+        }
+    }
+    for w in t { match lower(w) { "flip-inline" | "flip-x" => flip_side(mut s, 0), "flip-block" | "flip-y" => flip_side(mut s, 1), "flip-start" => flip_start(mut s), _ => {} } }
+    .Some(s)
+}
+
+/// Reads `@position-try --name`.
+priv fn read_try(mut sh: Sheet, name: str, inside: Vec<Decl>, line: u32) {
+    if !is_dashed(name) { note(mut sh, line, "`@position-try $name` needs a name that starts with `--`"); return }
+    let out: Vec<Decl> = []
+    for x in inside {
+        let one: Decl = x.clone()
+        modernize(mut one)
+        if has_word(TIED, one.name) || has_word("inset inset-block inset-inline margin margin-block margin-inline align-self justify-self place-self position-anchor position-area", one.name) { out.push(move one) } else { note(mut sh, x.line, "`${x.name}` has no place in `@position-try`") }
+    }
+    sh.tries.insert(name.clone(), move out)
+}
+
+/// Turns a box around across (0) or down (1): everything that says left says right.
+priv fn flip_side(mut s: Style, k: u64) {
+    let (a, b): (u64, u64) = if k == 0 { (3, 1) } else { (0, 2) }
+    let (x, y): (Size, Size) = (s.inset[a], s.margin[a])
+    s.inset[a] = s.inset[b]
+    s.margin[a] = s.margin[b]
+    s.inset[b] = x
+    s.margin[b] = y
+    if k == 0 { s.justify_self = turned_place(s.justify_self) } else { s.align_self = turned_place(s.align_self) }
+    if s.ties.len() == 0 { return }
+    if s.ties[0].area.len() == 2 { s.ties[0].area[k] = other_end(s.ties[0].area[k]) }
+    let (p, q): (str, str) = if k == 0 { ("left", "right") } else { ("top", "bottom") }
+    for n in 0..s.ties[0].calls.len() {
+        let (name, text): (str, str) = s.ties[0].calls[n].clone()
+        if !name.contains(p) && !name.contains(q) { continue }
+        let own: str = if name.contains(p) { name.replace(p, q) } else { name.replace(q, p) }
+        s.ties[0].calls[n] = (own, turned_sides(text, k))
+    }
+}
+
+priv fn turned_place(v: str) -> str { match v { "left" => "right", "right" => "left", _ => if v.contains("start") || v.ends_with("end") { other_end(v) } else { v.clone() } } }
+
+/// The sides in every `anchor()` of a value, the other way around. With 2 for `k` across becomes down, and with 3 too, for lines that start at the right.
+priv fn turned_sides(text: str, k: u64) -> str {
+    let b: [u8] = text
+    let out: str = ""
+    let (i, from): (u64, u64) = (0, 0)
+    while i < b.len {
+        let sized: bool = text[i..b.len].starts_with("anchor-size(")
+        if !(text[i..b.len].starts_with("anchor(") || (sized && k >= 2)) { i += 1; while i < b.len && (b[i] & 0xC0) == 0x80 { i += 1 }; continue }
+        let open: u64 = i + (if sized { 11u64 } else { 6u64 })
+        let end: u64 = open + 1
+        while end < b.len && b[end] != ',' && b[end] != ')' && b[end] != '(' { end += 1 }
+        out.push(text[from..open + 1])
+        let words: Vec<str> = []
+        for t in split_top(text[open + 1..end], ' ') {
+            let w: str = lower(t)
+            words.push(if k >= 2 { if is_dashed(t) { t.clone() } else { other_axis(w, k == 3) } }
+                else { match w { "left" => "right", "right" => "left", "top" => "bottom", "bottom" => "top", "start" => "end", "end" => "start", "self-start" => "self-end", "self-end" => "self-start", _ => if w.ends_with("%") { "${100.0 - (plain(w[0..w.len() - 1], Around {}) ?? 0.0)}%" } else { t.clone() } } })
+        }
+        out.push(std.text.join(words, " "))
+        from = end
+        i = end
+    }
+    out.push(text[from..b.len])
+    out
+}
+
+/// Turns a box over the line from its start to its far corner: what was across is down.
+priv fn flip_start(mut s: Style) {
+    let (i, m): ([Size; 4], [Size; 4]) = (s.inset, s.margin)
+    let back: bool = s.text.rtl
+    // Top changes with where a line starts, and bottom with where it ends.
+    s.inset = if back { [i[1], i[0], i[3], i[2]] } else { [i[3], i[2], i[1], i[0]] }
+    s.margin = if back { [m[1], m[0], m[3], m[2]] } else { [m[3], m[2], m[1], m[0]] }
+    let (a, b, c): (Size, Size, Size) = (s.width, s.min_width, s.max_width)
+    s.width = s.height
+    s.min_width = s.min_height
+    s.max_width = s.max_height
+    s.height = a
+    s.min_height = b
+    s.max_height = c
+    let place: str = s.align_self.clone()
+    s.align_self = s.justify_self.clone()
+    s.justify_self = place
+    if s.ties.len() == 0 { return }
+    if s.ties[0].area.len() == 2 { let (x, y): (str, str) = (s.ties[0].area[0].clone(), s.ties[0].area[1].clone()); s.ties[0].area = [over_line(y, back), over_line(x, back)] }
+    for n in 0..s.ties[0].calls.len() {
+        let (name, text): (str, str) = s.ties[0].calls[n].clone()
+        let own: str = ""
+        for part in split_top(name, '-') { if own != "" { own.push("-") }; own.push(other_axis(part, back)) }
+        s.ties[0].calls[n] = (own, turned_sides(text, if back { 3 } else { 2 }))
+    }
+}
+
+/// A word for a side of the screen changes ends when it goes to the other axis and lines start at the right.
+priv fn over_line(w: str, back: bool) -> str { if back && !w.starts_with("~") && !w.starts_with("^") { other_end(w) } else { w.clone() } }
+
+priv fn other_axis(w: str, back: bool) -> str {
+    match w {
+        "left" => if back { "bottom" } else { "top" }, "right" => if back { "top" } else { "bottom" }, "top" => if back { "right" } else { "left" }, "bottom" => if back { "left" } else { "right" },
+        "width" => "height", "height" => "width", "block" => "inline", "inline" => "block", "self-block" => "self-inline", "self-inline" => "self-block", _ => w.clone(),
+    }
+}
