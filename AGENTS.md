@@ -122,7 +122,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -158,10 +158,11 @@ only padding at the end of a full line.
 Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off. Of 480 more with `break-*`, limits and right to left too, 30. Of
 1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures.
 
-Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw, in 0.03 to 0.22 s and
-18 to 161 MB. The pages and the scripts that save and compare them are not kept here. On 8 of
-the 19 that were compared more than 95% of the boxes are within a pixel of Chromium's place for them. Over all 21,000 boxes it is 67%, as one wrong height moves
-everything under it. One is written for quirks mode and cannot come out right.
+Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
+that save and compare them are not kept here. Of all 21,094 boxes 85% are within a pixel of Chromium's place for them, and on 14 of the 19 that were compared
+more than 95%. What is left: Hacker News, which is written for quirks mode and cannot come out right; MDN, whose parts are in shadow DOM (`<template shadowrootmode>`),
+which leech does not know; and letters of other scripts on Wikipedia, for which Chromium takes fonts of the machine. In the saved copies `content-visibility: auto`
+was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.
@@ -254,6 +255,7 @@ and net, providers supplied by the host, a very fast cold start.
 - `lay` remembers by width, height and `Room`. What else an answer comes to depend on has to go in `key_of`, or a box is taken
   for one that was laid out before. For a height that is only needed to go on with, call `measure`: laying out twice per level
   doubles the work at every level.
+- Chromium keeps places and sizes in 64ths of a pixel and drops the rest. `px_of` does the same through `cut64`; use `exact_px` where nothing is laid out.
 - `currentcolor` is passed down as a word, not as a colour: it is `Ink.Auto` until painting.
 - Functions that call themselves for every level of a page keep their locals small: what needs a `Style` or a canvas
   goes in an `@inline(never)` helper that is done before going deeper. A level cost 10 KB of stack before that.
