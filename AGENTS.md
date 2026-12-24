@@ -58,8 +58,10 @@ Done:
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
   controls, `aspect-ratio`, `align-content` on blocks. Boxes hang in one list of `Frame`s; `lay` answers with a height and
   remembers its last answer. `Room` says what a box may be high and whether percentages inside have a height to refer to.
+- `float.blood`: floats, `clear`, lines and blocks beside them, by Chromium's rules. `Flow.floats` is the list of the box that keeps them in
+  and `Flow.at` the place in it of what is being laid out. A page without floats goes past all of this.
 - `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` for rows. `table.blood`: column widths, spans,
-  shared borders, captions.
+  shared borders, captions, and rows and cells for what stands loose in a table.
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host calls
   `wanted_pictures`, reads the bytes and passes a `read_picture` for each; `data:` URLs need no host.
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
@@ -91,7 +93,7 @@ Done:
   `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
-lines that break between words, soft hyphens, floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
+lines that break between words, soft hyphens, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
 `<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
 dotted underlines, sliders and date fields. Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
@@ -99,7 +101,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
 All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
-so are the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
+so are the 35 on `bench/more/floats.html`, the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -124,7 +126,12 @@ that make these pages are not kept here. Known differences, left as they are:
 - on purpose: collapsed borders of rows without borders, and an inline box's edge counted with the widest word.
 `safe` and `unsafe` are reported.
 
-After that, 7,500 damaged layouts with a wider list of properties: no failures.
+Of floats: 700 random boxes of floats, cleared blocks, text and boxes that keep floats out, counted the same way: 34 are off, and 52 of 700 from right to
+left, most of them by the place of a box with nothing in it. Known differences: an empty box after a `<br>` or after floats, `clear` on a block that
+is empty itself beside a float without a height, a `<br clear>` at the end of an inline box (it clears here, not in Chromium), and an empty box with
+only padding at the end of a full line.
+
+After that, 7,500 damaged layouts with a wider list of properties, and 12,000 more with floats: no failures.
 
 Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<svg>`, linear gradients and inheritance, against Chromium's
 pixels: 19 have more than 20 pixels off by over a quarter of the scale. Of 1,200 more with radial gradients, boxes that cut off, `fill-rule` and

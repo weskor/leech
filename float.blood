@@ -1,0 +1,373 @@
+/// Floats: boxes at the side, with lines and blocks going around them. Every box that keeps its floats to itself has
+/// one list of them, in places relative to its border box; `Flow.floats` is the list of the one being laid out,
+/// `Flow.at` where the frame being laid out is in it. Sides are real sides here, also from right to left.
+namespace leech
+
+/// A float with its margins, and how far down it and those before it go. No float stands above one before it.
+@derive(Copy)
+pub struct Floated { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub right: bool, pub low: f64 = 0.0 }
+
+/// No float reaches down to here.
+priv const NO_LOW: f64 = -1e9
+
+/// Lines beside floats: what is in one, where it starts from the top of the content, and the room taken on both sides.
+@derive(Copy)
+priv struct RowAt { priv from: u64, priv to: u64, priv y: f64, priv l: f64, priv r: f64 }
+
+priv fn floats(f: Flow, id: u32) -> bool { f.look(id).float != "none" && !f.frames[id.to_u64()].out && f.frames[id.to_u64()].what == .Block }
+
+/// A cell that marks where in the text a float was written, in the lines of `home`.
+priv fn marks_float(f: Flow, home: u32, c: Cell) -> bool { c.kind == .Wall && c.frame != home && floats(f, c.frame) }
+
+/// Whether anything in a frame floats without a box in between that keeps it in.
+priv fn bears(mut f: Flow, id: u32) -> bool {
+    let i: u64 = id.to_u64()
+    if f.frames[i].bears == 0 {
+        let found: bool = false
+        for z in 0..f.frames[i].kids.len() {
+            let k: u32 = f.frames[i].kids[z]
+            let what: What = f.frames[k.to_u64()].what
+            if f.frames[k.to_u64()].out || !(what is .Block | .Inline) { continue }
+            if floats(f, k) || ((what == .Inline || !shuts(f, k)) && bears(mut f, k)) { found = true; break }
+        }
+        f.frames[i].bears = if found { 2 } else { 1 }
+    }
+    f.frames[i].bears == 2
+}
+
+/// Whether a block keeps its floats in, and those around it out.
+priv fn shuts(f: Flow, id: u32) -> bool { f.frames[id.to_u64()].replaced || closed(f, id) }
+
+/// The room between `lo` and `hi` that floats leave from `y` on for `h` pixels down.
+priv fn room_beside(mut f: Flow, y: f64, h: f64, lo: f64, hi: f64) -> (f64, f64) {
+    let (l, r): (f64, f64) = (lo, hi)
+    if f.low <= y + 0.005 { return (l, r) }
+    let i: u64 = f.floats.len()
+    while i > 0 {
+        i -= 1
+        let q: Floated = f.floats[i]
+        if q.low <= y + 0.005 { break }
+        if i % 256 == 0 { f.work += 1 }
+        if q.w <= 0.0 || q.y + q.h <= y + 0.005 || q.y >= std.f64.max(y + h, y + 0.01) - 0.005 { continue }
+        if q.right { r = std.f64.min(r, q.x) } else { l = std.f64.max(l, q.x + q.w) }
+    }
+    (l, r)
+}
+
+/// Where the next float below `y` ends.
+priv fn next_low(f: Flow, y: f64) -> Option<f64> {
+    let out: Option<f64> = .None
+    let i: u64 = f.floats.len()
+    while i > 0 {
+        i -= 1
+        let q: Floated = f.floats[i]
+        if q.low <= y + 0.005 { break }
+        if q.w > 0.0 && q.y + q.h > y + 0.005 && q.y + q.h < (out ?? HUGE) { out = .Some(q.y + q.h) }
+    }
+    out
+}
+
+/// How far down `clear` takes a box.
+priv fn cleared_by(f: Flow, how: str, rtl: bool) -> f64 {
+    let out: f64 = NO_LOW
+    if how == "none" || f.floats.len() == 0 { return out }
+    let left: bool = how is "left" | "both" || how == (if rtl { "inline-end" } else { "inline-start" })
+    let right: bool = how is "right" | "both" || how == (if rtl { "inline-start" } else { "inline-end" })
+    let i: u64 = f.floats.len()
+    while i > 0 { i -= 1; let q: Floated = f.floats[i]; if q.low <= out { break }; if if q.right { right } else { left } { out = std.f64.max(out, q.y + q.h) } }
+    out
+}
+
+priv fn add_float(mut f: Flow, one: Floated) { f.low = std.f64.max(f.low, one.y + one.h); let q: Floated = one; q.low = f.low; f.floats.push(q) }
+
+priv fn goes_right(f: Flow, k: u32) -> bool {
+    let up: u32 = f.frames[k.to_u64()].up
+    let back: bool = up != NO_NODE && starts_right(f, up)
+    f.look(k).float == "right" || f.look(k).float == (if back { "inline-start" } else { "inline-end" })
+}
+
+/// Puts a float that is laid out between `lo` and `hi`, at `y` or as far below that as it has to be. `at` is the place of the
+/// frame that its place is told to.
+@inline(never)
+priv fn place_float(mut f: Flow, k: u32, cw: f64, lo: f64, hi: f64, y: f64, at: [f64; 2]) {
+    let i: u64 = k.to_u64()
+    let m: Edges = edges(f.look(k), cw)
+    let (w, h): (f64, f64) = (f.frames[i].w + m.ml + m.mr, f.frames[i].h + m.mt + m.mb)
+    let right: bool = goes_right(f, k)
+    let top: f64 = std.f64.max(y, cleared_by(f, f.look(k).clear, f.frames[i].up != NO_NODE && starts_right(f, f.frames[i].up)))
+    // No float stands above one that was written before it.
+    if f.floats.len() > 0 { top = std.f64.max(top, f.floats[f.floats.len() - 1].y) }
+    let (from, to): (f64, f64) = (lo, hi)
+    loop {
+        let (l, r) = room_beside(mut f, top, 0.0, lo, hi)
+        if w <= std.f64.max(0.0, r - l) + HAIR || (l <= lo && r >= hi) { from = l; to = r; break }
+        let .Some(next) = next_low(f, top) else { break }
+        top = next
+    }
+    let q: Floated = Floated { x: if right { to - w } else { from }, y: top, w, h, right }
+    add_float(mut f, q)
+    f.frames[i].x = q.x + m.ml - at[0]
+    f.frames[i].y = top + m.mt - at[1]
+}
+
+/// Takes back floats, for a frame that is laid out again.
+priv fn drop_floats(mut f: Flow, keep: u64) {
+    f.floats.truncate(keep)
+    f.low = if keep > 0 && f.floats.len() > 0 { f.floats[f.floats.len() - 1].low } else { NO_LOW }
+}
+
+/// Lays out a frame that keeps its floats in, with a list of its own.
+@inline(never)
+priv fn lay_apart(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
+    let held: Vec<Floated> = std.mem.take(mut f.floats)
+    let (low, spot): (f64, [f64; 2]) = (f.low, f.at)
+    f.low = NO_LOW
+    f.at = [0.0, 0.0]
+    let got: Flowed = lay_kind(d, mut f, id, at)
+    // It is as high as its floats.
+    if f.low > NO_LOW { got.h = std.f64.max(got.h, f.low - at.e.t) }
+    f.floats = move held
+    f.low = low
+    f.at = spot
+    got
+}
+
+/// Lays out a block that floats around it or inside it may reach out of. What comes out is only good for the next time when no
+/// float from outside had a say in it, and then its own floats are put back from memory.
+@inline(never)
+priv fn lay_among(d: Dom, mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room) -> Flowed {
+    let i: u64 = id.to_u64()
+    let at: [f64; 2] = f.at
+    let free: bool = f.low <= at[1] + 0.005
+    if free && is_known(mut f, id, w, h, room) {
+        for z in 0..f.frames[i].floated.len() { let q: Floated = f.frames[i].floated[z]; q.x += at[0]; q.y += at[1]; add_float(mut f, q) }
+        return f.frames[i].told
+    }
+    f.frames[i].asked_w = -1.0
+    f.frames[i].seen_for[0] = -1.0
+    let had: u64 = f.floats.len()
+    let told: Flowed = lay_now(d, mut f, id, w, h, room)
+    f.at = at
+    if free { f.frames[i].floated = [Floated { x: q.x - at[0], y: q.y - at[1], ..q } for q in f.floats[had..]] } else { f.frames[i].asked_w = -1.0 }
+    told
+}
+
+/// The margins that meet at the top of a block, as far as can be told before it is laid out; the same without its own at the
+/// bottom; and whether they go right through it.
+priv fn top_meet(f: Flow, id: u32, cw: f64) -> (Meet, Meet, bool) {
+    let i: u64 = id.to_u64()
+    let e: Edges = edges(f.look(id), cw)
+    let out: Meet = meet(e.mt)
+    if shuts(f, id) || e.t > 0.0 { return (out, out, false) }
+    if holds_text(f, id) { let empty: bool = f.frames[i].mark == NO_NODE && hollow_text(f, id) && has_no_height(f, id, e); return (if empty { out.with(meet(e.mb)) } else { out }, out, empty) }
+    let inside: f64 = std.f64.max(0.0, cw - e.l - e.r - e.ml - e.mr)
+    for k in f.frames[i].kids {
+        if f.frames[k.to_u64()].out || floats(f, k) { continue }
+        if f.look(k).clear != "none" && f.floats.len() > 0 { return (out, out, false) }
+        let (more, _, through) = top_meet(f, k, inside)
+        out = out.with(more)
+        if !through { return (out, out, false) }
+    }
+    if f.frames[i].mark != NO_NODE || !has_no_height(f, id, e) { return (out, out, false) }
+    (out.with(meet(e.mb)), out, true)
+}
+
+/// Whether a block without content has no height.
+priv fn has_no_height(f: Flow, id: u32, e: Edges) -> bool { let s: view Style = f.look(id); e.t + e.b == 0.0 && px_or(s.height, 0.0, 0.0) == 0.0 && px_or(s.min_height, 0.0, 0.0) == 0.0 && s.ratio == 0.0 }
+
+priv fn hollow_text(f: Flow, id: u32) -> bool {
+    for k in f.frames[id.to_u64()].kids {
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.out || floats(f, k) { continue }
+        match one.what {
+            .Text => { if !blank(one.text) || f.look(k).text.space is "preserve" | "break-spaces" | "preserve-breaks" { return false } },
+            .Inline => { let e: Edges = edges(f.look(k), 0.0); if e.l + e.r + e.ml + e.mr != 0.0 || !hollow_text(f, k) { return false } },
+            _ => { return false },
+        }
+    }
+    true
+}
+
+/// A block that has been laid out beside floats: where it starts from the side and from the top of the content.
+@derive(Copy)
+priv struct Near { priv told: Flowed, priv x: f64, priv y: f64, priv cleared: bool, priv before: Meet }
+
+/// What `lay_near` goes by: the frame around, its edges, its content, how far down it is filled, and the margins that wait there.
+@derive(Copy)
+priv struct Beside { priv id: u32, priv e: Edges, priv cw: f64, priv ch: Option<f64>, priv y: f64, priv gap: Meet, priv first: bool, priv at: [f64; 2] }
+
+/// Lays out a block where floats matter.
+@inline(never)
+priv fn lay_near(d: Dom, mut f: Flow, k: u32, o: Beside) -> Near {
+    let i: u64 = k.to_u64()
+    let rtl: bool = starts_right(f, o.id)
+    let x0: f64 = o.at[0] + (if rtl { o.e.r } else { o.e.l })
+    let x1: f64 = x0 + o.cw
+    let top: f64 = o.at[1] + o.e.t
+    let (margins, before, _) = top_meet(f, k, o.cw)
+    let y: f64 = if o.first { 0.0 } else { o.y + o.gap.with(margins).value() }
+    let down: f64 = cleared_by(f, f.look(k).clear, rtl) - top
+    let cleared: bool = down > (if o.first { 0.0 } else { o.y + o.gap.with(before).value() }) + 0.005
+    if cleared { y = down }
+    if shuts(f, k) { return lay_clear_of(d, mut f, k, o, before, [x0, x1], top, y, cleared) }
+    let (w, x) = width_among(d, mut f, k, o, o.cw - edges(f.look(k), o.cw).ml - edges(f.look(k), o.cw).mr, edges_in(f, o.id, k, o.cw).ml)
+    let (kh, room) = asked_height(f, k, w, o.cw, o.ch)
+    if f.frames[i].node == NO_NODE { room.base = o.ch }
+    let had: u64 = f.floats.len()
+    let whole: f64 = o.cw + o.e.l + o.e.r
+    let left: f64 = o.at[0] + (if rtl { whole - o.e.l - x - w } else { o.e.l + x })
+    f.at = [left, top + y]
+    let told: Flowed = lay(d, mut f, k, w, kh, room)
+    if !cleared && !o.first {
+        // The margins inside came out differently after all.
+        let real: f64 = o.y + o.gap.with(told.top).value()
+        if (real - y).abs() > 0.005 { drop_floats(mut f, had); y = real; f.at = [left, top + y]; f.frames[i].asked_w = -1.0; told = lay(d, mut f, k, w, kh, room) }
+    }
+    f.at = o.at
+    Near { told, x, y, cleared, before }
+}
+
+/// The width of a block with `open` room, and where it starts when its margin there comes out as `side`.
+@inline(never)
+priv fn width_among(d: Dom, mut f: Flow, k: u32, o: Beside, open: f64, side: f64) -> (f64, f64) {
+    let i: u64 = k.to_u64()
+    let (lo, hi) = limits_of(d, mut f, k, o.cw, o.ch)
+    let how: str = if f.frames[i].node == NO_NODE { "stretch" } else { justify_of(f, o.id, k) }
+    let w: f64 = if f.frames[i].replaced { picture_width(d, f, k, o.cw, o.ch, open) } else {
+        let asked: Option<f64> = asked_width(d, mut f, k, o.cw, o.ch)
+        within(asked ?? (if (hugs(d, f, k) && f.look(k).justify_self != "stretch") || how != "stretch" { fit(d, mut f, k, open, o.cw) } else { open }), lo, hi)
+    }
+    let (left, right) = auto_sides(f, o.id, k)
+    let free: f64 = std.f64.max(0.0, open - w)
+    (w, side + (if left && right { free / 2.0 } else if left { free } else if right { 0.0 } else { share_at(how) * (open - w) }))
+}
+
+/// Lays out a block that no float may reach into: beside them where it fits, or else below.
+@inline(never)
+priv fn lay_clear_of(d: Dom, mut f: Flow, k: u32, o: Beside, before: Meet, sides: [f64; 2], top: f64, start: f64, moved: bool) -> Near {
+    let rtl: bool = starts_right(f, o.id)
+    let m: Edges = edges(f.look(k), o.cw)
+    let y: f64 = start
+    let cleared: bool = moved
+    // How high it is taken to be while looking for room.
+    let high: f64 = 0.0
+    let tries: u64 = 0
+    loop {
+        let (l, r) = room_beside(mut f, top + y, high, sides[0], sides[1])
+        let alone: bool = l <= sides[0] && r >= sides[1]
+        let (from, to): (f64, f64) = (std.f64.max(l, sides[0] + m.ml), std.f64.min(r, sides[1] - m.mr))
+        let (w, x) = width_among(d, mut f, k, o, if alone { to - from } else { std.f64.max(0.0, to - from) }, if rtl { sides[1] - to } else { from - sides[0] })
+        // The margin on the far side may stick out. A gap that is all margin is no place.
+        if to - from <= 0.0 && r - l > 0.0 { if next_low(f, top + y) is .Some(low) { y = low - top; cleared = true; high = 0.0; continue } }
+        if !alone && w > std.f64.max(0.0, if rtl { to - l } else { r - from }) + HAIR { if next_low(f, top + y) is .Some(low) { y = low - top; cleared = true; high = 0.0; continue } }
+        let (kh, room) = asked_height(f, k, w, o.cw, o.ch)
+        let told: Flowed = lay(d, mut f, k, w, kh, room)
+        if told.h > high + 0.005 && tries < 8 {
+            // Further down there may be less room.
+            let (a, b) = room_beside(mut f, top + y, told.h, sides[0], sides[1])
+            if b - a < 0.0 && r - l > 0.0 { if next_low(f, top + y) is .Some(low) { y = low - top; cleared = true; high = 0.0; tries += 1; continue } }
+            if a > l || b < r { high = told.h; tries += 1; continue }
+        }
+        return Near { told, x, y, cleared, before }
+    }
+}
+
+/// Breaks text into lines beside floats, and puts the floats in it in their places.
+@inline(never)
+priv fn rows_among(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, mut cells: Vec<Cell>, indent: f64, anywhere: bool) -> (Vec<RowAt>, f64) {
+    let at: [f64; 2] = f.at
+    let (x0, x1): (f64, f64) = (at[0] + e.l, at[0] + e.l + cw)
+    let top: f64 = at[1] + e.t
+    let out: Vec<RowAt> = []
+    let tail: u64 = last_word(cells)
+    let done: Vec<bool> = Vec.filled(cells.len(), false)
+    let (strut_up, strut_down) = line_reach(f, f.frames[id.to_u64()].style)
+    let y: f64 = 0.0
+    let start: u64 = 0
+    while start < cells.len() {
+        // Floats before anything else on the line go first.
+        let i: u64 = start
+        while i < cells.len() && cells[i].kind is .Open | .Close | .Wall && cells[i].w == 0.0 { if !done[i] && marks_float(f, id, cells[i]) { done[i] = true; place_float(mut f, cells[i].frame, cw, x0, x1, top + y, at) }; i += 1 }
+        if i == cells.len() && hollow_rest(cells, start) { break }
+        let high: f64 = strut_up + strut_down
+        let first: f64 = if start == 0 { indent } else { 0.0 }
+        let tries: u64 = 0
+        let last: u64 = start
+        // Whether a float came in after the first word: then the line stays, even if the next one no longer fits.
+        let stays: bool = false
+        loop {
+            let (l, r) = room_beside(mut f, top + y, high, x0, x1)
+            let end: u64 = next_line(mut cells, start, r - l, first, anywhere, tail)
+            let forced: bool = end > start && ends_by_force(cells, start, end)
+            if !forced { while end < cells.len() && marks_float(f, id, cells[end]) { end += 1 } }
+            // A float among the words comes beside them if it fits, and what is on the line makes room.
+            let (used, held): (f64, f64) = (first, 0.0)
+            let again: bool = false
+            let late: bool = false
+            for z in start..end {
+                let c: Cell = cells[z]
+                if c.kind == .Close { used += c.w; continue }
+                if c.kind == .Newline { late = true }
+                if c.kind is .Space | .Tab { held += c.w; continue }
+                if c.w != 0.0 { used += held + c.w; held = 0.0 }
+                if done[z] || late || !marks_float(f, id, c) { continue }
+                let m: Edges = edges(f.look(c.frame), cw)
+                let wide: f64 = std.f64.max(0.0, f.frames[c.frame.to_u64()].w + m.ml + m.mr)
+                let lower: bool = f.floats.len() > 0 && f.floats[f.floats.len() - 1].y > top + y + 0.005 || cleared_by(f, f.look(c.frame).clear, starts_right(f, id)) > top + y + 0.005
+                if lower || used + wide > r - l + HAIR { late = true; continue }
+                // Where the line has to break before it now, it belongs to the next one.
+                let cut: u64 = next_line(mut cells, start, r - l - wide, first, anywhere, tail)
+                while cut < cells.len() && marks_float(f, id, cells[cut]) { cut += 1 }
+                if used > 0.0 && z >= cut { end = cut; break }
+                done[z] = true
+                place_float(mut f, c.frame, cw, x0, x1, top + y, at)
+                if used > 0.0 { stays = true }
+                again = true
+                break
+            }
+            if again { continue }
+            let (up, down) = line_ends(f, id, cells, start, end, cw)
+            if up + down > high + 0.005 && tries < 8 { let (a, b) = room_beside(mut f, top + y, up + down, x0, x1); if a > l || b < r { high = up + down; tries += 1; continue } }
+            // What cannot be broken goes below a float that leaves too little room for it.
+            let shut: bool = l > x0 && r < x1 && r < l
+            if shut || (!stays && (l > x0 || r < x1) && line_wide(cells, start, end, first) > std.f64.max(0.0, r - l) + HAIR) { if next_low(f, top + y) is .Some(low) { y = low - top; high = strut_up + strut_down; tries = 0; stays = false; continue } }
+            out.push(RowAt { from: start, to: end, y, l: l - x0, r: x1 - r })
+            y += up + down
+            last = end
+            break
+        }
+        // The rest of its floats come below it.
+        for z in start..last {
+            if !done[z] && marks_float(f, id, cells[z]) { done[z] = true; place_float(mut f, cells[z].frame, cw, x0, x1, top + y, at) }
+            if cells[z].kind == .Newline && f.frames[cells[z].frame.to_u64()].what == .Break { y = std.f64.max(y, cleared_by(f, f.look(cells[z].frame).clear, starts_right(f, id)) - top) }
+        }
+        start = last
+    }
+    (out, y)
+}
+
+/// Starts counting floats anew where a box clears them, and keeps how wide they were with what stood beside them.
+priv fn aside_with(f: Flow, k: u32, mut hi: f64, line: f64, mut aside: [f64; 2]) {
+    let how: str = f.look(k).clear.clone()
+    if how == "none" { return }
+    if starts_right(f, f.frames[k.to_u64()].up) { how = match how { "inline-start" => "right", "inline-end" => "left", _ => how }.clone() }
+    hi = std.f64.max(hi, line + aside[0] + aside[1])
+    if !(how is "right" | "inline-end") { aside[0] = 0.0 }
+    if !(how is "left" | "inline-start") { aside[1] = 0.0 }
+}
+
+/// Whether nothing from `from` on makes a line.
+priv fn hollow_rest(cells: Vec<Cell>, from: u64) -> bool { for z in from..cells.len() { if !(cells[z].kind is .Open | .Close | .Wall) || cells[z].w != 0.0 { return false } }; true }
+
+priv fn ends_by_force(cells: Vec<Cell>, from: u64, to: u64) -> bool { let z: u64 = to; while z > from && cells[z - 1].kind is .Close | .Wall { z -= 1 }; z > from && cells[z - 1].kind == .Newline }
+
+/// How wide what is on a line is, without the spaces at its end.
+priv fn line_wide(cells: Vec<Cell>, from: u64, to: u64, first: f64) -> f64 {
+    let (used, held): (f64, f64) = (first, 0.0)
+    // The edges of an empty box may stick out.
+    let some: bool = false
+    for z in from..to { if cells[z].kind is .Glyph | .Atom { some = true; break } }
+    if !some { return 0.0 }
+    for z in from..to { if cells[z].kind is .Space | .Tab { held += cells[z].w } else if cells[z].kind == .Close { used += cells[z].w } else if cells[z].w != 0.0 { used += held + cells[z].w; held = 0.0 } }
+    used
+}
