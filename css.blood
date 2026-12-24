@@ -23,6 +23,8 @@ pub struct Sheet {
     pub rules: Vec<Rule> = [],
     pub layers: Vec<str> = [],
     pub props: Map<str, Registered> = Map.new(),
+    /// `@keyframes` by name.
+    pub moves: Map<str, Keyframes> = Map.new(),
     pub problems: Vec<Problem> = [],
 }
 
@@ -48,6 +50,8 @@ pub enum Simple {
     Has { text: str, list: Vec<Selector> },
     Lang(Vec<str>),
     Nth { a: i64, b: i64, last: bool, of_type: bool },
+    /// `:nth-child(.. of ..)`, counted for the whole page at once too.
+    NthOf { a: i64, b: i64, last: bool, text: str, list: Vec<Selector> },
     Root,
     Empty,
     State(State),
@@ -249,6 +253,14 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
             else if name == "last-child" { cur.push(.Nth { a: 0, b: 1, last: true, of_type: false }) }
             else if name == "first-of-type" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: true }) }
             else if name == "last-of-type" { cur.push(.Nth { a: 0, b: 1, last: true, of_type: true }) }
+            else if (name is "nth-child" | "nth-last-child") && of_at(arg) < arg.len() {
+                let at: u64 = of_at(arg)
+                let .Some((x, y)) = nth_of(arg[0..at].clone()) else { return .None }
+                let text: str = arg[at + 4..arg.len()].trim().clone()
+                let .Some(list) = move selector_list(text, depth + 1, false) else { return .None }
+                spec += best_spec(list)
+                cur.push(.NthOf { a: x, b: y, last: name == "nth-last-child", text, list: move list })
+            }
             else if name.starts_with("nth-") { let .Some((x, y)) = nth_of(arg) else { return .None }; cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
             else if one_of(NEVER_STATES, name) || name.starts_with("-webkit-") { cur.push(.Never) }
             else if one_of(UNSURE_STATES, name) { cur.push(.Unsure(name)) }
@@ -273,6 +285,12 @@ priv const FOLDED_VALUES: str = "accept accept-charset align alink axis bgcolor 
 
 /// Strips matching quotes.
 priv fn bare(s: str) -> str { if s.len() >= 2 && (s.byte(0) == '"' || s.byte(0) == '\'') && s.byte(s.len() - 1) == s.byte(0) { s[1..s.len() - 1].clone() } else { s.clone() } }
+
+/// Where the ` of ` in `2n of .row` starts, or the end.
+priv fn of_at(arg: str) -> u64 {
+    for i in 1..arg.len() { if arg.byte(i) == '(' || arg.byte(i) == '[' { break }; if i + 4 <= arg.len() && is_space(arg.byte(i)) && arg.byte(i + 1) == 'o' && arg.byte(i + 2) == 'f' && is_space(arg.byte(i + 3)) { return i } }
+    arg.len()
+}
 
 /// `odd`, `even`, `3`, `2n+1` as `(a, b)`.
 priv fn nth_of(arg: str) -> Option<(i64, i64)> {
@@ -428,7 +446,13 @@ priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines
             let reg: Registered = Registered { inherits: true, initial: .None }
             for d in inside { if d.name == "inherits" { reg.inherits = d.value == "true" } else if d.name == "initial-value" { reg.initial = .Some(d.value.clone()) } }
             sh.props.insert(head[9..head.len()].trim().clone(), move reg)
+        } else if head.starts_with("@keyframes") || head.starts_with("@-webkit-keyframes") {
+            let from: u64 = if head.starts_with("@keyframes") { 10 } else { 18 }
+            let name: str = bare(head[from..head.len()].trim())
+            read_keyframes(mut sh, name, src[inner..stop], line)
         } else if head.starts_with("@") {
+            // The first is for the start of a transition, which is long over.
+            if head.starts_with("@starting-style") || head.starts_with("@view-transition") || for_others(head) { continue }
             // `@page` is about paper, so leaving it out changes nothing here.
             if !head.starts_with("@page") { note(mut sh, line, "ignored `$head`") }
         } else {
@@ -493,8 +517,23 @@ priv fn flush(mut sh: Sheet, mut decls: Vec<Decl>, at: Place, line: u32) {
             for s in sels { report_unsure(mut sh, s, first) }
             sh.rules.push(Rule { sels: move sels, text: at.parent.clone(), decls: move mine, layer, within: at.within.clone(), line: first })
         },
-        .None => note(mut sh, line, "selector not understood: `${at.parent}`"),
+        // Browsers throw rules for the insides of another browser away, and so does this.
+        .None => if !for_others(at.parent) { note(mut sh, line, "selector not understood: `${at.parent}`") },
     }
+}
+
+/// Whether something is written for one other browser, or for old ones: `-ms-`, `-moz-`, `-o-` or a `\\0`.
+priv fn for_others(s: str) -> bool {
+    if s.contains("\\0") || s.contains("\\9") { return true }
+    for i in 0..s.len() {
+        if s.byte(i) != '-' || (i > 0 && (is_word(s.byte(i - 1)) || s.byte(i - 1) == '-')) { continue }
+        let at: Vec<u8> = []
+        for k in i + 1..std.num.min(i + 5, s.len()) { at.push(s.byte(k)) }
+        if at.len() >= 2 && at[0] == 'o' && at[1] == '-' { return true }
+        if at.len() >= 3 && at[0] == 'm' && at[1] == 's' && at[2] == '-' { return true }
+        if at.len() >= 4 && at[0] == 'm' && at[1] == 'o' && at[2] == 'z' && at[3] == '-' { return true }
+    }
+    false
 }
 
 /// Whether a selector asks for a state that is not worked out.
@@ -503,6 +542,7 @@ priv fn unsure_in(list: Vec<Selector>) -> bool {
         .Unsure(_) => return true,
         .Is(l) | .Not(l) => { if unsure_in(l) { return true } },
         .Has { text: _, list: l } => { if unsure_in(l) { return true } },
+        .NthOf { a: _, b: _, last: _, text: _, list: l } => { if unsure_in(l) { return true } },
         _ => {},
     } } } }
     false
@@ -512,7 +552,8 @@ priv fn report_unsure(mut sh: Sheet, s: Selector, line: u32) {
     for p in s.parts { for one in p.simples { match one {
         .Unsure(name) => note(mut sh, line, "`:$name` is not worked out, so it never matches"),
         .Is(list) | .Not(list) => { for x in list { report_unsure(mut sh, x, line) } },
-        .Has { text: _, list } => { for x in list { report_unsure(mut sh, x, line) } },
+        .Has { text: _, list } => { for x in list { report_unsure(mut sh, x, line); for q in x.parts { for y in q.simples { if y is .NthOf { .. } { note(mut sh, line, "`:nth-child(.. of ..)` inside `:has()` never matches yet") } } } } },
+        .NthOf { a: _, b: _, last: _, text: _, list } => { for x in list { report_unsure(mut sh, x, line) } },
         _ => {},
     } } }
 }
@@ -521,7 +562,7 @@ priv fn report_unsure(mut sh: Sheet, s: Selector, line: u32) {
 priv fn media_holds(mut sh: Sheet, query: str, vw: f64, vh: f64, line: u32) -> bool {
     let odd: Vec<str> = []
     let any: bool = media_test(query, vw, vh, mut odd)
-    for q in odd { note(mut sh, line, "unsupported media condition `$q`") }
+    for q in odd { if !for_others(q) { note(mut sh, line, "unsupported media condition `$q`") } }
     any
 }
 

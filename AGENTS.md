@@ -50,7 +50,7 @@ Done:
   stops at 512, as in Chromium, with a report. `<title>`, `<script>`
   and `<style>` are left out of the tree.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
-  `@property`, `@container`. `@keyframes` is reported. `:has()` is worked out for the whole page before anything is styled.
+  `@property`, `@container`, `:nth-child(.. of ..)`. What is written for other browsers (`-moz-`, `-ms-`, `-o-`) goes without a report. `:has()` is worked out for the whole page before anything is styled.
 - `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
   true nor false. The page is one without motion (`prefers-reduced-motion: reduce`), as a still picture is. Style and scroll queries of containers are reported.
 - `value.blood`: lengths, `calc()` and most of its functions, every colour notation but relative colours, `color-mix()`. `min()`, `max()`
@@ -69,10 +69,13 @@ Done:
 - `text-box` takes off what is above the first line and below the last. `text-wrap: pretty` breaks the last four lines again where one short word would
   stand alone, as Chromium does.
 - `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` both ways. `named.blood`: named lines and areas,
-  `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths, spans,
+  `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths by Chromium's steps (`Wish`), `<col>`, `table-layout: fixed`, spans,
   shared borders, captions, and rows and cells for what stands loose in a table.
 - `marker.blood`: markers inside and outside, numbers, letters and strings, `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
+- `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
+  a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
+- `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead. `perspective` is reported.
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host calls
   `wanted_pictures`, reads the bytes and passes a `read_picture` for each; `data:` URLs need no host.
@@ -126,7 +129,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -154,6 +157,10 @@ that make these pages are not kept here. Known differences, left as they are:
 Of grids with names: 360 random ones with areas, named lines, the shorthands and subgrids in subgrids: 32 are off, nearly all by items of a subgrid that
 ask for lines it does not have. Of transforms: 1,804 random boxes in boxes, in three dimensions too: none is off.
 
+Of tables: 540 random ones with `<col>`, spans, percentages and fixed columns, a third from right to left: 20 are off, and 16 of 180 wilder ones. Before the
+steps were redone 111 of 360 were. What is left is mostly shared borders in rows that have fewer cells than others. Obsolete attributes such as `bgcolor` and
+`cellpadding` are not read.
+
 Of floats: 700 random boxes of floats, cleared blocks, text and boxes that keep floats out, counted the same way: 34 are off, and 52 of 700 from right to
 left, most of them by the place of a box with nothing in it. Known differences: an empty box after a `<br>` or after floats, `clear` on a block that
 is empty itself beside a float without a height, a `<br clear>` at the end of an inline box (it clears here, not in Chromium), and an empty box with
@@ -161,10 +168,11 @@ only padding at the end of a full line.
 
 Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off. Of 480 more with `break-*`, limits and right to left too, 30. Of
 1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures. With masks, shapes
-and inline elements in pieces, 24,000 more damaged pages: none either.
+and inline elements in pieces, 24,000 more damaged pages: none either; with shadows of text, counters, `contain` and animations 14,000, after one that hung
+on a blur of a billion pixels.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
-that save and compare them are not kept here. Of all 21,094 boxes 85% are within a pixel of Chromium's place for them, and on 14 of the 19 that were compared
+that save and compare them are not kept here. Of all 21,094 boxes 87.1% are within a pixel of Chromium's place for them, and on 16 of the 19 that were compared
 more than 95%. What is left: Hacker News, which is written for quirks mode and cannot come out right; MDN, whose parts are in shadow DOM (`<template shadowrootmode>`),
 which leech does not know; and letters of other scripts on Wikipedia, for which Chromium takes fonts of the machine. In the saved copies `content-visibility: auto`
 was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen.
@@ -174,7 +182,7 @@ size as in Chromium, but for one that has no file at all and `sizes: auto`. File
 
 Of what lies over what: 1,200 random stacks of coloured boxes of 120 by 120 with every `position`, `z-index`, `overflow`, floats, opacity and some
 transforms, scrolled 0 to 90, against Chromium's pixels: 5 have more than 30 pixels off by over 40 of 255. Boxes in the flow inside a sticky box
-that is moved count for the height of the page as if it were not, as in Chromium. `contain` is reported and not done.
+that is moved count for the height of the page as if it were not, as in Chromium. `contain` is done, but for `style`.
 
 After that, 7,500 damaged layouts with a wider list of properties, and 24,000 more with floats, fixed and sticky boxes, scrolled: no failures.
 
@@ -225,7 +233,7 @@ page of your own as well: the ten pages no longer find much.
 
 leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.08%, 06 0.40%,
 07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 27 ms for a whole run including the
-PNG, 13 to 24 MB, 3.1 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
+PNG, 13 to 24 MB (measured before the binary grew to its 3.8 MB), 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,

@@ -1,0 +1,253 @@
+/// Text a page makes itself: `content` with its counters and quotation marks, and `attr()` in any value.
+///
+/// Counters and the depth of quotes go by the order of the document, while layout asks for styles in an order of
+/// its own. So a page that uses them is gone through once before, and the texts are kept.
+namespace leech
+
+/// A part of `content`.
+pub enum Saying {
+    Text(str),
+    /// `between` is what `counters()` puts between the numbers.
+    Counter { name: str, between: Option<str>, kind: str },
+    Quote { open: bool, shown: bool },
+    /// The name of a picture.
+    Picture(str),
+}
+
+/// One counter of a name: how deep the element is that made it, and whether the elements after that one see it too.
+priv struct Tally { priv name: str, priv deep: u64, priv near: bool, priv n: i64 }
+
+priv struct Made { priv tallies: Vec<Tally>, priv quotes: u64, priv texts: Map<u64, str>, priv waits: bool, priv told: u64 }
+
+/// Where the text of a pseudo-element is kept.
+priv fn made_key(node: u32, pseudo: str) -> u64 { node.to_u64() * 4 + (match pseudo { "before" => 0, "after" => 1, "marker" => 2, _ => 3 }) }
+
+/// Reads `content`; `.None` when it is not valid, and nothing in it for `none`.
+priv fn read_content(v: str) -> Option<Vec<Saying>> {
+    let out: Vec<Saying> = []
+    // What comes after a slash is for screen readers.
+    let halves: Vec<str> = split_top(v, '/')
+    if halves.len() > 2 || halves.len() == 0 { return .None }
+    for t in split_top(halves[0], ' ') {
+        if t.len() > 1 && is_quoted(t) { out.push(.Text(unescape_ident(bare(t)))); continue }
+        let w: str = lower(t)
+        match w {
+            "open-quote" => { out.push(.Quote { open: true, shown: true }); continue },
+            "close-quote" => { out.push(.Quote { open: false, shown: true }); continue },
+            "no-open-quote" => { out.push(.Quote { open: true, shown: false }); continue },
+            "no-close-quote" => { out.push(.Quote { open: false, shown: false }); continue },
+            _ => {},
+        }
+        if w.starts_with("url(") && w.ends_with(")") { out.push(.Picture(bare_url(t[4..t.len() - 1].clone()))); continue }
+        let many: bool = w.starts_with("counters(")
+        if !(many || w.starts_with("counter(")) || !w.ends_with(")") { return .None }
+        let from: u64 = if many { 9 } else { 8 }
+        let args: Vec<str> = split_top(t[from..t.len() - 1], ',')
+        let least: u64 = if many { 2 } else { 1 }
+        if args.len() < least || args.len() > least + 1 || !is_counter_name(args[0]) || (many && !is_quoted(args[1])) { return .None }
+        let kind: str = if args.len() > least { lower(args[least]) } else { "decimal" }
+        if !has_word(LIST_KINDS, kind) { return .None }
+        out.push(.Counter { name: args[0].clone(), between: if many { .Some(unescape_ident(bare(args[1]))) } else { .None }, kind })
+    }
+    if out.len() == 0 { .None } else { .Some(move out) }
+}
+
+priv fn is_counter_name(s: str) -> bool {
+    if s == "" || lower(s) is "none" | "inherit" | "initial" | "unset" | "revert" | "default" || s.byte(0) >= '0' && s.byte(0) <= '9' { return false }
+    ident_end(s, 0) == s.len()
+}
+
+/// Names with a number each, for `counter-reset` and the like; `first` is the number of a name without one.
+priv fn read_tallies(v: str, first: i64, c: Around) -> Option<Vec<(str, i64)>> {
+    let out: Vec<(str, i64)> = []
+    if v == "none" { return .Some(move out) }
+    for t in split_top(v, ' ') {
+        if is_counter_name(t) { out.push((t.clone(), first)); continue }
+        let .Some(n) = whole(t, c) else { return .None }
+        if out.len() == 0 { return .None }
+        let k: u64 = out.len() - 1
+        let name: str = out[k].0.clone()
+        out[k] = (name, n)
+    }
+    .Some(move out)
+}
+
+/// Goes through the page once when it counts or quotes anything.
+priv fn count_page(d: Dom, mut f: Flow) {
+    let needed: bool = false
+    for i in f.css.author..f.css.sheet.rules.len() { for x in f.css.sheet.rules[i].decls { if counts(x.value) { needed = true } } }
+    for n in d.nodes { if n.tag == "q" { needed = true } else if n.attr("style") is .Some(s) { if counts(s) { needed = true } } }
+    if !needed { return }
+    let made: Made = Made { tallies: [], quotes: 0, texts: Map.new(), waits: false, told: 0 }
+    let page: Style = plain_box("flow-root", TextStyle {})
+    for k in d.nodes[0].kids { if d.nodes[k.to_u64()].tag != "" { count_one(d, mut f, k, page, 1, "", mut made) } }
+    if made.waits { f.css.say(0, "counters and quotation marks are worked out as if no `@container` rule applied") }
+    f.made = move made.texts
+}
+
+priv fn counts(v: str) -> bool { v.contains("counter") || v.contains("-quote") }
+
+/// `lang` is that of the element above.
+priv fn count_one(d: Dom, mut f: Flow, node: u32, parent: Style, deep: u64, lang: str, mut made: Made) {
+    let s: Style = f.css.style(d, node, "", .Some(parent), .None)
+    if s.display == "none" { return }
+    let before: u64 = made.told
+    let n: view Node = d.nodes[node.to_u64()]
+    if n.tag is "ol" | "ul" | "menu" { reset_tally(mut made, "list-item", deep, 0) }
+    if n.tag == "li" { let nth: i64 = number_of(d, node); set_tally(mut made, "list-item", deep, nth) }
+    tally(mut made, s, deep)
+    let own: str = n.attr("lang") ?? lang
+    write_pseudo(d, mut f, node, "marker", s, deep, lang, mut made)
+    write_pseudo(d, mut f, node, "before", s, deep, lang, mut made)
+    for k in n.kids { if d.nodes[k.to_u64()].tag != "" { count_one(d, mut f, k, s, deep + 1, own, mut made) } }
+    write_pseudo(d, mut f, node, "after", s, deep, lang, mut made)
+    if s.waits && made.told > before { made.waits = true }
+    // What the kids made ends here, and what this one made for itself alone.
+    made.tallies = [t.clone() for t in made.tallies if t.deep <= deep && (t.deep < deep || t.near)]
+}
+
+@inline(never)
+priv fn write_pseudo(d: Dom, mut f: Flow, node: u32, name: str, s: Style, deep: u64, lang: str, mut made: Made) {
+    if (name == "marker" && s.display != "list-item") || !f.css.speaks_of(d, node, name, .None) { return }
+    let own: Style = f.css.style(d, node, name, .Some(s), .None)
+    if own.display == "none" { return }
+    let .Some(all) = own.content.clone() else { return }
+    if name != "marker" { tally(mut made, own, deep + 1) }
+    let text: str = ""
+    for x in all { match x {
+        .Text(t) => text.push(t),
+        .Counter { name: what, between, kind } => {
+            made.told += 1
+            let got: Vec<str> = [number_text(t.n, kind) for t in made.tallies if t.name == what]
+            if got.len() == 0 { got.push(number_text(0, kind)) }
+            match between {
+                .Some(b) => for k in 0..got.len() { if k > 0 { text.push(b) }; text.push(got[k]) },
+                .None => text.push(got[got.len() - 1]),
+            }
+        },
+        .Quote { open, shown } => {
+            if !open { if made.quotes == 0 { continue }; made.quotes -= 1 }
+            if shown { text.push(quote_mark(own.text.quotes, lang, made.quotes, open)) }
+            if open { made.quotes += 1 }
+        },
+        .Picture(_) => {},
+    } }
+    made.texts.insert(made_key(node, name), move text)
+}
+
+/// Does what an element asks its counters to do.
+priv fn tally(mut made: Made, s: Style, deep: u64) {
+    for k in 0..3 { made.told += s.counters[k].len() }
+    for (name, n) in s.counters[0].view_of() { reset_tally(mut made, name, deep, n) }
+    for (name, n) in s.counters[1].view_of() { let k: u64 = find_tally(mut made, name, deep); made.tallies[k].n = std.num.clamp(made.tallies[k].n + n, -1_000_000_000, 1_000_000_000) }
+    for (name, n) in s.counters[2].view_of() { set_tally(mut made, name, deep, n) }
+}
+
+/// The innermost counter of a name, made here if there is none.
+priv fn find_tally(mut made: Made, name: str, deep: u64) -> u64 {
+    let k: u64 = made.tallies.len()
+    while k > 0 { k -= 1; if made.tallies[k].name == name { return k } }
+    made.tallies.push(Tally { name: name.clone(), deep, near: true, n: 0 })
+    made.tallies.len() - 1
+}
+
+priv fn set_tally(mut made: Made, name: str, deep: u64, n: i64) { let k: u64 = find_tally(mut made, name, deep); made.tallies[k].n = n }
+
+/// Elements that follow see a new counter, unless they see one of that name from further out already.
+priv fn reset_tally(mut made: Made, name: str, deep: u64, n: i64) {
+    let around: bool = false
+    for k in 0..made.tallies.len() {
+        if made.tallies[k].name != name { continue }
+        if made.tallies[k].deep == deep { made.tallies[k].n = n; return }
+        around = true
+    }
+    made.tallies.push(Tally { name: name.clone(), deep, near: !around, n })
+}
+
+/// The quotation mark at a depth, by `quotes` or by the language around the element.
+priv fn quote_mark(quotes: str, lang: str, depth: u64, open: bool) -> str {
+    let all: Vec<str> = []
+    if quotes == "none" { return "" }
+    if quotes != "auto" { for t in split_top(quotes, ' ') { all.push(unescape_ident(bare(t))) } } else {
+        let l: str = lower(lang)
+        let end: u64 = std.bytes.find_byte(l, 0, l.len(), '-')
+        let marks: str = match l[0..std.num.min(end, l.len())] {
+            "de" | "cs" | "sk" | "sl" | "bg" | "lt" | "et" | "is" => "„ “ ‚ ‘",
+            "fr" => "« » « »",
+            "es" | "it" | "pt" | "ca" | "el" => if l == "pt-br" || l == "pt" { "“ ” ‘ ’" } else if l == "it" || l == "es" || l == "ca" || l == "pt-pt" || l == "el" { "« » “ ”" } else { "« » “ ”" },
+            "ru" | "uk" | "be" => "« » „ “",
+            "pl" | "ro" | "hu" => "„ ” « »",
+            "sv" | "fi" => "” ” ’ ’",
+            "da" | "nb" | "no" | "nn" => if l == "da" { "“ ” ‘ ’" } else { "« » ‘ ’" },
+            "ja" => "「 」 『 』",
+            _ => "“ ” ‘ ’",
+        }
+        for t in split_top(marks, ' ') { all.push(t.clone()) }
+    }
+    if all.len() < 2 { return "" }
+    let at: u64 = std.num.min(depth, all.len() / 2 - 1) * 2 + (if open { 0 } else { 1 })
+    all[at].clone()
+}
+
+/// Puts the attributes of an element where `attr()` asks for them. `.None` when one is not there and nothing stands in for it.
+priv fn replace_attrs(s: str, n: Node, depth: u64) -> Option<str> {
+    let out: str = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    let quote: u8 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if quote != 0 { if c == '\\' { i += 1 } else if c == quote { quote = 0 }; i += 1; continue }
+        if c == '"' || c == '\'' { quote = c; i += 1; continue }
+        if c != 'a' || i + 5 > s.len() || (i > 0 && is_word(s.byte(i - 1))) || !(s.byte(i + 1) == 't' && s.byte(i + 2) == 't' && s.byte(i + 3) == 'r' && s.byte(i + 4) == '(') { i += 1; continue }
+        out.push(s[from..i])
+        let past: u64 = past_close(s, i + 4)
+        let inner: str = s[i + 5..inner_end(s, i + 4, past)].clone()
+        let .Some(v) = one_attr(inner, n, depth) else { return .None }
+        out.push(v)
+        if out.len() > MAX_VALUE { return .None }
+        from = past
+        i = past
+    }
+    if from < s.len() { out.push(s[from..s.len()]) }
+    .Some(out)
+}
+
+priv fn one_attr(inner: str, n: Node, depth: u64) -> Option<str> {
+    let comma: u64 = 0
+    while comma < inner.len() && inner.byte(comma) != ',' { comma = if inner.byte(comma) == '(' { past_close(inner, comma) } else { comma + 1 } }
+    let head: Vec<str> = split_top(inner[0..std.num.min(comma, inner.len())], ' ')
+    if head.len() == 0 || head.len() > 2 || depth > 8 { return .None }
+    let kind: str = if head.len() == 2 { lower(head[1]) } else { "" }
+    let text: Option<str> = match n.attr(lower(head[0])) { .Some(v) => .Some(v.clone()), .None => .None }
+    if text is .Some(v) {
+        if kind is "" | "raw-string" | "string" { return .Some(quoted_text(v)) }
+        let v: str = v.trim().clone()
+        if kind.starts_with("type(") { if fits_syntax(v, kind) { return .Some(v) } }
+        else if plain(v, Around {}) is .Some(_) { return .Some(if kind == "number" { v } else { "$v$kind" }) }
+    } else if comma >= inner.len() && kind is "" | "raw-string" | "string" { return .Some("\"\"") }
+    if comma >= inner.len() { return .None }
+    replace_attrs(inner[comma + 1..inner.len()].trim(), n, depth + 1)
+}
+
+/// Whether an attribute is of a kind `type()` names. Only the kinds of colours, lengths, percentages and numbers are told apart.
+priv fn fits_syntax(v: str, kind: str) -> bool {
+    if v == "" || v.contains("attr(") || v.contains("var(") { return false }
+    let inner: str = kind[5..inner_end(kind, 4, past_close(kind, 4))].trim().clone()
+    for t in split_top(inner, '|') {
+        let ok: bool = match t.trim() {
+            "<color>" => parse_color(v, Around {}).is_some(),
+            "<number>" => plain(v, Around {}).is_some(),
+            "<integer>" => whole(v, Around {}).is_some(),
+            "<length>" => pixels(v, Around {}).is_some(),
+            "<percentage>" => v.ends_with("%") && length(v, Around {}).is_some(),
+            "<length-percentage>" => length(v, Around {}).is_some(),
+            "*" => true,
+            x => x == v || x.starts_with("<"),
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn quoted_text(v: str) -> str { "\"${v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\A ")}\"" }
