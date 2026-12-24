@@ -30,9 +30,6 @@ pub struct Dom {
 pub struct StyleText { pub text: str, pub line: u32, pub link: str = "", pub media: str = "" }
 
 priv const VOID_TAGS: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param"]
-/// Tags that end an open `<p>`.
-priv const BLOCK_TAGS: [str; 26] = ["address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre", "section", "table", "ul", "figure"]
-
 priv fn one_of(list: [str], s: str) -> bool { for x in list { if x == s { return true } }; false }
 
 pub fn Node.attr(n: Node, name: str) -> Option<str> { for a in n.attrs { if a.name == name { return .Some(a.value.clone()) } }; .None }
@@ -98,13 +95,13 @@ pub fn parse_html(src: str) -> Dom { read_markup(src, true) }
 
 /// `page` says that this is a page, and not an SVG of its own.
 priv fn read_markup(src: str, page: bool) -> Dom {
-    let d: Dom = Dom {}
-    // The `<html>` and `<body>` elements, 0 until there is one.
-    let (html, body): (u32, u32) = (0, 0)
-    let open: Vec<u32> = []
+    let t: Tree = Tree { plain: !page }
     // A document always has a root, whether or not the text says so.
-    d.nodes.push(Node { tag: "#document" })
-    open.push(0)
+    t.d.nodes.push(Node { tag: "#document" })
+    // Without this line browsers go by the rules of long ago.
+    let typed: bool = false
+    // Attributes from before CSS, each of which is told once.
+    let old: Vec<str> = []
     let i: u64 = 0
     let line: u32 = 1
     let b: [u8] = src
@@ -113,14 +110,24 @@ priv fn read_markup(src: str, page: bool) -> Dom {
             let end: u64 = i + 1
             while end < b.len && !(b[end] == '<' && opens_tag(b, end + 1)) { end += 1 }
             let part: str = src[i..end].clone()
-            if page && body == 0 && part.trim() != "" { open_body(mut d, mut open, mut html, mut body, line) }
-            let plain: str = unescape(mut d, part, line, true)
-            add_text(mut d, open[open.len() - 1], plain, line)
+            if t.skip_break && part.starts_with("\n") { part = part[1..part.len()].clone() }
+            t.skip_break = false
+            let plain: str = unescape(mut t.d, part, line, true)
+            if plain != "" { t.text_here(plain, line) }
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
             continue
         }
         if b[i + 1] == '!' {
+            if src[i..src.len()].starts_with("<![CDATA[") && (!page || t.drawn()) {
+                let end: u64 = match (try src.find_from("]]>", i)) { .Ok(e) => e, .Err(_) => b.len }
+                let part: str = src[i + 9..std.num.max(end, i + 9)].clone()
+                t.put_text(part, line)
+                for k in i..end { if b[k] == '\n' { line += 1 } }
+                i = std.num.min(end + 3, b.len)
+                continue
+            }
+            if same_word(src, i + 2, "doctype") { typed = true }
             let end: u64 = if src[i..src.len()].starts_with("<!--") { match (try src.find_from("-->", i)) { .Ok(e) => e + 3, .Err(_) => b.len } } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
@@ -148,120 +155,93 @@ priv fn read_markup(src: str, page: bool) -> Dom {
                 if j < b.len && (b[j] == '"' || b[j] == '\'') {
                     let end: u64 = std.bytes.find_byte(b, j + 1, b.len, b[j])
                     let part: str = src[j + 1..end].clone()
-                    value = unescape(mut d, part, line, false)
+                    value = unescape(mut t.d, part, line, false)
                     for k in j..end { if b[k] == '\n' { line += 1 } }
                     j = std.num.min(end + 1, b.len)
                 } else {
                     let vf: u64 = j
                     while j < b.len && !is_space(b[j]) && b[j] != '>' { j += 1 }
                     let part: str = src[vf..j].clone()
-                    value = unescape(mut d, part, line, false)
+                    value = unescape(mut t.d, part, line, false)
                 }
             }
             attrs.push(Attr { name, value })
         }
         i = std.num.min(j + 1, b.len)
-        if closing {
-            // What comes after the end of the body still goes into it.
-            if page && (tag == "body" || tag == "html") { continue }
-            let k: u64 = open.len()
-            while k > 1 && d.nodes[open[k - 1].to_u64()].tag != tag { k -= 1 }
-            if k > 1 { open.truncate(k - 1) }
-            continue
-        }
-        if page && (tag == "html" || tag == "body") {
-            let had: u32 = if tag == "html" { html } else { body }
-            if tag == "html" { open_html(mut d, mut open, mut html, here) } else if body == 0 { open_body(mut d, mut open, mut html, mut body, here) }
+        if closing { if tag != "" { t.end(tag, here); t.astray = false }; continue }
+        // Names of attributes do not mind capitals, but for those of an SVG.
+        let drawn: bool = !page || tag is "svg" | "math" || t.drawn()
+        if !drawn { for a in mut attrs { for k in 0..a.name.len() { if a.name.byte(k) >= 'A' && a.name.byte(k) <= 'Z' { a.name = lower(a.name); break } } } }
+        if page && (tag == "html" || tag == "body") && !t.in_template() {
+            let had: u32 = if tag == "html" { t.html } else { t.body }
+            if tag == "html" { t.open_html(here); if !typed && had == 0 { t.d.odd.push(StyleText { text: "there is no `<!doctype html>` before `<html>`; browsers then go by old rules, and this page is drawn by today's", line: here }) } } else { while t.drawn() { t.pop() }; if t.body == 0 { t.open_body(here) } }
             // A second tag adds the attributes that the first did not have.
-            let one: u32 = if tag == "html" { html } else { body }
-            if had == 0 { d.nodes[one.to_u64()].line = here }
-            for a in attrs { if d.nodes[one.to_u64()].attr(a.name) is .None { if a.name == "class" { d.nodes[one.to_u64()].classes = classes_of(a.value) }; d.nodes[one.to_u64()].attrs.push(a.clone()) } }
+            let one: u64 = (if tag == "html" { t.html } else { t.body }).to_u64()
+            if had == 0 { t.d.nodes[one].line = here }
+            for a in attrs { if t.d.nodes[one].attr(a.name) is .None { if a.name == "class" { t.d.nodes[one].classes = classes_of(a.value) }; t.d.nodes[one].attrs.push(a.clone()) } }
             continue
         }
-        if page && body == 0 { if one_of(HEAD_TAGS, tag) { open_html(mut d, mut open, mut html, here) } else { open_body(mut d, mut open, mut html, mut body, here) } }
-        else if page && tag == "head" { continue }
-        if one_of(BLOCK_TAGS, tag) { close_open(mut open, d, "p", ["div", "section", "article", "td", "li", "button"]) }
-        if tag == "li" { close_open(mut open, d, "li", ["ul", "ol"]) }
-        if one_of(["tr", "td", "th", "thead", "tbody", "tfoot", "colgroup"], tag) { for t in ["colgroup", "caption"] { close_open(mut open, d, t, ["table", "td", "th"]) } }
-        if tag == "tr" { close_open(mut open, d, "tr", ["table"]) }
-        else if tag == "td" || tag == "th" { close_open(mut open, d, "td", ["tr"]); close_open(mut open, d, "th", ["tr"]) }
-        else if one_of(["thead", "tbody", "tfoot"], tag) { for t in ["thead", "tbody", "tfoot"] { close_open(mut open, d, t, ["table"]) } }
-        else if tag == "option" { close_open(mut open, d, "option", ["select"]) }
-        else if tag == "dt" || tag == "dd" { close_open(mut open, d, "dt", ["dl"]); close_open(mut open, d, "dd", ["dl"]) }
-        // Rows and cells get the group and the row they need, as the HTML standard has it.
-        if tag == "col" && d.nodes[open[open.len() - 1].to_u64()].tag == "table" { let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag: "colgroup", line: here }); open.push(id) }
-        if one_of(["tr", "td", "th"], tag) {
-            if d.nodes[open[open.len() - 1].to_u64()].tag == "table" { let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag: "tbody", line: here }); open.push(id) }
-            if tag != "tr" && one_of(["thead", "tbody", "tfoot"], d.nodes[open[open.len() - 1].to_u64()].tag) { let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag: "tr", line: here }); open.push(id) }
-        }
-        let classes: Vec<str> = []
-        for a in attrs { if a.name == "class" { classes = classes_of(a.value); break } }
-        let raw: bool = tag == "style" || tag == "script" || tag == "textarea" || tag == "title"
-        if raw {
-            let end: u64 = match (try src.find_from("</$tag", i)) { .Ok(e) => e, .Err(_) => b.len }
-            let body: str = src[i..end].clone()
-            if tag == "style" { let (kind, media): (str, str) = (attr_in(attrs, "type"), attr_in(attrs, "media")); if lower(kind) is "" | "text/css" { d.css.push(StyleText { text: body, line, media }) } }
-            else if tag == "textarea" { let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag, attrs: move attrs, classes: move classes, line: here }); let plain: str = unescape(mut d, body, line, true); add_text(mut d, id, plain, line) }
-            for k in i..end { if b[k] == '\n' { line += 1 } }
-            i = std.num.min(std.bytes.find_byte(b, end, b.len, '>') + 1, b.len)
-            continue
-        }
-        if tag == "link" && page {
+        // Nothing in a `<template>` is there yet.
+        let apart: bool = t.in_template()
+        if tag == "link" && page && !apart {
             let rel: Vec<str> = classes_of(lower(attr_in(attrs, "rel")))
             let link: str = attr_in(attrs, "href").trim().clone()
             let off: bool = false
             for a in attrs { if a.name == "disabled" { off = true } }
-            if rel.contains("stylesheet") && !rel.contains("alternate") && !off && link != "" { let media: str = attr_in(attrs, "media"); d.css.push(StyleText { text: "", line: here, link, media }) }
+            if rel.contains("stylesheet") && !rel.contains("alternate") && !off && link != "" { let media: str = attr_in(attrs, "media"); t.d.css.push(StyleText { text: "", line: here, link, media }) }
         }
-        let is_void: bool = one_of(VOID_TAGS, tag)
-        let bare: bool = is_void || (self_close && (!page || tag == "svg" || in_svg(d, open)))
-        let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag, attrs: move attrs, classes: move classes, line: here })
-        // Outside an SVG the slash in `<div/>` means nothing.
-        if bare { continue }
-        if open.len() < 512 { open.push(id) } else if d.too_deep == 0 { d.too_deep = here }
+        let (kind, media): (str, str) = if tag == "style" { (attr_in(attrs, "type"), attr_in(attrs, "media")) } else { ("", "") }
+        if !drawn && !apart { for a in attrs { if is_old(tag, a.name) && !old.contains(a.name) { old.push(a.name.clone()); t.d.odd.push(StyleText { text: "the attribute `${a.name}` of `<$tag>` is left to CSS today, so it does nothing here", line: here }) } } }
+        let id: u32 = t.start(tag, move attrs, here, self_close)
+        t.astray = false
+        if self_close && drawn { continue }
+        if one_of(RAW_TAGS, tag) && !(tag == "textarea" && drawn) {
+            let end: u64 = end_of_raw(src, i, tag)
+            let part: str = src[i..end].clone()
+            if tag == "style" && !apart { if lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media }) } }
+            else if tag is "textarea" | "xmp" && id != NO_NODE {
+                if t.skip_break && part.starts_with("\n") { part = part[1..part.len()].clone() }
+                let plain: str = if tag == "xmp" { part.clone() } else { unescape(mut t.d, part, line, true) }
+                if plain != "" { t.open.push(id); t.put_text(plain, line); t.pop() }
+            }
+            t.skip_break = false
+            for k in i..end { if b[k] == '\n' { line += 1 } }
+            i = std.num.min(std.bytes.find_byte(b, end, b.len, '>') + 1, b.len)
+        }
     }
-    if page && body == 0 { open_body(mut d, mut open, mut html, mut body, line) }
-    d
+    tidy(move t)
+}
+
+/// Whether an attribute says how things look, which browsers still follow and leech does not.
+priv fn is_old(tag: str, name: str) -> bool {
+    match name {
+        "bgcolor" | "background" | "cellpadding" | "cellspacing" | "valign" | "align" | "nowrap" | "hspace" | "vspace" | "vlink" | "alink" | "noshade" => true,
+        "text" | "link" => tag == "body",
+        "color" | "face" | "size" => tag == "font" || (tag == "hr" && name != "face"),
+        "border" => tag is "table" | "img",
+        "width" | "height" => tag is "table" | "td" | "th" | "tr" | "col" | "hr",
+        _ => false,
+    }
+}
+
+/// Whether `word` stands at `at`, in capitals or not.
+priv fn same_word(src: str, at: u64, word: str) -> bool { if at + word.len() > src.len() { return false }; for k in 0..word.len() { if src.byte(at + k) | 32 != word.byte(k) { return false } }; true }
+
+/// Where the text of a `<style>` or `<script>` ends.
+priv fn end_of_raw(src: str, from: u64, tag: str) -> u64 {
+    let i: u64 = from
+    while i < src.len() {
+        i = std.bytes.find_byte(src, i, src.len(), '<')
+        let past: u64 = i + 2 + tag.len()
+        if past > src.len() { break }
+        if src.byte(i + 1) == '/' {
+            if same_word(src, i + 2, tag) && (past == src.len() || is_space(src.byte(past)) || src.byte(past) == '>' || src.byte(past) == '/') { return i }
+        }
+        i += 1
+    }
+    src.len()
 }
 
 priv const HEAD_TAGS: [str; 10] = ["head", "title", "meta", "link", "style", "script", "base", "template", "noscript", "basefont"]
 
 priv fn classes_of(v: str) -> Vec<str> { [c.clone() for c in v.replace("\n", " ").replace("\t", " ").split(" ") if c.len() > 0] }
-
-priv fn in_svg(d: Dom, open: Vec<u32>) -> bool { for k in open { if d.nodes[k.to_u64()].tag == "svg" { return true } }; false }
-
-priv fn open_html(mut d: Dom, mut open: Vec<u32>, mut html: u32, line: u32) {
-    if html != 0 { return }
-    html = add_node(mut d, 0, Node { tag: "html", line })
-    open.truncate(1)
-    open.push(html)
-}
-
-/// Ends the head and starts the body.
-priv fn open_body(mut d: Dom, mut open: Vec<u32>, mut html: u32, mut body: u32, line: u32) {
-    open_html(mut d, mut open, mut html, line)
-    open.truncate(2)
-    body = add_node(mut d, html, Node { tag: "body", line })
-    open.push(body)
-}
-
-priv fn add_node(mut d: Dom, parent: u32, move n: Node) -> u32 {
-    let id: u32 = d.nodes.len().to_u32()
-    n.parent = parent
-    d.nodes.push(move n)
-    d.nodes[parent.to_u64()].kids.push(id)
-    id
-}
-
-priv fn add_text(mut d: Dom, parent: u32, text: str, line: u32) { if text.len() > 0 { let _ = add_node(mut d, parent, Node { text: text.clone(), line }) } }
-
-/// Closes an open `tag`, unless one of `stops` was opened inside it first.
-priv fn close_open(mut open: Vec<u32>, d: Dom, tag: str, stops: [str]) {
-    let k: u64 = open.len()
-    while k > 1 {
-        let t: str = d.nodes[open[k - 1].to_u64()].tag.clone()
-        if t == tag { open.truncate(k - 1); return }
-        if one_of(stops, t) { return }
-        k -= 1
-    }
-}

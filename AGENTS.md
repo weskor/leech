@@ -53,10 +53,11 @@ Done:
   Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character.
 - `direction`, `dir`, `unicode-bidi` and all names for the start and end of a line. A box from right to left is laid out as one from
   left to right with its sides swapped, and `turn_kids` turns the places around at the end.
-- `html.blood`: tokenizer and tree with source lines. Knows the 252 characters HTML 4 has names for and reports others. Not the full HTML parsing algorithm (no foster
-  parenting, no adoption agency); a page always gets its `<html>` and `<body>`, a table its `<tbody>` and `<tr>`. Nesting
-  stops at 512, as in Chromium, with a report. `<title>`, `<script>`
-  and `<style>` are left out of the tree.
+- `html.blood`: tokenizer with source lines. Knows the 252 characters HTML 4 has names for and reports others. A page without a doctype is
+  drawn by today's rules, with a report, and so are attributes such as `bgcolor` left alone.
+- `tree.blood`: the tree by the steps of the HTML standard: marks that go on in the next block, what stands wrong in a table, templates. A page always
+  gets its `<html>`, `<head>` and `<body>`. Nesting stops at 512, as in Chromium, with a report; what a table needs is opened past that (`need`).
+  `<title>`, `<script>` and `<style>` are in the tree without their text. Of 10,000 random pages 37 trees differ from Chromium's, those looked at by HTML inside an SVG or formula.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
   `@property`, `@container`, `:nth-child(.. of ..)`. What is written for other browsers (`-moz-`, `-ms-`, `-o-`) goes without a report. `:has()` is worked out for the whole page before anything is styled.
 - `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
@@ -167,7 +168,7 @@ ask for lines it does not have. Of transforms: 1,804 random boxes in boxes, in t
 
 Of tables: 540 random ones with `<col>`, spans, percentages and fixed columns, a third from right to left: 20 are off, and 16 of 180 wilder ones. Before the
 steps were redone 111 of 360 were. What is left is mostly shared borders in rows that have fewer cells than others. Obsolete attributes such as `bgcolor` and
-`cellpadding` are not read.
+`cellpadding` are reported and not read.
 
 Of floats: 700 random boxes of floats, cleared blocks, text and boxes that keep floats out, counted the same way: 34 are off, and 52 of 700 from right to
 left, most of them by the place of a box with nothing in it. Known differences: an empty box after a `<br>` or after floats, `clear` on a block that

@@ -1,0 +1,513 @@
+/// The element tree of a page, built by the steps of the HTML standard: what an end tag closes, which bold and links go on
+/// after a block that was not closed inside them, and where things go that may not stand in a table.
+namespace leech
+
+/// Of what a page repeats by itself, as with `<b>` that is never closed, this many elements at most.
+priv const MOST_REPEATED: u64 = 100_000
+
+struct Tree {
+    d: Dom = Dom {},
+    /// The elements that are open. The first is the document.
+    open: Vec<u32> = [0],
+    /// The open `<b>`, `<a>` and the like that go on in the next block; 0 is a cell or the like, which they do not go into.
+    marks: Vec<u32> = [],
+    /// 0 until there is one.
+    html: u32 = 0,
+    head: u32 = 0,
+    body: u32 = 0,
+    form: u32 = 0,
+    /// This is an SVG of its own, not a page.
+    plain: bool = false,
+    has_table: bool = false,
+    has_template: bool = false,
+    /// What comes now may not stand in the table it is in, so it goes before it.
+    astray: bool = false,
+    /// Nodes are no longer numbered in the order of the page.
+    moved: bool = false,
+    repeated: u64 = 0,
+    /// A line break right after `<pre>` or `<textarea>` does not count.
+    skip_break: bool = false,
+}
+
+/// What part of a table comes next.
+@derive(Copy, Eq)
+priv enum TablePart { Body, Table, Rows, Row, Cell, Caption, Group }
+/// How far up an open element counts.
+@derive(Copy, Eq)
+priv enum FarUp { Any, Button, List, Table }
+/// What to do with a tag: by the rules of the body, put it here, or leave it out.
+@derive(Copy, Eq)
+priv enum Then { Body, Here, Out }
+
+priv const HEADINGS: [str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"]
+priv const ROW_GROUPS: [str; 3] = ["tbody", "thead", "tfoot"]
+priv const TABLE_PARTS: [str; 9] = ["caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"]
+priv const MARKS: [str; 14] = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"]
+/// Tags that end an open `<p>`.
+priv const BLOCK_TAGS: [str; 38] = ["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp", "plaintext"]
+priv const SPECIAL_TAGS: [str; 82] = ["address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button", "caption", "center", "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img", "input", "keygen", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav", "noembed", "noframes", "noscript", "object", "ol", "p", "param", "plaintext", "pre", "script", "search", "section", "select", "source", "style", "summary", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "foreignobject"]
+/// HTML that ends an SVG it stands in.
+priv const NOT_DRAWN: [str; 44] = ["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"]
+/// What stands in these is text, whatever it looks like.
+priv const RAW_TAGS: [str; 8] = ["style", "script", "textarea", "title", "iframe", "noembed", "noframes", "xmp"]
+
+priv fn put_at(mut v: Vec<u32>, i: u64, x: u32) { let k: u64 = v.len(); v.push(x); while k > i { v[k] = v[k - 1]; k -= 1 }; v[std.num.min(i, v.len() - 1)] = x }
+priv fn drop_at(mut v: Vec<u32>, i: u64) { let _ = std.Vec.try_remove(mut v, i) }
+priv fn Tree.last(t: Tree) -> u32 { t.open[t.open.len() - 1] }
+priv fn Tree.has(t: Tree, id: u32, tag: str) -> bool { t.d.nodes[id.to_u64()].tag == tag }
+priv fn Tree.among(t: Tree, id: u32, list: [str]) -> bool { let n: view Node = t.d.nodes[id.to_u64()]; for x in list { if x == n.tag { return true } }; false }
+fn Tree.pop(mut t: Tree) { if t.open.len() > 1 { t.open.truncate(t.open.len() - 1) } }
+
+/// Whether what comes now is part of an SVG or a formula.
+fn Tree.drawn(t: Tree) -> bool {
+    let k: u64 = t.open.len()
+    while k > 1 { k -= 1; let n: view Node = t.d.nodes[t.open[k].to_u64()]; if n.tag is "svg" | "math" { return true }; if n.tag is "foreignobject" | "desc" | "body" | "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml" { return false } }
+    false
+}
+
+fn Tree.in_template(t: Tree) -> bool { if t.has_template { for k in t.open { if t.has(k, "template") { return true } } }; false }
+
+priv fn Tree.within(t: Tree) -> TablePart {
+    if !t.has_table { return .Body }
+    let k: u64 = t.open.len()
+    while k > 1 {
+        k -= 1
+        let n: view Node = t.d.nodes[t.open[k].to_u64()]
+        match n.tag { "td" | "th" => return .Cell, "tr" => return .Row, "tbody" | "thead" | "tfoot" => return .Rows, "table" => return .Table, "caption" => return .Caption, "colgroup" => return .Group, "template" | "body" => return .Body, _ => {} }
+    }
+    .Body
+}
+
+/// Whether an element with this tag is open, near enough to be closed from here.
+priv fn Tree.reaches(t: Tree, tag: str, reach: FarUp) -> bool {
+    let k: u64 = t.open.len()
+    while k > 1 {
+        k -= 1
+        let n: view Node = t.d.nodes[t.open[k].to_u64()]
+        if n.tag == tag { return true }
+        if n.tag is "html" | "table" | "template" { return false }
+        if reach != .Table && n.tag is "applet" | "caption" | "td" | "th" | "marquee" | "object" | "foreignobject" { return false }
+        if reach == .Button && n.tag == "button" { return false }
+        if reach == .List && n.tag is "ol" | "ul" { return false }
+    }
+    false
+}
+
+/// Closes what may stay open without an end tag, up to `but`.
+priv fn Tree.imply(mut t: Tree, but: str) { while t.among(t.last(), ["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"]) && !t.has(t.last(), but) { t.pop() } }
+
+/// Closes everything up to and with the nearest `tag`.
+priv fn Tree.close(mut t: Tree, tag: str) { while t.open.len() > 1 { let done: bool = t.has(t.last(), tag); t.pop(); if done { return } } }
+priv fn Tree.close_p(mut t: Tree) { if t.reaches("p", .Button) { t.imply("p"); t.close("p") } }
+priv fn Tree.clear_to(mut t: Tree, list: [str]) { while t.open.len() > 2 && !t.among(t.last(), list) && !t.among(t.last(), ["html", "template"]) { t.pop() } }
+priv fn Tree.forget_marks(mut t: Tree) { while t.marks.len() > 0 { let k: u32 = t.marks[t.marks.len() - 1]; t.marks.truncate(t.marks.len() - 1); if k == 0 { return } } }
+priv fn Tree.close_cell(mut t: Tree) {
+    t.imply("")
+    while t.open.len() > 1 { let done: bool = t.among(t.last(), ["td", "th"]); t.pop(); if done { break } }
+    t.forget_marks()
+}
+
+/// Says that a tag is left out.
+priv fn Tree.leave(mut t: Tree, tag: str, line: u32, why: str) { if t.d.odd.len() < 100 && !t.in_template() { t.d.odd.push(StyleText { text: "`<$tag>` $why, so the tag is left out", line }) } }
+
+// ── putting nodes in ────────────────────────────────────────────────────────────────────────
+
+/// Where the next node goes: into which element, and before which of its children.
+priv fn Tree.spot(t: Tree, under: u32) -> (u32, u32) {
+    if !t.astray || !t.among(under, ["table", "tbody", "tfoot", "thead", "tr"]) { return (under, NO_NODE) }
+    let k: u64 = t.open.len()
+    while k > 1 {
+        k -= 1
+        let id: u32 = t.open[k]
+        if t.has(id, "template") { return (id, NO_NODE) }
+        if t.has(id, "table") { let up: u32 = t.d.nodes[id.to_u64()].parent; return if up == NO_NODE { (t.open[k - 1], NO_NODE) } else { (up, id) } }
+    }
+    (t.html, NO_NODE)
+}
+
+/// Hangs a node that is nowhere in its place.
+priv fn Tree.hang(mut t: Tree, id: u32, into: u32, before: u32) {
+    t.d.nodes[id.to_u64()].parent = into
+    let n: u64 = t.d.nodes[into.to_u64()].kids.len()
+    if before == NO_NODE { t.d.nodes[into.to_u64()].kids.push(id); return }
+    t.moved = true
+    while n > 0 && t.d.nodes[into.to_u64()].kids[n - 1] != before { n -= 1 }
+    put_at(mut t.d.nodes[into.to_u64()].kids, std.num.max(n, 1) - 1, id)
+}
+
+priv fn Tree.unhang(mut t: Tree, id: u32) {
+    let up: u32 = t.d.nodes[id.to_u64()].parent
+    if up == NO_NODE { return }
+    t.moved = true
+    let kids: Vec<u32> = [k for k in t.d.nodes[up.to_u64()].kids if k != id]
+    t.d.nodes[up.to_u64()].kids = move kids
+    t.d.nodes[id.to_u64()].parent = NO_NODE
+}
+
+priv fn Tree.put(mut t: Tree, move n: Node) -> u32 {
+    let (into, before): (u32, u32) = t.spot(t.last())
+    let id: u32 = t.d.nodes.len().to_u32()
+    t.d.nodes.push(move n)
+    t.hang(id, into, before)
+    id
+}
+
+/// Opens an element. More than 512 deep they go next to each other, as in Chromium.
+priv fn Tree.push(mut t: Tree, id: u32) { if t.open.len() < 512 { t.open.push(id) } else if t.d.too_deep == 0 { t.d.too_deep = t.d.nodes[id.to_u64()].line } }
+priv fn Tree.add(mut t: Tree, tag: str, line: u32) -> u32 { let id: u32 = t.put(Node { tag: tag.clone(), line }); t.push(id); id }
+
+/// Opens what a table needs around what comes, however deep that is: without it the next step would ask for it again.
+priv fn Tree.need(mut t: Tree, tag: str, line: u32) { let id: u32 = t.put(Node { tag: tag.clone(), line }); t.open.push(id) }
+
+fn Tree.put_text(mut t: Tree, s: str, line: u32) {
+    let (into, before): (u32, u32) = t.spot(t.last())
+    let kids: u64 = t.d.nodes[into.to_u64()].kids.len()
+    let at: u64 = kids
+    if before != NO_NODE { while at > 0 && t.d.nodes[into.to_u64()].kids[at - 1] != before { at -= 1 }; at = std.num.max(at, 1) - 1 }
+    // Text after text goes on in the same node.
+    if at > 0 { let had: u64 = t.d.nodes[into.to_u64()].kids[at - 1].to_u64(); if t.d.nodes[had].tag == "" { t.d.nodes[had].text.push(s); return } }
+    let _ = t.put(Node { text: s.clone(), line })
+}
+
+/// The element again, without what is in it.
+priv fn Tree.again(t: Tree, id: u32) -> Node { let n: view Node = t.d.nodes[id.to_u64()]; Node { tag: n.tag.clone(), attrs: n.attrs.clone(), classes: n.classes.clone(), line: n.line } }
+
+/// Opens the bold, the links and the like again that were closed only because a block around them ended.
+priv fn Tree.reopen(mut t: Tree) {
+    let n: u64 = t.marks.len()
+    if n == 0 || t.marks[n - 1] == 0 || t.open.contains(t.marks[n - 1]) { return }
+    let k: u64 = n - 1
+    while k > 0 && t.marks[k - 1] != 0 && !t.open.contains(t.marks[k - 1]) { k -= 1 }
+    for i in k..n {
+        if t.open.len() >= 512 { return }
+        if t.repeated >= MOST_REPEATED { if t.repeated == MOST_REPEATED { t.repeated += 1; t.d.odd.push(StyleText { text: "elements that were never closed are repeated more than $MOST_REPEATED times; from here on they are not", line: t.d.nodes[t.marks[i].to_u64()].line }) }; return }
+        t.repeated += 1
+        let id: u32 = t.put(t.again(t.marks[i]))
+        t.open.push(id)
+        t.marks[i] = id
+    }
+}
+
+/// Remembers a mark. Of the same one three count, as in the standard.
+priv fn Tree.mark(mut t: Tree, id: u32) {
+    let same: u64 = 0
+    let first: u64 = 0
+    let k: u64 = t.marks.len()
+    while k > 0 && t.marks[k - 1] != 0 {
+        k -= 1
+        let (a, b): (view Node, view Node) = (t.d.nodes[t.marks[k].to_u64()], t.d.nodes[id.to_u64()])
+        if a.tag != b.tag || a.attrs.len() != b.attrs.len() { continue }
+        let alike: bool = true
+        for x in a.attrs { if attr_in(b.attrs, x.name) != x.value { alike = false } }
+        if alike { same += 1; first = k }
+    }
+    if same >= 3 { drop_at(mut t.marks, first) }
+    t.marks.push(id)
+}
+
+/// The end tag of a mark. Blocks that were opened inside it and are open still get one of their own.
+/// Answers false when there is no such mark, so that it is an end tag like any other.
+priv fn Tree.unmark(mut t: Tree, tag: str) -> bool {
+    if t.has(t.last(), tag) && !t.marks.contains(t.last()) { t.pop(); return true }
+    for _ in 0..8 {
+        let m: u64 = t.marks.len()
+        while m > 0 && t.marks[m - 1] != 0 && !t.has(t.marks[m - 1], tag) { m -= 1 }
+        if m == 0 || t.marks[m - 1] == 0 { return false }
+        m -= 1
+        let it: u32 = t.marks[m]
+        let at: u64 = 0
+        while at < t.open.len() && t.open[at] != it { at += 1 }
+        if at == t.open.len() { drop_at(mut t.marks, m); return true }
+        if !t.reaches(tag, .Any) { return true }
+        // The outermost block that is open inside it.
+        let block: u64 = at + 1
+        while block < t.open.len() && !t.among(t.open[block], SPECIAL_TAGS) { block += 1 }
+        if block == t.open.len() { t.open.truncate(at); drop_at(mut t.marks, m); return true }
+        let wide: u32 = t.open[block]
+        let last: u32 = wide
+        let k: u64 = block
+        let steps: u64 = 0
+        loop {
+            k -= 1
+            let one: u32 = t.open[k]
+            if one == it { break }
+            steps += 1
+            let has: Option<u64> = try t.marks.index_of(one)
+            let .Some(h) = has else { drop_at(mut t.open, k); block -= 1; continue }
+            if steps > 3 { drop_at(mut t.marks, h); if h < m { m -= 1 }; drop_at(mut t.open, k); block -= 1; continue }
+            let id: u32 = t.d.nodes.len().to_u32()
+            let twin: Node = t.again(one)
+            t.d.nodes.push(move twin)
+            t.marks[h] = id
+            t.open[k] = id
+            if last == wide { m = h + 1 }
+            t.unhang(last)
+            t.hang(last, id, NO_NODE)
+            last = id
+        }
+        t.unhang(last)
+        let was: bool = t.astray
+        t.astray = true
+        let (into, before): (u32, u32) = t.spot(t.open[at - 1])
+        t.astray = was
+        t.hang(last, into, before)
+        let id: u32 = t.d.nodes.len().to_u32()
+        let twin: Node = t.again(it)
+        t.d.nodes.push(move twin)
+        let kids: Vec<u32> = t.d.nodes[wide.to_u64()].kids.clone()
+        for x in kids { t.d.nodes[x.to_u64()].parent = id }
+        t.d.nodes[id.to_u64()].kids = move kids
+        t.d.nodes[wide.to_u64()].kids = []
+        t.hang(id, wide, NO_NODE)
+        t.moved = true
+        // The new one takes the place of the old one among the marks, or comes after the last that was moved.
+        let old: u64 = 0
+        while old < t.marks.len() && t.marks[old] != it { old += 1 }
+        put_at(mut t.marks, std.num.min(m, t.marks.len()), id)
+        drop_at(mut t.marks, if old >= m { old + 1 } else { old })
+        drop_at(mut t.open, at)
+        put_at(mut t.open, std.num.min(block, t.open.len()), id)
+    }
+    true
+}
+
+// ── start tags ──────────────────────────────────────────────────────────────────────────────
+
+/// Starts the head, unless there is one.
+fn Tree.open_html(mut t: Tree, line: u32) { if t.html == 0 { t.html = t.add("html", line) } }
+priv fn Tree.open_head(mut t: Tree, line: u32) { t.open_html(line); if t.head == 0 { t.head = t.add("head", line) } }
+/// Ends the head and starts the body.
+fn Tree.open_body(mut t: Tree, line: u32) { t.open_head(line); t.open.truncate(2); t.marks.clear(); t.body = t.add("body", line) }
+
+/// What to do in a table with the start of `tag`: closes what it ends and opens what it needs.
+priv fn Tree.table_start(mut t: Tree, tag: str, attrs: Vec<Attr>, line: u32) -> Then {
+    let part: bool = one_of(TABLE_PARTS, tag)
+    loop {
+        let now: TablePart = t.within()
+        match now {
+            .Body => return .Body,
+            .Cell | .Caption => {
+                if !part { return .Body }
+                if now == .Cell { t.close_cell() } else { t.imply(""); t.close("caption"); t.forget_marks() }
+            },
+            .Group => {
+                if tag == "col" { return .Here }
+                if tag == "template" { return .Body }
+                if !t.has(t.last(), "colgroup") { return .Out }
+                t.pop()
+            },
+            .Table | .Rows | .Row => {
+                if tag is "td" | "th" {
+                    if now == .Row { t.clear_to(["tr"]); return .Here }
+                    if now == .Rows { t.clear_to(ROW_GROUPS); t.need("tr", line) } else { t.clear_to(["table"]); t.need("tbody", line) }
+                    continue
+                }
+                if part && now == .Row { t.clear_to(["tr"]); t.pop(); continue }
+                if tag == "tr" { if now == .Rows { t.clear_to(ROW_GROUPS); return .Here }; t.clear_to(["table"]); t.need("tbody", line); continue }
+                if part && now == .Rows { t.clear_to(ROW_GROUPS); t.pop(); continue }
+                if part { t.clear_to(["table"]); if tag == "col" { t.need("colgroup", line); continue }; return .Here }
+                if tag == "table" { t.close("table"); continue }
+                if tag is "style" | "script" | "template" || (tag == "input" && lower(attr_in(attrs, "type")) == "hidden") { return .Here }
+                if tag == "form" { return if t.form == 0 && !t.in_template() { .Here } else { .Out } }
+                t.astray = true
+                return .Body
+            },
+        }
+    }
+}
+
+/// The start of an element; answers with its node, or `NO_NODE` when it is left out. What only holds text is not left open.
+fn Tree.start(mut t: Tree, tag: str, move attrs: Vec<Attr>, line: u32, self_close: bool) -> u32 {
+    let raw: bool = one_of(RAW_TAGS, tag)
+    if !t.plain && t.drawn() && (one_of(NOT_DRAWN, tag) || (tag == "font" && (attr_in(attrs, "color") != "" || attr_in(attrs, "face") != "" || attr_in(attrs, "size") != ""))) { while t.drawn() { t.pop() } }
+    if t.plain || t.drawn() {
+        let id: u32 = t.put(Node { tag: tag.clone(), classes: classes_of(attr_in(attrs, "class")), attrs: move attrs, line })
+        if !self_close && !(raw && tag != "textarea") { t.push(id) }
+        return id
+    }
+    if t.body == 0 && !t.in_template() {
+        if one_of(HEAD_TAGS, tag) { t.open_head(line); if tag == "head" { if t.d.nodes[t.head.to_u64()].attrs.len() == 0 { t.d.nodes[t.head.to_u64()].classes = classes_of(attr_in(attrs, "class")); t.d.nodes[t.head.to_u64()].attrs = move attrs }; return t.head } } else { t.open_body(line) }
+    } else if tag == "head" { return NO_NODE }
+    let then: Then = if t.has_table { t.table_start(tag, attrs, line) } else { .Body }
+    if then == .Out { t.leave(tag, line, "may not stand here in a table"); return NO_NODE }
+    let mark: bool = false
+    if then == .Body {
+        if one_of(TABLE_PARTS, tag) && !t.in_template() { t.leave(tag, line, "stands outside a table"); return NO_NODE }
+        if tag is "frame" | "frameset" { t.leave(tag, line, "is no longer known"); return NO_NODE }
+        if tag == "form" && t.form != 0 && !t.in_template() { t.leave(tag, line, "stands in another form"); return NO_NODE }
+        if tag == "li" || tag == "dd" || tag == "dt" { t.close_item(tag); t.close_p() }
+        if one_of(BLOCK_TAGS, tag) { t.close_p() }
+        if one_of(HEADINGS, tag) && t.among(t.last(), HEADINGS) { t.pop() }
+        if tag == "button" && t.reaches("button", .Any) { t.imply(""); t.close("button") }
+        if tag == "a" {
+            let k: u64 = t.marks.len()
+            while k > 0 && t.marks[k - 1] != 0 && !t.has(t.marks[k - 1], "a") { k -= 1 }
+            if k > 0 && t.marks[k - 1] != 0 { let old: u32 = t.marks[k - 1]; let _ = t.unmark("a"); t.marks.retain(|x| x != old); t.open.retain(|x| x != old) }
+        }
+        if tag is "select" | "input" && t.reaches("select", .Any) { t.close("select"); if tag == "select" { return NO_NODE } }
+        if tag is "option" | "optgroup" | "hr" {
+            if t.reaches("select", .Any) { t.imply(if tag == "option" { "optgroup" } else { "" }) } else if tag != "hr" && t.has(t.last(), "option") { t.pop() }
+        }
+        if tag is "rb" | "rtc" | "rt" | "rp" && t.reaches("ruby", .Any) { t.imply(if tag is "rt" | "rp" { "rtc" } else { "" }) }
+        // What is a block or cannot be seen does not take the marks along.
+        if !one_of(BLOCK_TAGS, tag) && !(tag is "li" | "dd" | "dt" | "param" | "source" | "track" | "base" | "link" | "meta" | "style" | "script" | "title" | "template" | "noframes" | "rb" | "rtc" | "rt" | "rp") && !one_of(TABLE_PARTS, tag) {
+            t.reopen()
+            if tag == "nobr" && t.reaches("nobr", .Any) { let _ = t.unmark("nobr"); t.reopen() }
+        }
+        mark = one_of(MARKS, tag)
+    }
+    if tag == "table" { t.has_table = true }
+    if tag == "template" { t.has_template = true }
+    t.skip_break = tag is "pre" | "textarea" | "listing"
+    let id: u32 = t.put(Node { tag: tag.clone(), classes: classes_of(attr_in(attrs, "class")), attrs: move attrs, line })
+    if tag == "form" && !t.in_template() { t.form = id }
+    if raw || one_of(VOID_TAGS, tag) || (tag is "svg" | "math" && self_close) || (tag == "form" && then == .Here) { return id }
+    if t.open.len() < 512 {
+        if mark { t.mark(id) }
+        if tag is "applet" | "marquee" | "object" | "template" | "caption" | "td" | "th" { t.marks.push(0) }
+    }
+    t.push(id)
+    id
+}
+
+/// Closes the item before a new `<li>`, `<dt>` or `<dd>`.
+priv fn Tree.close_item(mut t: Tree, tag: str) {
+    let k: u64 = t.open.len()
+    while k > 1 {
+        k -= 1
+        let it: str = t.d.nodes[t.open[k].to_u64()].tag.clone()
+        if it == tag || (tag != "li" && it is "dd" | "dt") { t.imply(it); t.close(it); return }
+        if !(it is "address" | "div" | "p") && one_of(SPECIAL_TAGS, it) { return }
+    }
+}
+
+// ── end tags and text ───────────────────────────────────────────────────────────────────────
+
+/// An end tag in a table. Answers true when that was all.
+priv fn Tree.table_end(mut t: Tree, tag: str) -> bool {
+    loop {
+        let now: TablePart = t.within()
+        if now == .Body { return false }
+        let part: bool = one_of(TABLE_PARTS, tag)
+        if (part || tag == "table") && tag != "col" && !t.reaches(tag, .Table) { return true }
+        match now {
+            .Body => return false,
+            .Cell => {
+                if tag is "td" | "th" { t.imply(""); t.close(tag); t.forget_marks(); return true }
+                if tag is "table" | "tbody" | "tfoot" | "thead" | "tr" { t.close_cell() } else { return part }
+            },
+            .Caption => {
+                if tag is "caption" | "table" { t.imply(""); t.close("caption"); t.forget_marks(); if tag == "caption" { return true } } else { return part }
+            },
+            .Group => {
+                if tag == "col" { return true }
+                if tag == "template" { return false }
+                if !t.has(t.last(), "colgroup") { return true }
+                t.pop()
+                if tag == "colgroup" { return true }
+            },
+            .Row => {
+                if tag == "tr" || tag == "table" || one_of(ROW_GROUPS, tag) { t.clear_to(["tr"]); t.pop(); if tag == "tr" { return true } }
+                else if part { return true }
+                else { t.astray = true; return false }
+            },
+            .Rows => {
+                if one_of(ROW_GROUPS, tag) || tag == "table" { t.clear_to(ROW_GROUPS); t.pop(); if tag != "table" { return true } }
+                else if part { return true }
+                else { t.astray = true; return false }
+            },
+            .Table => {
+                if tag == "table" { t.close("table"); return true }
+                if part { return true }
+                t.astray = true
+                return false
+            },
+        }
+    }
+}
+
+fn Tree.end(mut t: Tree, tag: str, line: u32) {
+    t.skip_break = false
+    if t.plain || t.drawn() {
+        if !t.plain && tag is "p" | "br" { while t.drawn() { t.pop() } } else {
+            let k: u64 = t.open.len()
+            while k > 1 {
+                k -= 1
+                if t.has(t.open[k], tag) { t.open.truncate(k); return }
+                if !t.plain && t.among(t.open[k], ["svg", "math"]) { break }
+            }
+            if t.plain { return }
+        }
+    }
+    if tag == "template" { if t.in_template() { t.close("template"); t.forget_marks() }; return }
+    if t.body == 0 && !t.in_template() {
+        if tag == "noscript" && t.has(t.last(), "noscript") { t.pop(); return }
+        if !(tag is "br" | "body" | "html") { return }
+        t.open_body(line)
+    }
+    // What comes after the end of the body still goes into it.
+    if tag is "body" | "html" | "head" { return }
+    if t.has_table && t.table_end(tag) { return }
+    if tag == "p" { if !t.reaches("p", .Button) { let _ = t.add("p", line) }; t.close_p(); return }
+    if tag == "br" { t.reopen(); let _ = t.put(Node { tag: "br", line }); return }
+    if one_of(MARKS, tag) && t.unmark(tag) { return }
+    if tag == "form" && !t.in_template() {
+        let it: u32 = t.form
+        t.form = 0
+        if it == 0 || !t.open.contains(it) || !t.reaches("form", .Any) { return }
+        t.imply("")
+        t.open.retain(|x| x != it)
+        return
+    }
+    if one_of(HEADINGS, tag) {
+        let any: bool = false
+        for h in HEADINGS { if t.reaches(h, .Any) { any = true } }
+        if any { t.imply(""); while t.open.len() > 1 { let done: bool = t.among(t.last(), HEADINGS); t.pop(); if done { return } } }
+        return
+    }
+    if tag is "li" | "dd" | "dt" { if t.reaches(tag, if tag == "li" { .List } else { .Any }) { t.imply(tag); t.close(tag) }; return }
+    if one_of(BLOCK_TAGS, tag) || tag is "button" | "applet" | "marquee" | "object" | "select" {
+        if t.reaches(tag, .Any) { t.imply(""); t.close(tag); if tag is "applet" | "marquee" | "object" { t.forget_marks() } }
+        return
+    }
+    let k: u64 = t.open.len()
+    while k > 1 {
+        k -= 1
+        if t.has(t.open[k], tag) { t.open.truncate(k); return }
+        if t.among(t.open[k], SPECIAL_TAGS) { return }
+    }
+}
+
+fn Tree.text_here(mut t: Tree, s: str, line: u32) {
+    let blank: bool = s.trim() == ""
+    if t.plain || t.drawn() { t.put_text(s, line); return }
+    if t.body == 0 && !t.in_template() { if blank { return }; t.open_body(line); let part: str = s.trim_start().clone(); t.put_text(part, line); return }
+    if t.has_table {
+        if t.within() == .Group { if blank { t.put_text(s, line); return }; if !t.has(t.last(), "colgroup") { return }; t.pop() }
+        if t.among(t.last(), ["table", "tbody", "tfoot", "thead", "tr"]) { if blank { t.put_text(s, line); return }; t.astray = true }
+    }
+    t.reopen()
+    t.put_text(s, line)
+    t.astray = false
+}
+
+/// The finished tree: numbered in the order of the page, and without what is in a `<template>`.
+priv fn tidy(move t: Tree) -> Dom {
+    if !t.plain && t.body == 0 { t.open_body(1) }
+    if !t.moved && !t.has_template { return t.d }
+    let out: Vec<Node> = []
+    let todo: Vec<(u32, u32)> = [(0, NO_NODE)]
+    while todo.len() > 0 {
+        let (id, up): (u32, u32) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let n: Node = t.d.nodes[id.to_u64()].clone()
+        let now: u32 = out.len().to_u32()
+        if up != NO_NODE { out[up.to_u64()].kids.push(now) }
+        if n.tag != "template" { let k: u64 = n.kids.len(); while k > 0 { k -= 1; todo.push((n.kids[k], now)) } }
+        n.kids = []
+        n.parent = up
+        out.push(move n)
+    }
+    t.d.nodes = move out
+    t.d
+}
