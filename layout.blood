@@ -645,6 +645,8 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     if s.display == "none" { return .Nothing }
     report_missing(mut f, n, s)
     if (n.tag == "html" || (n.tag == "body" && f.page_overflow[0] == "visible" && f.page_overflow[1] == "visible")) && s.overflow[0] != "visible" { f.page_overflow = s.overflow.clone(); s.overflow = ["visible", "visible"] }
+    // Everything is drawn, but `content-visibility: auto` still contains what is in it, as in a box that is in sight.
+    if s.reveal != "visible" { s.holds |= 12 }
     let waits: bool = s.container != "normal"
     // What brings its own content is no part of a table, but a block in it.
     if s.display.starts_with("table-") && (control_kind(n) != "" || n.tag is "img" | "svg" | "video" | "canvas" | "iframe") { s.display = "block" }
@@ -658,9 +660,12 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
     if lost && what != .Inline { s.overflow = ["hidden", "hidden"] }
     if kind == "select" {
-        // Chromium keeps a pixel above and below the text and four beside it, and its own line height with its own looks.
-        if s.appearance != "none" { s.text.line = .Normal }
-        for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 1 { 4.0 } else if s.appearance != "none" { 1.0 } else { 0.0 }), pct } } }
+        // With its own looks it has its own line height, a pixel above and below the text, four beside it and room for the arrow.
+        if s.appearance != "none" {
+            s.text.line = .Normal
+            let end: u64 = if s.text.rtl { 3 } else { 1 }
+            for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 0 { 1.0 } else if i == end { 4.0 + 12.0 * s.text.zoom } else { 4.0 }), pct } } }
+        }
     }
     if kind == "push" && is_native(kind, s) || n.tag is "option" | "optgroup" { s.text.line = .Normal }
     if kind is "text" | "date" | "select" { s.text.nowrap = true; s.text.space = "preserve" }
@@ -1080,7 +1085,8 @@ priv fn unzoomed(d: Dom, f: Flow, id: u32) -> (f64, f64, f64) {
     if n.tag == "svg" {
         let (w, h): (Option<f64>, Option<f64>) = (own_side(n, "width"), own_side(n, "height"))
         let ratio: f64 = view_ratio(n)
-        if ratio <= 0.0 && w is .Some(a) && h is .Some(b) { if a > 0.0 && b > 0.0 { ratio = a / b } }
+        // Its own sizes go before the `viewBox`, also where a style sets one of them.
+        if w is .Some(a) && h is .Some(b) { if a > 0.0 && b > 0.0 { ratio = a / b } }
         if ratio > 0.0 {
             if w is .Some(a) { return (a, h ?? a / ratio, ratio) }
             if h is .Some(b) { return (b * ratio, b, ratio) }
@@ -1096,7 +1102,7 @@ priv fn unzoomed(d: Dom, f: Flow, id: u32) -> (f64, f64, f64) {
 priv fn own_side(n: Node, name: str) -> Option<f64> {
     let .Some(v) = n.attr(name) else { return .None }
     if plain(v, Around {}) is .Some(x) { return if x >= 0.0 { .Some(std.f64.min(x, MAX_PX)) } else { .None } }
-    match length(v, Around {}) { .Some(x) => px_of(x, .None), .None => .None }
+    match length(v, Around {}) { .Some(x) => exact_px(x, .None), .None => .None }
 }
 
 /// The width, height and shape of the file an `<img>` shows, in pixels of the page.
@@ -1184,7 +1190,7 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     if one.control == "select" {
         let wide: f64 = 0.0
         if f.look(id).field == "content" { for c in one.cells { wide += c.w } } else { wide = std.f64.ceil(widest_option(d, f, id)) }
-        return wide + (if f.look(id).appearance == "none" { -8.0 } else { 12.0 }) * f.look(id).text.zoom
+        return wide
     }
     let w: f64 = 0.0
     for c in one.cells { w += c.w }
@@ -1669,7 +1675,7 @@ priv fn measure(d: Dom, mut f: Flow, id: u32, w: f64, room: Room) -> Flowed {
 /// Lays out something that brings its own content: a picture or a form control.
 priv fn lay_own(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>) -> Flowed {
     let (_, high, ratio): (f64, f64, f64) = natural(d, f, id)
-    if ratio > 0.0 { return Flowed { h: cw / ratio } }
+    if ratio > 0.0 { return Flowed { h: cut64(cw / ratio) } }
     let kind: str = f.frames[id.to_u64()].control.clone()
     if kind == "" { return Flowed { h: if high > 0.0 { high } else { 150.0 } } }
     if kind == "tick" { return Flowed { h: tick_size(f, id, 0) } }
@@ -1683,6 +1689,11 @@ priv fn lay_own(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>
     }
     // One line, in the middle of the height there is.
     let spare: f64 = std.f64.max(0.0, (ch ?? 0.0) - up - down) / 2.0
+    if kind is "text" | "date" {
+        // In a text field with a height the letters are what is in the middle, whatever the `line-height`, and they stick out on both sides where there is less.
+        let (a, b, _) = font_reach(f, f.frames[id.to_u64()].style)
+        spare = match ch { .Some(h) => (h - a - b) / 2.0 + a - up, .None => 0.0 }
+    }
     let _ = lay_lines(d, mut f, id, Edges { t: e.t + spare, ..e }, cw, .None)
     // Without text it stands as if there were some.
     Flowed { h: up + down, first: e.t + spare + up, last: e.t + spare + up }
@@ -2304,14 +2315,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base }
         if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && rows.len() > clamp) {
             // Glyphs make room from the end until the ellipsis fits.
-            let (font, glyph) = find_glyph(f, style, 0x2026)
-            let w: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: view Font = f.fonts[font.to_u64()]; one.advance(glyph) * f.look(id).text.size / one.upem }
-            let at: f64 = begin
-            for i in from..to {
-                if cells[i].gone || cells[i].x + cells[i].w + w > e.l + left_room + room + HAIR { for j in i..to { cells[j].gone = true }; break }
-                if cells[i].kind != .Space { at = cells[i].x + cells[i].w }
-            }
-            line.dots = .Some(Cell { kind: .Glyph, frame: id, font, glyph, w, x: at, y: base })
+            let order: Vec<u64> = [k for k in from..to]
+            line.dots = .Some(cut_short(f, id, mut cells, order, false, e.l + left_room, room, begin, base))
         }
         lines.push(line)
         // What is empty after a line break takes no room.
@@ -2423,9 +2428,14 @@ priv fn cut_short(f: Flow, id: u32, mut cells: Vec<Cell>, order: Vec<u64>, rtl: 
     let w: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: view Font = f.fonts[font.to_u64()]; one.advance(glyph) * f.look(id).text.size / one.upem }
     let at: f64 = start
     let full: bool = false
+    // The first letter always stays, even where the dots then stick out.
+    let (first, lead): (bool, bool) = (true, false)
     for k in 0..order.len() {
         let i: u64 = order[if rtl { order.len() - 1 - k } else { k }]
         let c: Cell = cells[i]
+        if !c.gone && c.kind == .Glyph && (first || lead && c.tied) { at = if rtl { c.x } else { c.x + c.w }; first = false; lead = true; continue }
+        lead = false
+        if c.kind == .Atom { first = false }
         if c.gone || (if rtl { c.x - w < left - HAIR } else { c.x + c.w + w > left + room + HAIR }) { full = true }
         if full { cells[i].gone = true } else if c.kind != .Space { at = if rtl { c.x } else { c.x + c.w } }
     }
@@ -2474,20 +2484,26 @@ priv fn raised(f: Flow, id: u32, home: u32) -> f64 {
         if f.frames[k.to_u64()].what == .Inline {
             let s: view Style = f.look(k)
             let size: f64 = if up == NO_NODE { 16.0 } else { f.look(up).text.size }
-            out += match s.vertical { "sub" => -(size / 5.0 + 1.0), "super" => size / 3.0 + 1.0, "length" => px_or(s.raise, s.text.size * 1.2, 0.0), "middle" | "text-top" | "text-bottom" if up != NO_NODE => lined_up(f, k, up), _ => 0.0 }
+            out += match s.vertical { "sub" => -(cut64(size / 5.0) + 1.0), "super" => std.f64.round(size / 3.0 * 64.0) / 64.0 + 1.0, "length" => raise_of(f, k), "middle" | "text-top" | "text-bottom" if up != NO_NODE => lined_up(f, k, up), _ => 0.0 }
         }
         k = up
     }
     out
 }
 
+/// `vertical-align` with a length, or with a part of the element's own `line-height`.
+priv fn raise_of(f: Flow, id: u32) -> f64 { let (a, b) = line_reach(f, f.frames[id.to_u64()].style); px_or(f.look(id).raise, a + b, 0.0) }
+
 /// How far an inline element goes up to have the middle, top or bottom of its line where that of the text around it is.
 priv fn lined_up(f: Flow, id: u32, up: u32) -> f64 {
     let (a, b) = line_reach(f, f.frames[id.to_u64()].style)
     let around: u32 = f.frames[up.to_u64()].style
     let (top, bottom, _) = font_reach(f, around)
-    match f.look(id).vertical { "text-top" => top - a, "text-bottom" => b - bottom, _ => (x_height_of(f, around) + b - a) / 2.0 }
+    match f.look(id).vertical { "text-top" => top - a, "text-bottom" => b - bottom, _ => half_x(f, around) - cut64((a - b) / 2.0) }
 }
+
+/// Half the height of an `x`, in whole 64ths as Chromium has it.
+priv fn half_x(f: Flow, style: u32) -> f64 { std.f64.floor(x_height_of(f, style) * 32.0 + 0.5) / 64.0 }
 
 priv fn x_height_of(f: Flow, style: u32) -> f64 { if f.fonts.len() == 0 { return 8.0 }; let font: view Font = f.fonts[f.faces[style.to_u64()].to_u64()]; font.x_height / font.upem * f.styles[style.to_u64()].text.size }
 
@@ -2499,17 +2515,17 @@ priv fn atom_reach(f: Flow, id: u32, home: u32, cw: f64) -> (f64, f64) {
     let whole: f64 = m.mt + one.h + m.mb
     let raise: f64 = raised(f, one.up, home)
     if one.control == "tick" && s.vertical == "baseline" && s.appearance != "none" { return (m.mt + one.h + raise, m.mb - raise) }
-    if s.vertical == "middle" {
-        let x_height: f64 = x_height_of(f, f.frames[one.up.to_u64()].style)
-        return (whole / 2.0 + x_height / 2.0 + raise, whole / 2.0 - x_height / 2.0 - raise)
-    }
     if s.vertical == "top" { return (one.line_ends[0], whole - one.line_ends[0]) }
     if s.vertical == "bottom" { return (whole - one.line_ends[1], one.line_ends[1]) }
     if s.vertical is "text-top" | "text-bottom" { let (a, b, _) = font_reach(f, f.frames[one.up.to_u64()].style); return if s.vertical == "text-top" { (a + raise, whole - a - raise) } else { (whole - b + raise, b - raise) } }
-    if s.vertical == "length" { raise += px_or(s.raise, 0.0, 0.0) }
+    if s.vertical == "length" { raise += raise_of(f, id) }
     let flexes: bool = s.display is "inline-flex" | "inline-grid"
     let base: f64 = if flexes { one.told.first } else { one.told.last }
-    if (one.replaced && !(one.control is "text" | "date" | "select" | "push")) || base <= NO_BASE || !flexes && !one.button && !(s.overflow[1] is "visible" | "clip") { return (whole + raise, -raise) }
+    if (one.replaced && !(one.control is "text" | "date" | "select" | "push")) || base <= NO_BASE || !flexes && !one.button && !(s.overflow[1] is "visible" | "clip") {
+        if s.vertical == "middle" { raise += half_x(f, f.frames[one.up.to_u64()].style) - cut64(whole / 2.0) }
+        return (whole + raise, -raise)
+    }
+    if s.vertical == "middle" { raise += half_x(f, f.frames[one.up.to_u64()].style) - cut64((2.0 * (m.mt + base) - whole) / 2.0) }
     (m.mt + base + raise, whole - m.mt - base - raise)
 }
 

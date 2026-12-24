@@ -99,11 +99,22 @@ priv fn paint_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     if stands_deep(f, id) { paint_deep(mut p, d, mut f, id, own); return }
     if f.look(id).one_sided && moved(f.look(id)) && turned_away(f, id) { return }
     let before: svg.Transform = p.tf
-    // Chromium moves a transformed box to a whole pixel first.
-    if moved(f.look(id)) { let one: Rect = frame_rect(f, id); p.tf = svg.tf_mul(svg.tf_mul(p.tf, svg.tf_translate(std.f64.round(one.x) - one.x, std.f64.round(one.y) - one.y)), transform_of(f.look(id), one)) }
+    let (goes, one): (bool, Rect) = (moved(f.look(id)), frame_rect(f, id))
+    let by: [f64; 2] = [0.0, 0.0]
+    if stands_whole(f.look(id)) || goes && !slides(transform_of(f.look(id), one)) { by = [std.f64.round(one.x) - one.x, std.f64.round(one.y) - one.y] }
+    // It goes to a whole pixel with all that is in it, and back again after that.
+    if by != [0.0, 0.0] { push_down(mut f, id, by[0], by[1], id) }
+    if goes { p.tf = svg.tf_mul(p.tf, transform_of(f.look(id), frame_rect(f, id))) }
     paint_group(mut p, d, mut f, id, own)
+    if by != [0.0, 0.0] { push_down(mut f, id, -by[0], -by[1], id) }
     p.tf = before
 }
+
+/// Whether a transform only moves things, without turning them or making them larger.
+priv fn slides(t: svg.Transform) -> bool { t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 }
+
+/// Whether a box starts on a whole pixel with all that is in it, whatever moves it: `contain: paint` and `will-change: transform`.
+priv fn stands_whole(s: Style) -> bool { (s.holds & 8) != 0 || (s.marks & 32) != 0 }
 
 @inline(never)
 priv fn turned_away(f: Flow, id: u32) -> bool { shows_back(whole_move(f.look(id), frame_rect(f, id))) }
@@ -900,7 +911,8 @@ priv fn add_glyph(p: Painter, f: Flow, c: Cell, x: f64, y: f64, size: f64, slant
     let y: f64 = y - c.dy
     let one: view Font = f.fonts[c.font.to_u64()]
     let upright: bool = p.tf.b == 0.0 && p.tf.c == 0.0
-    let at: svg.Pt = p.tf.apply(x, y)
+    // The baseline goes to a whole pixel before the text is moved, turned or made larger.
+    let at: svg.Pt = p.tf.apply(x, std.f64.round(y))
     let from: u64 = path.cmds.len()
     let k: f64 = size / one.upem
     if upright && p.tf.a == p.tf.d && !slant { put_outline(one, c.glyph, std.f64.floor(at.x * 4.0 + 0.5) / 4.0, std.f64.round(at.y), k * p.tf.a, extra * p.tf.a, mut path); return }
@@ -1118,16 +1130,36 @@ priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Ve
     // From the outermost element inwards.
     let k: u32 = id
     loop {
-        if f.look(k).decoration != "none" { for (from, to) in text_stretches(cells, line, line_start(cells, line), line_end(cells, line)) { underline(mut p, d, mut f, k, cells, line, through, x, y, x + from, x + to) } }
+        if f.look(k).decoration != "none" { for (from, to) in text_stretches(cells, line, line_start(cells, line), line_end(cells, line)) { underline(mut p, d, mut f, id, k, cells, line, through, x, y, x + from, x + to) } }
         let one: view Frame = f.frames[k.to_u64()]
         if one.out || one.what == .Atom || one.up == NO_NODE || f.look(k).float != "none" { break }
         k = one.up
     }
-    for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); for (from, to) in text_stretches(cells, line, q.x + (if q.first { e.l } else { 0.0 }), q.x + q.w - (if q.last { e.r } else { 0.0 })) { underline(mut p, d, mut f, q.frame, cells, line, through, x, y, x + from, x + to) } } }
+    for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); for (from, to) in text_stretches(cells, line, q.x + (if q.first { e.l } else { 0.0 }), q.x + q.w - (if q.last { e.r } else { 0.0 })) { underline(mut p, d, mut f, id, q.frame, cells, line, through, x, y, x + from, x + to) } } }
 }
 
 /// Whether any of `r` can be on the canvas.
 priv fn near_canvas(p: Painter, r: Rect) -> bool { let b: Rect = bounds(p.tf, r); b.x < p.w.to_f64() && b.y < p.h.to_f64() && b.x + b.w > 0.0 && b.y + b.h > 0.0 }
+
+/// The baseline of text in element `from`, `y` down in block `id`, as a whole pixel of the page. Chromium rounds in two steps: where the
+/// inline box or line starts that the text is in, and how far down in that it stands.
+priv fn settled(f: Flow, id: u32, from: u32, l: LineBox, y: f64) -> f64 {
+    let up: f64 = font_reach(f, f.frames[from.to_u64()].style).0
+    let k: u32 = from
+    while k != id && k != NO_NODE && !has_box(f, k) { k = f.frames[k.to_u64()].up }
+    let top: f64 = if k == id || k == NO_NODE { l.y } else { y + raised(f, from, id) - raised(f, k, id) - font_reach(f, f.frames[k.to_u64()].style).0 - edges(f.look(k), f.frames[id.to_u64()].w).t }
+    std.f64.round(f.frames[id.to_u64()].y + top) + std.f64.round(y - up - top) + up
+}
+
+/// Whether an inline element is more than the text in it: Chromium makes no box for one that is not.
+priv fn has_box(f: Flow, id: u32) -> bool {
+    let s: view Style = f.look(id)
+    let e: Edges = edges(s, 1.0)
+    // Something in it that is higher or lower makes a box as well. After this many it does not matter.
+    let kids: view Vec<u32> = f.frames[id.to_u64()].kids
+    for k in 0..std.num.min(kids.len(), 64) { if f.frames[kids[k].to_u64()].what == .Inline && f.look(kids[k]).vertical != "baseline" { return true } }
+    e.t != 0.0 || e.r != 0.0 || e.b != 0.0 || e.l != 0.0 || e.ml != 0.0 || e.mr != 0.0 || has_background(s) || s.position != "static" || s.opacity < 1.0 || s.shadows.len() > 0
+}
 
 /// The letters of a line from `from` on, up to a box among them. Answers where that is, or the line's end.
 @inline(never)
@@ -1140,6 +1172,8 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
     let casts: Vec<Shadow> = []
     let see: f64 = 1.0
     let rim: Rim = Rim {}
+    // How far this text goes to stand on whole pixels.
+    let by: f64 = 0.0
     for n in from..line.to {
         let c: Cell = cells[n]
         if c.gone { continue }
@@ -1148,6 +1182,7 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
         if now.0 != c.frame || now.1 != c.font {
             write_rimmed(mut p, path, color, casts, see, rim)
             path.clear()
+            if now.0 != c.frame { by = settled(f, id, f.frames[c.frame.to_u64()].up, line, c.y) - y - c.y }
             now = (c.frame, c.font)
             let s: view Style = f.look(c.frame)
             color = if s.text.visibility == "visible" { ink_of_text(s) } else { Color { a: 0.0 } }
@@ -1162,7 +1197,7 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
         let s: view Style = f.look(c.frame)
         // Far from the canvas there is nothing to see of it.
         if casts.len() == 0 { let far: f64 = s.text.size * 4.0 + rim.wide; if !near_canvas(p, Rect { x: x + c.x + c.dx - far, y: y + c.y - c.dy - far, w: c.w + 2.0 * far, h: 2.0 * far }) { continue } }
-        add_glyph(p, f, c, x + c.x, y + c.y, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path)
+        add_glyph(p, f, c, x + c.x, y + c.y + by, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path)
     }
     write_rimmed(mut p, path, color, casts, see, rim)
     line.to
@@ -1174,7 +1209,7 @@ priv fn paint_dots(mut p: Painter, f: Flow, id: u32, line: LineBox) {
     let .Some(c) = line.dots else { return }
     let one: view Frame = f.frames[id.to_u64()]
     let path: svg.PathBuf = svg.path_buf_new(64)
-    add_glyph(p, f, c, one.x + c.x, one.y + c.y, f.look(id).text.size, false, extra_weight(f, c, f.look(id)), mut path)
+    add_glyph(p, f, c, one.x + c.x, settled(f, id, id, line, c.y), f.look(id).text.size, false, extra_weight(f, c, f.look(id)), mut path)
     write_text(mut p, path, ink_of_text(f.look(id)), f.look(id).text.shadows, 1.0)
 }
 
@@ -1215,7 +1250,7 @@ priv fn marks_canvas(p: Painter, f: Flow, id: u32, x0: f64, x1: f64, base: f64) 
 }
 
 /// The line `text-decoration` puts under, over or through text, with gaps where letters cross it.
-priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
+priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, id: u32, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
     if x1 <= x0 || !marks_canvas(p, f, id, x0, x1, oy + l.base) { return }
     let s: Style = f.look(id).to_owned()
     if s.text.visibility != "visible" { return }
@@ -1224,12 +1259,16 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>
     let raw: f64 = std.f64.max(1.0, if asked is .Some(w) { std.f64.round(w) } else { s.text.size / 10.0 })
     let thick: f64 = std.f64.floor(raw)
     let color: Color = ink_color(s.decoration_color, ink_of_text(s))
-    let base: f64 = std.f64.round(oy + l.base)
+    let inline: bool = id != home && f.frames[id.to_u64()].what == .Inline
+    let y: f64 = if inline { l.base - raised(f, id, home) } else { l.base }
     let (above, below, _) = font_reach(f, f.frames[id.to_u64()].style)
     let up: f64 = std.f64.round(above)
     for kind in split_top(s.decoration, ' ') {
         if (kind == "line-through") != through { continue }
+        // The one under the text is rounded by itself, the others go along with the letters.
+        let base: f64 = if kind == "underline" { std.f64.round(oy + y) } else { settled(f, home, if inline { id } else { home }, l, y) }
         let y: f64 = match kind { "underline" => if s.text.under { base + std.f64.round(below) + (px_of(s.underline_offset, .Some(s.text.size)) ?? 0.0) } else { base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)) }, "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style is "dotted" | "dashed" { std.f64.floor(at) } else { std.f64.round(at) } }, "overline" => base - up - thick, _ => continue }
+        if kind == "underline" && s.decoration_style is "solid" | "double" { y = std.f64.round(y) }
         let gaps: Vec<(f64, f64)> = []
         // The second line of a double one, and the middle of a wave, are this much further out.
         let next: f64 = if kind == "overline" { -thick - 1.0 } else { thick + 1.0 }
