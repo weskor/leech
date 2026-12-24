@@ -23,9 +23,15 @@ pub struct Font {
     loca: u64 = 0,
     loca_long: bool = false,
     cff: CffTables = CffTables {},
-    /// Offsets of pair-adjustment subtables for `kern`.
-    pairs: Vec<u64> = [],
-    swaps: Swaps = Swaps {},
+    /// The tables for shaping, 0 where there is none, and what each script asks of them.
+    gsub: u64 = 0,
+    gpos: u64 = 0,
+    gdef: u64 = 0,
+    /// Glyph classes, which tell marks from letters.
+    classes: u64 = 0,
+    /// The old table for kerning, for fonts that have nothing better.
+    pairs: u64 = 0,
+    plans: Vec<Plan> = [],
 }
 
 @derive(Copy)
@@ -39,9 +45,6 @@ priv fn s16(d: [u8], at: u64) -> f64 { let v: u64 = b16(d, at); if v >= 32768 { 
 /// Reads a font file. `None` when it is not one, or has no outlines this reader knows.
 pub fn read_font(move data: Vec<u8>) -> Option<Font> {
     let f: Font = Font {}
-    let gpos: u64 = 0
-    let gsub: u64 = 0
-    let gdef: u64 = 0
     let name: u64 = 0
     let os2: u64 = 0
     {
@@ -64,9 +67,10 @@ pub fn read_font(move data: Vec<u8>) -> Option<Font> {
             else if tag == 0x676C7966 { f.glyf = off }
             else if tag == 0x6C6F6361 { f.loca = off }
             else if tag == 0x43464620 { cff = off }
-            else if tag == 0x47504F53 { gpos = off }
-            else if tag == 0x47535542 { gsub = off }
-            else if tag == 0x47444546 { gdef = off }
+            else if tag == 0x47504F53 { f.gpos = off }
+            else if tag == 0x47535542 { f.gsub = off }
+            else if tag == 0x47444546 { f.gdef = off }
+            else if tag == 0x6B65726E { f.pairs = off }
             else if tag == 0x6E616D65 { name = off }
             else if tag == 0x4F532F32 { os2 = off }
         }
@@ -87,8 +91,7 @@ pub fn read_font(move data: Vec<u8>) -> Option<Font> {
             if (sel & 128) != 0 { f.ascent = s16(d, os2 + 68); f.descent = -s16(d, os2 + 70); f.gap = s16(d, os2 + 72) }
         }
         if cff > 0 { f.cff = read_cff(d, cff) }
-        if gpos > 0 { f.pairs = lookups_for(d, gpos, 0x6B65726E, 2, 9) }
-        if gsub > 0 { f.swaps = read_swaps(d, gsub, gdef) }
+        if f.gdef > 0 && b16(d, f.gdef + 4) > 0 { f.classes = f.gdef + b16(d, f.gdef + 4) }
         if name > 0 { f.family = family_name(d, name) }
     }
     if f.x_height <= 0.0 { f.x_height = f.upem / 2.0 }
@@ -147,31 +150,9 @@ pub fn Font.advance(f: Font, g: u64) -> f64 {
     b16(f.data.view_of(), f.hmtx + std.num.min(g, f.long_metrics - 1) * 4).to_f64()
 }
 
-// ── kerning ─────────────────────────────────────────────────────────────────────────────────
+// ── tables that shaping uses ────────────────────────────────────────────────────────────────
 
-/// The subtables of type `kind` behind feature `tag`; `wrapped` is the type that only points on.
-priv fn lookups_for(d: [u8], t: u64, tag: u64, want: u64, wrapped: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let feats: u64 = t + b16(d, t + 6)
-    let looks: u64 = t + b16(d, t + 8)
-    for i in 0..b16(d, feats) {
-        let r: u64 = feats + 2 + i * 6
-        if b32(d, r) != tag { continue }
-        let feat: u64 = feats + b16(d, r + 4)
-        for k in 0..b16(d, feat + 2) {
-            let look: u64 = looks + b16(d, looks + 2 + b16(d, feat + 4 + k * 2) * 2)
-            for s in 0..b16(d, look + 4) {
-                let sub: u64 = look + b16(d, look + 6 + s * 2)
-                let kind: u64 = b16(d, look)
-                if kind == wrapped { kind = b16(d, sub + 2); sub += b32(d, sub + 4) }
-                if kind == want && !out.contains(sub) { out.push(sub) }
-            }
-        }
-        break
-    }
-    out
-}
-
+/// Where a glyph is in a coverage table.
 priv fn coverage_of(d: [u8], t: u64, g: u64) -> Option<u64> {
     let wide: bool = b16(d, t) == 2
     let lo: u64 = 0
@@ -196,33 +177,11 @@ priv fn class_of(d: [u8], t: u64, g: u64) -> u64 {
     0
 }
 
-/// Font units to add between `a` and `b`.
-pub fn Font.kern(f: Font, a: u64, b: u64) -> f64 {
-    let d: [u8] = f.data.view_of()
-    for t in f.pairs {
-        let .Some(ix) = coverage_of(d, t + b16(d, t + 2), a) else { continue }
-        let f1: u64 = b16(d, t + 4)
-        // Only the first glyph's advance matters here; the fields before it are skipped.
-        if (f1 & 4) == 0 { continue }
-        let skip: u64 = (f1 & 3).popcount() * 2
-        let size: u64 = f1.popcount() * 2 + b16(d, t + 6).popcount() * 2
-        if b16(d, t) == 1 {
-            let set: u64 = t + b16(d, t + 10 + ix * 2)
-            let lo: u64 = 0
-            let hi: u64 = b16(d, set)
-            while lo < hi {
-                let mid: u64 = (lo + hi) / 2
-                let r: u64 = set + 2 + mid * (2 + size)
-                let g: u64 = b16(d, r)
-                if b < g { hi = mid } else if b > g { lo = mid + 1 } else { return s16(d, r + 2 + skip) }
-            }
-        } else if b16(d, t) == 2 {
-            let c1: u64 = class_of(d, t + b16(d, t + 8), a)
-            let c2: u64 = class_of(d, t + b16(d, t + 10), b)
-            return s16(d, t + 16 + (c1 * b16(d, t + 14) + c2) * size + skip)
-        }
-    }
-    0.0
+/// Works out what the font does for a script, once.
+fn Font.ready(mut f: Font, script: u64, backward: bool) {
+    for p in f.plans { if p.script == script && p.backward == backward { return } }
+    let p: Plan = make_plan(f, script, backward)
+    f.plans.push(move p)
 }
 
 // ── outlines ────────────────────────────────────────────────────────────────────────────────

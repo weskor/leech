@@ -19,15 +19,23 @@ priv fn from_hex(s: str) -> Vec<u8> {
     out
 }
 
+/// Rules for places, compiled the same way, with a GDEF of its own; g21 and g22 are marks for above, g23 for below:
+///   kern { pos g1 g2 -50; pos [g3 g4] [g5 g6] 30; pos g7 g8' 11 g9; pos g10 <1 2 3 4>; }
+///   mark on g1, g2 and the two parts of g11, mkmk on g21 and g22, curs between g15 and g16 with RightToLeft
+priv const PLACE_GDEF: str = "00010000000c000000000000000200040001000a0001000b000b0002000f00100001001500170003"
+priv const PLACE_GPOS: str = "00010000000a00240012000144464c54003400080068003000380040004800500058006000046375727300606b65726e00746d61726b006c6d6b6d6b006600640000000800000001006e000100000001006e00010000000100920004000000010066000500000001006a000600000001006e0003000100010080000200000002008600920000000100070000000100060000000200040005000000030000000100030000ffff0004000000010002000300010074000100700001006c0004000b000100a8007a000200ce00b2000100760062000100b0005e0001006a006a000100a4005c00010066000f0001000200030004000100940002005e0064005e00640001005c000400000001006200020094000400000090009c000100020000001e0001009e0001000100080001008800010001000b0002008400840001000200010002000100020015001600010001000a00010190000a00010000003c00010001000100010002ffce000100030015001600170002005c0062005c006200020000005e0000005e00010002000f001000030000004c0000004c000100520002000000010002000300040001000500020001000100020034003a0001000c00b400010007000100010009000100000002000100c802bc000100d2fff60001000a006400010005ffec0001006402580001012c028a"
+
 /// The glyphs for a text in which `a` is glyph 1, `b` glyph 2 and so on.
 priv fn glyphs_of(f: Font, text: str, even: bool, spaced: bool) -> Vec<Letter> {
-    let run: Vec<Letter> = [Letter { glyph: (c - 96).to_u64(), c, last: c } for c in text.chars()]
-    swap_glyphs(f, mut run, even, spaced)
-    run
+    let run: Vec<Letter> = [Letter { glyph: (c - 96).to_u64(), c, last: c, mask: ALWAYS | (if even { DIGITS } else { 0u32 }) | (if spaced { 0u32 } else { JOINS }) } for c in text.chars()]
+    for i in 0..run.len() { run[i].class = class_in(f, run[i]) }
+    let w: Work = Work { left: 4096 + run.len() * 2048, most: run.len() * 4 + 64, run: move run }
+    swap_glyphs(f, make_plan(f, 1, false), mut w)
+    std.mem.take(mut w.run)
 }
 
 /// `data` is a GDEF table of 40 bytes and then a GSUB table. A `gdef` of 0 means there is none, so a byte goes before them.
-priv fn small_font(move data: Vec<u8>) -> Font { let at: Swaps = read_swaps(data.view_of(), 41, 1); Font { data: move data, swaps: move at } }
+priv fn small_font(move data: Vec<u8>) -> Font { let classes: u64 = 1 + b16(data.view_of(), 5); Font { data: move data, gsub: 41, gdef: 1, classes } }
 
 priv fn small_bytes() -> Vec<u8> { from_hex("00$SMALL_GDEF$SMALL_GSUB") }
 
@@ -44,8 +52,57 @@ test "glyphs are replaced as HarfBuzz does" {
     assert one.len() == 2 && one[1].c == 'a' && one[1].last == 'b'
 }
 
+priv fn place_font(move data: Vec<u8>) -> Font { let classes: u64 = 1 + b16(data.view_of(), 5); Font { data: move data, gpos: 41, gdef: 1, classes, upem: 1000.0 } }
+
+/// Where every glyph goes: `advance,x,y`.
+priv fn places_of(f: Font, text: str) -> str {
+    let run: Vec<Letter> = [Letter { glyph: (c - 96).to_u64(), c, last: c, mask: ALWAYS } for c in text.chars()]
+    for i in 0..run.len() { run[i].class = class_in(f, run[i]) }
+    let w: Work = Work { left: 4096 + run.len() * 2048, most: run.len() * 4 + 64, run: move run }
+    place_glyphs(f, make_plan(f, 1, false), mut w)
+    std.text.join(["${short(x.w)},${short(x.dx)},${short(x.dy)}" for x in w.run], " ")
+}
+
+test "glyphs are placed as HarfBuzz does" {
+    let f: Font = place_font(from_hex("00$PLACE_GDEF$PLACE_GPOS"))
+    for (text, want) in [("ab", "-50,0,0 0,0,0"), ("ce", "30,0,0 0,0,0"), ("df", "30,0,0 0,0,0"), ("ghi", "0,0,0 11,0,0 0,0,0"), ("gh", "0,0,0 0,0,0"), ("j", "3,1,2"), ("au", "0,0,0 0,190,600"), ("auv", "0,0,0 0,190,600 0,192,680"), ("aw", "0,0,0 0,205,10"), ("kuv", "0,0,0 0,290,550 0,292,630"), ("bwu", "0,0,0 0,205,10 0,190,600"), ("op", "0,0,-50 -400,-400,0"), ("opo", "0,0,-100 -400,-400,-50 -400,-400,0"), ("abu", "-50,0,0 0,0,0 0,190,600")] { assert places_of(f, text) == want }
+}
+
+test "letters find their joined forms" {
+    // A joiner takes part itself. Alone, first, in the middle, last: beh joins on both sides, alef only to the one before it.
+    let forms: str = ""
+    for text in ["ب", "بب", "ببب", "با", "اب", "بَب", "ب\u{200C}ب", "ب\u{200D}"] {
+        let run: Vec<Letter> = [Letter { c, last: c, kind: kind_of(c) } for c in text.chars()]
+        join_forms(mut run)
+        for x in run { forms.push(if (x.mask & ISOL) != 0 { "o" } else if (x.mask & INIT) != 0 { "<" } else if (x.mask & MEDI) != 0 { "-" } else if (x.mask & FINA) != 0 { ">" } else { "." }) }
+        forms.push(" ")
+    }
+    assert forms == "o <> <-> <> oo <.> o.o <> "
+}
+
+test "accents join their letter or part from it" {
+    assert made_from('e', 0x301) == 0xE9 && made_from('x', 0x301) == 0 && made_from(0x1100, 0x1161) == 0xAC00
+    let (a, b) = halves(0xE9) ?? (0u32, 0u32)
+    assert a == 'e' && b == 0x301 && halves('e') is .None
+    assert mirrored('(') == ')' && mirrored('a') == 'a'
+}
+
+test "damaged places never stop the shaping" (seed: u64) {
+    let x: u64 = (seed * 7919 + 11) % 2_147_483_648
+    let data: Vec<u8> = from_hex("00$PLACE_GDEF$PLACE_GPOS")
+    for _ in 0..1 + seed % 6 {
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        let at: u64 = (x / 256) % data.len()
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        data[at] = (x / 65_536 % 256).to_u8()
+    }
+    if seed % 7 == 0 { data = data[0..(x / 256) % data.len()].to_vec() }
+    let f: Font = place_font(move data)
+    assert places_of(f, "abaucedfghighjauvkuvwbwuopopooopuu") != ""
+}
+
 test "damaged substitutions never stop the shaping" (seed: u64) {
-    let x: u64 = seed * 104_729 + 7
+    let x: u64 = (seed * 104_729 + 7) % 2_147_483_648
     let data: Vec<u8> = small_bytes()
     for _ in 0..1 + seed % 6 {
         x = (x * 1_103_515_245 + 12_345) % 2_147_483_648

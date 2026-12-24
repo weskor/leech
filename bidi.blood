@@ -1,0 +1,194 @@
+/// Text that runs in two directions: the level of every character, by the Unicode bidirectional algorithm
+/// (UAX 9). Even levels run from left to right, odd ones from right to left.
+namespace leech
+
+priv const DEEPEST: u8 = 125
+/// The level of a character that only steers the others.
+priv const NO_LEVEL: u8 = 255
+
+/// Embeddings, overrides and the characters that do nothing: they are left out of the rest of the work.
+priv fn steers(k: u64) -> bool { k is BN | LRE | LRO | RLE | RLO | PDF }
+priv fn isolates(k: u64) -> bool { k is LRI | RLI | FSI }
+
+/// The direction the text itself asks for: that of its first letter outside any isolate.
+priv fn first_level(kinds: Vec<u64>, from: u64, to: u64) -> Option<u8> {
+    let deep: u64 = 0
+    for i in from..to {
+        let k: u64 = kinds[i]
+        if isolates(k) { deep += 1; continue }
+        if k == PDI { if deep > 0 { deep -= 1 } else if from > 0 { return .None }; continue }
+        if deep == 0 && (k is L | R | AL) { return .Some(if k == L { 0 } else { 1 }) }
+    }
+    .None
+}
+
+/// The levels of one paragraph. `kinds` are bidi classes and `chars` the characters, which matter for brackets.
+priv fn bidi_levels(kinds: Vec<u64>, chars: Vec<u32>, base: u8) -> Vec<u8> {
+    let n: u64 = kinds.len()
+    let k: Vec<u64> = kinds.clone()
+    let out: Vec<u8> = Vec.filled<u8>(n, base)
+    // The other end of every isolate.
+    let mate: Vec<u64> = Vec.filled<u64>(n, n)
+    let open: Vec<u64> = []
+    for i in 0..n { if isolates(kinds[i]) { open.push(i) } else if kinds[i] == PDI && open.len() > 0 { let at: u64 = open[open.len() - 1]; open.truncate(open.len() - 1); mate[at] = i; mate[i] = at } }
+    // Embeddings and isolates (X1 to X8). An entry is a level, the class it forces, and whether it is an isolate.
+    let stack: Vec<(u8, u64, bool)> = [(base, ON, false)]
+    let (lost, lost_in, whole): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..n {
+        let (level, force, _): (u8, u64, bool) = stack[stack.len() - 1]
+        let c: u64 = kinds[i]
+        if c is LRE | RLE | LRO | RLO {
+            out[i] = NO_LEVEL
+            let next: u8 = if c is RLE | RLO { (level + 1) | 1 } else { (level + 2) & 254 }
+            if next <= DEEPEST && lost == 0 && lost_in == 0 { stack.push((next, if c == LRO { L } else if c == RLO { R } else { ON }, false)) } else if lost == 0 { lost_in += 1 }
+        } else if isolates(c) {
+            out[i] = level
+            if force != ON { k[i] = force }
+            let right: bool = c == RLI || (c == FSI && (first_level(kinds, i + 1, mate[i]) ?? 0) == 1)
+            let next: u8 = if right { (level + 1) | 1 } else { (level + 2) & 254 }
+            if next <= DEEPEST && lost == 0 && lost_in == 0 { whole += 1; stack.push((next, ON, true)) } else { lost += 1 }
+        } else if c == PDI {
+            if lost > 0 { lost -= 1 } else if whole > 0 {
+                lost_in = 0
+                while !stack[stack.len() - 1].2 { stack.truncate(stack.len() - 1) }
+                stack.truncate(stack.len() - 1)
+                whole -= 1
+            }
+            let (level, force, _): (u8, u64, bool) = stack[stack.len() - 1]
+            out[i] = level
+            if force != ON { k[i] = force }
+        } else if c == PDF {
+            out[i] = NO_LEVEL
+            if lost > 0 { continue }
+            if lost_in > 0 { lost_in -= 1 } else if stack.len() > 1 && !stack[stack.len() - 1].2 { stack.truncate(stack.len() - 1) }
+        } else if c == PARA { out[i] = base } else if c == BN { out[i] = NO_LEVEL } else { out[i] = level; if force != ON { k[i] = force } }
+    }
+    // Runs of one level, joined across isolates (X10). What is around a run counts with the level it had here.
+    let given: Vec<u8> = out.clone()
+    let seen: Vec<u64> = [i for i in 0..n if out[i] != NO_LEVEL]
+    let runs: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 1..=seen.len() { if i == seen.len() || out[seen[i]] != out[seen[from]] { if i > from { runs.push((from, i)) }; from = i } }
+    // The run that starts with each closing isolate.
+    let starts: Vec<u64> = Vec.filled<u64>(n, runs.len())
+    for i in 0..runs.len() { let at: u64 = seen[runs[i].0]; if kinds[at] == PDI && mate[at] < n { starts[at] = i } }
+    for r in 0..runs.len() {
+        let head: u64 = seen[runs[r].0]
+        if kinds[head] == PDI && mate[head] < n { continue }
+        let list: Vec<u64> = []
+        let at: u64 = r
+        while at < runs.len() {
+            for q in runs[at].0..runs[at].1 { list.push(seen[q]) }
+            let end: u64 = seen[runs[at].1 - 1]
+            at = if isolates(kinds[end]) && mate[end] < n { starts[mate[end]] } else { runs.len() }
+        }
+        let level: u8 = out[head]
+        let before: u8 = if runs[r].0 > 0 { given[seen[runs[r].0 - 1]] } else { base }
+        let end: u64 = list[list.len() - 1]
+        let past: u8 = base
+        if !(isolates(kinds[end]) && mate[end] == n) { for q in end + 1..n { if given[q] != NO_LEVEL { past = given[q]; break } } }
+        settle_run(chars, list, level, if std.num.max(level, before) % 2 == 1 { R } else { L }, if std.num.max(level, past) % 2 == 1 { R } else { L }, mut k)
+        // The levels (I1 and I2).
+        for i in list { out[i] = level + (if level % 2 == 0 { if k[i] == R { 1u8 } else if k[i] is AN | EN { 2 } else { 0 } } else if k[i] is L | EN | AN { 1 } else { 0 }) }
+    }
+    out
+}
+
+/// Settles what is weak or neutral in one run (W1 to N2). `sos` and `eos` are the directions around it.
+priv fn settle_run(chars: Vec<u32>, list: Vec<u64>, level: u8, sos: u64, eos: u64, mut k: Vec<u64>) {
+    let own: u64 = if level % 2 == 1 { R } else { L }
+    let n: u64 = list.len()
+    let was: Vec<u64> = [k[i] for i in list]
+    let last: u64 = sos
+    for i in list { if k[i] == NSM { k[i] = if isolates(last) || last == PDI { ON } else { last } }; last = k[i] }
+    let strong: u64 = sos
+    for i in list { let c: u64 = k[i]; if c is L | R | AL { strong = c } else if c == EN && strong == AL { k[i] = AN } }
+    for i in list { if k[i] == AL { k[i] = R } }
+    for q in 1..std.num.max(n, 2) - 1 { let (a, c, b): (u64, u64, u64) = (k[list[q - 1]], k[list[q]], k[list[q + 1]]); if c is ES | CS && a == b && (a == EN || (a == AN && c == CS)) { k[list[q]] = a } }
+    let q: u64 = 0
+    while q < n {
+        if k[list[q]] != ET { q += 1; continue }
+        let from: u64 = q
+        while q < n && k[list[q]] == ET { q += 1 }
+        let to: u64 = if (from > 0 && k[list[from - 1]] == EN) || (q < n && k[list[q]] == EN) { EN } else { ON }
+        for z in from..q { k[list[z]] = to }
+    }
+    strong = sos
+    for i in list { let c: u64 = k[i]; if c is ES | CS { k[i] = ON } else if c is L | R { strong = c } else if c == EN && strong == L { k[i] = L } }
+    pair_brackets(chars, list, was, own, sos, mut k)
+    // What is left goes along with what is on both sides of it, or else with the run.
+    q = 0
+    while q < n {
+        if !loose(k[list[q]]) { q += 1; continue }
+        let from: u64 = q
+        while q < n && loose(k[list[q]]) { q += 1 }
+        let a: u64 = if from > 0 { way_of(k[list[from - 1]]) } else { sos }
+        let b: u64 = if q < n { way_of(k[list[q]]) } else { eos }
+        for z in from..q { k[list[z]] = if a == b { a } else { own } }
+    }
+}
+
+/// Without a direction of its own.
+priv fn loose(k: u64) -> bool { k is PARA | SEG | WS | ON | LRI | RLI | FSI | PDI }
+/// Numbers count as running from right to left for what is next to them.
+priv fn way_of(k: u64) -> u64 { if k is AN | EN { R } else { k } }
+
+/// Gives both brackets of a pair the direction of what is in them (N0).
+priv fn pair_brackets(chars: Vec<u32>, list: Vec<u64>, was: Vec<u64>, own: u64, sos: u64, mut k: Vec<u64>) {
+    let pairs: Vec<(u64, u64)> = []
+    let open: Vec<(u64, u32)> = []
+    for q in 0..list.len() {
+        let i: u64 = list[q]
+        if k[i] != ON || chars[i] < 0x28 { continue }
+        let .Some(b) = paired(BRACKETS, chars[i]) else { continue }
+        // Two angle brackets stand for two others.
+        let other: u32 = same_bracket((b & 0x1F_FFFF).to_u32())
+        if (b >> 31) == 1 { if open.len() == 63 { break }; open.push((q, other)); continue }
+        let z: u64 = open.len()
+        while z > 0 { z -= 1; if open[z].1 == same_bracket(chars[i]) { pairs.push((open[z].0, q)); open.truncate(z); break } }
+    }
+    if pairs.len() == 0 { return }
+    pairs.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) }
+    // The strong direction before each place.
+    let last: u64 = sos
+    let at: u64 = 0
+    for p in pairs.view_of() {
+        let (from, to): (u64, u64) = p
+        while at < from { let c: u64 = way_of(k[list[at]]); if c is L | R { last = c }; at += 1 }
+        let (mine, theirs): (bool, bool) = (false, false)
+        for q in from + 1..to { let c: u64 = way_of(k[list[q]]); if c == own { mine = true; break }; if c is L | R { theirs = true } }
+        if !mine && !theirs { continue }
+        let way: u64 = if mine { own } else if last != own { last } else { own }
+        for q in [from, to] {
+            k[list[q]] = way
+            // Marks on a bracket go with it.
+            let z: u64 = q + 1
+            while z < list.len() && was[z] == NSM { k[list[z]] = way; z += 1 }
+        }
+    }
+}
+
+priv fn same_bracket(c: u32) -> u32 { if c == 0x2329 { 0x3008 } else if c == 0x232A { 0x3009 } else { c } }
+
+/// The order in which pieces of a line are drawn from left to right, by their levels.
+priv fn drawn_order(levels: Vec<u8>) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..levels.len()]
+    let high: u8 = 0
+    for v in levels { high = std.num.max(high, v) }
+    // Without an odd level there is nothing to turn around.
+    let least: u8 = 255
+    for v in levels { if v % 2 == 1 { least = std.num.min(least, v) } }
+    let level: u8 = high
+    while level >= 1 && level >= least {
+        let i: u64 = 0
+        while i < out.len() {
+            if levels[out[i]] < level { i += 1; continue }
+            let from: u64 = i
+            while i < out.len() && levels[out[i]] >= level { i += 1 }
+            let (a, b): (u64, u64) = (from, i - 1)
+            while a < b { let x: u64 = out[a]; out[a] = out[b]; out[b] = x; a += 1; b -= 1 }
+        }
+        level -= 1
+    }
+    out
+}

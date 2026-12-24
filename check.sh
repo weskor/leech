@@ -13,6 +13,7 @@ drawn=
 for from in 0 500 1000 1500; do blood test --seeds $from:500 --engine native -k "damaged layouts" & drawn="$drawn $!"; done
 blood test --seeds 2000 --engine native -k "damaged pictures" & seen=$!
 blood test --seeds 5000 --engine native -k "damaged substitutions" & shaped=$!
+blood test --seeds 5000 --engine native -k "damaged places" & placed=$!
 blood build -o leech
 # The library, called from C: the header has to say what the library has, and host.c checks what it promises.
 blood build cabi --emit cdylib --rt-prefix leech --emit-header bench/out/generated.h -o bench/out/libleech.so
@@ -28,4 +29,6 @@ draw() {
 }
 pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped; do wait "$job"; done
+# Text in both directions has nothing to report.
+./leech check bench/more/directions.html 1200 900 bench/fonts
+for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed; do wait "$job"; done

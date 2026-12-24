@@ -28,14 +28,22 @@ where a choice costs the same, take the one that lets the tree change and be sty
 ## Where it stands (24 December 2026)
 
 Done:
-- `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF Type 2 outlines, GPOS pair kerning. Checked by eye on
+- `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF Type 2 outlines. Checked by eye on
   Inter (CFF) and DejaVu Sans Mono (glyf). **No tests of its own yet**; nested CFF subroutine calls
   are limited in depth but not in total work, so a hostile font can still be slow.
-- `shape.blood`: glyph substitution from GSUB for text from left to right: `ccmp`, `locl`, `rlig`, `liga`, `clig`,
-  `calt`, and `tnum` when asked. All kinds of lookup but reverse chaining. `letter-spacing` turns off `liga`, `clig` and
-  `calt`, as in Chromium. Always the `latn` script and its default language. The work is counted, and past
-  the limit (2048 steps a character) the rest is left as it is, without a report.
-- `html.blood`: tokenizer and tree with source lines. Not the full HTML parsing algorithm (no foster
+- `shape.blood`: which glyphs a text takes, from GSUB, as HarfBuzz does it: accents joined or parted, the forms of
+  letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
+  the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
+  apart. The work is counted, and past the limit the rest is left as it is, with a report.
+- `place.blood`: where glyphs go, from GPOS, the old `kern` table, or by the size of the accents where a font has neither. One
+  difference from HarfBuzz on purpose: an accent on an accent that moves goes along.
+- `unicode.blood`, `unicode_data.blood`: what a character is. `perl bench/unicode.pl > unicode_data.blood` writes the tables.
+- `bidi.blood`: the order of text that runs both ways. `lines.blood`: from the text of a block to glyphs in order: fonts,
+  directions, scripts, shaping across elements without edges, and the pieces of inline boxes in such a line.
+  Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character.
+- `direction`, `dir`, `unicode-bidi` and all names for the start and end of a line. A box from right to left is laid out as one from
+  left to right with its sides swapped, and `turn_kids` turns the places around at the end.
+- `html.blood`: tokenizer and tree with source lines. Knows the 252 characters HTML 4 has names for and reports others. Not the full HTML parsing algorithm (no foster
   parenting, no adoption agency); a page always gets its `<html>` and `<body>`, a table its `<tbody>` and `<tr>`. Nesting
   stops at 512, as in Chromium, with a report. `<title>`, `<script>`
   and `<style>` are left out of the tree.
@@ -75,36 +83,46 @@ Done:
 - `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
 
-Not there yet, and reported as such: text that runs from right to left or joins its letters, accents
-written as characters of their own (only where the font joins the two), floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
+Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
+lines that break between words, soft hyphens, floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
 `<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, dashes, text, masks and clips inside an SVG, inline boxes with a filter, wavy and
-dotted underlines, sliders and date fields. A moving GIF or WebP shows its first frame, without a report.
+dotted underlines, sliders and date fields. Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
 All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
-so are the 91 on `bench/more/pictures.html`.
+so are the 91 on `bench/more/pictures.html` and the 48 on `bench/more/directions.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
 Next, in order:
-1. Dashes inside an SVG.
-2. Text shaping: accents (Unicode composition and GPOS marks), right to left, scripts that join their letters.
+1. The layout gaps below, the common ones first.
+2. Dashes inside an SVG.
 
-Of the shaping: with HarfBuzz given the same characters, 45,000 short Latin texts in 150 installed fonts gave the same
-glyphs, and so did Greek and Cyrillic (9,000 each). Over all 666 fonts, 50 of 39,960 differed, in three fonts: Noto Sans Duployan,
-which grows past the limit, and Noto Sans Math, for a letter it lacks. Only glyph choice was compared, not places. 12,000 copies of
-three fonts with damaged tables, mostly GSUB, caused no crash, the slowest taking a second for some 1,400 characters.
+Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
+same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
+Latin and Hebrew letters and numbers forced the other way. Only the heights of 625 Arabic texts differ, for the reason above. Bidi agrees with all of
+Unicode's own cases (BidiTest.txt and BidiCharacterTest.txt, 862,000); those files are not kept here.
+
+Of lines: 1,440 random paragraphs with Latin, Hebrew, Arabic, numbers, brackets, controls and inline boxes, 15 not within half a
+pixel of Chromium. Those are odd: `unicode-bidi: plaintext` with isolates, edges around a `<br>` in an isolate, `<bdo>` over Arabic.
+
+**Layout still has gaps the bench pages do not show.** Of 560 random pages of nested flex, grid, tables and positioned boxes, 143 have
+a box more than half a pixel off, and 144 when they run from right to left (two are wrong only then). Seen among them: collapsed table borders of 4 and 5 px,
+tables in `inline-flex`, `flex-direction: column` with `wrap`, and the narrowest width of grids inside grids.
+
+Fuzzed with text in both directions: 15,400 damaged pages, 60,000 damaged GSUB and as many GPOS tables, and 2,000 pages in five
+scripts with a damaged font. No failures. A paragraph of 30,000 Arabic words takes 0.46 s, and 20,000 accents on one letter end with a report.
 
 Of the checks: they look at text, and at boxes only for sticking out. A cut-off picture, text over other text, and
 the contrast of icons are not looked at. Against Chromium on the ten pages and a page of faults, the 241 texts
 on plain colours gave the same verdict, and the same contrast where it was too low, apart from a disabled button, which is skipped on
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
 
-Of the C interface, on this desktop: the shared library is 2.6 MB and needs only libc and libm. A page drawn from C came out
-byte for byte as from the command line, and so did four bench pages from WebAssembly in Node (3.2 MB, 1.1 MB
+Of the C interface, on this desktop: the shared library is 2.8 MB and needs only libc and libm. A page drawn from C came out
+byte for byte as from the command line, and so did four bench pages from WebAssembly in Node (3.4 MB, 1.2 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
 600 random mixes of nested elements took at most 1.8 MB of stack.
@@ -123,9 +141,9 @@ The first needs numpy and Pillow (`uv run --no-project --with numpy --with pillo
 compare every computed style and every box with the Chromium on this machine. Try `boxes.py --page` on a
 page of your own as well: the ten pages no longer find much.
 
-leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.11%, 06 0.40%,
-07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 20 to 26 ms for a whole run including the
-PNG, 14 to 23 MB, 2.9 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, Arabic, and
+leech on 24 December 2026, with text in both directions, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.11%, 06 0.40%,
+07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 27 ms for a whole run including the
+PNG, 13 to 23 MB, 3.1 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,

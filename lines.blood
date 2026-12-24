@@ -1,0 +1,474 @@
+/// The text of a block as one row of glyphs: which font draws each character, which way it runs, how it is
+/// shaped, and where everything goes on a line that runs both ways.
+namespace leech
+
+/// One step of the text, before it has a glyph.
+@derive(Copy)
+priv struct Step {
+    priv kind: CellKind,
+    priv frame: u32,
+    priv c: u32 = 0,
+    /// What Unicode says of the character, and the bidi class it counts as.
+    priv info: u64 = 0,
+    priv way: u64 = ON,
+    priv script: u64 = 0,
+    priv font: u32 = 0,
+    priv w: f64 = 0.0,
+    priv split: bool = false,
+    priv level: u8 = 0,
+    priv mask: u32 = ALWAYS,
+    /// Stands for an element that sets a direction, and is not in the line itself.
+    priv ghost: bool = false,
+}
+
+priv struct Row {
+    priv steps: Vec<Step> = [],
+    /// Whether a space would be one too many.
+    priv gap: bool = true,
+    /// The elements with a direction of their own that are open here.
+    priv open: Vec<u64> = [],
+    /// Something in it runs from right to left, or could.
+    priv both: bool = false,
+}
+
+priv fn add_ghost(mut row: Row, id: u32, way: u64) { row.steps.push(Step { kind: .Open, frame: id, way, ghost: true }); row.both = true }
+
+/// The controls that stand for `unicode-bidi` on an element, outermost first.
+priv fn ghosts_for(s: Style) -> Vec<u64> {
+    let r: bool = s.text.rtl
+    match s.bidi {
+        "embed" => [if r { RLE } else { LRE }], "bidi-override" => [if r { RLO } else { LRO }], "isolate" => [if r { RLI } else { LRI }],
+        "isolate-override" => [if r { RLI } else { LRI }, if r { RLO } else { LRO }], "plaintext" => [FSI], _ => [],
+    }
+}
+
+priv fn close_of(way: u64) -> u64 { if isolates(way) { PDI } else { PDF } }
+
+/// A line that ends by force ends the paragraph, and whatever set a direction starts again after it.
+priv fn end_paragraph(mut row: Row, id: u32) {
+    let open: Vec<u64> = row.open.clone()
+    for k in 0..open.len() { add_ghost(mut row, id, close_of(open[open.len() - 1 - k])) }
+    row.steps.push(Step { kind: .Newline, frame: id, way: PARA })
+    for way in open { add_ghost(mut row, id, way) }
+    row.gap = true
+}
+
+/// Everything inline inside `id` in the order it is read.
+priv fn gather(f: Flow, id: u32, mut row: Row) {
+    let nowrap: bool = f.look(id).text.nowrap
+    for k in f.frames[id.to_u64()].kids {
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.out || (one.what == .Block && f.look(k).float != "none") { continue }
+        match one.what {
+            .Text => gather_text(f, k, mut row),
+            .Break => end_paragraph(mut row, k),
+            .Inline => {
+                let e: Edges = edges(f.look(k), 0.0)
+                let own: Vec<u64> = ghosts_for(f.look(k))
+                for way in own { add_ghost(mut row, id, way); row.open.push(way) }
+                let back: bool = f.look(k).text.rtl
+                row.steps.push(Step { kind: .Open, frame: k, way: BN, w: if back { e.mr + e.r } else { e.ml + e.l } })
+                gather(f, k, mut row)
+                row.steps.push(Step { kind: .Close, frame: k, way: BN, w: if back { e.ml + e.l } else { e.mr + e.r } })
+                for z in 0..own.len() { add_ghost(mut row, id, close_of(own[own.len() - 1 - z])); row.open.truncate(row.open.len() - 1) }
+            },
+            .Atom | .Block => {
+                if !nowrap { step_split(mut row) }
+                row.steps.push(Step { kind: .Atom, frame: k, split: !nowrap })
+                row.gap = false
+            },
+        }
+    }
+}
+
+/// Lets a line end here, before the elements that have just been opened.
+priv fn step_split(mut row: Row) {
+    let n: u64 = row.steps.len()
+    while n > 0 && row.steps[n - 1].kind == .Open { n -= 1 }
+    if n > 0 { row.steps[n - 1].split = true }
+}
+
+priv fn gather_text(f: Flow, id: u32, mut row: Row) {
+    let t: view TextStyle = f.look(id).text
+    let keep: bool = t.space is "preserve" | "break-spaces"
+    let lines: bool = keep || t.space == "preserve-breaks"
+    let mask: u32 = ALWAYS | (if t.spacing != 0.0 { 0u32 } else { JOINS }) | (if t.numeric.contains("tabular-nums") { DIGITS } else { 0u32 })
+    let word_start: bool = true
+    for raw in f.frames[id.to_u64()].text.chars() {
+        let c: u32 = raw
+        let white: bool = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
+        if c == '\r' { continue }
+        if c == '\n' && lines { end_paragraph(mut row, id); continue }
+        if white && !keep { if row.gap { continue }; c = ' ' }
+        let info: u64 = kind_of(c)
+        row.gap = white && !keep
+        if c == 0x200B && !t.nowrap { step_split(mut row) }
+        c = match t.transform { "uppercase" => upper_char(c), "lowercase" => lower_char(c), "capitalize" => if word_start { upper_char(c) } else { c }, _ => c }
+        word_start = white
+        let way: u64 = bidi_in(info)
+        if way is R | AL | AN || (way >= LRE) { row.both = true }
+        row.steps.push(Step { kind: if c == '\t' { .Tab } else if c == ' ' { .Space } else { .Glyph }, frame: id, c, info, way, split: white && !t.nowrap, mask })
+    }
+}
+
+/// The frame whose cells hold the text is shaped once, until its container changes size.
+priv fn shape_once(d: Dom, mut f: Flow, id: u32) {
+    if f.frames[id.to_u64()].shaped { return }
+    let row: Row = Row { gap: f.frames[id.to_u64()].control == "" }
+    // A block that turns its whole text around.
+    let own: Vec<u64> = if f.look(id).bidi is "bidi-override" | "isolate-override" { [if f.look(id).text.rtl { RLO } else { LRO }] } else { [] }
+    for way in own { add_ghost(mut row, id, way); row.open.push(way) }
+    gather(f, id, mut row)
+    if f.look(id).text.rtl || f.look(id).bidi == "plaintext" { row.both = true }
+    pick_fonts(f, mut row.steps)
+    f.frames[id.to_u64()].both = row.both
+    if row.both { f.frames[id.to_u64()].ends_back = set_levels(f, id, mut row.steps) == 1 }
+    set_scripts(mut row.steps)
+    let cells: Vec<Cell> = shape_steps(d, mut f, row.steps)
+    let last: u32 = NO_NODE
+    for x in row.steps { if x.kind == .Glyph && x.frame != last { last = x.frame; check_text(mut f, d, last) } }
+    f.frames[id.to_u64()].cells = move cells
+    f.frames[id.to_u64()].shaped = true
+}
+
+// ── fonts ───────────────────────────────────────────────────────────────────────────────────
+
+/// Gives every letter a font, together with the marks on it.
+priv fn pick_fonts(f: Flow, mut steps: Vec<Step>) {
+    // The fonts to try for the style that needed them last.
+    let order: Vec<u32> = []
+    let order_of: u32 = NO_NODE
+    let i: u64 = 0
+    while i < steps.len() {
+        if !(steps[i].kind is .Glyph | .Space | .Tab) { i += 1; continue }
+        let end: u64 = i + 1
+        while end < steps.len() && steps[end].kind == .Glyph && steps[end].frame == steps[i].frame && (is_mark(steps[end].info) || is_hidden(steps[end].info)) { end += 1 }
+        let style: u32 = f.frames[steps[i].frame.to_u64()].style
+        let face: u32 = f.faces[style.to_u64()]
+        let font: u32 = face
+        if end == i + 1 && (steps[i].kind != .Glyph || f.fonts.len() == 0 || f.fonts[face.to_u64()].glyph(steps[i].c) != 0) {} else {
+            let part: Vec<Letter> = [Letter { c: steps[k].c, last: steps[k].c, kind: steps[k].info } for k in i..end]
+            if order_of != style && f.fonts.len() > 0 { order = face_order(f, style); order_of = style }
+            let (found, _) = font_for(f, order, part)
+            font = found
+        }
+        for k in i..end { steps[k].font = font }
+        i = end
+    }
+}
+
+/// The first font of `order` that has everything in `part`, a letter with its marks. Whether there is one.
+priv fn font_for(f: Flow, order: Vec<u32>, part: Vec<Letter>) -> (u32, bool) {
+    if order.len() == 0 { return (0, false) }
+    for i in order { if has_all(f.fonts[i.to_u64()], part) { return (i, true) } }
+    // At least the letter then, and an empty box for the mark.
+    if part.len() > 1 { let (font, _) = font_for(f, order, [part[0]]); return (font, false) }
+    (order[0], false)
+}
+
+priv fn has_all(f: Font, part: Vec<Letter>) -> bool {
+    let run: Vec<Letter> = [x for x in part if !is_hidden(x.kind)]
+    find_glyphs(f, mut run)
+    for x in run { if x.glyph == 0 { return false } }
+    true
+}
+
+/// Says which text will not come out right: letters no font has, and scripts that are not worked out.
+priv fn check_text(mut f: Flow, d: Dom, id: u32) {
+    let face: u32 = f.faces[f.frames[id.to_u64()].style.to_u64()]
+    let missing: str = ""
+    let hard: u64 = 0
+    let unbroken: bool = false
+    let soft: bool = false
+    let lone: Option<u32> = .None
+    let part: Vec<Letter> = []
+    let simple: bool = true
+    for c in f.frames[id.to_u64()].text.chars() { if c >= 0x80 { simple = false; break } }
+    if simple { return }
+    let text: str = f.frames[id.to_u64()].text.clone()
+    let order: Vec<u32> = if f.fonts.len() == 0 { [] } else { face_order(f, f.frames[id.to_u64()].style) }
+    let all: Vec<u32> = []
+    for c in text.chars() { let one: u32 = c; all.push(one) }
+    for i in 0..all.len() {
+        let c: u32 = all[i]
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { continue }
+        let k: u64 = kind_of(c)
+        if c == 0xAD { soft = true }
+        let script: u64 = script_in(k)
+        if hard == 0 && beyond_us(script) { hard = script }
+        if SCRIPTS[script] is 0x74686169 | 0x6C616F20 { unbroken = true }
+        if !is_mark(k) || part.len() == 0 { part = [] }
+        part.push(Letter { c, last: c, kind: k })
+        if is_hidden(k) || (c < 0x80 && f.fonts.len() > 0 && f.fonts[face.to_u64()].glyph(c) != 0) { continue }
+        // A letter is looked at together with its accents.
+        if i + 1 < all.len() && is_mark(kind_of(all[i + 1])) { continue }
+        let (font, whole) = font_for(f, order, part)
+        if !whole && part.len() > 1 { let (_, bare) = font_for(f, order, [part[0]]); if !bare { part.truncate(1) } }
+        if !whole && missing.len() < 40 { let one: str = ""; for x in part { one.push_char(std.text.Char(x.c)) }; if !missing.contains(one) { missing.push(one) } }
+        if whole && lone is .None && joins_letters(script_in(part[0].kind)) && joins_in(part[0].kind) is 1 | 2 | 3 && !has_forms(f.fonts[font.to_u64()], script_in(part[0].kind)) { lone = .Some(font) }
+    }
+    let line: u32 = line_of(f, d, id)
+    if missing != "" { f.css.say(line, "no font has `$missing`, so an empty box is drawn") }
+    if hard != 0 { f.css.say(line, "text in the script `${script_name(hard)}` is drawn letter by letter, while its letters should change places or join") }
+    if unbroken { f.css.say(line, "Thai and Lao text only breaks at spaces, not between words") }
+    if soft { f.css.say(line, "a soft hyphen never breaks a word yet") }
+    if lone is .Some(i) { let name: str = f.fonts[i.to_u64()].family.clone(); f.css.say(line, "the font `$name` has no forms for letters that join, so they stand apart") }
+}
+
+priv fn script_name(script: u64) -> str { let out: str = ""; for k in [24u32, 16, 8, 0] { out.push_char(std.text.Char((SCRIPTS[script] >> k) & 127)) }; out.trim().clone() }
+
+priv fn has_forms(f: Font, script: u64) -> bool { for p in f.plans { if p.script == script { return p.forms } }; make_plan(f, script, true).forms }
+
+// ── directions and scripts ──────────────────────────────────────────────────────────────────
+
+/// The level of every step, one paragraph at a time. Answers with that of the last paragraph.
+priv fn set_levels(f: Flow, id: u32, mut steps: Vec<Step>) -> u8 {
+    let end: u8 = 0
+    let rtl: bool = f.look(id).text.rtl
+    let plain: bool = f.look(id).bidi == "plaintext"
+    let from: u64 = 0
+    while from < steps.len() {
+        let to: u64 = from
+        while to < steps.len() && steps[to].kind != .Newline { to += 1 }
+        if to < steps.len() { to += 1 }
+        let kinds: Vec<u64> = [steps[k].way for k in from..to]
+        let chars: Vec<u32> = [steps[k].c for k in from..to]
+        let base: u8 = if rtl { 1 } else { 0 }
+        if plain { base = first_level(kinds, 0, kinds.len()) ?? 0 }
+        let levels: Vec<u8> = bidi_levels(kinds, chars, base)
+        let last: u8 = base
+        end = base
+        for k in from..to { if levels[k - from] != NO_LEVEL { last = levels[k - from] }; steps[k].level = last }
+        from = to
+    }
+    end
+}
+
+priv fn shared_arabic(c: u32) -> bool { c == 0x60C || c == 0x61B || c == 0x61F || c == 0x640 || (c >= 0x660 && c <= 0x669) }
+
+/// Characters of no script go along with the text they are in, and letters that join find their neighbours.
+priv fn set_scripts(mut steps: Vec<Step>) {
+    let script: u64 = 0
+    let joining: bool = false
+    let arabic: u64 = script_in(kind_of(0x628))
+    for k in 0..steps.len() {
+        let own: u64 = script_in(steps[k].info)
+        // Punctuation and digits that a few scripts share.
+        if shared_arabic(steps[k].c) && !(joins_letters(script) || SCRIPTS[script] == 0x74686161) { own = arabic }
+        if own != 0 { if script == 0 { for z in 0..k { steps[z].script = own } }; script = own; if joins_letters(own) { joining = true } }
+        steps[k].script = script
+    }
+    if !joining { return }
+    let run: Vec<Letter> = []
+    let at: Vec<u64> = []
+    for k in 0..=steps.len() {
+        let ends: bool = k == steps.len() || steps[k].kind is .Atom | .Newline || (steps[k].ghost && (isolates(steps[k].way) || steps[k].way == PDI)) || (at.len() > 0 && steps[k].level != steps[at[at.len() - 1]].level)
+        if ends { join_forms(mut run); for z in 0..at.len() { steps[at[z]].mask = run[z].mask }; run.clear(); at.clear() }
+        if k < steps.len() && !steps[k].ghost && steps[k].kind is .Glyph | .Space | .Tab { run.push(Letter { c: steps[k].c, last: steps[k].c, kind: steps[k].info, mask: steps[k].mask }); at.push(k) }
+    }
+}
+
+// ── glyphs ──────────────────────────────────────────────────────────────────────────────────
+
+/// Shapes what goes together, and turns everything into the cells of a line.
+priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    // The character before, to know where a line can end.
+    let last: u32 = 0
+    let i: u64 = 0
+    while i < steps.len() {
+        let x: Step = steps[i]
+        if !is_text(x) { add_other(x, mut last, mut out); i += 1; continue }
+        let run: Vec<Letter> = []
+        let from: u64 = i
+        let k: u64 = i
+        // An element without edges does not come between two letters.
+        while k < steps.len() {
+            let y: Step = steps[k]
+            if !is_text(y) { if y.ghost || y.split || y.w != 0.0 || !(y.kind is .Open | .Close) { break }; k += 1; continue }
+            if y.font != x.font || y.script != x.script || y.level != x.level || (y.frame != x.frame && !same_type(f, x.frame, y.frame)) { break }
+            run.push(Letter { step: k.to_u32(), c: y.c, last: y.c, kind: y.info, split: y.split, mask: y.mask })
+            k += 1
+            i = k
+            // Glyphs that come or go move all that follow, so what is very long is done in parts.
+            if run.len() >= 4096 && y.kind == .Space { break }
+        }
+        let whole: bool = true
+        if f.fonts.len() > 0 {
+            f.fonts[x.font.to_u64()].ready(x.script, x.level % 2 == 1)
+            let one: view Font = f.fonts[x.font.to_u64()]
+            for p in one.plans { if p.script == x.script && p.backward == (x.level % 2 == 1) { whole = shape_run(one, p, mut run); break } }
+        }
+        if !whole { let line: u32 = line_of(f, d, x.frame); f.css.say(line, "the font takes too much work for this text, so part of it is drawn letter by letter") }
+        let next: u64 = from
+        for y in run {
+            while next < y.step.to_u64() { if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
+            add_cell(f, steps[y.step.to_u64()], y, mut last, mut out)
+        }
+        while next < i { if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
+    }
+    out
+}
+
+priv fn is_text(x: Step) -> bool { x.kind is .Glyph | .Space | .Tab }
+
+/// Whether the text of two frames looks the same as far as its shapes go.
+priv fn same_type(f: Flow, a: u32, b: u32) -> bool {
+    let s: view TextStyle = f.look(a).text
+    let t: view TextStyle = f.look(b).text
+    s.size == t.size && s.spacing == t.spacing && s.word_spacing == t.word_spacing && f.look(a).vertical == f.look(b).vertical
+}
+
+priv fn add_other(x: Step, mut last: u32, mut out: Vec<Cell>) {
+    if x.ghost { if x.split { may_split(mut out) }; if walls_off(x.way) { out.push(Cell { kind: .Wall, frame: x.frame, level: x.level }) }; return }
+    if !(x.kind is .Open | .Close) { last = 0 }
+    out.push(Cell { kind: x.kind, frame: x.frame, w: x.w, split: x.split, level: x.level })
+}
+
+/// What is on either side of these does not run together, even when it runs the same way.
+priv fn walls_off(way: u64) -> bool { isolates(way) || way == PDI }
+
+/// Lets a line end here, before the elements that have just been opened.
+priv fn may_split(mut out: Vec<Cell>) {
+    let n: u64 = out.len()
+    while n > 0 && out[n - 1].kind is .Open | .Wall { n -= 1 }
+    if n > 0 { out[n - 1].split = true }
+}
+
+/// Works out the width of a letter and whether a line may end around it.
+priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>) {
+    let t: view TextStyle = f.look(x.frame).text
+    let k: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: view Font = f.fonts[x.font.to_u64()]; t.size / one.upem }
+    if y.hidden || (f.fonts.len() == 0 && is_hidden(y.kind)) {
+        if y.split { may_split(mut out); last = 0 }
+        if y.c == 0x200D || y.c == 0x2060 || y.c == 0xFEFF { last = 0x2060 }
+        if walls_off(x.way) { out.push(Cell { kind: .Wall, frame: x.frame, level: x.level }) }
+        // It counts where a line would be empty, between text that runs different ways, and after a space, which is
+        // then not at the end of a line.
+        else { let n: u64 = out.len(); while n > 0 && out[n - 1].kind is .Open | .Close | .Wall { n -= 1 }; if n == 0 || out[n - 1].kind is .Space | .Newline || out[n - 1].level != x.level { out.push(Cell { kind: .Hidden, frame: x.frame, level: x.level }) } }
+        return
+    }
+    // Part of what is before it, which no line and no space comes between.
+    let tied: bool = out.len() > 0 && (is_mark(y.kind) || (y.many && y.comp > 0 && !y.whole))
+    let w: f64 = if f.fonts.len() == 0 { t.size * 0.5 } else { y.w * k }
+    // Letters that join stay joined.
+    if !tied && (y.c == ' ' || y.c == 0xA0 || !joins_letters(x.script)) { w += t.spacing }
+    let white: bool = y.c == ' ' || y.c == '\t'
+    if !tied && last != 0 && !white && !t.nowrap && splits_between(last, y.c) { may_split(mut out) }
+    if y.c == ' ' || y.c == 0xA0 { w += t.word_spacing }
+    if tied && y.split && !white { let n: u64 = out.len(); out[n - 1].split = false }
+    let kind: CellKind = if y.c == '\t' { .Tab } else if y.c == ' ' { .Space } else { .Glyph }
+    out.push(Cell { kind, frame: x.frame, font: x.font, glyph: y.glyph, w, dx: if kind == .Tab { t.tab * w } else { y.dx * k }, dy: if kind == .Tab { w / 2.0 } else { y.dy * k }, split: y.split, level: x.level, tied })
+    if !is_mark(y.kind) { last = y.last }
+}
+
+// ── lines that run both ways ────────────────────────────────────────────────────────────────
+
+/// An inline box on one line: in how many pieces it falls apart, how many are done, and whether it starts
+/// and ends on this line.
+priv struct Piece { priv frame: u32, priv all: u64 = 0, priv done: u64 = 0, priv starts: bool = false, priv ends: bool = false }
+
+/// The inline boxes around a cell, from the outermost in.
+priv fn boxes_around(f: Flow, frame: u32, home: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k: u32 = frame
+    while k != home && k != NO_NODE { if f.frames[k.to_u64()].what == .Inline { out.push(k) }; k = f.frames[k.to_u64()].up }
+    out.reverse()
+    out
+}
+
+/// Whether nothing is drawn between the start of an inline box and its end.
+priv fn is_empty(f: Flow, cells: Vec<Cell>, at: u64, to: u64, end: u64) -> bool {
+    for i in at + 1..to {
+        let c: Cell = cells[i]
+        if c.kind == .Close && c.frame == cells[at].frame { return true }
+        if !(c.kind is .Open | .Close | .Wall) && !(i >= end && c.kind == .Space && !keeps_space(f, c.frame)) { return false }
+    }
+    false
+}
+
+/// Gives the cells from `from` to `to` their places from left to right, starting at `x`. From `end` on there
+/// are only spaces that hang out of the line. Answers with the cells in the order they are drawn.
+@inline(never)
+priv fn place_both_ways(mut f: Flow, home: u32, mut cells: Vec<Cell>, from: u64, to: u64, end: u64, own: u8, begin: f64, base: f64, spread: f64, cw: f64, mut parts: Vec<Part>) -> Vec<u64> {
+    let x: f64 = begin
+    let at: Vec<u64> = []
+    let levels: Vec<u8> = []
+    let pieces: Vec<Piece> = []
+    // Spaces at the end that take no room.
+    let loose: Vec<u64> = []
+    let found: Map<u32, u64> = Map.new()
+    for i in from..to {
+        let c: Cell = cells[i]
+        // An empty box still has a place.
+        let empty: bool = c.kind == .Open && is_empty(f, cells, i, to, end)
+        if c.kind is .Open | .Close {
+            let n: u64 = found.get_cloned(c.frame) ?? pieces.len()
+            if n == pieces.len() { found.insert(c.frame, n); pieces.push(Piece { frame: c.frame }) }
+            if c.kind == .Open { pieces[n].starts = true } else { pieces[n].ends = true }
+            if !empty { continue }
+        }
+        if i >= end && c.kind == .Space && !keeps_space(f, c.frame) { loose.push(i); continue }
+        at.push(i)
+        levels.push(if i >= end || c.kind is .Tab | .Newline { own } else { c.level })
+        if c.kind == .Tab { let k: u64 = at.len() - 1; while k > 0 && cells[at[k - 1]].kind == .Space { k -= 1; levels[k] = own } }
+    }
+    let order: Vec<u64> = [at[k] for k in drawn_order(levels)]
+    let chains: Vec<Vec<u32>> = [boxes_around(f, cells[i].frame, home) for i in order]
+    for k in 0..chains.len() {
+        for z in 0..chains[k].len() {
+            let same: bool = k > 0 && chains[k - 1].len() > z && chains[k - 1][z] == chains[k][z]
+            if same { let q: u64 = 0; while q < z && chains[k - 1][q] == chains[k][q] { q += 1 }; same = q == z }
+            if same { continue }
+            let n: u64 = found.get_cloned(chains[k][z]) ?? pieces.len()
+            if n == pieces.len() { found.insert(chains[k][z], n); pieces.push(Piece { frame: chains[k][z] }) }
+            pieces[n].all += 1
+        }
+    }
+    let open: Vec<Part> = []
+    for k in 0..=order.len() {
+        let kept: u64 = 0
+        if k < order.len() { while kept < open.len() && kept < chains[k].len() && open[kept].frame == chains[k][kept] { kept += 1 } }
+        while open.len() > kept {
+            let p: Part = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            let n: u64 = found.get_cloned(p.frame) ?? 0
+            let m: Edges = edges(f.look(p.frame), cw)
+            let back: bool = f.look(p.frame).text.rtl
+            // The right edge is on the piece furthest to the right.
+            p.last = pieces[n].done == pieces[n].all && (if back { pieces[n].starts } else { pieces[n].ends })
+            if p.last { x += m.r }
+            p.w = x - p.x
+            if p.last { x += m.mr }
+            parts.push(p)
+        }
+        if k == order.len() { break }
+        while open.len() < chains[k].len() {
+            let id: u32 = chains[k][open.len()]
+            let n: u64 = found.get_cloned(id) ?? 0
+            let m: Edges = edges(f.look(id), cw)
+            let back: bool = f.look(id).text.rtl
+            let first: bool = pieces[n].done == 0 && (if back { pieces[n].ends } else { pieces[n].starts })
+            pieces[n].done += 1
+            let (a, b, _) = font_reach(f, f.frames[id.to_u64()].style)
+            if first { x += m.ml }
+            open.push(Part { frame: id, x, y: base - raised(f, id, home) - a - m.t, w: 0.0, h: a + b + m.t + m.b, first, last: false })
+            if first { x += m.l }
+        }
+        let i: u64 = order[k]
+        let frame: u32 = cells[i].frame
+        cells[i].x = x
+        cells[i].y = base - raised(f, frame, home)
+        if cells[i].kind == .Open { continue }
+        if cells[i].kind == .Atom {
+            let m: Edges = edges(f.look(frame), cw)
+            let (a, _) = atom_reach(f, frame, home, cw)
+            f.frames[frame.to_u64()].x = x + m.ml
+            f.frames[frame.to_u64()].y = base - a + m.mt
+        }
+        x += cells[i].w
+        if cells[i].kind == .Space && i < end { x += spread }
+    }
+    for i in loose { cells[i].x = if own == 1 { begin } else { x }; cells[i].y = base }
+    order
+}

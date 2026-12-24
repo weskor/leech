@@ -1,0 +1,323 @@
+/// Where glyphs go: kerning, accents on their letters and strokes that meet, as the font's GPOS table has it.
+/// Like the substitutions in `shape.blood` it follows HarfBuzz, counts its work and trusts no offset.
+namespace leech
+
+priv fn place_glyphs(f: Font, plan: Plan, mut w: Work) {
+    for i in 0..w.run.len() {
+        let x: Letter = w.run[i]
+        w.run[i].w = if special_space(x.c) && f.glyph(x.c) == 0 { space_width(f, x.c) } else { f.advance(x.glyph) }
+    }
+    for look in plan.places {
+        let i: u64 = 0
+        while i < w.run.len() && w.left > 0 {
+            w.left -= 1
+            if !starts_at(f, look, w.run[i]) { i += 1; continue }
+            match place_at(f, look, mut w, i, 0) { .Some(to) => { i = std.num.max(to, i + 1) }, .None => { i += 1 } }
+        }
+    }
+    if !plan.kerns && f.pairs > 0 { kern_pairs(f, mut w) }
+    for i in 0..w.run.len() {
+        if (w.run[i].class & 255) == 3 { if !plan.places_all && !w.backward { w.run[i].dx -= w.run[i].w }; w.run[i].w = 0.0 }
+        if w.run[i].hidden { w.run[i].w = 0.0; w.run[i].dx = 0.0; w.run[i].dy = 0.0 }
+    }
+    if !plan.places_all { stack_marks(f, w.backward, mut w); return }
+    for i in 0..w.run.len() { if w.run[i].to != 0 { hang(mut w, i, w.backward, 0) } }
+}
+
+/// Moves a glyph along with the one it hangs on, which may hang on another.
+priv fn hang(mut w: Work, i: u64, backward: bool, depth: u64) {
+    let to: i64 = w.run[i].to
+    if to == 0 { return }
+    w.run[i].to = 0
+    let at: i64 = i.to_i64() + to
+    if at < 0 || at >= w.run.len().to_i64() || depth > 63 { return }
+    let j: u64 = at.to_u64()
+    hang(mut w, j, backward, depth + 1)
+    w.run[i].dy += w.run[j].dy
+    if w.run[i].stroke { return }
+    w.run[i].dx += w.run[j].dx
+    if j > i || w.left < i - j { return }
+    w.left -= i - j
+    if backward { for k in j + 1..=i { w.run[i].dx += w.run[k].w } } else { for k in j..i { w.run[i].dx -= w.run[k].w } }
+}
+
+/// Kerning from the old table: pairs of glyphs in order.
+priv fn kern_pairs(f: Font, mut w: Work) {
+    let d: [u8] = f.data.view_of()
+    let t: u64 = f.pairs
+    if b16(d, t) != 0 { return }
+    let look: Lookup = Lookup { at: 0, table: 0, flag: 8, mask: ALWAYS, places: true, loose: true }
+    let i: u64 = 0
+    while i < w.run.len() {
+        let .Some(j) = seek(f, look, mut w, i, 0, 0, 0, 0) else { i += 1; if w.left == 0 { return }; continue }
+        if passed_over(f, look, w.run[i]) { i += 1; continue }
+        let at: u64 = t + 4
+        // The table knows them as they stand from left to right.
+        let (a, b): (u64, u64) = if w.backward { (j, i) } else { (i, j) }
+        let key: u64 = (w.run[a].glyph << 16) | w.run[b].glyph
+        for _ in 0..std.num.min(b16(d, t + 2), 16) {
+            // Sideways, in the first format, and added to what came before.
+            if (b16(d, at + 4) & 7) == 1 && b8(d, at + 4) == 0 {
+                let lo: u64 = 0
+                let hi: u64 = b16(d, at + 6)
+                while lo < hi { let mid: u64 = (lo + hi) / 2; let r: u64 = at + 14 + mid * 6; let k: u64 = b32(d, r); if k == key { w.run[a].w += s16(d, r + 4); break }; if k < key { lo = mid + 1 } else { hi = mid } }
+            }
+            at += b16(d, at + 2)
+        }
+        i = j
+    }
+}
+
+/// Where a point to hang something from is, in font units.
+priv fn anchor(d: [u8], at: u64) -> (f64, f64) { (s16(d, at + 2), s16(d, at + 4)) }
+
+/// Moves a glyph by the values at `at`. `format` has a bit for each value that is there.
+priv fn nudge(d: [u8], at: u64, format: u64, mut x: Letter) {
+    let k: u64 = at
+    if (format & 1) != 0 { x.dx += s16(d, k); k += 2 }
+    if (format & 2) != 0 { x.dy += s16(d, k); k += 2 }
+    if (format & 4) != 0 { x.w += s16(d, k) }
+}
+
+/// Tries one lookup at `i`. Answers where to go on if something was placed.
+priv fn place_at(f: Font, look: Lookup, mut w: Work, i: u64, depth: u64) -> Option<u64> {
+    let d: [u8] = f.data.view_of()
+    for s in 0..b16(d, look.at + 4) {
+        if w.left == 0 { return .None }
+        w.left -= 1
+        let (kind, sub): (u64, u64) = subtable(d, look, s)
+        let format: u64 = b16(d, sub)
+        if kind == 7 || kind == 8 {
+            let to: Option<u64> = in_context(f, look, kind == 8, sub, mut w, i, depth)
+            if to is .Some(_) { return to }
+            continue
+        }
+        let .Some(ix) = coverage_of(d, sub + b16(d, sub + 2), w.run[i].glyph) else { continue }
+        if kind == 1 {
+            let v: u64 = b16(d, sub + 4)
+            if format == 2 && ix >= b16(d, sub + 6) { continue }
+            nudge(d, if format == 1 { sub + 6 } else { sub + 8 + ix * v.popcount() * 2 }, v, mut w.run[i])
+            return .Some(i + 1)
+        }
+        let to: Option<u64> = match kind { 2 => place_pair(f, look, sub, ix, mut w, i), 3 => place_stroke(f, look, sub, ix, mut w, i), 4 | 5 | 6 => place_mark(f, look, kind, sub, ix, mut w, i), _ => .None }
+        if to is .Some(_) { return to }
+    }
+    .None
+}
+
+priv fn place_pair(f: Font, look: Lookup, sub: u64, ix: u64, mut w: Work, i: u64) -> Option<u64> {
+    let d: [u8] = f.data.view_of()
+    let .Some(j) = seek(f, look, mut w, i, 0, 0, 0, 0) else { return .None }
+    let (v1, v2): (u64, u64) = (b16(d, sub + 4), b16(d, sub + 6))
+    let size: u64 = v1.popcount() * 2 + v2.popcount() * 2
+    let at: u64 = 0
+    if b16(d, sub) == 1 {
+        if ix >= b16(d, sub + 8) { return .None }
+        let set: u64 = sub + b16(d, sub + 10 + ix * 2)
+        let lo: u64 = 0
+        let hi: u64 = b16(d, set)
+        while lo < hi {
+            let mid: u64 = (lo + hi) / 2
+            let r: u64 = set + 2 + mid * (2 + size)
+            let g: u64 = b16(d, r)
+            if g == w.run[j].glyph { at = r + 2; break }
+            if g < w.run[j].glyph { lo = mid + 1 } else { hi = mid }
+        }
+        if at == 0 { return .None }
+    } else {
+        let c1: u64 = class_of(d, sub + b16(d, sub + 8), w.run[i].glyph)
+        let c2: u64 = class_of(d, sub + b16(d, sub + 10), w.run[j].glyph)
+        if c1 >= b16(d, sub + 12) || c2 >= b16(d, sub + 14) { return .None }
+        at = sub + 16 + (c1 * b16(d, sub + 14) + c2) * size
+    }
+    nudge(d, at, v1, mut w.run[i])
+    nudge(d, at + v1.popcount() * 2, v2, mut w.run[j])
+    // The second glyph can start a pair of its own, unless this one moved it.
+    .Some(if v2 != 0 { j + 1 } else { j })
+}
+
+/// Lets the end of one letter meet the start of the next.
+priv fn place_stroke(f: Font, look: Lookup, sub: u64, ix: u64, mut w: Work, j: u64) -> Option<u64> {
+    let d: [u8] = f.data.view_of()
+    if ix >= b16(d, sub + 4) || b16(d, sub + 6 + ix * 4) == 0 { return .None }
+    let .Some(i) = seek(f, look, mut w, j, 2, 0, 0, 0) else { return .None }
+    let .Some(before) = coverage_of(d, sub + b16(d, sub + 2), w.run[i].glyph) else { return .None }
+    if before >= b16(d, sub + 4) || b16(d, sub + 8 + before * 4) == 0 { return .None }
+    let (ax, ay): (f64, f64) = anchor(d, sub + b16(d, sub + 8 + before * 4))
+    let (bx, by): (f64, f64) = anchor(d, sub + b16(d, sub + 6 + ix * 4))
+    if w.backward {
+        let by_x: f64 = ax + w.run[i].dx
+        w.run[i].w -= by_x
+        w.run[i].dx -= by_x
+        w.run[j].w = bx + w.run[j].dx
+    } else {
+        w.run[i].w = ax + w.run[i].dx
+        let by_x: f64 = bx + w.run[j].dx
+        w.run[j].w -= by_x
+        w.run[j].dx -= by_x
+    }
+    // One of the two stays on the line and the other follows it up or down.
+    let (child, parent, up): (u64, u64, f64) = if (look.flag & 1) != 0 { (i, j, by - ay) } else { (j, i, ay - by) }
+    turn_around(mut w, child, parent, 0)
+    w.run[child].stroke = true
+    w.run[child].to = parent.to_i64() - child.to_i64()
+    w.run[child].dy = up
+    if w.run[parent].to == -w.run[child].to { w.run[parent].to = 0; if w.run[parent].stroke { w.run[parent].dy = 0.0 } }
+    .Some(j + 1)
+}
+
+/// When a glyph that others hang on is to hang on something itself, turns the chain it was in the other way.
+priv fn turn_around(mut w: Work, i: u64, parent: u64, depth: u64) {
+    let to: i64 = w.run[i].to
+    if to == 0 || !w.run[i].stroke || depth > 63 { return }
+    w.run[i].to = 0
+    let at: i64 = i.to_i64() + to
+    if at < 0 || at >= w.run.len().to_i64() || at.to_u64() == parent { return }
+    let j: u64 = at.to_u64()
+    turn_around(mut w, j, parent, depth + 1)
+    w.run[j].dy = -w.run[i].dy
+    w.run[j].to = -to
+    w.run[j].stroke = true
+}
+
+/// Hangs a mark on the letter (4), the part of a ligature (5) or the mark (6) before it.
+priv fn place_mark(f: Font, look: Lookup, kind: u64, sub: u64, ix: u64, mut w: Work, i: u64) -> Option<u64> {
+    let d: [u8] = f.data.view_of()
+    let x: Letter = w.run[i]
+    let j: u64 = i
+    if kind == 6 {
+        let .Some(q) = seek(f, Lookup { flag: look.flag & 0xFFFF_FFF1, ..look }, mut w, i, 2, 0, 0, 0) else { return .None }
+        let y: Letter = w.run[q]
+        if (y.class & 255) != 3 { return .None }
+        let same: bool = if x.lig == y.lig { x.lig == 0 || comp_of(x) == comp_of(y) } else { (x.lig > 0 && comp_of(x) == 0) || (y.lig > 0 && comp_of(y) == 0) }
+        if !same { return .None }
+        j = q
+    } else {
+        // Marks are passed over, and so are the later parts of a letter that was taken apart.
+        let marks: Lookup = Lookup { flag: 8, ..look }
+        loop {
+            let .Some(q) = seek(f, marks, mut w, j, 2, 0, 0, 0) else { return .None }
+            j = q
+            let y: Letter = w.run[q]
+            if kind == 5 || !y.many || comp_of(y) == 0 || q == 0 { break }
+            let z: Letter = w.run[q - 1]
+            if (z.class & 255) == 3 || !z.many || z.lig != y.lig || comp_of(y) != comp_of(z) + 1 { break }
+            if coverage_of(d, sub + b16(d, sub + 4), y.glyph) is .Some(_) { break }
+        }
+    }
+    let y: Letter = w.run[j]
+    let .Some(at) = coverage_of(d, sub + b16(d, sub + 4), y.glyph) else { return .None }
+    let marks: u64 = sub + b16(d, sub + 8)
+    let bases: u64 = sub + b16(d, sub + 10)
+    let classes: u64 = b16(d, sub + 6)
+    if ix >= b16(d, marks) || at >= b16(d, bases) { return .None }
+    let class: u64 = b16(d, marks + 2 + ix * 4)
+    if class >= classes { return .None }
+    let own: (f64, f64) = anchor(d, marks + b16(d, marks + 4 + ix * 4))
+    let list: u64 = bases
+    let row: u64 = at
+    if kind == 5 {
+        list = bases + b16(d, bases + 2 + at * 2)
+        let parts: u64 = b16(d, list)
+        if parts == 0 { return .None }
+        row = if x.lig != 0 && x.lig == y.lig && comp_of(x) > 0 { std.num.min(comp_of(x).to_u64(), parts) - 1 } else { parts - 1 }
+    }
+    let off: u64 = b16(d, list + 2 + (row * classes + class) * 2)
+    if off == 0 { return .None }
+    let on: (f64, f64) = anchor(d, list + off)
+    w.run[i].dx = on.0 - own.0
+    w.run[i].dy = on.1 - own.1
+    w.run[i].to = j.to_i64() - i.to_i64()
+    w.run[i].stroke = false
+    .Some(i + 1)
+}
+
+// ── fonts that do not say where marks go ────────────────────────────────────────────────────
+
+/// The box around a glyph: its left, top, width and height, the last counting down.
+priv fn glyph_box(f: Font, g: u64) -> [f64; 4] {
+    let path: svg.PathBuf = svg.path_buf_new(64)
+    f.outline(g, 0.0, 0.0, 1.0, mut path)
+    let (x0, y0, x1, y1): (f64, f64, f64, f64) = (1e30, 1e30, -1e30, -1e30)
+    for m in path.cmds {
+        let points: [(f64, f64); 3] = match m { .Move { x, y } | .Line { x, y } => [(x, y), (x, y), (x, y)], .Quad { cx, cy, x, y } => [(cx, cy), (x, y), (x, y)], .Cubic { c1x, c1y, c2x, c2y, x, y } => [(c1x, c1y), (c2x, c2y), (x, y)], .Close => continue }
+        for p in points { x0 = std.f64.min(x0, p.0); x1 = std.f64.max(x1, p.0); y0 = std.f64.min(y0, -p.1); y1 = std.f64.max(y1, -p.1) }
+    }
+    if x1 < x0 { [0.0, 0.0, 0.0, 0.0] } else { [x0, y1, x1 - x0, y0 - y1] }
+}
+
+/// On which side of a letter a mark of this order goes. Hebrew, Arabic, Thai and Lao have orders of their own.
+priv fn side_of(c: u32, order: u64) -> u64 {
+    if order >= 200 { return order }
+    if (c & 0xFFFF_FF00) == 0xE00 && order == 0 { return if c is 0xE3A { 222 } else if c is 0xE31 | 0xE34 | 0xE35 | 0xE36 | 0xE37 | 0xE47 | 0xE4C | 0xE4D | 0xE4E { 232 } else if c == 0xEBC { 220 } else { 230 } }
+    match order {
+        22 | 15 | 16 | 17 | 23 | 18 | 19 | 20 | 21 | 24 | 25 => 220, 13 => 214, 10 => 232, 11 | 14 => 228, 26 => 230,
+        28 | 29 | 31 | 32 | 27 | 34 | 35 | 36 => 230, 30 | 33 => 220, 3 => 222, 107 => 232, 118 | 129 | 131 => 220, 122 | 132 => 230,
+        _ => order,
+    }
+}
+
+/// Puts marks over and under their letters by the size of both.
+priv fn stack_marks(f: Font, backward: bool, mut w: Work) {
+    let i: u64 = 0
+    while i < w.run.len() {
+        let end: u64 = i + 1
+        while end < w.run.len() && is_mark(w.run[end].kind) { end += 1 }
+        if end - i > 1 && w.left > 0 {
+            w.left -= std.num.min(w.left, (end - i) * 64)
+            // Along the line the whole room of the letter counts, not only its shape.
+            let whole: [f64; 4] = glyph_box(f, w.run[i].glyph)
+            whole[1] += w.run[i].dy
+            whole[0] = 0.0
+            whole[2] = f.advance(w.run[i].glyph)
+            let room: [f64; 4] = whole
+            let last: u64 = 255
+            let part: u32 = 0xFFFF
+            let along: f64 = if backward { 0.0 } else { -w.run[i].w }
+            let base: Letter = w.run[i]
+            for k in i + 1..end {
+                let x: Letter = w.run[k]
+                if order_in(x.kind) == 0 && side_of(x.c, 0) == 0 { if backward { along += x.w } else { along -= x.w }; continue }
+                let n: u32 = letters_in(base)
+                if n > 1 {
+                    // Each letter in a ligature has an equal share of it.
+                    let at: u32 = if x.lig != 0 && x.lig == base.lig && comp_of(x) > 0 { comp_of(x) - 1 } else { n - 1 }
+                    if at >= n { at = n - 1 }
+                    if at != part { part = at; last = 255; let share: f64 = whole[2] / n.to_f64(); room = whole; room[2] = share; room[0] = share * (if backward { n - 1 - at } else { at }).to_f64() }
+                }
+                let side: u64 = side_of(x.c, order_in(x.kind))
+                if side != last { last = side; let keep: [f64; 4] = room; room = whole; room[0] = keep[0]; room[2] = keep[2] }
+                put_mark(f, side, backward, mut room, mut w.run[k])
+                w.run[k].w = 0.0
+                w.run[k].dx += along
+            }
+        }
+        i = end
+    }
+}
+
+priv fn put_mark(f: Font, side: u64, backward: bool, mut room: [f64; 4], mut x: Letter) {
+    let m: [f64; 4] = glyph_box(f, x.glyph)
+    let gap: f64 = f.upem / 16.0
+    x.dx = match side {
+        233 | 234 => (if backward { room[0] } else { room[0] + room[2] }) - m[2] / 2.0 - m[0],
+        200 | 218 | 228 => room[0] - m[0],
+        216 | 222 | 232 => room[0] + room[2] - m[2] - m[0],
+        _ => room[0] + (room[2] - m[2]) / 2.0 - m[0],
+    }
+    x.dy = 0.0
+    if side is 233 | 218 | 220 | 222 | 200 | 202 {
+        if !(side is 200 | 202) { room[3] -= gap }
+        x.dy = room[1] + room[3] - m[1]
+        // Marks below never go up.
+        if x.dy > 0.0 { room[3] -= x.dy; x.dy = 0.0 }
+        room[3] += m[3]
+    } else if side is 234 | 228 | 230 | 232 | 214 | 216 {
+        if !(side is 214 | 216) { room[1] += gap; room[3] -= gap }
+        x.dy = room[1] - (m[1] + m[3])
+        // And those above not far down.
+        if x.dy <= 0.0 { let by: f64 = -x.dy / 2.0; room[1] += by; room[3] -= by; x.dy += by }
+        room[1] -= m[3]
+        room[3] += m[3]
+    }
+}
