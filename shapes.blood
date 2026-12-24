@@ -1,0 +1,206 @@
+/// `clip-path` with a shape of its own, and `clip`, which knows rectangles only.
+namespace leech
+
+/// `kind` is `inset`, `rect`, `xywh`, `circle`, `ellipse`, `polygon`, `path`, `url` or `box` for a box without a shape.
+pub struct Shape {
+    pub kind: str,
+    /// The corners of a polygon.
+    pub points: Vec<[Size; 2]> = [],
+    /// Distances from each side, or for `rect` from the top and the left; for `xywh` a place and a size.
+    pub sides: [Size; 4] = [ZERO, ZERO, ZERO, ZERO],
+    pub round: [[Size; 2]; 4] = [[ZERO, ZERO], [ZERO, ZERO], [ZERO, ZERO], [ZERO, ZERO]],
+    /// Of a circle or ellipse: `closest-side`, `farthest-side`, or a length when empty.
+    pub extents: [str; 2] = ["closest-side", "closest-side"],
+    pub radii: [Size; 2] = [ZERO, ZERO],
+    pub center: [Size; 2] = [.Len { px: 0.0, pct: 50.0 }, .Len { px: 0.0, pct: 50.0 }],
+    pub even: bool = false,
+    /// What `path()` draws, or the name in `url()`.
+    pub path: str = "",
+    /// The box it goes by.
+    pub against: str = "border-box",
+}
+
+/// Reads `clip-path`.
+priv fn set_shape(mut to: Vec<Shape>, from: Vec<Shape>, v: str, c: Around) -> bool {
+    if v == "inherit" { to = from.clone(); return true }
+    if lower(v) == "none" { to = []; return true }
+    let out: Shape = Shape { kind: "" }
+    let boxed: bool = false
+    for t in split_top(v, ' ') {
+        let low: str = lower(t)
+        if low is "margin-box" | "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" { if boxed { return false }; boxed = true; out.against = low; continue }
+        if out.kind != "" { return false }
+        let .Some((name, arg)) = call(t) else { return false }
+        if !read_shape(mut out, name, arg, c) { return false }
+    }
+    if out.kind == "" { if !boxed { return false }; out.kind = "box" }
+    to = [move out]
+    true
+}
+
+/// Reads `clip`: `rect()` with four sides, with or without commas.
+priv fn set_clip(mut to: Vec<Shape>, from: Vec<Shape>, v: str, c: Around) -> bool {
+    if v == "inherit" { to = from.clone(); return true }
+    if lower(v) == "auto" { to = []; return true }
+    let .Some((name, arg)) = call(v) else { return false }
+    let out: Shape = Shape { kind: "rect" }
+    if name != "rect" { return false }
+    let t: Vec<str> = if split_top(arg, ',').len() > 1 { [x.trim().clone() for x in split_top(arg, ',').view_of()] } else { split_top(arg, ' ') }
+    if t.len() != 4 { return false }
+    for k in 0..4 { if !edge_at(mut out.sides[k], t[k], k, c) { return false } }
+    to = [move out]
+    true
+}
+
+/// A side of `rect()`, measured from the top or the left.
+priv fn edge_at(mut to: Size, v: str, k: u64, c: Around) -> bool {
+    if lower(v) == "auto" { to = if k == 1 || k == 2 { .Len { px: 0.0, pct: 100.0 } } else { ZERO }; return true }
+    let .Some(n) = length(v, c) else { return false }
+    to = n
+    true
+}
+
+priv fn read_shape(mut out: Shape, name: str, arg: str, c: Around) -> bool {
+    out.kind = name.clone()
+    match name {
+        "polygon" => {
+            for part in split_top(arg, ',') {
+                let t: Vec<str> = split_top(part, ' ')
+                if t.len() == 1 && out.points.len() == 0 && lower(t[0]) is "nonzero" | "evenodd" { out.even = lower(t[0]) == "evenodd"; continue }
+                if t.len() != 2 { return false }
+                let (.Some(x), .Some(y)) = (length(t[0], c), length(t[1], c)) else { return false }
+                out.points.push([x, y])
+            }
+            out.points.len() > 0
+        },
+        "inset" | "rect" | "xywh" => {
+            let t: Vec<str> = split_top(arg, ' ')
+            let n: u64 = 0
+            while n < t.len() && lower(t[n]) != "round" { n += 1 }
+            if n + 1 == t.len() || n < t.len() && !read_radii(mut out.round, std.text.join([t[k].clone() for k in n + 1..t.len()], " "), c) { return false }
+            if n == 0 || n > 4 || name != "inset" && n != 4 { return false }
+            for k in 0..4 {
+                // One value counts for all sides, two for up and down and across, as in `margin`.
+                let i: u64 = if k < n { k } else if k == 3 && n > 1 { 1 } else { 0 }
+                if name == "rect" { if !edge_at(mut out.sides[k], t[i], k, c) { return false } } else { let .Some(x) = length(t[i], c) else { return false }; out.sides[k] = x }
+            }
+            true
+        },
+        "circle" | "ellipse" => {
+            let t: Vec<str> = split_top(arg, ' ')
+            let n: u64 = 0
+            while n < t.len() && lower(t[n]) != "at" { n += 1 }
+            if n < t.len() { let .Some(at) = place([lower(t[k]) for k in n + 1..t.len()], c) else { return false }; out.center = at }
+            if !(n == 0 || n == (if name == "circle" { 1u64 } else { 2u64 })) { return false }
+            for k in 0..n {
+                let w: str = lower(t[k])
+                if w is "closest-side" | "farthest-side" { out.extents[k] = w; continue }
+                if !distance(mut out.radii[k], ZERO, w, c) { return false }
+                out.extents[k] = ""
+            }
+            true
+        },
+        "path" => {
+            let t: Vec<str> = split_top(arg, ',')
+            let k: u64 = 0
+            if t.len() == 2 && lower(t[0].trim()) is "nonzero" | "evenodd" { out.even = lower(t[0].trim()) == "evenodd"; k = 1 }
+            if t.len() != k + 1 { return false }
+            let d: str = t[k].trim().clone()
+            out.path = bare_url(d)
+            out.path != d
+        },
+        "url" => { out.path = bare_url(arg); true },
+        _ => false,
+    }
+}
+
+/// `border-radius`, and what comes after `round`: up to four corners across, and after a slash as many down.
+priv fn read_radii(mut to: [[Size; 2]; 4], v: str, c: Around) -> bool {
+    let halves: Vec<str> = split_top(v.replace("/", " / "), '/')
+    if halves.len() == 0 || halves.len() > 2 { return false }
+    let out: [[Size; 2]; 4] = to
+    for i in 0..2 {
+        let t: Vec<str> = split_top(halves[std.num.min(i, halves.len() - 1)].trim(), ' ')
+        if t.len() == 0 || t.len() > 4 { return false }
+        for k in 0..4 { let j: u64 = if k < t.len() { k } else if k == 3 && t.len() > 1 { 1 } else { 0 }; if !distance(mut out[k][i], ZERO, t[j], c) { return false } }
+    }
+    to = out
+    true
+}
+
+priv fn on_side(v: Size, whole: f64) -> f64 { exact_px(v, .Some(whole)) ?? 0.0 }
+
+priv fn move_path(from: svg.PathBuf, x: f64, y: f64, mut to: svg.PathBuf) {
+    for m in from.cmds {
+        match m {
+            .Move { x: a, y: b } => to.move_to(a + x, b + y),
+            .Line { x: a, y: b } => to.line_to(a + x, b + y),
+            .Cubic { c1x, c1y, c2x, c2y, x: a, y: b } => to.cubic_to(c1x + x, c1y + y, c2x + x, c2y + y, a + x, b + y),
+            .Quad { cx, cy, x: a, y: b } => to.quad_to(cx + x, cy + y, a + x, b + y),
+            .Close => to.close(),
+        }
+    }
+}
+
+/// The outline of a shape on a box.
+priv fn shape_path(s: Shape, r: Rect) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(16)
+    match s.kind {
+        "polygon" => { for k in 0..s.points.len() { let (x, y): (f64, f64) = (r.x + on_side(s.points[k][0], r.w), r.y + on_side(s.points[k][1], r.h)); if k == 0 { out.move_to(x, y) } else { out.line_to(x, y) } }; out.close() },
+        "inset" | "rect" | "xywh" => {
+            let (t, e, b, l): (f64, f64, f64, f64) = (on_side(s.sides[0], r.h), on_side(s.sides[1], r.w), on_side(s.sides[2], r.h), on_side(s.sides[3], r.w))
+            let one: Rect = match s.kind {
+                "inset" => {
+                    // Two sides that pass each other leave nothing.
+                    if t + b > r.h && t + b > 0.0 { let k: f64 = r.h / (t + b); t = t * k; b = b * k }
+                    if l + e > r.w && l + e > 0.0 { let k: f64 = r.w / (l + e); l = l * k; e = e * k }
+                    Rect { x: r.x + l, y: r.y + t, w: r.w - l - e, h: r.h - t - b }
+                },
+                "rect" => Rect { x: r.x + l, y: r.y + t, w: std.f64.max(0.0, e - l), h: std.f64.max(0.0, b - t) },
+                _ => Rect { x: r.x + on_side(s.sides[0], r.w), y: r.y + on_side(s.sides[1], r.h), w: std.f64.max(0.0, on_side(s.sides[2], r.w)), h: std.f64.max(0.0, on_side(s.sides[3], r.h)) },
+            }
+            let c: Corners = Corners {}
+            for k in 0..4 { c.x[k] = on_side(s.round[k][0], one.w); c.y[k] = on_side(s.round[k][1], one.h) }
+            add_box(mut out, one, fitted(c, one))
+        },
+        "circle" | "ellipse" => {
+            let (x, y): (f64, f64) = (on_side(s.center[0], r.w), on_side(s.center[1], r.h))
+            let near: [f64; 2] = [std.f64.min(x.abs(), (r.w - x).abs()), std.f64.min(y.abs(), (r.h - y).abs())]
+            let far: [f64; 2] = [std.f64.max(x.abs(), (r.w - x).abs()), std.f64.max(y.abs(), (r.h - y).abs())]
+            let q: [f64; 2] = [0.0, 0.0]
+            for k in 0..2 { q[k] = match s.extents[k] { "closest-side" => near[k], "farthest-side" => far[k], _ => on_side(s.radii[k], if k == 0 { r.w } else { r.h }) } }
+            if s.kind == "circle" { let v: f64 = match s.extents[0] { "closest-side" => std.f64.min(near[0], near[1]), "farthest-side" => std.f64.max(far[0], far[1]), _ => on_side(s.radii[0], std.f64.hypot(r.w, r.h) / std.f64.sqrt(2.0)) }; q = [v, v] }
+            let one: Rect = Rect { x: r.x + x - q[0], y: r.y + y - q[1], w: 2.0 * q[0], h: 2.0 * q[1] }
+            add_box(mut out, one, Corners { x: [q[0], q[0], q[0], q[0]], y: [q[1], q[1], q[1], q[1]] })
+        },
+        "path" => { let raw: svg.PathBuf = svg.path_buf_new(16); svg.parse_path_d(s.path, svg.Span { start: 0, end: s.path.len() }, mut raw); move_path(raw, r.x, r.y, mut out) },
+        _ => add_box(mut out, r, Corners {}),
+    }
+    out
+}
+
+/// Keeps of `layer` what lies inside `clip-path` and `clip`.
+@inline(never)
+priv fn keep_by_shapes(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, mut layer: svg.Canvas, a: Area) {
+    let r: Rect = frame_rect(f, id)
+    for old in [false, true] {
+        if (if old { s.old_clip.len() } else { s.clip.len() }) == 0 { continue }
+        let shape: Shape = if old { s.old_clip[0].clone() } else { s.clip[0].clone() }
+        if shape.kind == "url" { report(mut f, d, id, "a `<clipPath>` in the page does not cut off anything yet: `${shape.path}`"); continue }
+        let m: Edges = edges(s, r.w)
+        let box: Rect = match shape.against {
+            "margin-box" => inset(r, [-m.mt, -m.mr, -m.mb, -m.ml]),
+            "padding-box" => inset(r, s.border),
+            "content-box" | "fill-box" => inset(r, [m.t, m.r, m.b, m.l]),
+            _ => r,
+        }
+        // A box alone keeps its round corners.
+        let path: svg.PathBuf = if shape.kind == "box" { clip_of(boxes_for(s, r, s.border, corners(s, r)), shape.against) } else { shape_path(shape, box) }
+        let mask: svg.Canvas = fresh(mut p)
+        svg.raster_fill_solid(mut mask, path, p.tf, if shape.even { .EvenOdd } else { .NonZero }, 0xFFFFFFFF, mut p.sc)
+        keep_masked(mut layer, mask, a)
+        // A shape can be larger than what is drawn.
+        let used: Area = touched(path, p.tf, mask)
+        hand_back(mut p, move mask, used)
+    }
+}

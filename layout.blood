@@ -44,6 +44,16 @@ pub struct Frame {
     both: bool = false,
     /// What a form control is, from `control_kind`; empty for anything else.
     pub control: str = "",
+    /// An inline element with a block in it, which stands in pieces around that block: `shares` are its other pieces and the
+    /// blocks, and `share_of` leads back from a piece. `via` is the innermost inline element around a block that was taken
+    /// out like that, `torn_in` a list of such elements for the box that holds them, and `hold` what boxes out of the flow go by.
+    torn: bool = false,
+    shares: Vec<u32> = [],
+    share_of: u32 = NO_NODE,
+    left_out: bool = false,
+    via: u32 = NO_NODE,
+    torn_in: Vec<u32> = [],
+    hold: Option<Part> = .None,
     /// A `<button>`: what is in it stands in the middle of its height.
     button: bool = false,
     /// A `<fieldset>`, which keeps its floats in.
@@ -240,6 +250,7 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     grow(d, mut f, root, .None)
     let _ = lay(d, mut f, root, vw, .Some(vh), Room { cb: vw })
     settle(d, mut f, root, 0.0, 0.0, Part { frame: root, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true }, vw, vh)
+    join_torn(mut f)
     for k in 0..f.stuck.len() { f.stuck[k].ends = scroll_ends(f, f.stuck[k].id) }
     f.page_low = page_end(f)
     scroll_to(mut f, 0.0)
@@ -282,17 +293,149 @@ priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<u32>, move kids:
     let boxes: bool = inside is "flex" | "inline-flex" | "grid" | "inline-grid"
     if !boxes { kids = mend_table(d, mut f, id, container, move kids) }
     let blocks: bool = false
-    for k in kids { if f.frames[k.to_u64()].what == .Block && !f.frames[k.to_u64()].out && !floats(f, k) { blocks = true } }
-    if f.frames[id.to_u64()].what == .Inline && blocks {
-        f.css.say(d.nodes[node.to_u64()].line, "a block inside inline `<${d.nodes[node.to_u64()].tag}>`: the whole of it is laid out as a block")
-        f.frames[id.to_u64()].what = .Block
-    }
+    for k in kids { if f.frames[k.to_u64()].torn || breaks_line(f, k) { blocks = true } }
+    // What is around it takes the blocks out.
+    if f.frames[id.to_u64()].what == .Inline && blocks { f.frames[id.to_u64()].torn = true; f.frames[id.to_u64()].kids = move kids; return }
+    if blocks { kids = take_out(mut f, id, kids) }
     if boxes || blocks { kids = wrap_runs(mut f, id, kids, boxes) }
     if in_columns(f, id) && blocks { kids = part_by_spans(mut f, id, kids) }
     f.frames[id.to_u64()].kids = move kids
     for side in 0..2 { if trims(f, id, side) { hand_trim(mut f, id, side) } }
     if is_table(f, id) { ready_table(d, mut f, id) }
     if node != 0 && node != NO_NODE && f.frames[id.to_u64()].what != .Inline && f.css.speaks_of(d, node, "first-letter", container) { split_first(d, mut f, id, container) }
+}
+
+priv fn breaks_line(f: Flow, k: u32) -> bool { f.frames[k.to_u64()].what == .Block && !f.frames[k.to_u64()].out && !floats(f, k) }
+
+/// Puts the blocks inside inline elements next to the pieces of those.
+@inline(never)
+priv fn take_out(mut f: Flow, id: u32, kids: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in kids {
+        if !f.frames[k.to_u64()].torn { out.push(k); continue }
+        let from: u64 = out.len()
+        tear(mut f, k, mut out)
+        for i in from..out.len() { f.frames[out[i].to_u64()].up = id }
+        f.frames[id.to_u64()].torn_in.push(k)
+    }
+    out
+}
+
+/// Adds the pieces and blocks of inline element `x` to `out`.
+priv fn tear(mut f: Flow, x: u32, mut out: Vec<u32>) {
+    let mixed: Vec<u32> = []
+    for k in f.frames[x.to_u64()].kids.clone() { if f.frames[k.to_u64()].torn { tear(mut f, k, mut mixed) } else { if breaks_line(f, k) { f.frames[k.to_u64()].via = x }; mixed.push(k) } }
+    part_off(mut f, x, mixed, mut out)
+}
+
+@inline(never)
+priv fn part_off(mut f: Flow, x: u32, mixed: Vec<u32>, mut out: Vec<u32>) {
+    let s: Style = f.look(x).to_owned()
+    let (start, end): (u64, u64) = if s.text.rtl { (1, 3) } else { (3, 1) }
+    let run: Vec<u32> = []
+    let first: bool = true
+    for i in 0..=mixed.len() {
+        if i < mixed.len() && !breaks_line(f, mixed[i]) { run.push(mixed[i]); continue }
+        let last: bool = i == mixed.len()
+        // A piece without anything in it is only there for its edges.
+        let filled: bool = first && has_edge(s, start) || last && has_edge(s, end)
+        for k in run { if f.frames[k.to_u64()].what != .Text || !blank(f.frames[k.to_u64()].text) { filled = true } }
+        let piece: u32 = x
+        if !first && filled { piece = add_frame(mut f, f.frames[x.to_u64()].node, .Inline, 0, f.frames[x.to_u64()].up); f.frames[piece.to_u64()].share_of = x; f.frames[x.to_u64()].shares.push(piece) }
+        if first || filled {
+            let own: Style = s.clone()
+            if !first { bare_side(mut own, start) }
+            if !last { bare_side(mut own, end) }
+            let style: u32 = add_style(mut f, move own)
+            f.frames[piece.to_u64()].style = style
+            f.frames[piece.to_u64()].left_out = !filled
+        }
+        if filled {
+            for k in run { f.frames[k.to_u64()].up = piece }
+            f.frames[piece.to_u64()].kids = std.mem.take(mut run)
+            out.push(piece)
+        } else if first { f.frames[x.to_u64()].kids = [] }
+        run.clear()
+        first = false
+        if last { break }
+        let b: u32 = mixed[i]
+        f.frames[x.to_u64()].shares.push(b)
+        if s.opacity < 1.0 { let own: Style = f.look(b).to_owned(); own.opacity = own.opacity * s.opacity; let style: u32 = add_style(mut f, move own); f.frames[b.to_u64()].style = style }
+        out.push(b)
+    }
+}
+
+priv fn has_edge(s: Style, k: u64) -> bool { s.border[k] > 0.0 || !(s.padding[k] is .Len { px, pct } && px == 0.0 && pct == 0.0) || !(s.margin[k] is .Auto) && !(s.margin[k] is .Len { px, pct } && px == 0.0 && pct == 0.0) }
+
+/// Takes the edge off one side of an inline box that goes on there.
+priv fn bare_side(mut s: Style, k: u64) {
+    s.border[k] = 0.0
+    s.border_style[k] = "none"
+    s.padding[k] = ZERO
+    s.margin[k] = ZERO
+    for c in (if k == 1 { [1u64, 2u64] } else { [0u64, 3u64] }) { s.radius[c] = [ZERO, ZERO] }
+}
+
+/// The inline elements in pieces that box `id` holds, those within others too.
+priv fn torn_inside(f: Flow, id: u32) -> Vec<u32> {
+    let all: Vec<u32> = f.frames[id.to_u64()].torn_in.clone()
+    let n: u64 = 0
+    while n < all.len() {
+        for k in f.frames[all[n].to_u64()].shares {
+            // From the innermost one around a block up to this one.
+            let v: u32 = f.frames[k.to_u64()].via
+            while v != NO_NODE && f.frames[v.to_u64()].what == .Inline && !all.contains(v) { if f.frames[v.to_u64()].torn { all.push(v) }; v = f.frames[v.to_u64()].up }
+        }
+        n += 1
+    }
+    all
+}
+
+/// Where boxes out of the flow go by an inline element in pieces: from where the first piece starts to where the last one ends.
+/// `x` and `y` is where the box around it stands.
+@inline(never)
+priv fn hold_torn(mut f: Flow, id: u32, x: f64, y: f64) {
+    for t in torn_inside(f, id) {
+        let out: Part = Part { frame: t, x, y, w: 0.0, h: 0.0, first: true, last: true }
+        let pieces: Vec<u32> = [t]
+        for k in f.frames[t.to_u64()].shares { if f.frames[k.to_u64()].share_of == t { pieces.push(k) } }
+        let seen: bool = false
+        for k in pieces {
+            let one: view Frame = f.frames[k.to_u64()]
+            if one.left_out || one.w == 0.0 { continue }
+            let home: u32 = k
+            while f.frames[home.to_u64()].what == .Inline && f.frames[home.to_u64()].up != NO_NODE { home = f.frames[home.to_u64()].up }
+            let (px, py): (f64, f64) = if home == id { (x + one.x, y + one.y) } else { (x + f.frames[home.to_u64()].x + one.x, y + f.frames[home.to_u64()].y + one.y) }
+            let b: [f64; 4] = f.look(k).border
+            if !seen { out.x = px + b[3]; out.y = py + b[0]; seen = true }
+            out.w = std.f64.max(0.0, px + one.w - b[1] - out.x)
+            out.h = std.f64.max(0.0, py + one.h - b[2] - out.y)
+        }
+        f.frames[t.to_u64()].hold = .Some(out)
+        for k in pieces { f.frames[k.to_u64()].hold = .Some(out) }
+    }
+}
+
+/// Gives inline elements in pieces the box around all of them, as a browser does when it is asked.
+@inline(never)
+priv fn join_torn(mut f: Flow) {
+    for i in 0..f.frames.len() {
+        if f.frames[i].shares.len() == 0 { continue }
+        let r: Rect = if f.frames[i].left_out || f.frames[i].w == 0.0 { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { frame_rect(f, i.to_u32()) }
+        for k in f.frames[i].shares {
+            let one: Rect = frame_rect(f, k)
+            if f.frames[k.to_u64()].share_of != NO_NODE { if one.w > 0.0 { r = around_both(r, one) }; continue }
+            // A block counts as a line of its own, as wide as there is room.
+            let home: u32 = f.frames[k.to_u64()].up
+            let e: Edges = edges(f.look(home), 0.0)
+            let (x, _) = shift_of(f, i.to_u32(), Part { frame: home, x: 0.0, y: 0.0, w: 0.0, h: 0.0, first: true, last: true })
+            r = around_both(r, Rect { x: f.frames[home.to_u64()].x + e.l + (if f.look(i.to_u32()).position == "relative" { x } else { 0.0 }), w: std.f64.max(0.0, f.frames[home.to_u64()].w - e.l - e.r), ..one })
+        }
+        f.frames[i].x = r.x
+        f.frames[i].y = r.y
+        f.frames[i].w = r.w
+        f.frames[i].h = r.h
+    }
 }
 
 /// Whether `text-box-trim` takes away what is above the first line (0) or below the last (1).
@@ -477,19 +620,20 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
     if lost && what != .Inline { s.overflow = ["hidden", "hidden"] }
     if kind == "select" {
-        // Chromium keeps a pixel above and below the text and four beside it, and its own line height.
-        s.text.line = .Normal
-        for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 0 { 1.0 } else { 4.0 }), pct } } }
+        // Chromium keeps a pixel above and below the text and four beside it, and its own line height with its own looks.
+        if s.appearance != "none" { s.text.line = .Normal }
+        for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 1 { 4.0 } else if s.appearance != "none" { 1.0 } else { 0.0 }), pct } } }
     }
+    if kind == "push" && is_native(kind, s) || n.tag is "option" | "optgroup" { s.text.line = .Normal }
     if kind is "text" | "date" | "select" { s.text.nowrap = true; s.text.space = "preserve" }
     let listed: bool = s.display == "list-item" && s.text.list_type != "none"
     let out: bool = s.position is "absolute" | "fixed"
     let through: bool = s.display == "contents"
     let own: u32 = add_style(mut f, move s)
     if n.tag == "select" && kind == "" && f.styles[own.to_u64()].height == .Auto {
-        let (up, down) = line_reach(f, own)
+        let (up, down, gap) = font_reach(f, own)
         let e: Edges = edges(f.styles[own.to_u64()], 0.0)
-        let high: f64 = shown_rows(n) * (up + down + 1.0)
+        let high: f64 = shown_rows(n) * (up + down + std.f64.round(gap) + 1.0)
         f.styles[own.to_u64()].height = .Len { px: if f.styles[own.to_u64()].sizing == "border-box" { high + e.t + e.b } else { high }, pct: 0.0 }
     }
     if n.tag == "input" && lower(n.attr("type") ?? "") == "file" && f.styles[own.to_u64()].width == .Auto {
@@ -874,11 +1018,17 @@ priv fn open_width(d: Dom, f: Flow, id: u32, cw: f64, ch: Option<f64>, tall: Opt
 /// The width that goes with a height, both as border boxes. `boxed` says the ratio is that of the border box.
 priv fn wide_for(e: Edges, ratio: f64, boxed: bool, h: f64) -> f64 { if boxed { h * ratio } else { std.f64.max(0.0, h - e.t - e.b) * ratio + e.l + e.r } }
 
+/// The inside of a checkbox or radio button across (1) or down (0): with its edges 13 pixels, and nothing without its own looks.
+priv fn tick_size(f: Flow, id: u32, k: u64) -> f64 {
+    let e: Edges = edges(f.look(id), 0.0)
+    if f.look(id).appearance == "none" { 0.0 } else { std.f64.max(0.0, 13.0 - (if k == 1 { e.l + e.r } else { e.t + e.b })) }
+}
+
 /// The width of the content of something that brings its own.
 priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     let one: view Frame = f.frames[id.to_u64()]
     if one.control == "" { let (w, _, _): (f64, f64, f64) = natural(d, f, id); return w }
-    if one.control == "tick" { return 13.0 }
+    if one.control == "tick" { return tick_size(f, id, 1) }
     if one.control == "range" { return 129.0 }
     if one.control == "color" { return 44.0 }
     let n: view Node = d.nodes[one.node.to_u64()]
@@ -893,7 +1043,7 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     }
     if one.control == "date" { let w: f64 = 24.0; for c in one.cells { w += c.w }; return std.f64.ceil(w) }
     if one.control == "bar" { return size * (if n.tag == "meter" { 5.0 } else { 10.0 }) }
-    if one.control == "select" { return std.f64.ceil(widest_option(d, f, id)) + 12.0 }
+    if one.control == "select" { return std.f64.ceil(widest_option(d, f, id)) + 12.0 - (if f.look(id).appearance == "none" { 20.0 } else { 0.0 }) }
     let w: f64 = 0.0
     for c in one.cells { w += c.w }
     w
@@ -1356,7 +1506,7 @@ priv fn lay_own(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>
     if ratio > 0.0 { return Flowed { h: cw / ratio } }
     let kind: str = f.frames[id.to_u64()].control.clone()
     if kind == "" { return Flowed { h: if high > 0.0 { high } else { 150.0 } } }
-    if kind == "tick" { return Flowed { h: 13.0 } }
+    if kind == "tick" { return Flowed { h: tick_size(f, id, 0) } }
     if kind is "range" | "bar" { return Flowed { h: if kind == "range" { 16.0 } else { f.look(id).text.size } } }
     if kind == "color" { return Flowed { h: 23.0 } }
     let (up, down) = line_reach(f, f.frames[id.to_u64()].style)
@@ -1871,6 +2021,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let kept: Vec<Part> = []
     for p in parts { if p.w != 0.0 || !once.contains(p.frame) { once.insert(p.frame, true); kept.push(p) } }
     parts = move kept
+    if parts.len() > 0 { shift_inlines(mut f, id, cw, mut cells, mut parts) }
     cover(mut f, parts)
     // A line break may go on below a float.
     if clamp == 0 { y = std.f64.max(y, e.t + filled - lift) }
@@ -1988,6 +2139,39 @@ priv fn too_wide(cells: Vec<Cell>, rows: Vec<(u64, u64)>, wide: f64) -> bool {
     false
 }
 
+/// Moves what is in inline boxes with `position: relative`, which changes nothing for the lines.
+@inline(never)
+priv fn shift_inlines(mut f: Flow, home: u32, cw: f64, mut cells: Vec<Cell>, mut parts: Vec<Part>) {
+    let any: bool = false
+    for p in parts { if f.look(p.frame).position == "relative" { any = true } }
+    if !any { return }
+    let room: Part = Part { frame: home, x: 0.0, y: 0.0, w: cw, h: 0.0, first: true, last: true }
+    let known: Map<u32, (f64, f64)> = Map.new()
+    let moved: Map<u32, bool> = Map.new()
+    for i in 0..cells.len() {
+        let k: u32 = cells[i].frame
+        let (x, y): (f64, f64) = far_moved(f, k, home, room, mut known)
+        if x == 0.0 && y == 0.0 { continue }
+        cells[i].x += x
+        cells[i].y += y
+        if f.frames[k.to_u64()].what is .Atom | .Break | .Block && !moved.contains(k) { moved.insert(k, true); f.frames[k.to_u64()].x += x; f.frames[k.to_u64()].y += y }
+    }
+    for i in 0..parts.len() { let (x, y): (f64, f64) = far_moved(f, parts[i].frame, home, room, mut known); parts[i].x += x; parts[i].y += y }
+}
+
+/// How far the inline boxes around `id`, itself included, are moved together.
+priv fn far_moved(f: Flow, id: u32, home: u32, room: Part, mut known: Map<u32, (f64, f64)>) -> (f64, f64) {
+    if known.get_cloned(id) is .Some(got) { return got }
+    let out: [f64; 2] = [0.0, 0.0]
+    let k: u32 = id
+    while k != home && k != NO_NODE {
+        if f.frames[k.to_u64()].what == .Inline && f.look(k).position == "relative" { let (x, y) = shift_of(f, k, room); out[0] += x; out[1] += y }
+        k = f.frames[k.to_u64()].up
+    }
+    known.insert(id, (out[0], out[1]))
+    (out[0], out[1])
+}
+
 /// How far inline `id` stands above the baseline of the block `home` it is in.
 priv fn raised(f: Flow, id: u32, home: u32) -> f64 {
     let out: f64 = 0.0
@@ -1998,7 +2182,6 @@ priv fn raised(f: Flow, id: u32, home: u32) -> f64 {
             let s: view Style = f.look(k)
             let size: f64 = if up == NO_NODE { 16.0 } else { f.look(up).text.size }
             out += match s.vertical { "sub" => -(size / 5.0 + 1.0), "super" => size / 3.0 + 1.0, "length" => px_or(s.raise, s.text.size * 1.2, 0.0), "middle" | "text-top" | "text-bottom" if up != NO_NODE => lined_up(f, k, up), _ => 0.0 }
-            if s.position == "relative" { out += match (px_of(s.inset[0], .None), px_of(s.inset[2], .None)) { (.Some(t), _) => -t, (_, .Some(b)) => b, _ => 0.0 } }
         }
         k = up
     }
@@ -2022,7 +2205,7 @@ priv fn atom_reach(f: Flow, id: u32, home: u32, cw: f64) -> (f64, f64) {
     let m: Edges = edges(s, cw)
     let whole: f64 = m.mt + one.h + m.mb
     let raise: f64 = raised(f, one.up, home)
-    if one.control == "tick" && s.vertical == "baseline" { return (m.mt + one.h + raise, m.mb - raise) }
+    if one.control == "tick" && s.vertical == "baseline" && s.appearance != "none" { return (m.mt + one.h + raise, m.mb - raise) }
     if s.vertical == "middle" {
         let x_height: f64 = x_height_of(f, f.frames[one.up.to_u64()].style)
         return (whole / 2.0 + x_height / 2.0 + raise, whole / 2.0 - x_height / 2.0 - raise)
@@ -2364,8 +2547,17 @@ priv fn spread_out(how: str, free: f64, n: u64, flip: bool) -> (f64, f64) {
 
 /// Turns places into places on the page, and lays out what is positioned against `block`, the padding
 /// box of the nearest positioned ancestor.
-priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, block: Part, vw: f64, vh: f64) {
+priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, vw: f64, vh: f64) {
     let i: u64 = id.to_u64()
+    let block: Part = around
+    // A block taken out of inline elements still goes by them.
+    let v: u32 = f.frames[i].via
+    let found: bool = false
+    while v != NO_NODE && f.frames[v.to_u64()].what == .Inline {
+        if holds_out(f.look(v)) && !found && f.frames[v.to_u64()].hold is .Some(p) { block = p; found = true }
+        if f.look(v).position == "relative" { let (x, y) = shift_of(f, v, around); f.frames[i].x += x; f.frames[i].y += y }
+        v = f.frames[v.to_u64()].up
+    }
     if f.frames[i].out {
         let fixed: bool = f.look(id).position == "fixed"
         let by: Part = if fixed { window_or(mut f, id, vw, vh) } else { block }
@@ -2375,10 +2567,7 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, block: Part, vw: 
         f.frames[i].x += ox
         f.frames[i].y += oy
         if f.look(id).position == "relative" && f.frames[i].what != .Inline {
-            let s: view Style = f.look(id)
-            let back: bool = f.frames[i].up != NO_NODE && starts_right(f, f.frames[i].up)
-            let x: f64 = match (px_of(s.inset[3], .Some(block.w)), px_of(s.inset[1], .Some(block.w))) { (.Some(l), .Some(r)) => if back { -r } else { l }, (.Some(l), _) => l, (_, .Some(r)) => -r, _ => 0.0 }
-            let y: f64 = match (px_of(s.inset[0], .Some(block.h)), px_of(s.inset[2], .Some(block.h))) { (.Some(t), _) => t, (_, .Some(b)) => -b, _ => 0.0 }
+            let (x, y) = shift_of(f, id, block)
             f.frames[i].x += x
             f.frames[i].y += y
         }
@@ -2389,11 +2578,22 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, block: Part, vw: 
     let mine: Part = block
     let s: view Style = f.look(id)
     if holds_out(s) {
-        mine = Part { frame: id, x: x + s.border[3], y: y + s.border[0], w: f.frames[i].w - s.border[3] - s.border[1], h: f.frames[i].h - s.border[0] - s.border[2], first: true, last: true }
+        mine = if f.frames[i].hold is .Some(p) { p } else { Part { frame: id, x: x + s.border[3], y: y + s.border[0], w: f.frames[i].w - s.border[3] - s.border[1], h: f.frames[i].h - s.border[0] - s.border[2], first: true, last: true } }
     }
+    if f.frames[i].torn_in.len() > 0 { hold_torn(mut f, id, x, y) }
     let kids: Vec<u32> = f.frames[i].kids.clone()
     // What is inside an inline box is placed against the block that holds the lines.
     for k in kids { settle(d, mut f, k, if inline { ox } else { x }, if inline { oy } else { y }, mine, vw, vh) }
+}
+
+/// How far `position: relative` moves a box.
+@inline(never)
+priv fn shift_of(f: Flow, id: u32, block: Part) -> (f64, f64) {
+    let s: view Style = f.look(id)
+    let up: u32 = f.frames[id.to_u64()].up
+    let back: bool = up != NO_NODE && starts_right(f, up)
+    (match (px_of(s.inset[3], .Some(block.w)), px_of(s.inset[1], .Some(block.w))) { (.Some(l), .Some(r)) => if back { -r } else { l }, (.Some(l), _) => l, (_, .Some(r)) => -r, _ => 0.0 },
+     match (px_of(s.inset[0], .Some(block.h)), px_of(s.inset[2], .Some(block.h))) { (.Some(t), _) => t, (_, .Some(b)) => -b, _ => 0.0 })
 }
 
 /// What a fixed box goes by.

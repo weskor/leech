@@ -86,6 +86,10 @@ Done:
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
   a box out of the flow goes free of what it does not go by. `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
+- `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
+  `shapes.blood`: `clip-path` with every shape but `shape()`, and `clip`, which makes a stacking context here and does not in a browser.
+- An inline element with a block in it is taken apart by `take_out` in `layout.blood`: pieces before and after, the block between them. `Frame.via` leads
+  from such a block to the inline element, and `above` is the way up through it. `join_torn` gives the element the box around all of them.
 - `drawing.blood`: draws an SVG shape by shape: colours, opacity, `<use>`, `<symbol>` and inner `<svg>` with their boxes and what they
   cut off, `preserveAspectRatio`, linear and radial gradients from anywhere on the page. The `svg` package only reads paths, widens strokes and
   fills outlines. `dashes.blood`: strokes with `stroke-dasharray`, as a path of their own,
@@ -114,7 +118,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
-colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
+colour profiles (reported for JPEG and PNG only), `url(#...)` in `mask` and `clip-path`, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
 dotted underlines. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
@@ -122,7 +126,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -156,7 +160,8 @@ is empty itself beside a float without a height, a `<br clear>` at the end of an
 only padding at the end of a full line.
 
 Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off. Of 480 more with `break-*`, limits and right to left too, 30. Of
-1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures.
+1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures. With masks, shapes
+and inline elements in pieces, 24,000 more damaged pages: none either.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
 that save and compare them are not kept here. Of all 21,094 boxes 85% are within a pixel of Chromium's place for them, and on 14 of the 19 that were compared
