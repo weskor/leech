@@ -15,13 +15,21 @@ pub enum Size {
     FitContent,
     /// Pixels plus a percentage of whatever the property refers to.
     Len { px: f64, pct: f64 },
+    /// What `min()`, `max()` and `clamp()` make of pixels and percentages together: at most `hi`, and then at least `lo`,
+    /// each as pixels and a percentage.
+    Bound { px: f32, pct: f32, lo: [f32; 2], hi: [f32; 2] },
     /// A share of the free space in a grid.
     Fr(f64),
 }
 
 /// What relative units and `currentcolor` mean at one element.
 @derive(Copy)
-pub struct Around { pub em: f64 = 16.0, pub rem: f64 = 16.0, pub vw: f64 = 0.0, pub vh: f64 = 0.0, pub color: Color = Color {} }
+pub struct Around { pub em: f64 = 16.0, pub rem: f64 = 16.0, pub vw: f64 = 0.0, pub vh: f64 = 0.0, pub color: Color = Color {},
+    /// The width of a 0 and the height of an x in the element's font, its line height, and that of the page.
+    pub ch: f64 = 8.0, pub ex: f64 = 8.0, pub lh: f64 = 0.0, pub rlh: f64 = 0.0,
+    /// The size of the box that `cqw` and `cqh` go by.
+    pub cqw: f64 = 0.0, pub cqh: f64 = 0.0,
+}
 
 pub fn px(n: f64) -> Size { .Len { px: n, pct: 0.0 } }
 
@@ -30,7 +38,18 @@ priv enum Kind { Number, Length, Angle }
 
 /// A number, a length (`v` pixels and `pct` percent) or an angle in degrees.
 @derive(Copy)
-priv struct Num { priv v: f64, priv pct: f64, priv kind: Kind }
+priv struct Num {
+    priv v: f64,
+    priv pct: f64,
+    priv kind: Kind,
+    /// Set by `min()` and the like when percentages keep it open which side counts: then this is held between `lo` and `hi`.
+    priv cut: bool = false,
+    priv lo: [f64; 2] = [-1e30, 0.0],
+    priv hi: [f64; 2] = [1e30, 0.0],
+}
+
+/// Pixels that stand for no limit at all.
+priv const NO_END: f64 = 1e30
 
 priv const TAU_DEG: f64 = 360.0
 /// The longest length Chromium keeps; `calc(infinity * 1px)` ends up here.
@@ -41,7 +60,7 @@ priv fn num(s: str, c: Around) -> Option<Num> {
     let i: u64 = 0
     let .Some(n) = term(s, mut i, c, 0) else { return .None }
     if i != s.len() || std.f64.is_nan(n.v) || std.f64.is_nan(n.pct) { return .None }
-    .Some(Num { v: std.f64.clamp(n.v, -MAX_PX, MAX_PX), pct: std.f64.clamp(n.pct, -MAX_PX, MAX_PX), kind: n.kind })
+    .Some(Num { v: std.f64.clamp(n.v, -MAX_PX, MAX_PX), pct: std.f64.clamp(n.pct, -MAX_PX, MAX_PX), ..n })
 }
 
 /// A plain number.
@@ -49,12 +68,16 @@ priv fn plain(s: str, c: Around) -> Option<f64> { match num(s, c) { .Some(n) if 
 
 /// A number, or a percentage of `whole`.
 priv fn share(s: str, c: Around, whole: f64) -> Option<f64> {
-    match num(s, c) { .Some(n) if n.kind == .Number => .Some(n.v), .Some(n) if n.kind == .Length && n.v == 0.0 => .Some(n.pct / 100.0 * whole), _ => .None }
+    match num(s, c) { .Some(n) if n.kind == .Number => .Some(n.v), .Some(n) if n.kind == .Length && n.v == 0.0 && !n.cut => .Some(n.pct / 100.0 * whole), _ => .None }
 }
 
 /// A length or percentage. A bare number only counts when it is zero.
 priv fn length(s: str, c: Around) -> Option<Size> {
-    match num(s, c) { .Some(n) if n.kind == .Length || (n.kind == .Number && n.v == 0.0) => .Some(.Len { px: n.v, pct: n.pct }), _ => .None }
+    match num(s, c) {
+        .Some(n) if n.cut => .Some(.Bound { px: n.v.to_f32(), pct: n.pct.to_f32(), lo: [n.lo[0].to_f32(), n.lo[1].to_f32()], hi: [n.hi[0].to_f32(), n.hi[1].to_f32()] }),
+        .Some(n) if n.kind == .Length || (n.kind == .Number && n.v == 0.0) => .Some(.Len { px: n.v, pct: n.pct }),
+        _ => .None,
+    }
 }
 
 /// A length with no percentage in it.
@@ -75,9 +98,52 @@ priv fn sum(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
         i += 1
         let .Some(n) = product(s, mut i, c, depth) else { return .None }
         if n.kind != out.kind { return .None }
-        out.v += n.v * k
-        out.pct += n.pct * k
+        let .Some(both) = added(out, scaled_num(n, k)) else { return .None }
+        out = both
     }
+}
+
+/// `k` times a value. Below zero the limits change places.
+priv fn scaled_num(n: Num, k: f64) -> Num {
+    let out: Num = Num { v: if n.v == 0.0 { 0.0 } else { n.v * k }, pct: if n.pct == 0.0 { 0.0 } else { n.pct * k }, kind: n.kind }
+    if !n.cut || k == 0.0 { return out }
+    let (a, b): ([f64; 2], [f64; 2]) = (times(n.lo, k), times(n.hi, k))
+    out.cut = true
+    out.lo = if k < 0.0 { b } else { a }
+    out.hi = if k < 0.0 { a } else { b }
+    out
+}
+
+priv fn times(p: [f64; 2], k: f64) -> [f64; 2] { if p[0].abs() >= NO_END { [if (p[0] < 0.0) == (k < 0.0) { NO_END } else { -NO_END }, 0.0] } else { [p[0] * k, p[1] * k] } }
+
+/// Two limits together cannot be kept, one with a plain value can.
+priv fn added(a: Num, b: Num) -> Option<Num> {
+    if a.cut && b.cut { return .None }
+    let out: Num = Num { v: a.v + b.v, pct: a.pct + b.pct, kind: a.kind }
+    if !a.cut && !b.cut { return .Some(out) }
+    let (held, more): (Num, Num) = if a.cut { (a, b) } else { (b, a) }
+    out.cut = true
+    out.lo = if held.lo[0] <= -NO_END { held.lo } else { [held.lo[0] + more.v, held.lo[1] + more.pct] }
+    out.hi = if held.hi[0] >= NO_END { held.hi } else { [held.hi[0] + more.v, held.hi[1] + more.pct] }
+    .Some(out)
+}
+
+/// The smaller or larger of two values, whatever their percentages come to.
+priv fn lesser(a: Num, b: Num, most: bool) -> Option<Num> {
+    if !a.cut && !b.cut {
+        if a.pct == b.pct { return .Some(if (a.v < b.v) != most { a } else { b }) }
+        // Both without pixels, and what they refer to is never below zero.
+        if a.v == 0.0 && b.v == 0.0 { return .Some(if (a.pct < b.pct) != most { a } else { b }) }
+        return .Some(if most { Num { cut: true, lo: [b.v, b.pct], ..a } } else { Num { cut: true, hi: [b.v, b.pct], ..a } })
+    }
+    if a.cut && b.cut { return .None }
+    let (held, more): (Num, Num) = if a.cut { (a, b) } else { (b, a) }
+    let end: [f64; 2] = if most { held.lo } else { held.hi }
+    let free: bool = if most { held.lo[0] <= -NO_END } else { held.hi[0] >= NO_END }
+    // At most `hi` comes before at least `lo`, so a new lower limit always fits and an upper one only where there is no lower.
+    if most { return if free { .Some(Num { lo: [more.v, more.pct], ..held }) } else if end[1] == more.pct { .Some(Num { lo: [std.f64.max(end[0], more.v), end[1]], ..held }) } else { .None } }
+    if held.lo[0] > -NO_END { return .None }
+    if end[1] == more.pct { .Some(Num { hi: [std.f64.min(end[0], more.v), end[1]], ..held }) } else if held.pct == more.pct { .Some(Num { v: std.f64.min(held.v, more.v), ..held }) } else { .None }
 }
 
 priv fn product(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
@@ -88,10 +154,10 @@ priv fn product(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
         let over: bool = s.byte(i) == '/'
         i += 1
         let .Some(n) = term(s, mut i, c, depth) else { return .None }
-        if over { if n.kind != .Number { return .None }; out.v = out.v / n.v; out.pct = if out.pct == 0.0 { 0.0 } else { out.pct / n.v }; continue }
+        if over { if n.kind != .Number { return .None }; out = if out.cut { scaled_num(out, 1.0 / n.v) } else { Num { v: out.v / n.v, pct: if out.pct == 0.0 { 0.0 } else { out.pct / n.v }, ..out } }; continue }
         if n.kind != .Number && out.kind != .Number { return .None }
         let (k, of) = if out.kind == .Number { (out.v, n) } else { (n.v, out) }
-        out = Num { v: if of.v == 0.0 { 0.0 } else { of.v * k }, pct: if of.pct == 0.0 { 0.0 } else { of.pct * k }, kind: of.kind }
+        out = scaled_num(of, k)
     }
 }
 
@@ -136,6 +202,15 @@ priv fn with_unit(v: f64, unit: str, c: Around) -> Option<Num> {
         "vh" | "dvh" | "svh" | "lvh" | "vb" => (c.vh / 100.0, .Length),
         "vmin" => (std.f64.min(c.vw, c.vh) / 100.0, .Length),
         "vmax" => (std.f64.max(c.vw, c.vh) / 100.0, .Length),
+        "ch" => (c.ch, .Length),
+        "ex" => (c.ex, .Length),
+        "ic" => (c.em, .Length),
+        "lh" => (c.lh, .Length),
+        "rlh" => (c.rlh, .Length),
+        "cqw" | "cqi" => (c.cqw / 100.0, .Length),
+        "cqh" | "cqb" => (c.cqh / 100.0, .Length),
+        "cqmin" => (std.f64.min(c.cqw, c.cqh) / 100.0, .Length),
+        "cqmax" => (std.f64.max(c.cqw, c.cqh) / 100.0, .Length),
         "in" => (96.0, .Length),
         "cm" => (96.0 / 2.54, .Length),
         "mm" => (96.0 / 25.4, .Length),
@@ -153,8 +228,14 @@ priv fn with_unit(v: f64, unit: str, c: Around) -> Option<Num> {
 
 /// A math function; `i` is at its opening bracket.
 priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Num> {
-    if !(name is "calc" | "min" | "max" | "clamp" | "abs") { return .None }
+    if name == "env" { return environment(s, mut i, c, depth) }
+    if !(name is "calc" | "-webkit-calc" | "min" | "max" | "clamp" | "abs" | "round" | "mod" | "rem" | "sign" | "sqrt" | "pow" | "sin" | "cos" | "tan" | "hypot") { return .None }
     let args: Vec<Num> = []
+    let way: str = "nearest"
+    if name == "round" {
+        for w in ["nearest", "up", "down", "to-zero"] { let k: u64 = i + 1 + w.len(); if k < s.len() && s[i + 1..s.len()].starts_with(w) && (s.byte(k) == ',' || s.byte(k) == ' ') { way = w.clone(); i = std.bytes.find_byte(s, k, s.len(), ','); break } }
+        if i >= s.len() { return .None }
+    }
     loop {
         i += 1
         let .Some(n) = sum(s, mut i, c, depth + 1) else { return .None }
@@ -165,21 +246,54 @@ priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Nu
         if s.byte(i) != ',' { return .None }
     }
     let out: Num = args[0]
-    if name == "calc" { return if args.len() == 1 { .Some(out) } else { .None } }
-    if name == "abs" { return if args.len() == 1 && out.pct == 0.0 { .Some(Num { v: out.v.abs(), ..out }) } else { .None } }
-    // Comparing pixels with percentages needs the size they refer to, so that is not a value here.
-    let pct: bool = out.pct != 0.0
-    for a in args { if a.kind != out.kind || (a.pct != 0.0) != pct && a.v + a.pct != 0.0 || (pct && a.v != 0.0) { return .None } }
-    let at: [f64; 3] = [0.0, 0.0, 0.0]
-    if name == "clamp" {
-        if args.len() != 3 { return .None }
-        for k in 0..3 { at[k] = args[k].v + args[k].pct }
-        let v: f64 = std.f64.max(at[0], std.f64.min(at[1], at[2]))
-        return .Some(Num { v: if pct { 0.0 } else { v }, pct: if pct { v } else { 0.0 }, kind: out.kind })
+    if name.ends_with("calc") { return if args.len() == 1 { .Some(out) } else { .None } }
+    if name is "min" | "max" | "clamp" {
+        for a in args { if a.kind != out.kind { return .None } }
+        if name == "clamp" {
+            if args.len() != 3 { return .None }
+            let .Some(top) = lesser(args[1], args[2], false) else { return .None }
+            return lesser(top, args[0], true)
+        }
+        for k in 1..args.len() { let .Some(x) = lesser(out, args[k], name == "max") else { return .None }; out = x }
+        return .Some(out)
     }
-    let v: f64 = out.v + out.pct
-    for a in args { v = if name == "min" { std.f64.min(v, a.v + a.pct) } else { std.f64.max(v, a.v + a.pct) } }
-    .Some(Num { v: if pct { 0.0 } else { v }, pct: if pct { v } else { 0.0 }, kind: out.kind })
+    for a in args { if a.cut || a.pct != 0.0 { return .None } }
+    let two: bool = args.len() == 2
+    if name == "hypot" { let v: f64 = 0.0; for a in args { if a.kind != out.kind { return .None }; v += a.v * a.v }; return .Some(Num { v: std.f64.sqrt(v), ..out }) }
+    if name is "round" | "mod" | "rem" {
+        if !two && !(name == "round" && args.len() == 1 && out.kind == .Number) { return .None }
+        let step: f64 = if two { args[1].v } else { 1.0 }
+        if (two && args[1].kind != out.kind) || step == 0.0 { return .None }
+        let q: f64 = out.v / step
+        let v: f64 = match name {
+            "mod" => out.v - std.f64.floor(q) * step,
+            "rem" => out.v - (if q < 0.0 { std.f64.ceil(q) } else { std.f64.floor(q) }) * step,
+            _ => step * (match way { "up" => std.f64.ceil(q), "down" => std.f64.floor(q), "to-zero" => if q < 0.0 { std.f64.ceil(q) } else { std.f64.floor(q) }, _ => std.f64.floor(q + 0.5) }),
+        }
+        return .Some(Num { v, ..out })
+    }
+    if name == "pow" { return if two && out.kind == .Number && args[1].kind == .Number { .Some(Num { v: std.f64.pow(out.v, args[1].v), ..out }) } else { .None } }
+    if args.len() != 1 { return .None }
+    if name == "abs" { return .Some(Num { v: out.v.abs(), ..out }) }
+    if name == "sign" { return .Some(Num { v: if out.v > 0.0 { 1.0 } else if out.v < 0.0 { -1.0 } else { 0.0 }, pct: 0.0, kind: .Number }) }
+    if name == "sqrt" { return if out.kind == .Number { .Some(Num { v: std.f64.sqrt(out.v), ..out }) } else { .None } }
+    if out.kind == .Length { return .None }
+    let r: f64 = if out.kind == .Angle { out.v / 180.0 * std.f64.PI } else { out.v }
+    .Some(Num { v: match name { "sin" => std.f64.sin(r), "cos" => std.f64.cos(r), _ => std.f64.tan(r) }, pct: 0.0, kind: .Number })
+}
+
+/// `env(name)`: nothing covers the edges of this window. For any other name its second part counts.
+priv fn environment(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
+    let past: u64 = past_close(s, i)
+    let inner: str = s[i + 1..inner_end(s, i, past)].trim().clone()
+    i = past
+    if inner.starts_with("safe-area-") || inner.starts_with("keyboard-inset-") { return .Some(Num { v: 0.0, pct: 0.0, kind: .Length }) }
+    let at: u64 = std.bytes.find_byte(inner, 0, inner.len(), ',')
+    if at >= inner.len() { return .None }
+    let rest: str = inner[at + 1..inner.len()].trim().clone()
+    let k: u64 = 0
+    let got: Option<Num> = term(rest, mut k, c, depth + 1)
+    if k == rest.len() { got } else { .None }
 }
 
 // ── colours ─────────────────────────────────────────────────────────────────────────────────

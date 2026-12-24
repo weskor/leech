@@ -160,6 +160,7 @@ pub struct Style {
     in_line: bool = false,
     pub lines: [GridLine; 4] = [GridLine {}, GridLine {}, GridLine {}, GridLine {}],
     pub container: str = "normal",
+    pub box_name: str = "",
     pub content: Option<str> = .None,
     pub fit: str = "fill",
     /// Where a picture sits in its box.
@@ -281,6 +282,12 @@ priv struct Scope { priv up: u32, priv own: Map<str, Option<str>> }
 @derive(Copy)
 priv struct Spot { priv nth: u32 = 0, priv last: u32 = 0, priv type_nth: u32 = 0, priv type_last: u32 = 0, priv before: u32 = NO_NODE }
 
+/// Where every element stands, and which ones each `:has()` of the page is true for.
+priv struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new() }
+
+/// A box with a `container-type` and the size it got; a height of -1 is not known. `up` is the one around it.
+priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h: f64 }
+
 /// Everything needed to style the elements of one document.
 pub struct Cascade {
     pub sheet: Sheet,
@@ -289,7 +296,15 @@ pub struct Cascade {
     author: u64,
     /// Rules by the class, id or tag their last part needs; `*` holds the rest.
     index: Map<str, Vec<(u32, u32)>>,
-    spots: Vec<Spot>,
+    places: Places,
+    /// The containers that were laid out, and which element has which.
+    holders: Vec<Holder> = [],
+    held: Map<u32, u32> = Map.new(),
+    /// What the fonts are called and how large their letters are, without their data; and how wide a 0 is in each.
+    faces: Vec<Font> = [],
+    zeros: Vec<f64> = [],
+    /// Whether the page has lengths that go by the font.
+    by_font: bool = false,
     scopes: Vec<Scope>,
     said: Set<str>,
     /// Pseudo-elements some rule speaks of.
@@ -325,15 +340,134 @@ pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade {
         for k in 0..sheet.rules[i].sels.len() {
             let sel: view Selector = sheet.rules[i].sels[k]
             if sel.pseudo != "" { let _ = pseudos.insert(sel.pseudo.clone()) }
-            let key: str = "*"
-            for one in sel.parts[sel.parts.len() - 1].simples { match one { .Class(c) => { key = ".$c" }, .Id(c) => { key = "#$c" }, .Tag(c) => { if key == "*" { key = c.clone() } }, _ => {} } }
+            let key: str = key_for(sel)
             let at: u64 = index.ensure(move key, [])
             index.push_at(at, (i.to_u32(), k.to_u32()))
         }
         for k in 0..sheet.rules[i].decls.len() { modernize(mut sheet.rules[i].decls[k]) }
     }
     let ranks: Vec<u32> = layer_ranks(sheet)
-    Cascade { sheet: move sheet, ranks, author, index: move index, spots: spots_of(d), scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh } }
+    let places: Places = Places { spots: spots_of(d) }
+    let by_font: bool = false
+    for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if asks_font(x.value) { by_font = true } } }
+    find_has(mut places, d, sheet, author)
+    Cascade { sheet: move sheet, ranks, author, index: move index, places: move places, by_font, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh, cqw: vw, cqh: vh } }
+}
+
+/// Whether a value may have a length that goes by the font: a digit with `ch`, `ex`, `lh` or `rlh` behind it.
+priv fn asks_font(v: str) -> bool {
+    let b: [u8] = v
+    for i in 1..b.len {
+        if !(is_digit(b[i - 1]) || b[i - 1] == '.') || i + 1 >= b.len { continue }
+        let k: u64 = if b[i] == 'r' { i + 1 } else { i }
+        if k + 1 < b.len && ((b[k] == 'c' && b[k + 1] == 'h') || (b[k] == 'e' && b[k + 1] == 'x') || (b[k] == 'l' && b[k + 1] == 'h')) && (k + 2 == b.len || !is_word(b[k + 2])) { return true }
+    }
+    false
+}
+
+/// Tells the cascade about the fonts, for `ch`, `ex` and `lh`.
+fn Cascade.meet_fonts(mut me: Cascade, fonts: Vec<Font>) {
+    if !me.by_font { return }
+    me.faces = [Font { family: f.family.clone(), weight: f.weight, italic: f.italic, upem: f.upem, ascent: f.ascent, descent: f.descent, gap: f.gap, x_height: f.x_height } for f in fonts]
+    me.zeros = [f.advance(f.glyph(48)) for f in fonts]
+}
+
+/// The lengths that go by the font of this text.
+@inline(never)
+priv fn Cascade.font_units(me: Cascade, t: TextStyle, mut c: Around) {
+    let up: f64 = t.size
+    let extra: f64 = 0.0
+    c.ch = t.size / 2.0
+    c.ex = t.size / 2.0
+    if me.faces.len() > 0 {
+        let k: u64 = face_for(me.faces, t).to_u64()
+        let one: view Font = me.faces[k]
+        let by: f64 = t.size / one.upem
+        c.ch = me.zeros[k] * by
+        c.ex = one.x_height * by
+        up = std.f64.round(one.ascent * by) + std.f64.round(one.descent * by)
+        extra = one.gap * by
+    }
+    c.lh = match t.line { .Normal => up + extra, .Times(n) => n * t.size, .Px(n) => n }
+}
+
+/// Works out every `:has()` of the page: from the elements that fit what stands in it, back to those that have them.
+priv fn find_has(mut p: Places, d: Dom, sheet: Sheet, from: u64) {
+    let all: Map<str, u64> = Map.new()
+    let lists: Vec<Vec<Selector>> = []
+    for i in from..sheet.rules.len() { gather_has(sheet.rules[i].sels, mut all, mut lists) }
+    if lists.len() == 0 { return }
+    let by: Map<str, Vec<u32>> = Map.new()
+    for i in 1..d.nodes.len() {
+        let n: view Node = d.nodes[i]
+        if n.tag == "" { continue }
+        let k: u32 = i.to_u32()
+        by.push_at(by.ensure("*", []), k)
+        by.push_at(by.ensure(n.tag.clone(), []), k)
+        for c in n.classes { by.push_at(by.ensure(".$c", []), k) }
+        if n.attr("id") is .Some(id) { by.push_at(by.ensure("#$id", []), k) }
+    }
+    for text in all.keys() {
+        let which: u64 = all.get_cloned_str(text) ?? 0
+        let set: Vec<bool> = Vec.filled<bool>(d.nodes.len(), false)
+        for s in lists[which] {
+            if s.pseudo != "" { continue }
+            let .Some(some) = by.get_view_str(key_for(s)) else { continue }
+            let seen: Set<u64> = Set.new()
+            for x in some.view_of() { if match_simples(d, p, s.parts[s.parts.len() - 1].simples, x) { mark_has(d, p, s, s.parts.len() - 1, x, mut set, mut seen) } }
+        }
+        p.has.insert(text.clone(), move set)
+    }
+}
+
+/// Marks the elements from which the parts `0..=k` of a selector lead to `node`.
+priv fn mark_has(d: Dom, p: Places, s: Selector, k: u64, node: u32, mut set: Vec<bool>, mut seen: Set<u64>) {
+    if !seen.insert(k * 0x1_0000_0000 + node.to_u64()) { return }
+    let comb: u8 = s.parts[k].comb
+    let at: u32 = node
+    loop {
+        at = if comb == ' ' || comb == '>' { d.nodes[at.to_u64()].parent } else { p.spots[at.to_u64()].before }
+        if at == NO_NODE || at == 0 { return }
+        if k == 0 { set[at.to_u64()] = true } else if match_simples(d, p, s.parts[k - 1].simples, at) { mark_has(d, p, s, k - 1, at, mut set, mut seen) }
+        if comb == '>' || comb == '+' { return }
+    }
+}
+
+priv fn gather_has(sels: Vec<Selector>, mut all: Map<str, u64>, mut lists: Vec<Vec<Selector>>) {
+    for s in sels { for part in s.parts { for one in part.simples { match one {
+        .Has { text, list } => { if !all.contains_str(text) { all.insert(text.clone(), lists.len()); lists.push(list.clone()) } },
+        .Is(l) | .Not(l) => gather_has(l, mut all, mut lists),
+        _ => {},
+    } } } }
+}
+
+/// The class, id or tag that the last part of a selector needs, or `*`.
+priv fn key_for(sel: Selector) -> str {
+    let key: str = "*"
+    for one in sel.parts[sel.parts.len() - 1].simples { match one { .Class(c) => { key = ".$c" }, .Id(c) => { key = "#$c" }, .Tag(c) => { if key == "*" { key = c.clone() } }, _ => {} } }
+    key
+}
+
+/// Takes the size a container got, and answers with its number. `up` is the container around it.
+fn Cascade.hold(mut me: Cascade, node: u32, up: Option<u32>, names: str, w: f64, h: Option<f64>) -> u32 {
+    let one: Holder = Holder { up, names: names.clone(), w, h: h ?? -1.0 }
+    let k: u32 = me.held.get(node) ?? NO_NODE
+    if k != NO_NODE { me.holders[k.to_u64()] = move one; return k }
+    me.holders.push(move one)
+    let at: u32 = (me.holders.len() - 1).to_u32()
+    let _ = me.held.insert(node, at)
+    at
+}
+
+/// Whether the nearest container that a condition can be about, meets it.
+priv fn Cascade.meets(me: Cascade, x: Asked, from: u32) -> bool {
+    let at: Option<u32> = .Some(from)
+    while at is .Some(k) {
+        let one: view Holder = me.holders[k.to_u64()]
+        if (x.name == "" || split_top(one.names, ' ').contains(x.name)) && (!x.tall || one.h >= 0.0) { return holds(x.ask, one.w, one.h) == .Some(true) }
+        at = one.up
+    }
+    false
 }
 
 priv fn spots_of(d: Dom) -> Vec<Spot> {
@@ -387,7 +521,7 @@ priv fn modern_name(s: str) -> str {
 /// The computed style of element `node`, or of its `pseudo` element. `container` is the content width
 /// of the nearest ancestor with a `container-type`, where layout knows it.
 /// Whether any rule speaks of this pseudo-element of `node`.
-fn Cascade.speaks_of(me: Cascade, d: Dom, node: u32, pseudo: str, container: Option<f64>) -> bool {
+fn Cascade.speaks_of(me: Cascade, d: Dom, node: u32, pseudo: str, container: Option<u32>) -> bool {
     if !me.pseudos.contains(pseudo) { return false }
     let n: view Node = d.nodes[node.to_u64()]
     let hits: Vec<Hit> = []
@@ -409,7 +543,7 @@ fn Cascade.node_of(mut me: Cascade, d: Dom, id: str) -> Option<u32> {
     match me.ids { .Some(all) => all.get_cloned_str(id), .None => .None }
 }
 
-pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<f64>) -> Style {
+pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<u32>) -> Style {
     let n: view Node = d.nodes[node.to_u64()]
     let first: Style = Style {}
     let base: view Style = match parent { .Some(p) => p, .None => first }
@@ -447,22 +581,30 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
     }
     me.set_custom(own, hints, order, mut out, base)
     let around: Around = Around { em: base.text.size, color: base.text.color, ..me.around }
+    if container is .Some(k) {
+        around.cqw = me.holders[k.to_u64()].w
+        let up: Option<u32> = container
+        while up is .Some(j) { if me.holders[j.to_u64()].h >= 0.0 { around.cqh = me.holders[j.to_u64()].h; break }; up = me.holders[j.to_u64()].up }
+    }
+    let above: Around = around
+    if me.by_font { me.font_units(base.text, mut above); around = above }
     if pseudo == "" && (n.attr("dir") == .Some("auto") || (n.tag == "bdi" && n.attr("dir") is .None)) { out.text.rtl = reads_back(d, node) }
     // Which side is the start needs the direction. Lengths in `em` and `currentcolor` need the element's own font size and colour first.
     for (rule, k, custom) in order {
         if custom { continue }
         let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]
-        if dec.name is "font" | "font-size" | "color" | "direction" { let _ = apply(mut out, base, around, dec, dec.name, me.scopes, me.sheet) }
+        if dec.name is "font" | "font-size" | "color" | "direction" || (me.by_font && dec.name is "font-family" | "font-weight" | "font-style" | "line-height") { let _ = apply(mut out, base, around, dec, dec.name, me.scopes, me.sheet) }
     }
     around.em = out.text.size
     if n.parent == 0 && pseudo == "" { around.rem = out.text.size; me.around.rem = out.text.size }
+    if me.by_font { me.font_units(out.text, mut around); if n.parent == 0 && pseudo == "" { me.around.rlh = around.lh; around.rlh = around.lh } }
     around.color = out.text.color
     let bad: Vec<(u32, str)> = []
     for (rule, k, custom) in order {
         if custom { continue }
         let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]
         // Both are relative to the parent and `currentcolor` in `color` means the parent's.
-        let c: Around = if dec.name is "font" | "font-size" { Around { em: base.text.size, ..around } } else if dec.name == "color" { Around { color: base.text.color, ..around } } else { around }
+        let c: Around = if dec.name is "font" | "font-size" { above } else if dec.name == "line-height" { Around { lh: above.lh, ..around } } else if dec.name == "color" { Around { color: base.text.color, ..around } } else { around }
         let name: str = if dec.turns && out.text.rtl { turned(dec.name) } else { dec.name.clone() }
         match apply(mut out, base, c, dec, name, me.scopes, me.sheet) {
             .Fine => { if me.watched { let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, name, name, dec, from, rule) } },
@@ -509,17 +651,17 @@ priv fn hit_key(h: Hit, strong: bool, author: u64) -> u64 {
     ((if ours == strong { 1u64 } else { 0u64 }) << 60) | (layer.to_u64() << 32) | h.spec.to_u64()
 }
 
-priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, container: Option<f64>, mut hits: Vec<Hit>, mut waits: bool) {
+priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, container: Option<u32>, mut hits: Vec<Hit>, mut waits: bool) {
     let .Some(list) = c.index.get_view_str(key) else { return }
     for at in list.view_of() {
         let (rule, k): (u32, u32) = at
         let r: view Rule = c.sheet.rules[rule.to_u64()]
         let s: view Selector = r.sels[k.to_u64()]
-        if s.pseudo != pseudo || match_from(d, c.spots, s, s.parts.len() - 1, node) != 0 { continue }
+        if s.pseudo != pseudo || match_from(d, c.places, s, s.parts.len() - 1, node) != 0 { continue }
         if r.within.len() > 0 {
-            let .Some(w) = container else { waits = true; continue }
+            let .Some(in_box) = container else { waits = true; continue }
             let fits: bool = true
-            for x in r.within { if w < x.min || w > x.max { fits = false } }
+            for x in r.within { if !c.meets(x, in_box) { fits = false } }
             if !fits { continue }
         }
         let layer: u32 = if r.layer == NO_LAYER { 0x1_FFFE } else { c.ranks[r.layer.to_u64()] + 1 }
@@ -569,27 +711,27 @@ priv fn read_hints(n: Node, mut out: Vec<Decl>) {
 
 /// 0 when parts `0..=k` match with the last on `node`; 1 when not; 2 when no element further up can
 /// change that. Without the 2, a long selector could try every combination of ancestors.
-priv fn match_from(d: Dom, spots: Vec<Spot>, s: Selector, k: u64, node: u32) -> u8 {
-    if !match_simples(d, spots, s.parts[k].simples, node) { return 1 }
+priv fn match_from(d: Dom, p: Places, s: Selector, k: u64, node: u32) -> u8 {
+    if !match_simples(d, p, s.parts[k].simples, node) { return 1 }
     if k == 0 { return 0 }
     let comb: u8 = s.parts[k].comb
     let at: u32 = node
     loop {
-        at = if comb == ' ' || comb == '>' { d.nodes[at.to_u64()].parent } else { spots[at.to_u64()].before }
+        at = if comb == ' ' || comb == '>' { d.nodes[at.to_u64()].parent } else { p.spots[at.to_u64()].before }
         if at == NO_NODE || at == 0 { return if comb == ' ' || comb == '>' { 2 } else { 1 } }
-        let r: u8 = match_from(d, spots, s, k - 1, at)
+        let r: u8 = match_from(d, p, s, k - 1, at)
         if r != 1 || comb == '>' || comb == '+' { return r }
     }
 }
 
-priv fn match_any(d: Dom, spots: Vec<Spot>, list: Vec<Selector>, node: u32) -> bool {
-    for s in list { if s.pseudo == "" && match_from(d, spots, s, s.parts.len() - 1, node) == 0 { return true } }
+priv fn match_any(d: Dom, p: Places, list: Vec<Selector>, node: u32) -> bool {
+    for s in list { if s.pseudo == "" && match_from(d, p, s, s.parts.len() - 1, node) == 0 { return true } }
     false
 }
 
-priv fn match_simples(d: Dom, spots: Vec<Spot>, list: Vec<Simple>, node: u32) -> bool {
+priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32) -> bool {
     let n: view Node = d.nodes[node.to_u64()]
-    let spot: Spot = spots[node.to_u64()]
+    let spot: Spot = p.spots[node.to_u64()]
     for one in list {
         let ok: bool = match one {
             .Any => true,
@@ -597,8 +739,10 @@ priv fn match_simples(d: Dom, spots: Vec<Spot>, list: Vec<Simple>, node: u32) ->
             .Class(c) => n.classes.contains(c),
             .Id(v) => match n.attr("id") { .Some(x) => x == v, .None => false },
             .Attr { name, op, value } => match n.attr(name) { .Some(x) => attr_fits(x, op, value), .None => false },
-            .Is(x) => match_any(d, spots, x, node),
-            .Not(x) => !match_any(d, spots, x, node),
+            .Is(x) => match_any(d, p, x, node),
+            .Not(x) => !match_any(d, p, x, node),
+            .Has { text, list: _ } => match p.has.get_view_str(text) { .Some(set) => set[node.to_u64()], .None => false },
+            .Lang(names) => speaks(d, node, names),
             .Nth { a, b, last, of_type } => {
                 let at: i64 = (if of_type { if last { spot.type_last } else { spot.type_nth } } else if last { spot.last } else { spot.nth }).to_i64()
                 if a == 0 { at == b } else { (at - b) % a == 0 && (at - b) / a >= 0 }
@@ -635,7 +779,58 @@ priv fn in_state(d: Dom, n: Node, s: State) -> bool {
         .PlaceholderShown => (n.tag is "input" | "textarea") && n.attr("placeholder").is_some() && (n.attr("value") ?? "") == "" && n.kids.len() == 0,
         .Disabled => control && is_disabled(d, n),
         .Enabled => control && !is_disabled(d, n),
+        .Required => (n.tag is "input" | "select" | "textarea") && n.attr("required").is_some(),
+        .Optional => (n.tag is "input" | "select" | "textarea") && n.attr("required") is .None,
+        .ReadWrite => can_write(d, n),
+        .ReadOnly => !can_write(d, n),
+        .Invalid => lacks(d, n, 0),
+        .Valid => (n.tag is "input" | "select" | "textarea" | "form" | "fieldset" | "button") && !lacks(d, n, 0),
+        .Indeterminate => (n.tag == "progress" && n.attr("value") is .None) || (n.tag == "input" && lower(n.attr("type") ?? "") == "radio" && !one_picked(d, n)),
+        .Back | .Forth => {
+            let back: bool = false
+            let k: view Node = n
+            loop { let way: str = lower(k.attr("dir") ?? ""); if way is "rtl" | "ltr" { back = way == "rtl"; break }; if k.parent == NO_NODE { break }; k = d.nodes[k.parent.to_u64()] }
+            back == (s == .Back)
+        },
     }
+}
+
+/// Whether a reader can type in it.
+priv fn can_write(d: Dom, n: Node) -> bool {
+    if n.attr("contenteditable") is .Some(v) { return lower(v) != "false" }
+    let typed: bool = n.tag == "textarea" || (n.tag == "input" && !(lower(n.attr("type") ?? "") is "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file" | "hidden" | "range" | "color"))
+    typed && n.attr("readonly") is .None && !is_disabled(d, n)
+}
+
+/// Whether something that has to be filled in is empty, on the element or in a form. What is filled in counts as right.
+priv fn lacks(d: Dom, n: Node, depth: u64) -> bool {
+    if n.tag is "form" | "fieldset" || (depth > 0 && !(n.tag is "input" | "select" | "textarea" | "")) { for k in n.kids { if lacks(d, d.nodes[k.to_u64()], depth + 1) { return true } }; return false }
+    if n.attr("required") is .None || is_disabled(d, n) || n.attr("readonly").is_some() { return false }
+    match n.tag {
+        "input" => match lower(n.attr("type") ?? "") { "checkbox" => n.attr("checked") is .None, "radio" => !one_picked(d, n), "hidden" | "button" | "submit" | "reset" | "image" | "range" | "color" => false, _ => (n.attr("value") ?? "") == "" },
+        "textarea" => n.kids.len() == 0,
+        "select" => { for k in n.kids { let o: view Node = d.nodes[k.to_u64()]; if o.tag == "option" { return o.attr("value") == .Some("") } }; true },
+        _ => false,
+    }
+}
+
+/// Whether one of the radio buttons with this name is on.
+priv fn one_picked(d: Dom, n: Node) -> bool {
+    if n.attr("checked").is_some() { return true }
+    let name: str = n.attr("name") ?? ""
+    if name == "" { return false }
+    for o in d.nodes { if o.tag == "input" && o.attr("checked").is_some() && (o.attr("name") ?? "") == name { return true } }
+    false
+}
+
+/// Whether the language of an element is one of these, or a kind of it.
+priv fn speaks(d: Dom, node: u32, names: Vec<str>) -> bool {
+    let k: u32 = node
+    while k != NO_NODE {
+        if d.nodes[k.to_u64()].attr("lang") is .Some(v) { let own: str = lower(v); for x in names { if own == x || own.starts_with("$x-") || (x == "*" && own != "") { return true } }; return false }
+        k = d.nodes[k.to_u64()].parent
+    }
+    false
 }
 
 priv fn is_disabled(d: Dom, n: Node) -> bool {
@@ -932,6 +1127,14 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "object-position" => { if v == "inherit" { s.fit_at = o.fit_at; return .Yes }; match place(split_top(v, ' '), c) { .Some(at) => { s.fit_at = at; true }, .None => false } },
         "object-fit" => word(mut s.fit, o.fit, v, "fill contain cover none scale-down"),
         "container-type" => word(mut s.container, o.container, v, "normal inline-size size"),
+        "container-name" => { s.box_name = if v == "inherit" { o.box_name.clone() } else if v == "none" { "" } else { v.clone() }; true },
+        "container" => {
+            if v == "inherit" { s.container = o.container.clone(); s.box_name = o.box_name.clone(); return .Yes }
+            let two: Vec<str> = split_top(v, '/')
+            if two.len() > 2 || !word(mut s.container, "normal", if two.len() == 2 { two[1].clone() } else { "normal" }, "normal inline-size size") { return .No }
+            s.box_name = if two[0] == "none" { "" } else { two[0].clone() }
+            true
+        },
 
         "border-top-width" => stroke(mut s.border[0], o.border[0], v, c),
         "border-right-width" => stroke(mut s.border[1], o.border[1], v, c),
@@ -991,7 +1194,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             let n: f64 = match lower(v) {
                 "xx-small" => 9.0, "x-small" => 10.0, "small" => 13.0, "medium" => 16.0, "large" => 18.0, "x-large" => 24.0, "xx-large" => 32.0, "xxx-large" => 48.0,
                 "smaller" => c.em / 1.2, "larger" => c.em * 1.2,
-                _ => match length(v, c) { .Some(.Len { px, pct }) => px + pct / 100.0 * c.em, _ => return .No },
+                _ => match length(v, c) { .Some(x) => px_or(x, c.em, 0.0), _ => return .No },
             }
             if n < 0.0 { return .No }
             s.text.size = n
@@ -1019,7 +1222,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             if v == "inherit" { s.text.line = o.text.line; return .Yes }
             if v == "normal" { s.text.line = .Normal; return .Yes }
             if plain(v, c) is .Some(n) { if n < 0.0 { return .No }; s.text.line = .Times(n); return .Yes }
-            match length(v, c) { .Some(.Len { px, pct }) if px + pct >= 0.0 => { s.text.line = .Px(px + pct / 100.0 * c.em); true }, _ => false }
+            match length(v, c) { .Some(x) if px_or(x, c.em, 0.0) >= 0.0 => { s.text.line = .Px(px_or(x, c.em, 0.0)); true }, _ => false }
         },
         "letter-spacing" => dots(mut s.text.spacing, o.text.spacing, if v == "normal" { "0" } else { v }, c),
         "word-spacing" => dots(mut s.text.word_spacing, o.text.word_spacing, if v == "normal" { "0" } else { v }, c),
@@ -1284,7 +1487,7 @@ priv fn size(mut to: Size, from: Size, v: str, c: Around, open: str) -> bool {
 /// A length or percentage that is not below zero.
 priv fn distance(mut to: Size, from: Size, v: str, c: Around) -> bool {
     if v == "inherit" { to = from; return true }
-    match length(v, c) { .Some(.Len { px, pct }) if px >= 0.0 && pct >= 0.0 || v.contains("(") => { to = .Len { px, pct }; true }, _ => false }
+    match length(v, c) { .Some(.Len { px, pct }) if px >= 0.0 && pct >= 0.0 || v.contains("(") => { to = .Len { px, pct }; true }, .Some(.Bound { px, pct, lo, hi }) => { to = .Bound { px, pct, lo, hi }; true }, _ => false }
 }
 
 priv fn dots(mut to: f64, from: f64, v: str, c: Around) -> bool {

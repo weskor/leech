@@ -48,9 +48,11 @@ Done:
   stops at 512, as in Chromium, with a report. `<title>`, `<script>`
   and `<style>` are left out of the tree.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
-  `@property`, `@container` width ranges. Named containers and `@keyframes` are reported.
-- `value.blood`: lengths, `calc()`, `min()`, `max()`, `clamp()`, every colour notation but relative
-  colours, `color-mix()`. `ch`, `ex`, `lh` and container units are not supported.
+  `@property`, `@container`. `@keyframes` is reported. `:has()` is worked out for the whole page before anything is styled.
+- `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
+  true nor false. Style and scroll queries of containers are reported.
+- `value.blood`: lengths, `calc()` and most of its functions, every colour notation but relative colours, `color-mix()`. `min()`, `max()`
+  and `clamp()` of percentages and pixels stay open as `Size.Bound` until the base is known: one limit on each side, more is refused.
 - `style.blood`: matching, the cascade, inheritance, custom properties, a browser sheet, and computed
   values as a typed `Style`. Layout asks for one element at a time, parents first, and passes the
   width of the nearest container.

@@ -1,0 +1,234 @@
+/// Conditions of `@media`, `@container` and `sizes`: read once, answered for any width and height.
+namespace leech
+
+pub enum Ask {
+    /// Settled when it was read, such as `hover`.
+    Known(bool),
+    /// Not understood. It is neither true nor false, and was reported.
+    Dunno,
+    Wide(Within),
+    Tall(Within),
+    /// Width through height.
+    Shape(Within),
+    Not(Vec<Ask>),
+    Both(Vec<Ask>),
+    Either(Vec<Ask>),
+}
+
+/// Bounds, both included.
+@derive(Copy)
+pub struct Within { pub min: f64 = -1e12, pub max: f64 = 1e12 }
+
+/// `@container name (...)`.
+pub struct Asked { pub name: str, pub ask: Ask, tall: bool }
+
+/// What a condition is read for: the window its lengths go by, and whether it is about a box rather than a screen.
+@derive(Copy)
+priv struct Scene { priv vw: f64, priv vh: f64, priv boxed: bool = false }
+
+/// The answer, if there is one. A height of -1 is not known.
+priv fn holds(a: Ask, w: f64, h: f64) -> Option<bool> {
+    match a {
+        .Known(b) => .Some(b),
+        .Dunno => .None,
+        .Wide(r) => .Some(w >= r.min && w <= r.max),
+        .Tall(r) => if h < 0.0 { .None } else { .Some(h >= r.min && h <= r.max) },
+        .Shape(r) => if h < 0.0 { .None } else { .Some(w >= r.min * h - 1e-6 && w <= r.max * h + 1e-6) },
+        .Not(one) => match holds(one[0], w, h) { .Some(b) => .Some(!b), .None => .None },
+        .Both(all) => settle_ask(all, w, h, false),
+        .Either(all) => settle_ask(all, w, h, true),
+    }
+}
+
+/// One answer of `end` settles it, whatever is not known about the others.
+priv fn settle_ask(all: Vec<Ask>, w: f64, h: f64, end: bool) -> Option<bool> {
+    let open: bool = false
+    for one in all { match holds(one, w, h) { .Some(b) => { if b == end { return .Some(end) } }, .None => { open = true } } }
+    if open { .None } else { .Some(!end) }
+}
+
+/// Whether the height counts in a condition.
+priv fn asks_height(a: Ask) -> bool {
+    match a { .Tall(_) | .Shape(_) => true, .Not(l) | .Both(l) | .Either(l) => { for x in l { if asks_height(x) { return true } }; false }, _ => false }
+}
+
+/// Splits at spaces, and after every bracket that closes: `(hover)and (pointer)` is three words.
+priv fn words_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in split_top(s, ' ') {
+        let b: [u8] = t
+        let from: u64 = 0
+        let i: u64 = 0
+        while i < b.len {
+            if b[i] == '\\' { i += 2; continue }
+            if b[i] == '(' { i = past_close(b, i); if i < b.len { out.push(t[from..i].clone()); from = i }; continue }
+            i += 1
+        }
+        if from < b.len { out.push(t[from..b.len].clone()) }
+    }
+    out
+}
+
+/// Conditions in brackets with `and`, `or` or a `not` before them. What is not understood goes in `odd`.
+priv fn ask_of(parts: Vec<str>, at: Scene, depth: u64, mut odd: Vec<str>) -> Ask {
+    if depth > MAX_DEPTH || parts.len() == 0 { return .Dunno }
+    if parts[0] == "not" && parts.len() == 2 { return .Not([bracket(parts[1], at, depth, mut odd)]) }
+    let wrong: bool = parts.len() % 2 == 0
+    for k in 0..parts.len() / 2 { if !(parts[k * 2 + 1] is "and" | "or") || parts[k * 2 + 1] != parts[1] { wrong = true } }
+    if wrong { odd.push(std.text.join(parts, " ")); return .Dunno }
+    if parts.len() == 1 { return bracket(parts[0], at, depth, mut odd) }
+    let all: Vec<Ask> = []
+    for k in 0..parts.len() / 2 + 1 { all.push(bracket(parts[k * 2], at, depth, mut odd)) }
+    if parts[1] == "and" { .Both(move all) } else { .Either(move all) }
+}
+
+priv fn bracket(t: str, at: Scene, depth: u64, mut odd: Vec<str>) -> Ask {
+    let inner: str = if t.len() >= 2 && t.starts_with("(") && t.ends_with(")") { t[1..t.len() - 1].trim().clone() } else { "" }
+    if inner.starts_with("(") || inner.starts_with("not ") || inner.starts_with("not(") { return ask_of(words_of(inner), at, depth + 1, mut odd) }
+    match move if inner == "" { Option<Ask>.None } else { feature(inner, at) } { .Some(a) => a, .None => { odd.push(t.clone()); .Dunno } }
+}
+
+/// `width >= 40em`, `400px < width <= 50rem`, `min-width: 1px`, `hover: hover` or `hover`.
+priv fn feature(s: str, at: Scene) -> Option<Ask> {
+    let b: [u8] = s
+    // Where the signs are, outside brackets.
+    let signs: Vec<(u64, u64)> = []
+    let colon: u64 = b.len
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == '(' { i = past_close(b, i); continue }
+        if b[i] == ':' && colon == b.len { colon = i }
+        if b[i] == '<' || b[i] == '>' || b[i] == '=' { let n: u64 = if b[i] != '=' && i + 1 < b.len && b[i + 1] == '=' { 2 } else { 1 }; signs.push((i, n)); i += n; continue }
+        i += 1
+    }
+    if signs.len() == 0 {
+        let name: str = s[0..colon].trim().replace("-webkit-min-", "min--webkit-").replace("-webkit-max-", "max--webkit-")
+        let value: str = if colon < b.len { s[colon + 1..b.len].trim().clone() } else { "" }
+        let min: bool = name.starts_with("min-")
+        let max: bool = name.starts_with("max-")
+        if min || max { let of: str = name[4..name.len()].clone(); return ranged(of, value, at, if min { '>' } else { '<' }, true) }
+        if is_range(name) {
+            // On its own it asks whether there is any.
+            if colon == b.len { return ranged(name, "0", at, '>', false) }
+            return ranged(name, value, at, '=', true)
+        }
+        return if at.boxed && name != "orientation" { .None } else { word_feature(name, value, colon < b.len) }
+    }
+    let (p, n): (u64, u64) = signs[0]
+    let left: str = s[0..p].trim().clone()
+    if signs.len() == 1 {
+        let right: str = s[p + n..b.len].trim().clone()
+        return if is_range(left) { ranged(left, right, at, b[p], n == 2) } else { ranged(right, left, at, flipped(b[p]), n == 2) }
+    }
+    if signs.len() != 2 { return .None }
+    let (q, m): (u64, u64) = signs[1]
+    if b[p] != b[q] || b[p] == '=' || q < p + n { return .None }
+    let name: str = s[p + n..q].trim().clone()
+    let .Some(one) = move ranged(name, left, at, flipped(b[p]), n == 2) else { return .None }
+    let .Some(two) = move ranged(name, s[q + m..b.len].trim(), at, b[q], m == 2) else { return .None }
+    .Some(.Both([move one, move two]))
+}
+
+priv fn flipped(c: u8) -> u8 { if c == '<' { '>' } else if c == '>' { '<' } else { c } }
+
+priv fn is_range(name: str) -> bool { name is "width" | "height" | "inline-size" | "block-size" | "aspect-ratio" | "resolution" | "device-width" | "device-height" | "-webkit-device-pixel-ratio" | "color" | "monochrome" }
+
+/// `name` compared with `value`; `same` lets them be equal.
+priv fn ranged(name: str, value: str, at: Scene, sign: u8, same: bool) -> Option<Ask> {
+    if at.boxed && !(name is "width" | "height" | "inline-size" | "block-size" | "aspect-ratio") { return .None }
+    let near: f64 = if same { 0.0 } else { 0.001 }
+    let got: Option<f64> = match name {
+        "width" | "height" | "inline-size" | "block-size" | "device-width" | "device-height" => pixels(value, Around { vw: at.vw, vh: at.vh, cqw: at.vw, cqh: at.vh }),
+        "aspect-ratio" => ratio_in(value),
+        "color" | "monochrome" => plain(value, Around {}),
+        _ => density_of(name, value),
+    }
+    let .Some(v) = got else { return .None }
+    let r: Within = if sign == '>' { Within { min: v + near } } else if sign == '<' { Within { max: v - near } } else { Within { min: v, max: v } }
+    .Some(match name {
+        "width" | "inline-size" | "device-width" => .Wide(r),
+        "height" | "block-size" | "device-height" => .Tall(r),
+        "aspect-ratio" => .Shape(r),
+        "color" => .Known(r.min <= 8.0 && r.max >= 8.0),
+        "monochrome" => .Known(r.min <= 0.0 && r.max >= 0.0),
+        // One pixel of the screen for each of the page.
+        _ => .Known(r.min <= 1.0001 && r.max >= 0.9999),
+    })
+}
+
+priv fn ratio_in(s: str) -> Option<f64> {
+    let two: Vec<str> = split_top(s, '/')
+    if two.len() > 2 { return .None }
+    let .Some(a) = plain(two[0], Around {}) else { return .None }
+    if two.len() == 1 { return .Some(a) }
+    match plain(two[1], Around {}) { .Some(b) if b > 0.0 => .Some(a / b), _ => .None }
+}
+
+/// A resolution in pixels of the screen for each of the page.
+priv fn density_of(name: str, value: str) -> Option<f64> {
+    let k: f64 = 1.0
+    let n: u64 = value.len()
+    if name != "resolution" {} else if value.ends_with("dppx") { n -= 4 } else if value.ends_with("dpi") { n -= 3; k = 1.0 / 96.0 } else if value.ends_with("dpcm") { n -= 4; k = 2.54 / 96.0 } else if value.ends_with("x") { n -= 1 } else { return .None }
+    match plain(value[0..n], Around {}) { .Some(v) => .Some(v * k), .None => .None }
+}
+
+/// A still, light, colour screen with a mouse.
+priv fn word_feature(name: str, value: str, asked: bool) -> Option<Ask> {
+    if name == "orientation" {
+        return match value { "portrait" => .Some(.Shape(Within { max: 1.0 })), "landscape" => .Some(.Not([.Shape(Within { max: 1.0 })])), _ => .None }
+    }
+    let have: str = match name {
+        "prefers-color-scheme" => "light",
+        "prefers-reduced-motion" => "reduce",
+        "prefers-contrast" | "prefers-reduced-transparency" | "prefers-reduced-data" => "no-preference",
+        "forced-colors" | "inverted-colors" | "scripting" | "update" => "none",
+        "hover" | "any-hover" => "hover",
+        "pointer" | "any-pointer" => "fine",
+        "color-gamut" => "srgb",
+        "dynamic-range" | "video-dynamic-range" => "standard",
+        "display-mode" => "browser",
+        "overflow-block" | "overflow-inline" => "scroll",
+        "grid" => "0",
+        _ => return .None,
+    }
+    .Some(.Known(if asked { value == have } else { !(have is "none" | "no-preference" | "0") }))
+}
+
+/// Media queries, one of which has to hold. What this does not know goes in `odd`.
+priv fn media_test(query: str, vw: f64, vh: f64, mut odd: Vec<str>) -> bool {
+    let any: bool = false
+    for q in split_top(query, ',') {
+        let parts: Vec<str> = words_of(q)
+        let flip: bool = false
+        let kind: bool = true
+        let i: u64 = 0
+        if parts.len() > 1 && (parts[0] == "not" || parts[0] == "only") && !parts[1].starts_with("(") { flip = parts[0] == "not"; i = 1 }
+        // The kind of screen comes first, and `and` after it.
+        if i < parts.len() && !parts[i].starts_with("(") && parts[i] != "not" {
+            kind = parts[i] is "screen" | "all"
+            let known: bool = parts[i] is "screen" | "all" | "print" | "speech" | "tty" | "tv" | "projection" | "handheld" | "braille" | "embossed" | "aural"
+            i += 1
+            if !known || (i < parts.len() && parts[i] != "and") || i + 1 == parts.len() { odd.push(q.clone()); continue }
+            i += 1
+        }
+        let rest: Vec<str> = if i < parts.len() { parts[i..parts.len()].to_vec() } else { [] }
+        let ask: Ask = .Known(true)
+        // After a kind of screen there is no `or` without brackets around it.
+        if i > 0 && rest.len() > 1 && rest[1] == "or" { odd.push(q.clone()); ask = .Dunno } else if rest.len() > 0 { ask = ask_of(rest, Scene { vw, vh }, 0, mut odd) }
+        let answer: Option<bool> = holds(ask, vw, vh)
+        if answer is .Some(h) { if (kind && h) != flip { any = true } } else if !kind && flip { any = true }
+    }
+    any
+}
+
+/// What follows `@container`: a name, a condition, or both.
+priv fn want_of(head: str, vw: f64, vh: f64, mut odd: Vec<str>) -> Asked {
+    let parts: Vec<str> = words_of(head.trim())
+    let name: str = ""
+    if parts.len() > 0 && !parts[0].contains("(") && parts[0] != "not" { name = parts[0].clone(); let _ = std.Vec.try_remove(mut parts, 0) }
+    if parts.len() == 0 && name != "" { return Asked { name, ask: .Known(true), tall: false } }
+    let ask: Ask = ask_of([lower(p) for p in parts], Scene { vw, vh, boxed: true }, 0, mut odd)
+    if odd.len() == 0 && parts.len() == 0 { odd.push(head.clone()) }
+    let tall: bool = asks_height(ask)
+    Asked { name, ask: move ask, tall }
+}
