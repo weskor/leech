@@ -284,6 +284,8 @@ pub struct Style {
     pub box_name: str = "",
     pub content: Option<Vec<Saying>> = .None,
     /// Which sizes are `stretch`: width, its least and most, height, its least and most.
+    /// What `calc-size()` makes of a size once that is known.
+    pub sums: Vec<Sum> = [],
     pub fills: [bool; 6] = [false, false, false, false, false, false],
     /// `counter-reset`, `counter-increment` and `counter-set`.
     pub counters: [Vec<(str, i64)>; 3] = [[], [], []],
@@ -1767,12 +1769,13 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "width" | "height" => {
             // For a shape this is not the same as saying nothing.
             if v == "auto" { s.spots.push(Placing { name: name.clone() }) }
+            let v: str = summing(mut s, o, if name == "width" { 0 } else { 3 }, v, c)
             if name == "width" { size(mut s.width, o.width, filling(mut s, 0, v), c, "auto") } else { size(mut s.height, o.height, filling(mut s, 3, v), c, "auto") }
         },
-        "min-width" => size(mut s.min_width, o.min_width, filling(mut s, 1, v), c, "auto"),
-        "min-height" => size(mut s.min_height, o.min_height, filling(mut s, 4, v), c, "auto"),
-        "max-width" => size(mut s.max_width, o.max_width, filling(mut s, 2, v), c, "none"),
-        "max-height" => size(mut s.max_height, o.max_height, filling(mut s, 5, v), c, "none"),
+        "min-width" => size(mut s.min_width, o.min_width, filling(mut s, 1, summing(mut s, o, 1, v, c)), c, "auto"),
+        "min-height" => size(mut s.min_height, o.min_height, filling(mut s, 4, summing(mut s, o, 4, v, c)), c, "auto"),
+        "max-width" => size(mut s.max_width, o.max_width, filling(mut s, 2, summing(mut s, o, 2, v, c)), c, "none"),
+        "max-height" => size(mut s.max_height, o.max_height, filling(mut s, 5, summing(mut s, o, 5, v, c)), c, "none"),
         "aspect-ratio" => {
             if v == "inherit" { s.ratio = o.ratio; return .Yes }
             let t: Vec<str> = split_top(v, '/')
@@ -2192,7 +2195,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "flex-flow" => { for t in split_top(v, ' ') { if set(mut s, o, c, "flex-direction", t) == .No && set(mut s, o, c, "flex-wrap", t) == .No { return .No } }; true },
         "flex-grow" => factor(mut s.grow, o.grow, v, c),
         "flex-shrink" => factor(mut s.shrink, o.shrink, v, c),
-        "flex-basis" => if v == "content" { s.basis = .MaxContent; true } else { size(mut s.basis, o.basis, v, c, "auto") },
+        "flex-basis" => { let v: str = summing(mut s, o, 6, v, c); if v == "content" { s.basis = .MaxContent; true } else { size(mut s.basis, o.basis, v, c, "auto") } },
         "flex" => {
             if v == "inherit" { s.grow = o.grow; s.shrink = o.shrink; s.basis = o.basis; return .Yes }
             let t: Vec<str> = if v == "none" { ["0", "0", "auto"] } else if v == "auto" { ["1", "1", "auto"] } else { split_top(v, ' ') }
@@ -2331,6 +2334,72 @@ priv fn has_word(list: str, w: str) -> bool {
     let from: u64 = 0
     for i in 0..=list.len() { if i == list.len() || list.byte(i) == ' ' { if i - from == w.len() && list[from..i] == w { return true }; from = i + 1 } }
     false
+}
+
+/// A calculation with a size that is only known once the box is laid out: `which` of the six sizes, or 6 for `flex-basis`.
+pub struct Sum { priv which: u64, priv text: str, priv c: Around }
+
+/// Takes a `calc-size()` apart: answers with what it starts from, and keeps the calculation in `Style.sums`. Where that starts from
+/// a length there is nothing to wait for, and the answer is a `calc()`.
+priv fn summing(mut s: Style, o: Style, which: u64, v: str, c: Around) -> str {
+    s.sums.retain { (x: Sum) -> bool => x.which != which }
+    if v == "inherit" { for x in o.sums { if x.which == which { s.sums.push(x.clone()) } }; return v.clone() }
+    let (start, sum) = parts_of_sum(lower(v), 0) ?? (v.clone(), "")
+    if sum == "" { return start }
+    if start == "any" { return "calc($sum)" }
+    if !(start is "auto" | "min-content" | "max-content" | "fit-content" | "stretch" | "-webkit-fill-available" | "content") { return "calc(${with_size(sum, start)})" }
+    if (start == "content" && which != 6) || (start == "auto" && which is 2 | 5) || (start is "stretch" | "-webkit-fill-available" && which is 1 | 2 | 6) || length("calc(${with_size(sum, "1px")})", c) is .None { return "calc-size()" }
+    // The least a box may be is nothing, when nobody says so.
+    if start == "auto" && which is 1 | 4 { return "calc(${with_size(sum, "0px")})" }
+    s.sums.push(Sum { which, text: "calc($sum)", c })
+    // A height that has something added to it is not stretched.
+    if start == "auto" && which == 3 { "min-content" } else { start }
+}
+
+/// What a `calc-size()` starts from and the calculation; one that starts from another becomes one with it.
+priv fn parts_of_sum(v: str, deep: u64) -> Option<(str, str)> {
+    if !v.starts_with("calc-size(") || !v.ends_with(")") || deep > 16 || v.len() > 4000 { return .None }
+    let t: Vec<str> = split_top(v[10..v.len() - 1], ',')
+    // The calculation can have commas only inside brackets.
+    if t.len() != 2 || t[1] == "" { return .None }
+    let (start, sum): (str, str) = (t[0].clone(), t[1].clone())
+    if start.starts_with("calc-size(") {
+        let .Some((first, inner)) = parts_of_sum(start, deep + 1) else { return .None }
+        if inner.len() * sum.len() > 100_000 { return .None }
+        return .Some((first, with_size(sum, "($inner)")))
+    }
+    if start == "any" && with_size(sum, "") != sum { return .None }
+    .Some((start, sum))
+}
+
+/// The calculation with something in the place of the word `size`.
+priv fn with_size(sum: str, to: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let n: u64 = sum.len()
+    while i < n {
+        let c: u8 = sum.byte(i)
+        let j: u64 = i
+        while j < n && in_a_name(sum.byte(j)) { j += 1 }
+        if j == i { out.push(sum[i..i + 1]); i += 1; continue }
+        let word: str = sum[i..j].clone()
+        out.push(if word == "size" { to } else { word })
+        i = j
+    }
+    out
+}
+
+priv fn in_a_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80 || c == '.' || c == '%' }
+
+fn Style.asks_sum(s: Style, which: u64) -> bool { for x in s.sums { if x.which == which { return true } }; false }
+
+/// What becomes of a size of `v` pixels, with percentages of `base`.
+fn Style.summed(s: Style, which: u64, v: f64, base: f64) -> f64 {
+    for x in s.sums {
+        if x.which != which { continue }
+        if length(with_size(x.text, "${v}px"), x.c) is .Some(n) { return std.f64.max(0.0, px_of(n, .Some(base)) ?? v) }
+    }
+    v
 }
 
 /// Remembers which of the six sizes ask for all the room there is (`Style.fills`), and gives what `size` can read.
