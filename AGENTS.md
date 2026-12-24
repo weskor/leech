@@ -75,6 +75,9 @@ Done:
   and `Flow.at` the place in it of what is being laid out. A page without floats goes past all of this.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
   and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are not parted, with a report where that shows.
+- Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
+  to the pixel). Those through the text go over the letters. `-webkit-text-stroke` is there too. `:in-range`, `:out-of-range` and `:default` are worked out from the page; a number field
+  without limits is in neither range, as the standard says, where Chromium has it in range.
 - `text-box` takes off what is above the first line and below the last. `text-wrap: pretty` breaks the last four lines again where one short word would
   stand alone, as Chromium does.
 - `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` both ways. `named.blood`: named lines and areas,
@@ -132,8 +135,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
-colour profiles (reported for JPEG and PNG only), `url(#...)` in `mask` and `clip-path`, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
-dotted underlines. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+colour profiles (reported for JPEG and PNG only), `url(#...)` in `mask` and `clip-path`, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not

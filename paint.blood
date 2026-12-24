@@ -873,6 +873,27 @@ priv fn write_text(mut p: Painter, path: svg.PathBuf, c: Color, casts: Vec<Shado
     fill_text(mut p, path, c)
 }
 
+/// What `-webkit-text-stroke` draws along the edges of letters.
+@derive(Copy)
+priv struct Rim { wide: f64 = 0.0, color: Color = Color { a: 0.0 }, under: bool = false }
+
+priv fn rim_of(s: Style, see: f64) -> Rim {
+    if s.text.rim <= 0.0 || s.text.visibility != "visible" { return Rim {} }
+    let c: Color = ink_color(s.text.rim_ink, s.text.color)
+    Rim { wide: if c.a > 0.0 { s.text.rim } else { 0.0 }, color: Color { a: c.a * see, ..c }, under: s.text.stroke_first }
+}
+
+priv fn write_rimmed(mut p: Painter, path: svg.PathBuf, c: Color, casts: Vec<Shadow>, see: f64, rim: Rim) {
+    if rim.wide <= 0.0 || path.cmds.len() == 0 || p.words != .Drawn { write_text(mut p, path, c, casts, see); return }
+    let line: svg.PathBuf = svg.path_buf_new(path.cmds.len() * 4)
+    let sc: svg.StrokeScratch = svg.stroke_scratch_new()
+    svg.expand_stroke(path, svg.StrokeStyle { width: rim.wide * p.tf.max_scale(), cap: .Butt, join: .Miter, miter_limit: 4.0 }, 0.1, mut sc, mut line)
+    for k in 0..casts.len() { cast_text(mut p, line, casts[casts.len() - 1 - k], see) }
+    if rim.under { fill_text(mut p, line, rim.color) }
+    write_text(mut p, path, c, casts, see)
+    if !rim.under { fill_text(mut p, line, rim.color) }
+}
+
 @inline(never)
 priv fn cast_text(mut p: Painter, path: svg.PathBuf, x: Shadow, see: f64) {
     if path.cmds.len() == 0 || x.color.a <= 0.0 || p.words == .Blocks { return }
@@ -903,13 +924,14 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let lines: Vec<LineBox> = std.mem.take(mut f.frames[i].lines)
     paint_parts(mut p, d, mut f, id, cells, parts)
     for k in 0..lines.len() {
-        paint_line_marks(mut p, d, mut f, id, cells, parts, lines[k])
+        paint_line_marks(mut p, d, mut f, id, cells, parts, lines[k], false)
         let n: u64 = lines[k].from
         while n < lines[k].to {
             n = paint_run(mut p, f, id, cells, lines[k], n)
             if n < lines[k].to { if !lifted(f, cells[n].frame) { paint_box(mut p, d, mut f, cells[n].frame, false) }; n += 1 }
         }
         paint_dots(mut p, f, id, lines[k])
+        paint_line_marks(mut p, d, mut f, id, cells, parts, lines[k], true)
     }
     outline_parts(mut p, d, mut f, id, parts)
     f.frames[i].cells = move cells
@@ -983,20 +1005,20 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
     }
 }
 
-/// Lines under and over the text of one line.
+/// Lines under and over the text of one line, or those through it, which go over the letters.
 @inline(never)
-priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>, line: LineBox) {
+priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>, line: LineBox, through: bool) {
     let x: f64 = f.frames[id.to_u64()].x
     let y: f64 = f.frames[id.to_u64()].y
     // From the outermost element inwards.
     let k: u32 = id
     loop {
-        if f.look(k).decoration != "none" { underline(mut p, d, mut f, k, cells, line, x, y, x + line_start(cells, line), x + line_end(cells, line)) }
+        if f.look(k).decoration != "none" { underline(mut p, d, mut f, k, cells, line, through, x, y, x + line_start(cells, line), x + line_end(cells, line)) }
         let one: view Frame = f.frames[k.to_u64()]
         if one.out || one.what == .Atom || one.up == NO_NODE || f.look(k).float != "none" { break }
         k = one.up
     }
-    for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); underline(mut p, d, mut f, q.frame, cells, line, x, y, x + q.x + (if q.first { e.l } else { 0.0 }), x + q.x + q.w - (if q.last { e.r } else { 0.0 })) } }
+    for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); underline(mut p, d, mut f, q.frame, cells, line, through, x, y, x + q.x + (if q.first { e.l } else { 0.0 }), x + q.x + q.w - (if q.last { e.r } else { 0.0 })) } }
 }
 
 /// The letters of a line from `from` on, up to a box among them. Answers where that is, or the line's end.
@@ -1009,28 +1031,30 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
     let color: Color = Color { a: 0.0 }
     let casts: Vec<Shadow> = []
     let see: f64 = 1.0
+    let rim: Rim = Rim {}
     for n in from..line.to {
         let c: Cell = cells[n]
         if c.gone { continue }
-        if c.kind == .Atom { write_text(mut p, path, color, casts, see); return n }
+        if c.kind == .Atom { write_rimmed(mut p, path, color, casts, see, rim); return n }
         if c.kind != .Glyph { continue }
         if now.0 != c.frame || now.1 != c.font {
-            write_text(mut p, path, color, casts, see)
+            write_rimmed(mut p, path, color, casts, see, rim)
             path.clear()
             now = (c.frame, c.font)
             let s: view Style = f.look(c.frame)
             color = if s.text.visibility == "visible" { ink_of_text(s) } else { Color { a: 0.0 } }
             see = inline_opacity(f, c.frame, id)
             color.a = color.a * see
+            rim = rim_of(s, see)
             casts = if s.text.visibility == "visible" { s.text.shadows.clone() } else { [] }
         }
         // Clear of where a line through the text goes.
         if p.words == .Blocks && c.w > 0.0 && f.look(c.frame).text.visibility == "visible" { let size: f64 = f.look(c.frame).text.size; for dx in [0.25f64, 0.75] { for dy in [0.12f64, 0.46] { let q: svg.Pt = p.tf.apply(x + c.x + c.w * dx, y + c.y - size * dy); if q.x >= p.cut.x && q.y >= p.cut.y && q.x < p.cut.x + p.cut.w && q.y < p.cut.y + p.cut.h { p.marks.push(Mark { frame: c.frame, x: q.x, y: q.y }) } } } }
-        if color.a <= 0.0 && casts.len() == 0 { continue }
+        if color.a <= 0.0 && casts.len() == 0 && rim.wide <= 0.0 { continue }
         let s: view Style = f.look(c.frame)
         add_glyph(p, f, c, x + c.x, y + c.y, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path)
     }
-    write_text(mut p, path, color, casts, see)
+    write_rimmed(mut p, path, color, casts, see, rim)
     line.to
 }
 
@@ -1060,34 +1084,89 @@ priv fn line_end(cells: Vec<Cell>, l: LineBox) -> f64 {
      let n: u64 = l.to; while n > l.from && (cells[n - 1].kind is .Space | .Newline || cells[n - 1].gone) { n -= 1 }; if n > l.from { cells[n - 1].x + cells[n - 1].w } else { l.x } }
 
 /// The line `text-decoration` puts under, over or through text, with gaps where letters cross it.
-priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, x0: f64, x1: f64) {
+priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
     let s: Style = f.look(id).to_owned()
     if s.text.visibility != "visible" || x1 <= x0 { return }
-    if s.decoration_style != "solid" { report(mut f, d, id, "`text-decoration-style: ${s.decoration_style}` is drawn as `solid`") }
-    let thick: f64 = std.f64.max(1.0, std.f64.round(px_of(s.decoration_width, .Some(s.text.size)) ?? s.text.size / 16.0))
+    // What the size of the text gives, and the whole pixels that are drawn of it.
+    let asked: Option<f64> = px_of(s.decoration_width, .Some(s.text.size))
+    let raw: f64 = std.f64.max(1.0, if asked is .Some(w) { std.f64.round(w) } else { s.text.size / 10.0 })
+    let thick: f64 = std.f64.floor(raw)
     let color: Color = ink_color(s.decoration_color, ink_of_text(s))
     let base: f64 = std.f64.round(oy + l.base)
-    let (up, _, _) = font_reach(f, f.frames[id.to_u64()].style)
+    let (above, _, _) = font_reach(f, f.frames[id.to_u64()].style)
+    let up: f64 = std.f64.round(above)
     for kind in split_top(s.decoration, ' ') {
-        let y: f64 = match kind { "underline" => base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.max(1.0, std.f64.ceil(thick / 2.0))), "line-through" => std.f64.round(base - up / 3.0 - thick / 2.0), "overline" => base - up - thick, _ => continue }
+        if (kind == "line-through") != through { continue }
+        let y: f64 = match kind { "underline" => base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)), "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style is "dotted" | "dashed" { std.f64.floor(at) } else { std.f64.round(at) } }, "overline" => base - up - thick, _ => continue }
         let gaps: Vec<(f64, f64)> = []
-        if kind == "underline" && !s.text.through { crossed(p, f, cells, l, ox, oy, y, thick, mut gaps) }
+        // The second line of a double one, and the middle of a wave, are this much further out.
+        let next: f64 = if kind == "overline" { -thick - 1.0 } else { thick + 1.0 }
+        let shape: str = s.decoration_style.clone()
+        let high: f64 = match shape { "double" => thick * 2.0 + 1.0, "wavy" => thick * 3.0 + 1.0, _ => thick }
+        if kind == "underline" && !s.text.through { crossed(p, f, cells, l, ox, oy, y, high, thick, mut gaps) }
         gaps.push((x1 + 1e6, x1 + 1e6))
         let at: f64 = x0
         let all: svg.PathBuf = svg.path_buf_new(8)
         for g in gaps.view_of() {
             let (from, to): (f64, f64) = g
             let end: f64 = std.f64.min(from, x1)
-            if end > at { add_box(mut all, Rect { x: at, y, w: end - at, h: thick }, Corners {}) }
+            if end > at {
+                if shape == "solid" || shape == "double" { add_box(mut all, Rect { x: at, y, w: end - at, h: thick }, Corners {}) } else { add_box(mut all, Rect { x: if at == x0 { at - 1.0 } else { at }, y: y - high * 2.0, w: end - at + (if at == x0 { 1.0 } else { 0.0 }), h: high * 5.0 }, Corners {}) }
+                if shape == "double" { add_box(mut all, Rect { x: at, y: y + next, w: end - at, h: thick }, Corners {}) }
+            }
             at = std.f64.max(at, to)
         }
+        if !(shape is "solid" | "double") { let line: svg.PathBuf = drawn_line(shape, if shape == "wavy" { x0 } else { std.f64.floor(x0) }, if shape == "wavy" { x1 } else { std.f64.floor(x0) + x1 - x0 }, y, thick, if kind == "line-through" { 0.0 } else { next }); fill_within(mut p, line, all, Rect { x: x0 - 1.0, y: y - high * 2.0, w: x1 - x0 + 2.0, h: high * 5.0 }, color, s.text.shadows); continue }
         if s.text.shadows.len() > 0 { let there: svg.PathBuf = all.clone(); bend(mut there, 0, p.tf); for k in 0..s.text.shadows.len() { cast_text(mut p, there, s.text.shadows[s.text.shadows.len() - 1 - k], 1.0) } }
         fill(mut p, all, color)
     }
 }
 
-/// Where glyphs come through the band from `y` to `y + thick`, with a line's thickness to spare.
-priv fn crossed(p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, thick: f64, mut out: Vec<(f64, f64)>) {
+/// A dotted, dashed or wavy line from `x0` to `x1`, as Chromium draws them.
+priv fn drawn_line(shape: str, x0: f64, x1: f64, y: f64, thick: f64, next: f64) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(64)
+    let long: f64 = x1 - x0
+    if shape == "wavy" {
+        let (step, tall): (f64, f64) = (0.5 + std.f64.round(2.0 * thick + 0.5), 0.5 + std.f64.round(3.0 * thick + 0.5))
+        let mid: f64 = y + next + 0.5
+        let line: svg.PathBuf = svg.path_buf_new(64)
+        let x: f64 = x0
+        line.move_to(x, mid)
+        for _ in 0..20_000 { if x >= x1 { break }; line.cubic_to(x + step, mid + tall, x + step, mid - tall, x + 2.0 * step, mid); x += 2.0 * step }
+        let sc: svg.StrokeScratch = svg.stroke_scratch_new()
+        svg.expand_stroke(line, svg.StrokeStyle { width: thick, cap: .Butt, join: .Miter, miter_limit: 4.0 }, 0.1, mut sc, mut out)
+        return out
+    }
+    let dot: bool = shape == "dotted"
+    let dash: f64 = if dot { thick } else if thick >= 3.0 { thick * 2.0 } else { thick * 3.0 }
+    let gap: f64 = if dot || thick >= 3.0 { thick } else { thick * 2.0 }
+    // One more dash or one less, by which leaves the gaps nearest to that.
+    let n: f64 = std.f64.max(1.0, std.f64.floor((long + gap) / (dash + gap)))
+    let (wide, tight): (f64, f64) = (if n > 1.0 { (long - n * dash) / (n - 1.0) } else { 0.0 }, (long - (n + 1.0) * dash) / n)
+    if tight > 0.0 && (n <= 1.0 || (tight - gap).abs() < (wide - gap).abs()) { n += 1.0; wide = tight }
+    let round: f64 = if dot && thick > 3.0 { thick / 2.0 } else { 0.0 }
+    for k in 0..std.f64.min(n, 20_000.0).to_u64() {
+        let x: f64 = x0 + k.to_f64() * (dash + wide)
+        add_box(mut out, Rect { x, y, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
+    }
+    out
+}
+
+/// Fills `line` where `inside` lets it.
+priv fn fill_within(mut p: Painter, line: svg.PathBuf, inside: svg.PathBuf, r: Rect, color: Color, shadows: Vec<Shadow>) {
+    if shadows.len() > 0 { let there: svg.PathBuf = line.clone(); bend(mut there, 0, p.tf); for k in 0..shadows.len() { cast_text(mut p, there, shadows[shadows.len() - 1 - k], 1.0) } }
+    let a: Area = reach_of(p, grown(r, 1.0))
+    if no_area(a) { return }
+    let (ink, hole): (svg.Canvas, svg.Canvas) = (mask_of(mut p, line), mask_of(mut p, inside))
+    let c: u32 = packed(color)
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 { let m: u32 = px_at(ink, x, y) >> 24; if m > 0 { px_put(mut p.cv, x, y, over(px_at(p.cv, x, y), dim(dim(c, m), px_at(hole, x, y) >> 24))) } } }
+    let all: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+    hand_back(mut p, move ink, all)
+    hand_back(mut p, move hole, all)
+}
+
+/// Where glyphs come through the band from `y` to `y + high`, with a line's thickness to spare.
+priv fn crossed(p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, mut out: Vec<(f64, f64)>) {
     let flat: svg.PathBuf = svg.path_buf_new(64)
     let base: f64 = std.f64.round(oy + l.base)
     for n in l.from..l.to {
@@ -1114,7 +1193,7 @@ priv fn crossed(p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: 
                 let r: f64 = 1.0 - t
                 let gx: f64 = r * r * r * px + 3.0 * r * r * t * a + 3.0 * r * t * t * c + t * t * t * x
                 let gy: f64 = r * r * r * py + 3.0 * r * r * t * b + 3.0 * r * t * t * e + t * t * t * q
-                if gy > y && gy < y + thick { lo = std.f64.min(lo, gx); hi = std.f64.max(hi, gx) }
+                if gy > y && gy < y + high { lo = std.f64.min(lo, gx); hi = std.f64.max(hi, gx) }
             }
             px = x
             py = q

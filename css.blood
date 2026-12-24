@@ -64,13 +64,11 @@ pub enum Simple {
     State(State),
     /// States a still picture is never in, such as `:hover`.
     Never,
-    /// A state this does not work out yet. It never matches, and is reported.
-    Unsure(str),
 }
 
 /// What an element's own attributes decide.
 @derive(Copy, Eq)
-pub enum State { Checked, Disabled, Enabled, Link, Open, PlaceholderShown, Required, Optional, ReadOnly, ReadWrite, Valid, Invalid, Indeterminate, Back, Forth }
+pub enum State { Checked, Disabled, Enabled, Link, Open, PlaceholderShown, Required, Optional, ReadOnly, ReadWrite, Valid, Invalid, Indeterminate, Back, Forth, InRange, OutOfRange, Default }
 
 /// Simple selectors on one element; `comb` is how it relates to the one before it.
 pub struct Compound { pub simples: Vec<Simple>, pub comb: u8 }
@@ -78,7 +76,6 @@ pub struct Compound { pub simples: Vec<Simple>, pub comb: u8 }
 pub struct Selector { pub parts: Vec<Compound>, pub pseudo: str, pub spec: u32 }
 
 priv const NEVER_STATES: [str; 26] = ["target-within", "target-current", "fullscreen", "modal", "picture-in-picture", "playing", "paused", "muted", "seeking", "local-link", "current", "past", "hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "user-invalid", "user-valid", "autofill", "-moz-focusring", "-moz-ui-invalid", "popover-open", "host"]
-priv const UNSURE_STATES: [str; 3] = ["in-range", "out-of-range", "default"]
 /// Brackets inside brackets in one selector, and the length of one selector after nesting. Both are
 /// far beyond real pages; without them a few hundred bytes of CSS could use up all memory.
 priv const MAX_DEPTH: u64 = 32
@@ -246,6 +243,9 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
             else if name == "read-write" { cur.push(.State(.ReadWrite)) }
             else if name == "valid" { cur.push(.State(.Valid)) }
             else if name == "invalid" { cur.push(.State(.Invalid)) }
+            else if name == "in-range" { cur.push(.State(.InRange)) }
+            else if name == "out-of-range" { cur.push(.State(.OutOfRange)) }
+            else if name == "default" { cur.push(.State(.Default)) }
             else if name == "indeterminate" { cur.push(.State(.Indeterminate)) }
             else if name == "only-child" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: false }); cur.push(.Nth { a: 0, b: 1, last: true, of_type: false }) }
             else if name == "only-of-type" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: true }); cur.push(.Nth { a: 0, b: 1, last: true, of_type: true }) }
@@ -270,7 +270,6 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
             }
             else if name.starts_with("nth-") { let .Some((x, y)) = nth_of(arg) else { return .None }; cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
             else if one_of(NEVER_STATES, name) || name.starts_with("-webkit-") { cur.push(.Never) }
-            else if one_of(UNSURE_STATES, name) { cur.push(.Unsure(name)) }
             else { return .None }
             continue
         }
@@ -533,7 +532,7 @@ priv fn flush(mut sh: Sheet, mut decls: Vec<Decl>, at: Place, line: u32, base: s
     let layer: u32 = layer_index(mut sh, at.layer)
     match move parse_selectors(at.parent) {
         .Some(sels) => {
-            for s in sels { report_unsure(mut sh, s, first) }
+            for s in sels { report_nested(mut sh, s, first) }
             sh.rules.push(Rule { sels: move sels, text: at.parent.clone(), decls: move mine, layer, within: at.within.clone(), line: first })
         },
         // Browsers throw rules for the insides of another browser away, and so does this.
@@ -555,24 +554,11 @@ priv fn for_others(s: str) -> bool {
     false
 }
 
-/// Whether a selector asks for a state that is not worked out.
-priv fn unsure_in(list: Vec<Selector>) -> bool {
-    for s in list { for p in s.parts { for one in p.simples { match one {
-        .Unsure(_) => return true,
-        .Is(l) | .Not(l) => { if unsure_in(l) { return true } },
-        .Has { text: _, list: l } => { if unsure_in(l) { return true } },
-        .NthOf { a: _, b: _, last: _, text: _, list: l } => { if unsure_in(l) { return true } },
-        _ => {},
-    } } } }
-    false
-}
-
-priv fn report_unsure(mut sh: Sheet, s: Selector, line: u32) {
+priv fn report_nested(mut sh: Sheet, s: Selector, line: u32) {
     for p in s.parts { for one in p.simples { match one {
-        .Unsure(name) => note(mut sh, line, "`:$name` is not worked out, so it never matches"),
-        .Is(list) | .Not(list) => { for x in list { report_unsure(mut sh, x, line) } },
-        .Has { text: _, list } => { for x in list { report_unsure(mut sh, x, line); for q in x.parts { for y in q.simples { if y is .NthOf { .. } { note(mut sh, line, "`:nth-child(.. of ..)` inside `:has()` never matches yet") } } } } },
-        .NthOf { a: _, b: _, last: _, text: _, list } => { for x in list { report_unsure(mut sh, x, line) } },
+        .Is(list) | .Not(list) => { for x in list { report_nested(mut sh, x, line) } },
+        .Has { text: _, list } => { for x in list { report_nested(mut sh, x, line); for q in x.parts { for y in q.simples { if y is .NthOf { .. } { note(mut sh, line, "`:nth-child(.. of ..)` inside `:has()` never matches yet") } } } } },
+        .NthOf { a: _, b: _, last: _, text: _, list } => { for x in list { report_nested(mut sh, x, line) } },
         _ => {},
     } } }
 }
@@ -596,7 +582,7 @@ priv fn supports_holds(cond: str, depth: u64) -> Option<bool> {
         if t == "and" { either = false; continue }
         if t == "or" { either = true; continue }
         let one: bool = false
-        if t.starts_with("selector(") && t.ends_with(")") { one = match parse_selectors(t[9..t.len() - 1]) { .Some(l) => !unsure_in(l), .None => false }; if flip { one = !one; flip = false }; out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one }); continue }
+        if t.starts_with("selector(") && t.ends_with(")") { one = match parse_selectors(t[9..t.len() - 1]) { .Some(_) => true, .None => false }; if flip { one = !one; flip = false }; out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one }); continue }
         if !t.starts_with("(") || !t.ends_with(")") { return .None }
         let inner: str = t[1..t.len() - 1].trim().clone()
         if inner.starts_with("(") || inner.starts_with("not ") {
