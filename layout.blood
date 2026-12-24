@@ -67,6 +67,8 @@ pub struct Frame {
     mark_text: str = "",
     /// The box that holds these words, shaped but not laid out.
     mark_box: u32 = NO_NODE,
+    /// How far a first letter that is raised over them moves the lines down; below 0 without such a letter.
+    push: f64 = -1.0,
     /// This is the marker, inside a list item.
     marks_itself: bool = false,
     /// The boxes in a drawing, for an SVG.
@@ -555,12 +557,15 @@ priv fn split_first(d: Dom, mut f: Flow, id: u32, container: Option<u32>) {
     }
     let own_style: u64 = f.frames[id.to_u64()].style.to_u64()
     let s: Style = f.css.style(d, node, "first-letter", .Some(f.styles[own_style]), container)
+    let raised: bool = s.initial[0] > 0.0
+    if raised { raise_letter(mut f, id, mut s) }
     let floats: bool = s.float != "none"
     let own: u32 = add_style(mut f, move s)
     let made: u32 = add_frame(mut f, NO_NODE, if floats { .Block } else { .Inline }, own, id)
     let text: u32 = add_frame(mut f, NO_NODE, .Text, own, made)
     f.frames[text.to_u64()].text = move letter
     f.frames[made.to_u64()].kids = [text]
+    if raised { trim_letter(d, mut f, made, id) }
     f.frames[t.to_u64()].text = move rest
     let kids: Vec<u32> = f.frames[me].kids[..at].to_vec()
     kids.push(made)
@@ -836,6 +841,7 @@ priv fn report_missing(mut f: Flow, n: Node, s: Style) {
     if kind == "date" { f.css.say(n.line, "the width of the field for a date or time is an estimate") }
     if s.sums.len() > 0 && (kind != "" || n.tag is "img" | "svg" | "video" | "canvas" | "iframe" || s.display.starts_with("table")) { f.css.say(n.line, "`calc-size()` on a picture, a control or a part of a table takes only the size it starts from") }
     for x in s.sums { if x.which is 3 | 4 | 5 && x.text.contains("%") { f.css.say(n.line, "percentages in the `calc-size()` of a height count as nothing") } }
+    if s.initial[0] > 0.0 { f.css.say(n.line, "`initial-letter` does nothing here: it is for `::first-letter`") }
     if n.tag is "video" | "canvas" | "iframe" { f.css.say(n.line, "`<${n.tag}>` gets a box, but what is in it is not drawn yet") }
 }
 
@@ -1039,6 +1045,75 @@ priv fn own_limit(d: Dom, f: Flow, id: u32, want: Size, cw: Option<f64>) -> f64 
     let e: Edges = edges(f.look(id), cw ?? 0.0)
     let w: f64 = own_width(d, f, id) + e.l + e.r
     limit_in(want, w, w, e, cw)
+}
+
+/// How high the capitals of a style are.
+priv fn cap_height_of(f: Flow, t: TextStyle) -> f64 {
+    if f.fonts.len() == 0 { return t.size * 0.7 }
+    let one: view Font = f.fonts[face_for(f.fonts, t).to_u64()]
+    one.cap_height / one.upem * t.size
+}
+
+/// Makes a first letter with `initial-letter` as high as the lines it is to fill, from the capitals of the first one to the
+/// baseline of the last, and lets it float with its own baseline on that of the line it stands on.
+@inline(never)
+priv fn raise_letter(mut f: Flow, id: u32, mut s: Style) {
+    let i: u64 = id.to_u64()
+    let own: u32 = f.frames[i].style
+    let (up, down) = line_reach(f, own)
+    let line: f64 = up + down
+    let (high, on): (f64, f64) = (s.initial[0], s.initial[1])
+    let small: f64 = cap_height_of(f, f.styles[own.to_u64()].text)
+    let tall: f64 = small + (high - 1.0) * line
+    s.text.adjust = [0.0, 0.0]
+    let now: f64 = cap_height_of(f, s.text)
+    if now <= 0.0 || tall <= 0.0 { return }
+    s.text.size = std.f64.min(s.text.size * tall / now, MAX_PX)
+    // A line whose baseline is at the bottom of the capitals.
+    let (a, b): (f64, f64) = if f.fonts.len() == 0 { (s.text.size, 0.0) } else { let (x, y, _) = font_box(f, face_for(f.fonts, s.text), s.text.size); (x, y) }
+    // The baseline is on a whole pixel.
+    tall = std.f64.ceil(tall - 0.01)
+    s.text.line = .Px(2.0 * tall - a + b)
+    s.display = "block"
+    s.sizing = "content-box"
+    s.width = .Auto
+    s.height = px(tall)
+    // One that floats already is as large, but stands where a float does.
+    if s.float != "none" { return }
+    s.float = if f.styles[own.to_u64()].text.rtl { "right" } else { "left" }
+    let e: Edges = edges(s, 0.0)
+    let push: f64 = std.f64.max(0.0, (high - on) * line)
+    // The lines stay free of it down to its own end, or as many as it asks for when that is more.
+    let base: f64 = up + (high - 1.0) * line
+    let free: f64 = std.f64.max(if on > high { on * line } else { 0.0 }, base + e.b) + e.mt + e.mb
+    let top: f64 = base - tall + e.mt - e.t - push
+    s.margin[0] = px(top)
+    s.margin[2] = px(free - push - top - e.t - tall - e.b)
+    f.frames[i].push = push
+}
+
+/// Cuts such a letter to its ink on both sides, and adds what goes below the baseline. In whole pixels, as Chromium does.
+@inline(never)
+priv fn trim_letter(d: Dom, mut f: Flow, id: u32, up: u32) {
+    if f.fonts.len() == 0 { return }
+    shape_once(d, mut f, id)
+    let size: f64 = f.look(id).text.size
+    let path: svg.PathBuf = svg.path_buf_new(64)
+    let x: f64 = 0.0
+    for c in f.frames[id.to_u64()].cells {
+        if c.kind == .Glyph { let one: view Font = f.fonts[c.font.to_u64()]; one.outline(c.glyph, x + c.dx, 0.0, size / one.upem, mut path) }
+        x += c.w
+    }
+    let ink: svg.BBox = box_over(path)
+    if !(ink.max_x > ink.min_x) { return }
+    let (from, to): (f64, f64) = (std.f64.floor(ink.min_x), std.f64.ceil(ink.max_x))
+    let i: u64 = id.to_u64()
+    let n: u64 = f.frames[i].cells.len()
+    for k in 0..n { if f.frames[i].cells[k].kind == .Glyph { f.frames[i].cells[k].dx -= from } }
+    f.frames[i].cells[n - 1].w += to - from - x
+    let own: u64 = f.frames[i].style.to_u64()
+    let first: [f64; 2] = f.styles[own].initial
+    if first[1] <= first[0] && f.frames[up.to_u64()].push >= 0.0 { f.styles[own].margin[2] = px(px_or(f.styles[own].margin[2], 0.0, 0.0) + std.f64.max(0.0, std.f64.round(ink.max_y))) }
 }
 
 /// A border box after the calculation of a `calc-size()`, if it has one.
@@ -2254,7 +2329,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     // Where a line starts, for boxes out of the flow.
     let side: f64 = if rtl { e.l + cw } else { e.l }
     // Empty inline elements without edges make no line.
-    let hollow: bool = cells.len() > 0 && f.frames[me].control == ""
+    let hollow: bool = cells.len() > 0 && f.frames[me].control == "" && f.frames[me].push < 0.0
     for c in cells { if !(c.kind is .Open | .Close | .Wall) || c.w != 0.0 { hollow = false } }
     let among: bool = f.low > f.at[1]
     for c in cells { if marks_float(f, id, c) { among = true } }
