@@ -62,8 +62,12 @@ Done:
   remembers its last answer. `Room` says what a box may be high and whether percentages inside have a height to refer to.
 - `float.blood`: floats, `clear`, lines and blocks beside them, by Chromium's rules. `Flow.floats` is the list of the box that keeps them in
   and `Flow.at` the place in it of what is being laid out. A page without floats goes past all of this.
-- `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` for rows. `table.blood`: column widths, spans,
+- `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` both ways. `named.blood`: named lines and areas,
+  `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths, spans,
   shared borders, captions, and rows and cells for what stands loose in a table.
+- `marker.blood`: markers inside and outside, numbers, letters and strings, `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
+  is open, a block with the rest.
+- `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead. `perspective` is reported.
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host calls
   `wanted_pictures`, reads the bytes and passes a `read_picture` for each; `data:` URLs need no host.
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
@@ -90,7 +94,8 @@ Done:
   Every finding has `from`: the declarations behind it, through inheritance and `var()`. `inspect` lists for each
   box the author's rules that count, with the declarations that won. Colours of pseudo-elements are followed in
   findings only. `inspect` leaves out the browser's rules and custom properties that nothing on the element takes.
-- `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON.
+- `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
+  transform moves it.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and pictures in; `report`, `inspect`, `styles`,
   `height` and `draw` (any rows) out, `scroll` for fixed and sticky boxes. It lays out when an answer needs it and forgets that on a change.
 - `cabi/`: the C interface over `Page`, a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
@@ -107,9 +112,9 @@ what follows `auto`). Without a report: a moving GIF or WebP shows its first fra
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
-values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
-All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
-so are the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
+values on native form controls (listed in `bench/styles.py`).
+All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -134,10 +139,18 @@ that make these pages are not kept here. Known differences, left as they are:
 - on purpose: collapsed borders of rows without borders, and an inline box's edge counted with the widest word.
 `safe` and `unsafe` are reported.
 
+Of grids with names: 360 random ones with areas, named lines, the shorthands and subgrids in subgrids: 32 are off, nearly all by items of a subgrid that
+ask for lines it does not have. Of transforms: 1,804 random boxes in boxes, in three dimensions too: none is off.
+
 Of floats: 700 random boxes of floats, cleared blocks, text and boxes that keep floats out, counted the same way: 34 are off, and 52 of 700 from right to
 left, most of them by the place of a box with nothing in it. Known differences: an empty box after a `<br>` or after floats, `clear` on a block that
 is empty itself beside a float without a height, a `<br clear>` at the end of an inline box (it clears here, not in Chromium), and an empty box with
 only padding at the end of a full line.
+
+Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw, in 0.03 to 0.22 s and
+18 to 161 MB. The pages and the scripts that save and compare them are not kept here. On 6 of
+the 19 that were compared more than 95% of the boxes are within a pixel of Chromium's place for them. Over all 21,000 boxes it is 57%, as one wrong height moves
+everything under it. One is written for quirks mode and cannot come out right.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.

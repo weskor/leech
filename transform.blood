@@ -1,0 +1,123 @@
+/// Where `translate`, `rotate`, `scale` and `transform` take a box. What happens in three dimensions is seen from straight ahead:
+/// without `perspective`, which is refused, depth only shows in how boxes get narrower as they turn away.
+namespace leech
+
+/// The four properties in their order, about `transform-origin`.
+priv fn transform_of(s: Style, r: Rect) -> svg.Transform {
+    let cx: f64 = r.x + px_or(s.pivot[0], r.w, 0.0)
+    let cy: f64 = r.y + px_or(s.pivot[1], r.h, 0.0)
+    let t: svg.Transform = svg.tf_translate(cx + px_or(s.translate[0], r.w, 0.0), cy + px_or(s.translate[1], r.h, 0.0))
+    if s.rotate != 0.0 { t = svg.tf_mul(t, svg.tf_rotate_deg(s.rotate)) }
+    t = svg.tf_mul(t, svg.tf_scale(s.scale[0], s.scale[1]))
+    let deep: bool = false
+    for m in s.moves { if m is .Solid(_) { deep = true } }
+    if deep { t = svg.tf_mul(t, seen_flat(s, r)) } else { for m in s.moves { t = svg.tf_mul(t, flat_move(m, r)) } }
+    svg.tf_mul(t, svg.tf_translate(-cx, -cy))
+}
+
+priv fn flat_move(m: Move, r: Rect) -> svg.Transform {
+    match m {
+        .By { x, y } => svg.tf_translate(px_or(x, r.w, 0.0), px_or(y, r.h, 0.0)),
+        .Scale { x, y } => svg.tf_scale(x, y),
+        .Turn(v) => svg.tf_rotate_deg(v),
+        .Skew { x, y } => svg.Transform { a: 1.0, b: std.f64.tan(y * std.f64.PI / 180.0), c: std.f64.tan(x * std.f64.PI / 180.0), d: 1.0, e: 0.0, f: 0.0 },
+        .Matrix(v) => svg.Transform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] },
+        .Solid(_) => svg.tf_identity(),
+    }
+}
+
+/// A list of functions of which some work in depth, multiplied out and then seen from straight ahead.
+@inline(never)
+priv fn seen_flat(s: Style, r: Rect) -> svg.Transform {
+    let all: [f64; 16] = lifted_by(s.pivot_z)
+    for m in s.moves {
+        all = stacked(all, match m { .Solid(v) => v, _ => { let t: svg.Transform = flat_move(m, r); [t.a, t.b, 0.0, 0.0, t.c, t.d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, t.e, t.f, 0.0, 1.0] } })
+    }
+    all = stacked(all, lifted_by(-s.pivot_z))
+    svg.Transform { a: all[0], b: all[1], c: all[4], d: all[5], e: all[12], f: all[13] }
+}
+
+priv fn lifted_by(z: f64) -> [f64; 16] { [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, z, 1.0] }
+
+priv fn stacked(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
+    let out: [f64; 16] = lifted_by(0.0)
+    for c in 0..4 { for r in 0..4 { let n: f64 = 0.0; for k in 0..4 { n += a[k * 4 + r] * b[c * 4 + k] }; out[c * 4 + r] = n } }
+    out
+}
+
+/// A turn of `deg` about a line through the origin.
+priv fn turned_about(x: f64, y: f64, z: f64, deg: f64) -> [f64; 16] {
+    let long: f64 = std.f64.sqrt(x * x + y * y + z * z)
+    if long == 0.0 { return lifted_by(0.0) }
+    let (x, y, z): (f64, f64, f64) = (x / long, y / long, z / long)
+    let a: f64 = deg * std.f64.PI / 180.0
+    let (s, c): (f64, f64) = (std.f64.sin(a), std.f64.cos(a))
+    let d: f64 = 1.0 - c
+    [x * x * d + c, x * y * d + z * s, x * z * d - y * s, 0.0, x * y * d - z * s, y * y * d + c, y * z * d + x * s, 0.0, x * z * d + y * s, y * z * d - x * s, z * z * d + c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// One function of `transform`.
+priv fn one_move(s: str, c: Around) -> Option<Move> {
+    let .Some((name, arg)) = call(s) else { return .None }
+    let a: Vec<str> = split_top(arg, ',')
+    if a.len() == 0 { return .None }
+    if name.starts_with("translate") {
+        let zero: str = "0"
+        let (x, y, z): (str, str, str) = match (name, a.len()) {
+            ("translate", 1) | ("translatex", 1) => (a[0].clone(), zero.clone(), zero),
+            ("translate", 2) => (a[0].clone(), a[1].clone(), zero),
+            ("translatey", 1) => (zero.clone(), a[0].clone(), zero),
+            ("translatez", 1) => (zero.clone(), zero, a[0].clone()),
+            ("translate3d", 3) => (a[0].clone(), a[1].clone(), a[2].clone()),
+            _ => return .None,
+        }
+        let .Some(x) = length(x, c) else { return .None }
+        let .Some(y) = length(y, c) else { return .None }
+        let .Some(z) = pixels(z, c) else { return .None }
+        // Depth only shows when the box turns away as well. Beside a percentage it is left out.
+        if z != 0.0 { if px_of(x, .None) is .Some(right) && px_of(y, .None) is .Some(down) { let m: [f64; 16] = lifted_by(z); m[12] = right; m[13] = down; return .Some(.Solid(m)) } }
+        return .Some(.By { x, y })
+    }
+    let n: Vec<f64> = []
+    let turns: bool = name is "rotate" | "rotatex" | "rotatey" | "rotatez" || name.starts_with("skew")
+    for k in 0..a.len() { match (if turns || name == "rotate3d" && k == 3 { angle(a[k], c) } else { share(a[k], c, 1.0) }) { .Some(x) => n.push(x), .None => return .None } }
+    match (name, n.len()) {
+        ("rotate", 1) | ("rotatez", 1) => .Some(.Turn(n[0])),
+        ("rotatex", 1) => .Some(.Solid(turned_about(1.0, 0.0, 0.0, n[0]))),
+        ("rotatey", 1) => .Some(.Solid(turned_about(0.0, 1.0, 0.0, n[0]))),
+        ("rotate3d", 4) => .Some(.Solid(turned_about(n[0], n[1], n[2], n[3]))),
+        ("skew", 1) | ("skewx", 1) => .Some(.Skew { x: n[0], y: 0.0 }),
+        ("skew", 2) => .Some(.Skew { x: n[0], y: n[1] }),
+        ("skewy", 1) => .Some(.Skew { x: 0.0, y: n[0] }),
+        ("scale", 1) => .Some(.Scale { x: n[0], y: n[0] }),
+        ("scale", 2) => .Some(.Scale { x: n[0], y: n[1] }),
+        ("scalex", 1) => .Some(.Scale { x: n[0], y: 1.0 }),
+        ("scaley", 1) => .Some(.Scale { x: 1.0, y: n[0] }),
+        ("scalez", 1) => .Some(.Solid([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, n[0], 0.0, 0.0, 0.0, 0.0, 1.0])),
+        ("scale3d", 3) => .Some(.Solid([n[0], 0.0, 0.0, 0.0, 0.0, n[1], 0.0, 0.0, 0.0, 0.0, n[2], 0.0, 0.0, 0.0, 0.0, 1.0])),
+        ("matrix", 6) => .Some(.Matrix([n[0], n[1], n[2], n[3], n[4], n[5]])),
+        ("matrix3d", 16) => {
+            // The last row is what makes far things small.
+            if n[3] != 0.0 || n[7] != 0.0 || n[11] != 0.0 || n[15] != 1.0 { return .None }
+            let m: [f64; 16] = lifted_by(0.0)
+            for k in 0..16 { m[k] = n[k] }
+            .Some(.Solid(m))
+        },
+        _ => .None,
+    }
+}
+
+/// For every frame that a transform touches, the smallest upright box around where it ends up on the page.
+priv fn shown_at(f: Flow) -> Vec<Option<Rect>> {
+    let out: Vec<Option<Rect>> = Vec.filled(f.frames.len(), .None)
+    let next: Vec<(u32, svg.Transform, bool)> = [(0, svg.tf_identity(), false)]
+    while next.len() > 0 {
+        let (id, t, any): (u32, svg.Transform, bool) = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        let one: view Frame = f.frames[id.to_u64()]
+        if one.what is .Block | .Atom && moved(f.look(id)) { t = svg.tf_mul(t, transform_of(f.look(id), frame_rect(f, id))); any = true }
+        if any { out[id.to_u64()] = .Some(bounds(t, frame_rect(f, id))) }
+        for k in one.kids { next.push((k, t, any)) }
+    }
+    out
+}

@@ -64,7 +64,7 @@ def same(name, a, b):
     return a == b
 
 SAME = {
-    "min-width": {"0px": "auto"}, "min-height": {"0px": "auto"}, "row-gap": {"normal": "0px"}, "column-gap": {"normal": "0px"},
+    "min-width": {"0px": "auto"}, "min-height": {"0px": "auto"}, 
     "grid-auto-rows": {"auto": "none"},
     **{n: {"flow-start": "flex-start", "flow-end": "flex-end"} for n in ("align-items", "align-self", "align-content", "justify-items", "justify-self", "justify-content")},
 }

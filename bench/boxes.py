@@ -5,8 +5,7 @@
 
 Runs `./leech inspect` and headless Chromium, both with the fonts in bench/fonts, and prints the boxes
 that are more than half a pixel off; `--all` lists every one. Needs `chromium` on the PATH, or its path
-in $CHROMIUM. Elements inside an SVG are left out, and so are those in
-something scaled or rotated, as Chromium's boxes take that in and ours do not.
+in $CHROMIUM. Elements inside an SVG are left out.
 """
 import base64, html, json, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -22,8 +21,8 @@ SCRIPT = """<script>addEventListener('load', async () => {
   const out = [];
   for (const e of document.querySelectorAll('html, body, body *')) {
     if (e.ownerSVGElement) continue;
-    const r = e.getBoundingClientRect(), turned = p => { const s = getComputedStyle(p); return s.transform + s.scale + s.rotate != 'nonenonenone' || (p.parentElement && turned(p.parentElement)) };
-    out.push({tag: e.tagName.toLowerCase(), box: [r.x, r.y, r.width, r.height], turned: !!turned(e)});
+    const r = e.getBoundingClientRect();
+    out.push({tag: e.tagName.toLowerCase(), box: [r.x, r.y, r.width, r.height]});
   }
   const p = document.createElement('pre'); p.id = 'boxes'; p.textContent = JSON.stringify({w: innerWidth, h: innerHeight, out});
   document.body.append(p);
@@ -48,7 +47,7 @@ def page(job):
     name, src, w, h = job
     theirs = chromium(name, src, w, h)
     got = subprocess.run([str(HERE.parent / "leech"), "inspect", str(src), str(w), str(h), str(HERE / "fonts")], capture_output=True, text=True)
-    if got.returncode: return name, [], 0, 0, f"leech failed: {got.stderr[-300:]}"
+    if got.returncode: return name, [], 0, f"leech failed: {got.stderr[-300:]}"
     ours = json.loads(got.stdout)
     mine = {b["node"]: b for b in ours["boxes"]}
     # `leech style` lists every element, so it lines the two trees up.
@@ -56,13 +55,13 @@ def page(job):
     skip, order, inside = {"head", "title", "style", "script", "meta", "link"}, [], {"rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop", "use", "symbol", "text", "tspan"}
     for e in listed:
         if e["tag"] not in skip | inside: order.append(e)
-    if [e["tag"] for e in order] != [e["tag"] for e in theirs]: return name, [], 0, 0, "the trees differ"
-    off, turned = [], 0
+    if [e["tag"] for e in order] != [e["tag"] for e in theirs]: return name, [], 0, "the trees differ"
+    off = []
     for a, b in zip(order, theirs):
-        box = mine.get(a["node"], {"box": [0, 0, 0, 0]})["box"]
-        if b["turned"]: turned += 1; continue
+        one = mine.get(a["node"], {"box": [0, 0, 0, 0]})
+        box = one.get("shown", one["box"])
         if any(abs(x - y) > 0.5 for x, y in zip(box, b["box"])): off.append((a, box, [round(v, 2) for v in b["box"]]))
-    return name, off, len(order), turned, ""
+    return name, off, len(order), ""
 
 def main():
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
@@ -74,9 +73,9 @@ def main():
         jobs = [(Path(file).stem, Path(file), int(w), int(h))]
     bad = 0
     with ThreadPoolExecutor(4) as pool:
-        for name, off, count, turned, err in pool.map(page, jobs):
+        for name, off, count, err in pool.map(page, jobs):
             bad += len(off) + bool(err)
-            print(f"{name:14}{err or f'{count:5} boxes{len(off):6} off'}{f', {turned} in something scaled or rotated not compared' if turned else ''}")
+            print(f"{name:14}{err or f'{count:5} boxes{len(off):6} off'}")
             for a, x, y in off if "--all" in sys.argv else off[:4]: print(f"    {a['tag']}:{a['line']}  {x}, Chromium {y}")
     sys.exit(bad > 0)
 

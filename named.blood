@@ -1,0 +1,233 @@
+/// Named lines and areas of a grid: reading them, and turning names into numbers once the tracks are counted.
+namespace leech
+
+/// A name in `grid-template-areas` and the lines around it, from 0.
+pub struct NamedArea { pub name: str, pub r0: u64, pub r1: u64, pub c0: u64, pub c1: u64 }
+
+pub struct Areas { pub list: Vec<NamedArea> = [], pub rows: u64 = 0, pub cols: u64 = 0 }
+
+/// The lines of one direction that have a name, from 0, and how many tracks are written.
+priv struct Named { priv count: u64, priv lines: Vec<(u64, str)> = [] }
+
+/// Where a pair of lines puts an item: its first track, which can lie before the first one written, if that is settled,
+/// and how many it covers.
+@derive(Copy)
+priv struct Reach { priv from: Option<i64> = .None, priv n: i64 = 1 }
+
+/// `[a b] 1fr "x y" / auto` in its parts: names in brackets, strings, slashes and everything else.
+priv fn grid_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = s
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '(' { i = past_close(b, i); continue }
+        if c != '[' && c != '/' && c != '"' && c != '\'' && !is_space(c) { i += 1; continue }
+        if i > from { out.push(s[from..i].clone()) }
+        let end: u64 = i + 1
+        if c == '[' { end = past_close(b, i) } else if c == '"' || c == '\'' { while end < b.len && b[end] != c { end += 1 }; end = std.num.min(end + 1, b.len) }
+        if !is_space(c) { out.push(s[i..end].clone()) }
+        i = end
+        from = end
+    }
+    if from < b.len { out.push(s[from..b.len].clone()) }
+    out
+}
+
+priv fn is_quoted(t: str) -> bool { t.starts_with("\"") || t.starts_with("'") }
+
+/// The names between square brackets.
+priv fn names_of(t: str) -> Vec<str> { let inner: str = t[1..inner_end(t, 0, t.len())].clone(); split_top(inner, ' ') }
+
+/// Rows of names, each of which has to make a rectangle.
+priv fn read_areas(rows: Vec<str>) -> Option<Areas> {
+    let out: Areas = Areas { rows: rows.len() }
+    let cells: Vec<str> = []
+    for r in rows {
+        if !is_quoted(r) || r.len() < 2 || r.byte(r.len() - 1) != r.byte(0) { return .None }
+        let inner: str = r[1..r.len() - 1].clone()
+        let one: Vec<str> = split_top(inner, ' ')
+        if one.len() == 0 || (out.cols > 0 && one.len() != out.cols) { return .None }
+        out.cols = one.len()
+        for x in one { cells.push(x.clone()) }
+    }
+    if cells.len() > MAX_COLUMNS * 10 { return .None }
+    for r in 0..out.rows { for c in 0..out.cols {
+        let name: str = cells[r * out.cols + c].clone()
+        if name.starts_with(".") { continue }
+        let known: bool = false
+        for a in out.list { if a.name == name { if r < a.r0 || r >= a.r1 || c < a.c0 || c >= a.c1 { return .None }; known = true } }
+        if known { continue }
+        let (r1, c1): (u64, u64) = (r + 1, c + 1)
+        while c1 < out.cols && cells[r * out.cols + c1] == name { c1 += 1 }
+        while r1 < out.rows && cells[r1 * out.cols + c] == name { r1 += 1 }
+        for y in r..r1 { for x in c..c1 { if cells[y * out.cols + x] != name { return .None } } }
+        out.list.push(NamedArea { name, r0: r, r1, c0: c, c1 })
+    } }
+    .Some(move out)
+}
+
+/// The named lines of a grid with `count` tracks written out, those of the areas and of a grid around it included.
+@inline(never)
+priv fn named_lines(f: Flow, id: u32, count: u64, down: bool) -> Named {
+    let s: view Style = f.look(id)
+    let t: view Tracks = if down { s.rows } else { s.columns }
+    let out: Named = Named { count }
+    let once: u64 = t.to - t.from
+    let times: u64 = if once > 0 && count + once >= t.list.len() { (count + once - t.list.len()) / once } else { 1 }
+    for x in t.names.view_of() {
+        let (at, name): (u64, str) = x
+        if once == 0 || at < t.from { out.lines.push((at, name.clone())); continue }
+        // The end of what is repeated is where what follows begins.
+        if at <= t.to { for k in 0..times { out.lines.push((at + k * once, name.clone())) } } else { out.lines.push((at + (times - 1) * once, name.clone())) }
+    }
+    for a in s.areas.list {
+        out.lines.push((if down { a.r0 } else { a.c0 }, "${a.name}-start"))
+        out.lines.push((if down { a.r1 } else { a.c1 }, "${a.name}-end"))
+    }
+    for x in (if down { f.frames[id.to_u64()].row_names } else { f.frames[id.to_u64()].col_names }).view_of() { let (at, name): (u64, str) = x; out.lines.push((at, name.clone())) }
+    out
+}
+
+/// The `n`th line with this name, from 1, or counted from the end below zero. Lines outside the grid have every name.
+priv fn nth_line(l: Named, name: str, n: i64) -> i64 {
+    let at: Vec<i64> = lines_called(l, name)
+    let have: i64 = at.len().to_i64()
+    if n > 0 { return if n <= have { at[(n - 1).to_u64()] } else { l.count.to_i64() + n - have } }
+    if -n <= have { at[(have + n).to_u64()] } else { have + n }
+}
+
+priv fn lines_called(l: Named, name: str) -> Vec<i64> {
+    let at: Vec<i64> = []
+    for x in l.lines.view_of() { let (k, own): (u64, str) = x; if own == name && !at.contains(k.to_i64()) { at.push(k.to_i64()) } }
+    at.sort()
+    at
+}
+
+/// The line a side of an item is on, from 0, when that does not depend on the other side.
+priv fn settled_line(l: Named, g: GridLine, name: str, start: bool) -> Option<i64> {
+    if g.span > 0 || (g.at == 0 && name == "") { return .None }
+    if name == "" { return .Some(if g.at > 0 { g.at - 1 } else { l.count.to_i64() + 1 + g.at }) }
+    if g.at != 0 { return .Some(nth_line(l, name, g.at)) }
+    let edge: str = "$name${if start { "-start" } else { "-end" }}"
+    .Some(if lines_called(l, edge).len() > 0 { nth_line(l, edge, 1) } else { nth_line(l, name, 1) })
+}
+
+/// The `n`th line called `name` before or after line `from`.
+priv fn far_line(l: Named, name: str, from: i64, n: i64, before: bool) -> i64 {
+    if name == "" { return if before { from - n } else { from + n } }
+    let at: Vec<i64> = [k for k in lines_called(l, name) if (if before { k < from } else { k > from })]
+    let have: i64 = at.len().to_i64()
+    if n <= have { return at[(if before { have - n } else { n - 1 }).to_u64()] }
+    if before { std.num.min(from, 0) - (n - have) } else { std.num.max(from, l.count.to_i64()) + n - have }
+}
+
+/// The two lines of an item as they are given, `down` for its rows.
+priv fn sides_of(f: Flow, k: u32, l: Named, down: bool) -> (Option<i64>, Option<i64>, GridLine, GridLine) {
+    let s: view Style = f.look(k)
+    let i: u64 = if down { 0 } else { 2 }
+    let named: bool = s.line_names.len() == 4
+    let (x, y): (str, str) = if named { (s.line_names[i].clone(), s.line_names[i + 1].clone()) } else { ("", "") }
+    let (a, b): (GridLine, GridLine) = (s.lines[i], s.lines[i + 1])
+    let from: Option<i64> = settled_line(l, a, x, true)
+    let to: Option<i64> = settled_line(l, b, y, false)
+    if from is .Some(v) && b.span > 0 { to = .Some(far_line(l, y, v, b.span, false)) }
+    if to is .Some(v) && a.span > 0 { from = .Some(far_line(l, x, v, a.span, true)) }
+    // To a name only counts from the other side.
+    if from is .None && to is .None { if x != "" { a = GridLine { span: 1 } }; if y != "" { b = GridLine { span: 1 } } }
+    (from, to, a, b)
+}
+
+/// Where an item goes in one direction.
+@inline(never)
+priv fn covered_by(f: Flow, k: u32, l: Named, down: bool) -> Reach {
+    let top: i64 = (if down { MAX_ROWS } else { MAX_COLUMNS }).to_i64()
+    let (from, to, a, b) = sides_of(f, k, l, down)
+    let n: i64 = std.num.clamp(if a.span > 0 { a.span } else { std.num.max(b.span, 1) }, 1, top)
+    let out: Reach = Reach { n }
+    if from is .Some(x) && to is .Some(y) { out = if x == y { Reach { from: .Some(x) } } else { Reach { from: .Some(std.num.min(x, y)), n: (x - y).abs() } } }
+    else if from is .Some(x) { out.from = .Some(x) }
+    else if to is .Some(y) { out.from = .Some(y - n) }
+    if out.from is .Some(x) {
+        let lo: i64 = std.num.clamp(x, -top, top - 1)
+        out = Reach { from: .Some(lo), n: std.num.clamp(x + out.n, lo + 1, top) - lo }
+    }
+    out
+}
+
+/// `grid-template` and `grid`: rows and columns, areas with the height of each row, or tracks made as needed.
+priv fn grid_short(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
+    if v == "inherit" { for p in ["grid-template-rows", "grid-template-columns", "grid-template-areas"] { let _ = set(mut s, o, c, p, v) }; if name == "grid" { for p in ["grid-auto-rows", "grid-auto-columns", "grid-auto-flow"] { let _ = set(mut s, o, c, p, v) } }; return .Yes }
+    let words: Vec<str> = grid_words(v)
+    let slash: u64 = words.len()
+    let quoted: bool = false
+    for k in 0..words.len() { if words[k] == "/" { if slash < words.len() { return .No }; slash = k }; if is_quoted(words[k]) { quoted = true } }
+    let first: str = std.text.join(words.slice(0, slash), " ")
+    let last: str = if slash < words.len() { std.text.join(words.slice(slash + 1, words.len()), " ") } else { "none" }
+    if first == "" || last == "" || (slash == words.len() && !quoted && v != "none") { return .No }
+    let rows: str = first.clone()
+    let areas: Vec<str> = []
+    let (flow, more_rows, more_cols): (str, str, str) = ("row", "auto", "auto")
+    if quoted {
+        rows = ""
+        let sized: bool = true
+        for t in words.slice(0, slash) {
+            if is_quoted(t) { if !sized { rows.push(" auto") }; areas.push(t.clone()); sized = false; continue }
+            if t.starts_with("[") { if !sized && areas.len() > 0 { rows.push(" auto"); sized = true } } else { if sized { return .No }; sized = true }
+            rows.push(" ")
+            rows.push(t)
+        }
+        if !sized { rows.push(" auto") }
+    } else if name == "grid" && words.contains("auto-flow") {
+        let across: bool = slash < words.len() && words.slice(slash + 1, words.len()).contains("auto-flow")
+        let (a, b): (u64, u64) = if across { (slash + 1, words.len()) } else { (0, slash) }
+        let part: Vec<str> = [x.clone() for x in words.slice(a, b)]
+        let sizes: Vec<str> = [x.clone() for x in part if !(x is "auto-flow" | "dense")]
+        let size: str = if sizes.len() == 0 { "auto" } else { std.text.join(sizes, " ") }
+        flow = if across { "column" } else { "row" }
+        if part.contains("dense") { flow.push(" dense") }
+        if across { more_cols = size; last = "none" } else { more_rows = size; rows = "none" }
+    }
+    for (p, x) in [("grid-template-rows", rows), ("grid-template-columns", last), ("grid-template-areas", if areas.len() == 0 { "none" } else { std.text.join(areas, " ") })] { if set(mut s, o, c, p, x) != .Yes { return .No } }
+    if name == "grid" { for (p, x) in [("grid-auto-flow", flow), ("grid-auto-rows", more_rows), ("grid-auto-columns", more_cols)] { if set(mut s, o, c, p, x) != .Yes { return .No } } }
+    .Yes
+}
+
+/// `grid-area`, `grid-row` and `grid-column`: what is left out is the same name, or `auto`.
+priv fn line_short(mut s: Style, o: Style, c: Around, v: str, sides: Vec<str>) -> Set1 {
+    let t: Vec<str> = split_top(v, '/')
+    if t.len() > sides.len() { return .No }
+    let done: Set1 = .Yes
+    for k in 0..sides.len() {
+        // The end follows the start of its own direction, the column follows the row.
+        let from: u64 = if k < t.len() { k } else if k == 3 { if t.len() > 1 { 1 } else { 0 } } else { 0 }
+        let x: str = if k < t.len() || v == "inherit" || is_line_name(t[from]) { t[from].clone() } else { "auto" }
+        done = both(done, set(mut s, o, c, sides[k], x))
+    }
+    done
+}
+
+priv fn is_line_name(s: str) -> bool { s.len() > 0 && s != "auto" && !s.contains(" ") && !s.starts_with("span") && ident_end(s, 0) == s.len() && !is_digit(s.byte(0)) && !(s.starts_with("-") && s.len() > 1 && is_digit(s.byte(1))) }
+
+/// A line: a number, a name, `span` with either, or `auto`.
+priv fn grid_line(mut to: GridLine, mut names: Vec<str>, side: u64, o: Style, v: str, c: Around) -> bool {
+    let line: GridLine = GridLine {}
+    let name: str = ""
+    if v == "inherit" { line = o.lines[side]; if o.line_names.len() == 4 { name = o.line_names[side].clone() } }
+    else if v != "auto" {
+        let span: bool = false
+        let n: Option<i64> = .None
+        for t in split_top(v, ' ') {
+            if t == "span" { if span { return false }; span = true }
+            else if whole(t, c) is .Some(x) { if n is .Some(_) || x == 0 || x.abs() >= 10_000 { return false }; n = .Some(x) }
+            else if is_line_name(t) { if name != "" { return false }; name = t.clone() }
+            else { return false }
+        }
+        if span { if (n ?? 1) < 1 || (n is .None && name == "") { return false }; line = GridLine { span: n ?? 1 } } else { if n is .None && name == "" { return false }; line = GridLine { at: n ?? 0 } }
+    }
+    to = line
+    if name != "" || names.len() == 4 { while names.len() < 4 { names.push("") }; names[side] = name }
+    true
+}

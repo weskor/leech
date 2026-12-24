@@ -324,7 +324,7 @@ priv fn ink_of(f: Flow, id: u32, t: svg.Transform, inside: bool, still: bool) ->
             out = bounds(t, grown(r, more))
         }
         for l in one.lines { let size: f64 = s.text.size * 0.5; out = around_both(out, bounds(t, grown(Rect { x: one.x + l.x, y: one.y + l.y, w: l.w, h: l.h }, size))) }
-        if one.mark != NO_NODE { out = around_both(out, bounds(t, Rect { x: if s.text.rtl { one.x + one.w } else { one.x - 4.0 * s.text.size }, y: one.y, w: 4.0 * s.text.size, h: std.f64.max(1.0, one.h) })) }
+        if one.mark != NO_NODE { out = around_both(out, bounds(t, if one.marks_itself { Rect { x: one.x, y: one.y - 2.0 * s.text.size, w: one.w, h: 2.0 * s.text.size } } else { Rect { x: if s.text.rtl { one.x + one.w } else { one.x - 4.0 * s.text.size }, y: one.y, w: 4.0 * s.text.size, h: std.f64.max(1.0, one.h) } })) }
         if clips(s) && !inside { if !still && f.outs > 0 { for k in loose_in(f, id, id) { out = around_both(out, ink_whole(f, k, t)) } }; return out }
         if one.replaced && inside { out = around_both(out, bounds(t, r)) }
     }
@@ -355,25 +355,6 @@ priv fn loose_in(f: Flow, id: u32, top: u32) -> Vec<u32> {
         for k in f.frames[id.to_u64()].kids { if gets_out(f, k, top) { out.push(k) } else if !(f.frames[k.to_u64()].what is .Text | .Break) { next.push(k) } }
     }
     out
-}
-
-/// `translate`, `rotate`, `scale` and `transform` in that order, about the middle of the box.
-priv fn transform_of(s: Style, r: Rect) -> svg.Transform {
-    let cx: f64 = r.x + r.w / 2.0
-    let cy: f64 = r.y + r.h / 2.0
-    let t: svg.Transform = svg.tf_translate(cx + px_or(s.translate[0], r.w, 0.0), cy + px_or(s.translate[1], r.h, 0.0))
-    if s.rotate != 0.0 { t = svg.tf_mul(t, svg.tf_rotate_deg(s.rotate)) }
-    t = svg.tf_mul(t, svg.tf_scale(s.scale[0], s.scale[1]))
-    for m in s.moves {
-        t = svg.tf_mul(t, match m {
-            .By { x, y } => svg.tf_translate(px_or(x, r.w, 0.0), px_or(y, r.h, 0.0)),
-            .Scale { x, y } => svg.tf_scale(x, y),
-            .Turn(v) => svg.tf_rotate_deg(v),
-            .Skew { x, y } => svg.Transform { a: 1.0, b: std.f64.tan(y * std.f64.PI / 180.0), c: std.f64.tan(x * std.f64.PI / 180.0), d: 1.0, e: 0.0, f: 0.0 },
-            .Matrix(v) => svg.Transform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] },
-        })
-    }
-    svg.tf_mul(t, svg.tf_translate(-cx, -cy))
 }
 
 // ── pictures ────────────────────────────────────────────────────────────────────────────────
@@ -1013,18 +994,12 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
     let s: view Style = f.styles[one.mark.to_u64()]
     let (up, _, _) = font_reach(f, one.mark)
     let base: f64 = std.f64.round(one.y + (if one.told.first > NO_BASE { one.told.first } else { up }))
-    if s.text.list_type == "decimal" {
-        let text: str = "${one.nth}. "
+    if one.mark_text != "" {
         let cells: Vec<Cell> = []
         let wide: f64 = 0.0
-        for c in text.chars() {
-            let (font, glyph) = find_glyph(f, one.mark, c)
-            let w: f64 = if f.fonts.len() == 0 { 0.0 } else { let face: view Font = f.fonts[font.to_u64()]; face.advance(glyph) * s.text.size / face.upem }
-            cells.push(Cell { kind: if c == ' ' { .Space } else { .Glyph }, frame: id, font, glyph, w, x: wide })
-            wide += w
-        }
+        if one.mark_box != NO_NODE { for c in f.frames[one.mark_box.to_u64()].cells.view_of() { let x: Cell = c; x.x = wide; wide += x.w; cells.push(x) } }
         let path: svg.PathBuf = svg.path_buf_new(64)
-        if s.text.rtl {
+        if s.text.rtl && cells.len() > 1 {
             // The number itself still reads from left to right, and the full stop comes after it on the left.
             let number: f64 = cells[cells.len() - 2].x
             for k in 0..cells.len() { cells[k].x = if k + 2 < cells.len() { wide - number + cells[k].x } else { wide - cells[k].x - cells[k].w } }
@@ -1035,14 +1010,33 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
         return
     }
     // Chromium's own sizes for the round and square ones.
-    let size: f64 = std.f64.floor((std.f64.floor(up * 2.0 / 3.0) + 1.0) / 2.0)
+    let size: f64 = bullet_size(up)
     let two: f64 = std.f64.floor(up * 2.0 / 3.0)
-    let r: Rect = Rect { x: std.f64.round(if s.text.rtl { one.x + one.w + two + 7.0 - size } else { one.x - two - 7.0 }), y: base - up + std.f64.floor(3.0 * (up - two) / 2.0), w: size, h: size }
+    if s.text.list_type is "disclosure-open" | "disclosure-closed" { paint_disclosure(mut p, one, s, base); return }
+    let r: Rect = Rect { x: std.f64.round(if one.marks_itself { one.x + (if s.text.rtl { -1.0 } else { 1.0 }) } else if s.text.rtl { one.x + one.w + two + 7.0 - size } else { one.x - two - 7.0 }), y: base - up + std.f64.floor(3.0 * (up - two) / 2.0), w: size, h: size }
     let h: f64 = size / 2.0
     let round: Corners = if s.text.list_type == "square" { Corners {} } else { Corners { x: [h, h, h, h], y: [h, h, h, h] } }
     if s.text.list_type != "circle" { fill(mut p, box_path(r, round), s.text.color); return }
     let ring: svg.PathBuf = ring_of(grown(r, 0.5), widened(round, 0.5), grown(r, -0.5), widened(round, -0.5))
     fill(mut p, ring, s.text.color)
+}
+
+/// The triangle before a `<summary>`, which points down when it is open.
+priv fn paint_disclosure(mut p: Painter, one: Frame, s: Style, base: f64) {
+    let size: f64 = s.text.size * 0.66
+    let x: f64 = if one.marks_itself { one.x } else if s.text.rtl { one.x + one.w + 8.0 } else { one.x - size - 8.0 }
+    let y: f64 = std.f64.round(base - size)
+    let far: f64 = std.f64.round(x + size)
+    x = std.f64.round(x)
+    let wide: f64 = far - x
+    let high: f64 = base - y
+    let spots: [f64; 6] = if s.text.list_type == "disclosure-open" { [0.0, 0.07, 0.5, 0.93, 1.0, 0.07] } else if s.text.rtl { [1.0, 0.0, 0.14, 0.5, 1.0, 1.0] } else { [0.0, 0.0, 0.86, 0.5, 0.0, 1.0] }
+    let path: svg.PathBuf = svg.path_buf_new(4)
+    path.move_to(x + spots[0] * wide, y + spots[1] * high)
+    path.line_to(x + spots[2] * wide, y + spots[3] * high)
+    path.line_to(x + spots[4] * wide, y + spots[5] * high)
+    path.close()
+    fill(mut p, path, s.text.color)
 }
 
 // ── pictures and controls ───────────────────────────────────────────────────────────────────
