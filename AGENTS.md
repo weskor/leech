@@ -9,6 +9,10 @@ Written against Blood 0.0.20 (`sh install.sh --version 0.0.20`); newer versions 
 untried. Run `blood guide` for syntax, `blood guide list` for topics.
 `./check.sh` must pass before any change lands.
 
+The renderer is the first part. Later it should grow into a full engine, JavaScript included: a small,
+focused one for today's web, not one that carries years of compatibility. Don't build for that yet, but
+where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
+
 ## What it has to be
 
 - **A library first.** The core has no global state, does no I/O and has no native dependencies. The
@@ -29,21 +33,28 @@ Done:
   are limited in depth but not in total work, so a hostile font can still be slow.
 - `html.blood`: tokenizer and tree with source lines. Not the full HTML parsing algorithm (no foster
   parenting, no adoption agency). `<title>`, `<script>` and `<style>` are left out of the tree.
-- `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@property`,
-  `@container` width ranges. `@supports` is always taken as true. Named containers are reported.
-  All ten bench pages parse with no problems reported. One fuzz run of 87,577 damaged inputs ended
-  without a failure; it has already found one crash, so keep fuzzing after changes.
-- `main.blood`: `leech check PAGE`, `leech text FONT TEXT OUT.png`.
+- `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
+  `@property`, `@container` width ranges. Named containers and `@keyframes` are reported.
+- `value.blood`: lengths, `calc()`, `min()`, `max()`, `clamp()`, every colour notation but relative
+  colours, `color-mix()`. `ch`, `ex`, `lh` and container units are not supported.
+- `style.blood`: matching, the cascade, inheritance, custom properties, a browser sheet, and computed
+  values as a typed `Style`. Layout asks for one element at a time, parents first, and passes the
+  width of the nearest container.
+- `inspect.blood`: computed styles as JSON.
+- `main.blood`: `leech check PAGE`, `leech style PAGE W H`, `leech text FONT TEXT OUT.png`.
+
+Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
+counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
+values on native form controls (listed in `bench/styles.py`). `subgrid` on `07-grid` is reported as not
+supported. Longest fuzz runs after the last change: 57,000 damaged pages for the parsers, 41,000 damaged values and
+20,000 damaged pages for the cascade, no failures.
 
 Next, in order:
-1. `style.blood`: selector matching, the cascade (important, layers, specificity, order),
-   inheritance, custom properties with `var()` fallbacks (an empty fallback is valid) and `@property`
-   initial values, `calc()`, `oklch()`, `color-mix()`, a user-agent sheet.
-2. `layout.blood`: block, inline text with wrapping, flex, grid (`repeat(n, minmax(0, 1fr))`),
+1. `layout.blood`: block, inline text with wrapping, flex, grid (`repeat(n, minmax(0, 1fr))`),
    absolute; `@container` answered while laying out. Then tables and form controls.
-3. `paint.blood` over the `svg` package's rasteriser: backgrounds, gradients in oklab, rounded
+2. `paint.blood` over the `svg` package's rasteriser: backgrounds, gradients in oklab, rounded
    borders, blurred shadows, inline SVG, opacity, clipping. Then `leech render HTML PNG W H`.
-4. `leech inspect` (JSON), then the C ABI, then a call into it from a program that is not Blood.
+3. `leech inspect` (JSON: boxes, and which rule won), then the C ABI, then a call into it from a program that is not Blood.
 
 Start with `08-container` and `01-social`, the pages where Blitz is furthest off.
 
@@ -53,6 +64,10 @@ Start with `08-container` and `01-social`, the pages where Blitz is furthest off
 drew them with the fonts in `bench/fonts`. `bench/tailwind/gen.py` makes the pages.
 
     python3 bench/compare.py --time -- ./leech render {html} {png} {w} {h}
+
+    python3 bench/styles.py
+
+The second one compares every computed style with the Chromium on this machine.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,
 05 5.98%, 06 1.28%, 07 4.03%, 08 30.90%, 09 0.50%, 10 2.35%. On a 2-core cloud VM: Blitz 32 ms cold,
@@ -75,5 +90,10 @@ and net, providers supplied by the host, a very fast cold start.
 - `svg` gradients interpolate in sRGB, so give oklab gradients many stops worked out beforehand.
 - `svg` has no CSS: turn `currentColor` and classes into hex before handing an SVG over. It has no
   path clipping, masks, filters or dashes.
+- Fuzzing runs in a VM with a memory limit, so a fuzz test that builds a whole `Cascade` stops after some
+  30 cases. Take a plain `seed` for those and sweep them natively, as `style_tests.blood` does.
+- `flex: 1` has a basis of `0%`, which counts as `content` where the height is open. `Style.basis` holds
+  it as zero pixels, so the difference still has to be made in layout.
+- `currentcolor` is passed down as a word, not as a colour: it is `Ink.Auto` until painting.
 - Don't use `ui`: on Linux it brings HarfBuzz, FreeType, Fontconfig and wgpu.
 - Reports must be true: say what was measured, where, and what was not tried.

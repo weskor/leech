@@ -1,0 +1,215 @@
+/// Answers as JSON: what every element comes to, and what the page asked for that will not work.
+/// Computed styles for now; boxes and the winning rules join once layout exists.
+namespace leech
+
+/// Every element of the page in document order with its computed style. Rules that wait on the size
+/// of a container are left out and the element says `waits`.
+pub fn styles_json(d: Dom, mut css: Cascade) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let done: Vec<Option<Style>> = []
+    out.push_str("{\"elements\":[")
+    let first: bool = true
+    for i in 0..d.nodes.len() {
+        let n: view Node = d.nodes[i]
+        if n.tag == "" || n.parent == NO_NODE { done.push(.None); continue }
+        let s: Style = match done[n.parent.to_u64()] { .Some(p) => css.style(d, i.to_u32(), "", .Some(p), .None), .None => css.style(d, i.to_u32(), "", .None, .None) }
+        if !first { out.push_str(",\n") }
+        first = false
+        out.push_str("{\"node\":$i,\"tag\":")
+        std.json.push_str(mut out, n.tag)
+        out.push_str(",\"line\":${n.line},\"waits\":${s.waits},\"style\":{")
+        let start: bool = true
+        for (name, value) in style_text(s) {
+            if !start { out.push_byte(',') }
+            start = false
+            std.json.push_str(mut out, name)
+            out.push_byte(':')
+            std.json.push_str(mut out, value)
+        }
+        out.push_str("}}")
+        done.push(.Some(move s))
+    }
+    out.push_str("],\n\"problems\":[")
+    for k in 0..css.sheet.problems.len() {
+        let p: view Problem = css.sheet.problems[k]
+        out.push_str(if k == 0 { "" } else { ",\n" })
+        out.push_str("{\"kind\":")
+        std.json.push_str(mut out, p.kind)
+        out.push_str(",\"line\":${p.line},\"text\":")
+        std.json.push_str(mut out, p.text)
+        out.push_byte('}')
+    }
+    out.push_str("]}\n")
+    out.to_str() ?? ""
+}
+
+/// Up to three decimals, without trailing zeros.
+priv fn short(v: f64) -> str {
+    let k: i64 = std.f64.round(std.f64.clamp(v, -1e12, 1e12) * 1000.0).to_i64()
+    let n: i64 = k.abs()
+    let out: str = if k < 0 { "-${n / 1000}" } else { "${n / 1000}" }
+    let rest: i64 = n % 1000
+    if rest == 0 { return out }
+    let tail: str = "${rest + 1000}"
+    let to: u64 = 4
+    while tail.byte(to - 1) == '0' { to -= 1 }
+    "$out.${tail[1..to]}"
+}
+
+/// `rgb(r g b / a)`, clipped to sRGB, channels 0 to 255.
+pub fn Color.text(c: Color) -> str {
+    if c.a <= 0.0 { return "rgb(0 0 0 / 0)" }
+    let v: [f64; 3] = [c.r, c.g, c.b]
+    for k in 0..3 { v[k] = std.f64.clamp(v[k], 0.0, 1.0) * 255.0 }
+    "rgb(${short(v[0])} ${short(v[1])} ${short(v[2])} / ${short(c.a)})"
+}
+
+pub fn Size.text(s: Size) -> str {
+    match s {
+        .Auto => "auto", .MinContent => "min-content", .MaxContent => "max-content", .FitContent => "fit-content",
+        .Fr(n) => "${short(n)}fr",
+        .Len { px, pct } => if pct == 0.0 { "${short(px)}px" } else if px == 0.0 { "${short(pct)}%" } else { "calc(${short(pct)}% + ${short(px)}px)" },
+    }
+}
+
+priv fn limit(s: Size) -> str { if s == .Auto { "none" } else { s.text() } }
+priv fn ink_text(i: Ink) -> str { match i { .None => "none", .Auto => "auto", .Is(c) => c.text() } }
+priv fn color_text(i: Ink, own: Color) -> str { match i { .Is(c) => c.text(), _ => own.text() } }
+priv fn line_text(g: GridLine) -> str { if g.span > 0 { "span ${g.span}" } else if g.at != 0 { "${g.at}" } else { "auto" } }
+
+priv fn tracks_text(t: Tracks) -> str {
+    let out: str = ""
+    for k in 0..t.list.len() {
+        if k > 0 { out.push(" ") }
+        if t.auto != "" && k == t.from { out.push("repeat(${t.auto}, ") }
+        let x: Track = t.list[k]
+        out.push(if x.min == x.max { x.min.text() } else if x.min == .Auto { x.max.text() } else { "minmax(${x.min.text()}, ${x.max.text()})" })
+        if t.auto != "" && k + 1 == t.to { out.push(")") }
+    }
+    if out == "" { "none" } else { out }
+}
+
+priv fn shadows_text(list: Vec<Shadow>) -> str {
+    let all: Vec<str> = ["${x.color.text()} ${short(x.x)}px ${short(x.y)}px ${short(x.blur)}px ${short(x.spread)}px${if x.inset { " inset" } else { "" }}" for x in list]
+    if all.len() == 0 { "none" } else { std.text.join(all, ", ") }
+}
+
+priv fn filters_text(list: Vec<Filter>) -> str {
+    let all: Vec<str> = [if f.name == "drop-shadow" { "drop-shadow(${shadows_text([f.shadow])})" } else { "${f.name}(${short(f.amount)}${if f.name == "blur" { "px" } else if f.name == "hue-rotate" { "deg" } else { "" }})" } for f in list]
+    if all.len() == 0 { "none" } else { std.text.join(all, " ") }
+}
+
+priv fn gradients_text(list: Vec<Gradient>) -> str {
+    let all: Vec<str> = []
+    for g in list {
+        let t: str = "${if g.repeat { "repeating-" } else { "" }}${g.kind}-gradient("
+        if g.kind == "linear" {
+            if g.corner[0] != 0.0 { t.push("to ${if g.corner[0] < 0.0 { "left" } else { "right" }} ${if g.corner[1] < 0.0 { "top" } else { "bottom" }}") } else { t.push("${short(g.angle)}deg") }
+        } else {
+            if g.kind == "conic" { t.push("from ${short(g.angle)}deg") } else { t.push("${if g.circle { "circle" } else { "ellipse" }} ${if g.radii[0] == .Auto { g.extent } else { "${g.radii[0].text()} ${g.radii[1].text()}" }}") }
+            t.push(" at ${g.center[0].text()} ${g.center[1].text()}")
+        }
+        t.push(" in ${g.space}")
+        for s in g.stops { t.push(", ${s.color.text()}"); if s.at is .Some(at) { t.push(" ${at.text()}") } }
+        t.push(")")
+        all.push(move t)
+    }
+    if all.len() == 0 { "none" } else { std.text.join(all, ", ") }
+}
+
+/// A style as CSS names and computed values, written the way browsers write them where that is clear.
+pub fn style_text(s: Style) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let t: view TextStyle = s.text
+    let side: [str; 4] = ["top", "right", "bottom", "left"]
+    let corner: [str; 4] = ["top-left", "top-right", "bottom-right", "bottom-left"]
+    out.push(("display", s.display.clone()))
+    out.push(("position", s.position.clone()))
+    out.push(("float", s.float.clone()))
+    out.push(("box-sizing", s.sizing.clone()))
+    out.push(("visibility", t.visibility.clone()))
+    out.push(("width", s.width.text()))
+    out.push(("height", s.height.text()))
+    out.push(("min-width", s.min_width.text()))
+    out.push(("min-height", s.min_height.text()))
+    out.push(("max-width", limit(s.max_width)))
+    out.push(("max-height", limit(s.max_height)))
+    out.push(("aspect-ratio", if s.ratio == 0.0 { "auto" } else { short(s.ratio) }))
+    for k in 0..4 {
+        out.push((side[k].clone(), s.inset[k].text()))
+        out.push(("margin-${side[k]}", s.margin[k].text()))
+        out.push(("padding-${side[k]}", s.padding[k].text()))
+        out.push(("border-${side[k]}-width", "${short(s.border[k])}px"))
+        out.push(("border-${side[k]}-style", s.border_style[k].clone()))
+        out.push(("border-${side[k]}-color", color_text(s.border_color[k], t.color)))
+        out.push(("border-${corner[k]}-radius", s.radius[k].text()))
+    }
+    out.push(("overflow-x", s.overflow[0].clone()))
+    out.push(("overflow-y", s.overflow[1].clone()))
+    out.push(("z-index", match s.z { .Some(n) => "$n", .None => "auto" }))
+    out.push(("container-type", s.container.clone()))
+    out.push(("object-fit", s.fit.clone()))
+    out.push(("color", t.color.text()))
+    out.push(("background-color", s.background.text()))
+    out.push(("background-image", gradients_text(s.images)))
+    out.push(("background-clip", s.background_clip.clone()))
+    out.push(("mask-image", gradients_text(s.masks)))
+    out.push(("opacity", short(s.opacity)))
+    out.push(("mix-blend-mode", s.blend.clone()))
+    out.push(("box-shadow", shadows_text(s.shadows)))
+    out.push(("filter", filters_text(s.filters)))
+    out.push(("backdrop-filter", filters_text(s.backdrop)))
+    out.push(("rotate", if s.rotate == 0.0 { "none" } else { "${short(s.rotate)}deg" }))
+    out.push(("scale", if s.scale[0] == 1.0 && s.scale[1] == 1.0 { "none" } else if s.scale[0] == s.scale[1] { short(s.scale[0]) } else { "${short(s.scale[0])} ${short(s.scale[1])}" }))
+    out.push(("outline-style", s.outline_style.clone()))
+    out.push(("outline-width", "${short(s.outline)}px"))
+    out.push(("font-family", std.text.join(t.family, ", ")))
+    out.push(("font-size", "${short(t.size)}px"))
+    out.push(("font-weight", short(t.weight)))
+    out.push(("font-style", t.slant.clone()))
+    out.push(("font-variant-numeric", t.numeric.clone()))
+    out.push(("line-height", match t.line { .Normal => "normal", .Times(n) => "${short(n * t.size)}px", .Px(n) => "${short(n)}px" }))
+    out.push(("letter-spacing", if t.spacing == 0.0 { "normal" } else { "${short(t.spacing)}px" }))
+    out.push(("text-align", t.align.clone()))
+    out.push(("text-indent", t.indent.text()))
+    out.push(("text-transform", t.transform.clone()))
+    out.push(("white-space", match t.space { "collapse" => if t.nowrap { "nowrap" } else { "normal" }, "preserve" => if t.nowrap { "pre" } else { "pre-wrap" }, "preserve-breaks" => "pre-line", _ => t.space.clone() }))
+    out.push(("text-wrap", if t.nowrap { "nowrap" } else if t.wrap == "auto" { "wrap" } else { t.wrap.clone() }))
+    out.push(("text-overflow", s.ellipsis.clone()))
+    out.push(("text-decoration-line", s.decoration.clone()))
+    out.push(("text-decoration-style", s.decoration_style.clone()))
+    out.push(("text-decoration-color", color_text(s.decoration_color, t.color)))
+    out.push(("text-decoration-thickness", s.decoration_width.text()))
+    out.push(("text-underline-offset", s.underline_offset.text()))
+    out.push(("vertical-align", if s.vertical == "length" { s.raise.text() } else { s.vertical.clone() }))
+    out.push(("list-style-type", t.list_type.clone()))
+    out.push(("list-style-position", t.list_position.clone()))
+    out.push(("border-collapse", t.collapse.clone()))
+    out.push(("-webkit-line-clamp", if s.clamp == 0 { "none" } else { "${s.clamp}" }))
+    out.push(("flex-direction", s.direction.clone()))
+    out.push(("flex-wrap", s.flex_wrap.clone()))
+    out.push(("flex-grow", short(s.grow)))
+    out.push(("flex-shrink", short(s.shrink)))
+    out.push(("flex-basis", s.basis.text()))
+    out.push(("order", "${s.order}"))
+    out.push(("align-items", s.align_items.clone()))
+    out.push(("align-self", s.align_self.clone()))
+    out.push(("align-content", s.align_content.clone()))
+    out.push(("justify-items", s.justify_items.clone()))
+    out.push(("justify-self", s.justify_self.clone()))
+    out.push(("justify-content", s.justify_content.clone()))
+    out.push(("row-gap", s.gap[0].text()))
+    out.push(("column-gap", s.gap[1].text()))
+    out.push(("grid-template-columns", tracks_text(s.columns)))
+    out.push(("grid-template-rows", tracks_text(s.rows)))
+    out.push(("grid-auto-rows", tracks_text(s.auto_rows)))
+    out.push(("grid-auto-flow", s.flow.clone()))
+    out.push(("grid-row-start", line_text(s.lines[0])))
+    out.push(("grid-row-end", line_text(s.lines[1])))
+    out.push(("grid-column-start", line_text(s.lines[2])))
+    out.push(("grid-column-end", line_text(s.lines[3])))
+    out.push(("fill", ink_text(t.fill)))
+    out.push(("stroke", ink_text(t.stroke)))
+    out.push(("stroke-width", short(t.stroke_width)))
+    out
+}

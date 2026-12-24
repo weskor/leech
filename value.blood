@@ -1,0 +1,416 @@
+/// CSS values: lengths with `calc()`, and colours. Every reader answers `None` for text that is not a
+/// value it knows, so the caller can report it.
+namespace leech
+
+/// Gamma-encoded sRGB with straight alpha. Channels may leave 0..1 for colours outside sRGB; painting
+/// clips them, mixing must not.
+@derive(Copy, Eq)
+pub struct Color { pub r: f64 = 0.0, pub g: f64 = 0.0, pub b: f64 = 0.0, pub a: f64 = 1.0 }
+
+@derive(Copy, Eq)
+pub enum Size {
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    /// Pixels plus a percentage of whatever the property refers to.
+    Len { px: f64, pct: f64 },
+    /// A share of the free space in a grid.
+    Fr(f64),
+}
+
+/// What relative units and `currentcolor` mean at one element.
+@derive(Copy)
+pub struct Around { pub em: f64 = 16.0, pub rem: f64 = 16.0, pub vw: f64 = 0.0, pub vh: f64 = 0.0, pub color: Color = Color {} }
+
+pub fn px(n: f64) -> Size { .Len { px: n, pct: 0.0 } }
+
+@derive(Copy, Eq)
+priv enum Kind { Number, Length, Angle }
+
+/// A number, a length (`v` pixels and `pct` percent) or an angle in degrees.
+@derive(Copy)
+priv struct Num { priv v: f64, priv pct: f64, priv kind: Kind }
+
+priv const TAU_DEG: f64 = 360.0
+/// The longest length Chromium keeps; `calc(infinity * 1px)` ends up here.
+priv const MAX_PX: f64 = 33_554_400.0
+
+/// One numeric value: a number with or without a unit, or a math function.
+priv fn num(s: str, c: Around) -> Option<Num> {
+    let i: u64 = 0
+    let .Some(n) = term(s, mut i, c, 0) else { return .None }
+    if i != s.len() || std.f64.is_nan(n.v) || std.f64.is_nan(n.pct) { return .None }
+    .Some(Num { v: std.f64.clamp(n.v, -MAX_PX, MAX_PX), pct: std.f64.clamp(n.pct, -MAX_PX, MAX_PX), kind: n.kind })
+}
+
+/// A plain number.
+priv fn plain(s: str, c: Around) -> Option<f64> { match num(s, c) { .Some(n) if n.kind == .Number => .Some(n.v), _ => .None } }
+
+/// A number, or a percentage of `whole`.
+priv fn share(s: str, c: Around, whole: f64) -> Option<f64> {
+    match num(s, c) { .Some(n) if n.kind == .Number => .Some(n.v), .Some(n) if n.kind == .Length && n.v == 0.0 => .Some(n.pct / 100.0 * whole), _ => .None }
+}
+
+/// A length or percentage. A bare number only counts when it is zero.
+priv fn length(s: str, c: Around) -> Option<Size> {
+    match num(s, c) { .Some(n) if n.kind == .Length || (n.kind == .Number && n.v == 0.0) => .Some(.Len { px: n.v, pct: n.pct }), _ => .None }
+}
+
+/// A length with no percentage in it.
+priv fn pixels(s: str, c: Around) -> Option<f64> { match length(s, c) { .Some(.Len { px, pct }) if pct == 0.0 => .Some(px), _ => .None } }
+
+priv fn angle(s: str, c: Around) -> Option<f64> { match num(s, c) { .Some(n) if n.kind == .Angle || (n.kind == .Number && n.v == 0.0) => .Some(n.v), _ => .None } }
+
+priv fn skip_space(s: str, mut i: u64) { while i < s.len() && is_space(s.byte(i)) { i += 1 } }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn sum(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
+    let .Some(out) = product(s, mut i, c, depth) else { return .None }
+    loop {
+        skip_space(s, mut i)
+        if i >= s.len() || (s.byte(i) != '+' && s.byte(i) != '-') { return .Some(out) }
+        let k: f64 = if s.byte(i) == '+' { 1.0 } else { -1.0 }
+        i += 1
+        let .Some(n) = product(s, mut i, c, depth) else { return .None }
+        if n.kind != out.kind { return .None }
+        out.v += n.v * k
+        out.pct += n.pct * k
+    }
+}
+
+priv fn product(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
+    let .Some(out) = term(s, mut i, c, depth) else { return .None }
+    loop {
+        skip_space(s, mut i)
+        if i >= s.len() || (s.byte(i) != '*' && s.byte(i) != '/') { return .Some(out) }
+        let over: bool = s.byte(i) == '/'
+        i += 1
+        let .Some(n) = term(s, mut i, c, depth) else { return .None }
+        if over { if n.kind != .Number { return .None }; out.v = out.v / n.v; out.pct = if out.pct == 0.0 { 0.0 } else { out.pct / n.v }; continue }
+        if n.kind != .Number && out.kind != .Number { return .None }
+        let (k, of) = if out.kind == .Number { (out.v, n) } else { (n.v, out) }
+        out = Num { v: if of.v == 0.0 { 0.0 } else { of.v * k }, pct: if of.pct == 0.0 { 0.0 } else { of.pct * k }, kind: of.kind }
+    }
+}
+
+priv fn term(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
+    skip_space(s, mut i)
+    if depth > MAX_DEPTH || i >= s.len() { return .None }
+    let from: u64 = i
+    let first: u8 = s.byte(i)
+    if first == '(' { return group(s, mut i, c, depth, "calc") }
+    let at: u64 = if first == '-' || first == '+' { i + 1 } else { i }
+    if at < s.len() && (is_digit(s.byte(at)) || s.byte(at) == '.') {
+        i = at
+        while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+        if i + 1 < s.len() && s.byte(i) == '.' && is_digit(s.byte(i + 1)) { i += 1; while i < s.len() && is_digit(s.byte(i)) { i += 1 } }
+        if i + 1 < s.len() && (s.byte(i) == 'e' || s.byte(i) == 'E') && (is_digit(s.byte(i + 1)) || (i + 2 < s.len() && (s.byte(i + 1) == '-' || s.byte(i + 1) == '+') && is_digit(s.byte(i + 2)))) {
+            i += 2
+            while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+        }
+        let digits: str = s[(if first == '+' { at } else { from })..i].clone()
+        let got: Option<f64> = try std.num.parse_f64(digits)
+        let .Some(v) = got else { return .None }
+        let unit_at: u64 = i
+        if i < s.len() && s.byte(i) == '%' { i += 1; return .Some(Num { v: 0.0, pct: v, kind: .Length }) }
+        while i < s.len() && is_word(s.byte(i)) && s.byte(i) != '-' { i += 1 }
+        return with_unit(v, lower(s[unit_at..i]), c)
+    }
+    while i < s.len() && is_word(s.byte(i)) { i += 1 }
+    let name: str = lower(s[from..i])
+    if i < s.len() && s.byte(i) == '(' { return group(s, mut i, c, depth, name) }
+    if depth == 0 { return .None }
+    let v: f64 = match name { "infinity" => 1e30, "-infinity" => -1e30, "pi" => std.f64.PI, "e" => std.f64.E, _ => return .None }
+    .Some(Num { v, pct: 0.0, kind: .Number })
+}
+
+priv fn with_unit(v: f64, unit: str, c: Around) -> Option<Num> {
+    let (k, kind): (f64, Kind) = match unit {
+        "" => (1.0, .Number),
+        "px" => (1.0, .Length),
+        "rem" => (c.rem, .Length),
+        "em" => (c.em, .Length),
+        "vw" | "dvw" | "svw" | "lvw" | "vi" => (c.vw / 100.0, .Length),
+        "vh" | "dvh" | "svh" | "lvh" | "vb" => (c.vh / 100.0, .Length),
+        "vmin" => (std.f64.min(c.vw, c.vh) / 100.0, .Length),
+        "vmax" => (std.f64.max(c.vw, c.vh) / 100.0, .Length),
+        "in" => (96.0, .Length),
+        "cm" => (96.0 / 2.54, .Length),
+        "mm" => (96.0 / 25.4, .Length),
+        "q" => (96.0 / 101.6, .Length),
+        "pt" => (96.0 / 72.0, .Length),
+        "pc" => (16.0, .Length),
+        "deg" => (1.0, .Angle),
+        "rad" => (180.0 / std.f64.PI, .Angle),
+        "grad" => (0.9, .Angle),
+        "turn" => (TAU_DEG, .Angle),
+        _ => return .None,
+    }
+    .Some(Num { v: v * k, pct: 0.0, kind })
+}
+
+/// A math function; `i` is at its opening bracket.
+priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Num> {
+    if !(name is "calc" | "min" | "max" | "clamp" | "abs") { return .None }
+    let args: Vec<Num> = []
+    loop {
+        i += 1
+        let .Some(n) = sum(s, mut i, c, depth + 1) else { return .None }
+        args.push(n)
+        skip_space(s, mut i)
+        if i >= s.len() { return .None }
+        if s.byte(i) == ')' { i += 1; break }
+        if s.byte(i) != ',' { return .None }
+    }
+    let out: Num = args[0]
+    if name == "calc" { return if args.len() == 1 { .Some(out) } else { .None } }
+    if name == "abs" { return if args.len() == 1 && out.pct == 0.0 { .Some(Num { v: out.v.abs(), ..out }) } else { .None } }
+    // Comparing pixels with percentages needs the size they refer to, so that is not a value here.
+    let pct: bool = out.pct != 0.0
+    for a in args { if a.kind != out.kind || (a.pct != 0.0) != pct && a.v + a.pct != 0.0 || (pct && a.v != 0.0) { return .None } }
+    let at: [f64; 3] = [0.0, 0.0, 0.0]
+    if name == "clamp" {
+        if args.len() != 3 { return .None }
+        for k in 0..3 { at[k] = args[k].v + args[k].pct }
+        let v: f64 = std.f64.max(at[0], std.f64.min(at[1], at[2]))
+        return .Some(Num { v: if pct { 0.0 } else { v }, pct: if pct { v } else { 0.0 }, kind: out.kind })
+    }
+    let v: f64 = out.v + out.pct
+    for a in args { v = if name == "min" { std.f64.min(v, a.v + a.pct) } else { std.f64.max(v, a.v + a.pct) } }
+    .Some(Num { v: if pct { 0.0 } else { v }, pct: if pct { v } else { 0.0 }, kind: out.kind })
+}
+
+// ── colours ─────────────────────────────────────────────────────────────────────────────────
+
+priv const COLOR_NAMES: str = "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 canvas ffffff canvastext 000000 buttonface efefef buttontext 000000 field ffffff fieldtext 000000 linktext 0000ee graytext 808080 threedface efefef "
+
+pub fn parse_color(s: str, c: Around) -> Option<Color> { color_in(s, c, 0) }
+
+priv fn color_in(s: str, c: Around, depth: u64) -> Option<Color> {
+    if s.len() == 0 || depth > MAX_DEPTH { return .None }
+    if s.byte(0) == '#' { return hex_color(s[1..s.len()]) }
+    let open: u64 = std.bytes.find_byte(s, 0, s.len(), '(')
+    if open >= s.len() {
+        let name: str = lower(s)
+        if name == "transparent" { return .Some(Color { a: 0.0 }) }
+        if name == "currentcolor" { return .Some(c.color) }
+        for k in 0..name.len() { if !is_word(name.byte(k)) { return .None } }
+        // Values are six hex digits, so a name can only match a name.
+        let at: Option<u64> = if COLOR_NAMES.starts_with("$name ") { .Some(0) } else { try COLOR_NAMES.find(" $name ") }
+        let .Some(k) = at else { return .None }
+        let from: u64 = k + name.len() + (if k == 0 { 1 } else { 2 })
+        if name.len() == 6 && from + 6 > COLOR_NAMES.len() { return .None }
+        return hex_color(COLOR_NAMES[from..from + 6])
+    }
+    if s.byte(s.len() - 1) != ')' { return .None }
+    let name: str = lower(s[0..open])
+    let inner: str = s[open + 1..s.len() - 1].trim().clone()
+    if name == "color-mix" { return color_mix(inner, c, depth) }
+    if name == "light-dark" { let two: Vec<str> = split_top(inner, ','); return if two.len() == 2 { color_in(two[0], c, depth + 1) } else { .None } }
+    let parts: Vec<str> = split_top(inner, ',')
+    let alpha: f64 = 1.0
+    if parts.len() == 1 {
+        let halves: Vec<str> = split_top(inner, '/')
+        if halves.len() > 2 { return .None }
+        parts = split_top(halves[0], ' ')
+        if halves.len() == 2 { parts.push(halves[1].clone()) } else { parts.push("1") }
+    } else if parts.len() == 3 { parts.push("1") }
+    let space: str = name.clone()
+    if name == "color" { if parts.len() != 5 { return .None }; space = lower(parts[0]); let _ = std.Vec.try_remove(mut parts, 0) }
+    if parts.len() != 4 { return .None }
+    let .Some(a) = channel(parts[3], c, 1.0) else { return .None }
+    alpha = std.f64.clamp(a, 0.0, 1.0)
+    // How much a full percentage is in each channel.
+    let (w0, w1, w2): (f64, f64, f64) = match space {
+        "rgb" | "rgba" => (255.0, 255.0, 255.0),
+        "hsl" | "hsla" | "hwb" => (TAU_DEG, 100.0, 100.0),
+        "oklab" => (1.0, 0.4, 0.4),
+        "oklch" => (1.0, 0.4, TAU_DEG),
+        "lab" => (100.0, 125.0, 125.0),
+        "lch" => (100.0, 150.0, TAU_DEG),
+        "srgb" | "srgb-linear" | "display-p3" if name == "color" => (1.0, 1.0, 1.0),
+        _ => return .None,
+    }
+    let .Some(x) = channel(parts[0], c, w0) else { return .None }
+    let .Some(y) = channel(parts[1], c, w1) else { return .None }
+    let .Some(z) = channel(parts[2], c, w2) else { return .None }
+    let full: f64 = 255.0
+    .Some(match space {
+        "rgb" | "rgba" => Color { r: std.f64.clamp(x, 0.0, full) / full, g: std.f64.clamp(y, 0.0, full) / full, b: std.f64.clamp(z, 0.0, full) / full, a: alpha },
+        "oklab" | "oklch" | "lab" | "lch" => from_space(space, std.f64.clamp(x, 0.0, w0), y, z, alpha),
+        "hsla" => from_space("hsl", x, y, z, alpha),
+        _ => from_space(space, x, y, z, alpha),
+    })
+}
+
+/// One channel: a number, a percentage of `whole`, a hue, or `none`.
+priv fn channel(s: str, c: Around, whole: f64) -> Option<f64> {
+    if s == "none" { return .Some(0.0) }
+    if whole == TAU_DEG { if angle(s, c) is .Some(deg) { return .Some(deg) }; return plain(s, c) }
+    share(s, c, whole)
+}
+
+priv fn hex_color(s: str) -> Option<Color> {
+    let n: u64 = s.len()
+    if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 255.0]
+    let wide: u64 = if n > 4 { 2 } else { 1 }
+    for k in 0..n / wide {
+        let hi: u32 = hex_of(s.byte(k * wide))
+        let lo: u32 = hex_of(s.byte(k * wide + wide - 1))
+        if hi > 15 || lo > 15 { return .None }
+        v[k] = (hi * 16 + lo).to_f64()
+    }
+    .Some(Color { r: v[0] / 255.0, g: v[1] / 255.0, b: v[2] / 255.0, a: v[3] / 255.0 })
+}
+
+priv fn color_mix(inner: str, c: Around, depth: u64) -> Option<Color> {
+    let args: Vec<str> = split_top(inner, ',')
+    if args.len() != 3 || !args[0].starts_with("in ") { return .None }
+    // Only the default, shorter way round the hue circle.
+    let space: str = lower(args[0][3..args[0].len()].trim())
+    if !(space is "srgb" | "srgb-linear" | "oklab" | "oklch" | "lab" | "lch" | "hsl" | "hwb") { return .None }
+    let .Some((a, pa)) = mix_part(args[1], c, depth) else { return .None }
+    let .Some((b, pb)) = mix_part(args[2], c, depth) else { return .None }
+    let x: f64 = if pa >= 0.0 { pa } else if pb >= 0.0 { 1.0 - pb } else { 0.5 }
+    let y: f64 = if pb >= 0.0 { pb } else { 1.0 - x }
+    if x + y <= 0.0 { return .None }
+    let out: Color = blend(space, a, b, y / (x + y))
+    if x + y < 1.0 { out.a = out.a * (x + y) }
+    .Some(out)
+}
+
+/// A colour and its share, or -1 where none is given.
+priv fn mix_part(s: str, c: Around, depth: u64) -> Option<(Color, f64)> {
+    let at: f64 = -1.0
+    let found: Option<Color> = .None
+    for t in split_top(s, ' ') {
+        if color_in(t, c, depth + 1) is .Some(x) { if found is .Some(_) { return .None }; found = .Some(x); continue }
+        let .Some(p) = share(t, c, 1.0) else { return .None }
+        if at >= 0.0 || p < 0.0 || p > 1.0 { return .None }
+        at = p
+    }
+    match found { .Some(x) => .Some((x, at)), .None => .None }
+}
+
+/// The colour `t` of the way from `a` to `b`, worked out in `space` with alpha taken into account.
+pub fn blend(space: str, a: Color, b: Color, t: f64) -> Color {
+    let alpha: f64 = a.a + (b.a - a.a) * t
+    if alpha <= 0.0 { return Color { a: 0.0 } }
+    let (x, y, z) = to_space(space, a)
+    let (u, v, w) = to_space(space, b)
+    let ka: f64 = a.a * (1.0 - t) / alpha
+    let kb: f64 = b.a * t / alpha
+    let hue_at: u64 = match space { "oklch" | "lch" => 2, "hsl" | "hwb" => 0, _ => 9 }
+    let p: [f64; 3] = [x, y, z]
+    let q: [f64; 3] = [u, v, w]
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    // A colour without chroma, or without alpha, has no hue of its own and takes the other's.
+    let plain_a: bool = a.a == 0.0 || is_grey(a)
+    let plain_b: bool = b.a == 0.0 || is_grey(b)
+    for k in 0..3 {
+        if k != hue_at { out[k] = p[k] * ka + q[k] * kb; continue }
+        let from: f64 = if plain_a { q[k] } else { p[k] }
+        let turn: f64 = std.f64.rem_euclid((if plain_b { from } else { q[k] }) - from + 180.0, TAU_DEG) - 180.0
+        out[k] = from + turn * t
+    }
+    from_space(space, out[0], out[1], out[2], alpha)
+}
+
+priv fn is_grey(c: Color) -> bool { (c.r - c.g).abs() < 1e-5 && (c.g - c.b).abs() < 1e-5 }
+
+priv fn to_linear(v: f64) -> f64 { let x: f64 = v.abs(); std.f64.copysign(if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }, v) }
+priv fn to_gamma(v: f64) -> f64 { let x: f64 = v.abs(); std.f64.copysign(if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }, v) }
+
+priv const LAB_E: f64 = 216.0 / 24389.0
+priv const LAB_K: f64 = 24389.0 / 27.0
+
+priv fn lab_f(v: f64) -> f64 { if v > LAB_E { std.f64.cbrt(v) } else { (LAB_K * v + 16.0) / 116.0 } }
+priv fn lab_inv(v: f64) -> f64 { let c: f64 = v * v * v; if c > LAB_E { c } else { (116.0 * v - 16.0) / LAB_K } }
+
+priv fn polar(a: f64, b: f64) -> (f64, f64) { (std.f64.hypot(a, b), std.f64.rem_euclid(std.f64.atan2(b, a) * 180.0 / std.f64.PI, TAU_DEG)) }
+priv fn flat(c: f64, h: f64) -> (f64, f64) { let r: f64 = h * std.f64.PI / 180.0; (c * std.f64.cos(r), c * std.f64.sin(r)) }
+
+priv fn to_space(space: str, c: Color) -> (f64, f64, f64) {
+    if space == "srgb" { return (c.r, c.g, c.b) }
+    if space == "hsl" || space == "hwb" {
+        let hi: f64 = std.f64.max(c.r, std.f64.max(c.g, c.b))
+        let lo: f64 = std.f64.min(c.r, std.f64.min(c.g, c.b))
+        let d: f64 = hi - lo
+        let h: f64 = if d == 0.0 { 0.0 } else if hi == c.r { std.f64.rem_euclid((c.g - c.b) / d, 6.0) } else if hi == c.g { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 }
+        if space == "hwb" { return (h * 60.0, lo * 100.0, (1.0 - hi) * 100.0) }
+        let l: f64 = (hi + lo) / 2.0
+        return (h * 60.0, if d == 0.0 || l <= 0.0 || l >= 1.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) * 100.0 }, l * 100.0)
+    }
+    let r: f64 = to_linear(c.r)
+    let g: f64 = to_linear(c.g)
+    let b: f64 = to_linear(c.b)
+    if space == "srgb-linear" { return (r, g, b) }
+    if space == "lab" || space == "lch" {
+        // Linear sRGB to XYZ under D50, then CIE Lab.
+        let x: f64 = lab_f((0.4360657468742 * r + 0.3851515095901 * g + 0.1430784196051 * b) / 0.9642956764295677)
+        let y: f64 = lab_f(0.2224931771189 * r + 0.7168870130944 * g + 0.0606169949203 * b)
+        let z: f64 = lab_f((0.0139239208829 * r + 0.0970813242335 * g + 0.7140993572164 * b) / 0.8251046025104602)
+        if space == "lab" { return (116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)) }
+        let (ch, h) = polar(500.0 * (x - y), 200.0 * (y - z))
+        return (116.0 * y - 16.0, ch, h)
+    }
+    let l: f64 = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m: f64 = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s: f64 = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let light: f64 = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+    let oa: f64 = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    let ob: f64 = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    if space == "oklab" { return (light, oa, ob) }
+    let (ch, h) = polar(oa, ob)
+    (light, ch, h)
+}
+
+priv fn from_space(space: str, x: f64, y: f64, z: f64, a: f64) -> Color {
+    match space {
+        "srgb" => Color { r: x, g: y, b: z, a },
+        "srgb-linear" => Color { r: to_gamma(x), g: to_gamma(y), b: to_gamma(z), a },
+        "display-p3" => {
+            let r: f64 = to_linear(x)
+            let g: f64 = to_linear(y)
+            let b: f64 = to_linear(z)
+            from_space("srgb-linear", 1.2249401763 * r - 0.2249401763 * g, -0.0420569547 * r + 1.0420569547 * g, -0.0196375546 * r - 0.0786360656 * g + 1.0982736201 * b, a)
+        },
+        "hsl" => {
+            let l: f64 = z / 100.0
+            let k: f64 = std.f64.clamp(y, 0.0, 100.0) / 100.0 * std.f64.min(l, 1.0 - l)
+            Color { r: hue_part(x, 0.0, l, k), g: hue_part(x, 8.0, l, k), b: hue_part(x, 4.0, l, k), a }
+        },
+        "hwb" => {
+            let sum: f64 = std.f64.max(y + z, 100.0)
+            let w: f64 = y / sum
+            let k: f64 = 1.0 - w - z / sum
+            Color { r: hue_part(x, 0.0, 0.5, 0.5) * k + w, g: hue_part(x, 8.0, 0.5, 0.5) * k + w, b: hue_part(x, 4.0, 0.5, 0.5) * k + w, a }
+        },
+        "lch" => { let (p, q) = flat(y, z); from_space("lab", x, p, q, a) },
+        "oklch" => { let (p, q) = flat(y, z); from_space("oklab", x, p, q, a) },
+        "lab" => {
+            let fy: f64 = (x + 16.0) / 116.0
+            let u: f64 = lab_inv(fy + y / 500.0) * 0.9642956764295677
+            let v: f64 = lab_inv(fy)
+            let w: f64 = lab_inv(fy - z / 200.0) * 0.8251046025104602
+            from_space("srgb-linear", 3.1341358529 * u - 1.6173863321 * v - 0.4906619460 * w, -0.9787954765 * u + 1.9162543774 * v + 0.0334427312 * w, 0.0719553799 * u - 0.2289767585 * v + 1.4053860354 * w, a)
+        },
+        _ => {
+            let l: f64 = x + 0.3963377774 * y + 0.2158037573 * z
+            let m: f64 = x - 0.1055613458 * y - 0.0638541728 * z
+            let s: f64 = x - 0.0894841775 * y - 1.2914855480 * z
+            let lc: f64 = l * l * l
+            let mc: f64 = m * m * m
+            let sc: f64 = s * s * s
+            from_space("srgb-linear", 4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc, -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc, -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc, a)
+        },
+    }
+}
+
+priv fn hue_part(h: f64, n: f64, l: f64, k: f64) -> f64 {
+    let t: f64 = std.f64.rem_euclid(n + h / 30.0, 12.0)
+    l - k * std.f64.max(-1.0, std.f64.min(std.f64.min(t - 3.0, 9.0 - t), 1.0))
+}

@@ -1,6 +1,6 @@
 /// CSS syntax: turns style sheets into a flat list of rules in cascade order terms. Nesting,
 /// `@layer`, `@media` and `@supports` are settled here; `@container` stays on the rule, because its
-/// answer depends on layout.
+/// answer depends on layout. Nothing is dropped without a `Problem`.
 namespace leech
 
 pub struct Decl { pub name: str, pub value: str, pub important: bool, pub line: u32 }
@@ -48,17 +48,28 @@ pub enum Simple {
     Nth { a: i64, b: i64, last: bool, of_type: bool },
     Root,
     Empty,
-    Checked,
+    State(State),
     /// States a still picture is never in, such as `:hover`.
     Never,
+    /// A state this does not work out yet. It never matches, and is reported.
+    Unsure(str),
 }
+
+/// What an element's own attributes decide.
+@derive(Copy, Eq)
+pub enum State { Checked, Disabled, Enabled, Link, Open, PlaceholderShown }
 
 /// Simple selectors on one element; `comb` is how it relates to the one before it.
 pub struct Compound { pub simples: Vec<Simple>, pub comb: u8 }
 
 pub struct Selector { pub parts: Vec<Compound>, pub pseudo: str, pub spec: u32 }
 
-priv const NEVER_STATES: [str; 22] = ["hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "disabled", "invalid", "user-invalid", "placeholder-shown", "autofill", "indeterminate", "open", "-moz-focusring", "-moz-ui-invalid", "in-range", "out-of-range", "read-only", "popover-open", "default", "host"]
+priv const NEVER_STATES: [str; 14] = ["hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "user-invalid", "user-valid", "autofill", "-moz-focusring", "-moz-ui-invalid", "popover-open", "host"]
+priv const UNSURE_STATES: [str; 9] = ["invalid", "valid", "required", "optional", "indeterminate", "in-range", "out-of-range", "read-only", "default"]
+/// Brackets inside brackets in one selector, and the length of one selector after nesting. Both are
+/// far beyond real pages; without them a few hundred bytes of CSS could use up all memory.
+priv const MAX_DEPTH: u64 = 32
+priv const MAX_SELECTOR: u64 = 16_384
 
 priv fn ident_end(b: [u8], from: u64) -> u64 {
     let i: u64 = from
@@ -127,17 +138,20 @@ pub fn split_top(s: str, sep: u8) -> Vec<str> {
     out
 }
 
-pub fn parse_selectors(text: str) -> Option<Vec<Selector>> {
+pub fn parse_selectors(text: str) -> Option<Vec<Selector>> { selector_list(text, 0) }
+
+priv fn selector_list(text: str, depth: u64) -> Option<Vec<Selector>> {
+    if depth > MAX_DEPTH || text.len() > MAX_SELECTOR { return .None }
     let out: Vec<Selector> = []
     for piece in split_top(text, ',') {
-        match move parse_selector(piece) { .Some(s) => out.push(move s), .None => return .None }
+        match move parse_selector(piece, depth) { .Some(s) => out.push(move s), .None => return .None }
     }
     .Some(move out)
 }
 
 priv fn best_spec(list: Vec<Selector>) -> u32 { let m: u32 = 0; for s in list { if s.spec > m { m = s.spec } }; m }
 
-priv fn parse_selector(s: str) -> Option<Selector> {
+priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
     let b: [u8] = s
     let parts: Vec<Compound> = []
     let cur: Vec<Simple> = []
@@ -189,7 +203,7 @@ priv fn parse_selector(s: str) -> Option<Selector> {
             i = e
             if double || name == "before" || name == "after" || name == "first-letter" || name == "first-line" { pseudo = name; spec += 1; continue }
             if name == "is" || name == "where" || name == "not" {
-                let .Some(list) = move parse_selectors(arg) else { return .None }
+                let .Some(list) = move selector_list(arg, depth + 1) else { return .None }
                 if name != "where" { spec += best_spec(list) }
                 cur.push(if name == "not" { .Not(move list) } else { .Is(move list) })
                 continue
@@ -197,14 +211,19 @@ priv fn parse_selector(s: str) -> Option<Selector> {
             spec += 1000
             if name == "root" { cur.push(.Root) }
             else if name == "empty" { cur.push(.Empty) }
-            else if name == "checked" { cur.push(.Checked) }
+            else if name == "checked" { cur.push(.State(.Checked)) }
+            else if name == "disabled" { cur.push(.State(.Disabled)) }
+            else if name == "enabled" { cur.push(.State(.Enabled)) }
+            else if name == "open" { cur.push(.State(.Open)) }
+            else if name == "placeholder-shown" { cur.push(.State(.PlaceholderShown)) }
+            else if name == "link" || name == "any-link" { cur.push(.State(.Link)) }
             else if name == "first-child" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: false }) }
             else if name == "last-child" { cur.push(.Nth { a: 0, b: 1, last: true, of_type: false }) }
             else if name == "first-of-type" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: true }) }
             else if name == "last-of-type" { cur.push(.Nth { a: 0, b: 1, last: true, of_type: true }) }
-            else if name.starts_with("nth-") { let (x, y) = nth_of(arg); cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
-            else if name == "enabled" || name == "link" || name == "any-link" { cur.push(.Any) }
+            else if name.starts_with("nth-") { let .Some((x, y)) = nth_of(arg) else { return .None }; cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
             else if one_of(NEVER_STATES, name) || name.starts_with("-webkit-") { cur.push(.Never) }
+            else if one_of(UNSURE_STATES, name) { cur.push(.Unsure(name)) }
             else { return .None }
             continue
         }
@@ -225,23 +244,26 @@ priv fn parse_selector(s: str) -> Option<Selector> {
 priv fn bare(s: str) -> str { if s.len() >= 2 && (s.byte(0) == '"' || s.byte(0) == '\'') && s.byte(s.len() - 1) == s.byte(0) { s[1..s.len() - 1].clone() } else { s.clone() } }
 
 /// `odd`, `even`, `3`, `2n+1` as `(a, b)`.
-priv fn nth_of(arg: str) -> (i64, i64) {
-    let s: str = arg.replace(" ", "")
-    if s == "odd" { return (2, 1) }
-    if s == "even" { return (2, 0) }
-    match (try s.find("n")) {
-        .Err(_) => (0, int_or(s, 0)),
-        .Ok(at) => {
-            let head: str = s[0..at].clone()
-            let a: i64 = if head == "" || head == "+" { 1 } else if head == "-" { -1 } else { int_or(head, 0) }
-            let rest: str = s[at + 1..s.len()].clone()
-            let tail: str = rest.replace("+", "")
-            (a, if tail == "" { 0 } else { int_or(tail, 0) })
-        },
-    }
+priv fn nth_of(arg: str) -> Option<(i64, i64)> {
+    let s: str = lower(arg.replace(" ", ""))
+    if s == "odd" { return .Some((2, 1)) }
+    if s == "even" { return .Some((2, 0)) }
+    let at: u64 = std.bytes.find_byte(s, 0, s.len(), 'n')
+    if at >= s.len() { return match small_int(s) { .Some(b) => .Some((0, b)), .None => .None } }
+    let head: str = s[0..at].clone()
+    let rest: str = s[at + 1..s.len()].clone()
+    let a: Option<i64> = if head == "" || head == "+" { .Some(1) } else if head == "-" { .Some(-1) } else { small_int(head) }
+    let b: Option<i64> = if rest == "" { .Some(0) } else { small_int(rest) }
+    let .Some(x) = a else { return .None }
+    let .Some(y) = b else { return .None }
+    .Some((x, y))
 }
 
-priv fn int_or(s: str, other: i64) -> i64 { let v: Option<i64> = try std.num.parse_i64(s); v ?? other }
+/// A whole number, sign allowed, small enough that sums with it cannot overflow.
+priv fn small_int(s: str) -> Option<i64> {
+    let v: Option<i64> = try std.num.parse_i64(if s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() })
+    match v { .Some(x) if x.abs() < 1_000_000_000 => .Some(x), _ => .None }
+}
 
 // ── sheets ──────────────────────────────────────────────────────────────────────────────────
 
@@ -280,12 +302,41 @@ pub fn parse_css(mut sh: Sheet, text: str, first_line: u32, vw: f64, vh: f64) {
 priv fn layer_index(mut sh: Sheet, name: str) -> u32 {
     if name == "" { return NO_LAYER }
     for i in 0..sh.layers.len() { if sh.layers[i] == name { return i.to_u32() } }
+    // An outer layer takes its place in the order before the ones inside it.
+    let last: u64 = name.len()
+    for i in 0..name.len() { if name.byte(i) == '.' { last = i } }
+    if last < name.len() { let _ = layer_index(mut sh, name[0..last].clone()) }
     sh.layers.push(name.clone())
     (sh.layers.len() - 1).to_u32()
 }
 
+/// How strong each layer is, weakest first. Layers rank by where they were first named, and what a
+/// layer says directly beats the layers inside it.
+pub fn layer_ranks(sh: Sheet) -> Vec<u32> {
+    let paths: Vec<Vec<u32>> = []
+    for name in sh.layers {
+        let path: Vec<u32> = []
+        for i in 0..name.len() { if name.byte(i) == '.' { path.push(layer_at(sh, name[0..i])) } }
+        path.push(layer_at(sh, name))
+        // Past every real layer, so an outer layer sorts after its inner ones.
+        path.push(NO_LAYER)
+        paths.push(move path)
+    }
+    let out: Vec<u32> = []
+    for a in paths {
+        let below: u32 = 0
+        for b in paths { let k: u64 = 0; while k + 1 < a.len() && k + 1 < b.len() && a[k] == b[k] { k += 1 }; if b[k] < a[k] { below += 1 } }
+        out.push(below)
+    }
+    out
+}
+
+priv fn layer_at(sh: Sheet, name: str) -> u32 { for i in 0..sh.layers.len() { if sh.layers[i] == name { return i.to_u32() } }; NO_LAYER }
+
+priv fn note(mut sh: Sheet, line: u32, text: str) { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: text.clone() }) }
+
 priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines: Lines, vw: f64, vh: f64, depth: u64) {
-    if depth > 32 { return }
+    if depth > MAX_DEPTH { note(mut sh, line_at(lines, from), "rules nested more than $MAX_DEPTH deep are left out"); return }
     let b: [u8] = src
     let decls: Vec<Decl> = []
     let i: u64 = from
@@ -308,8 +359,8 @@ priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines
                 let names: str = head[6..head.len()].clone()
                 for n in split_top(names, ',') { let _ = layer_index(mut sh, joined(at.layer, n)) }
             }
-            else if head.starts_with("@") { if !head.starts_with("@charset") { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "ignored `$head`" }) } }
-            else if at.parent != "" { read_decl(mut decls, head, line) }
+            else if head.starts_with("@") { if !head.starts_with("@charset") { note(mut sh, line, "ignored `$head`") } }
+            else if at.parent == "" || !read_decl(mut decls, head, line) { note(mut sh, line, "not a declaration: `$head`") }
             i += 1
             continue
         }
@@ -320,13 +371,19 @@ priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines
         // Declarations before a nested block come first in source order.
         flush(mut sh, mut decls, at, line)
         if head.starts_with("@layer") {
-            let name: str = joined(at.layer, head[6..head.len()].trim())
+            let own: str = head[6..head.len()].trim().clone()
+            // Every `@layer` without a name is a layer of its own.
+            if own == "" { own = "(${sh.layers.len()})" }
+            let name: str = joined(at.layer, own)
             let _ = layer_index(mut sh, name)
             read_block(mut sh, src, inner, stop, Place { parent: at.parent.clone(), layer: name, within: at.within.clone() }, lines, vw, vh, depth + 1)
         } else if head.starts_with("@media") {
-            if media_holds(head[6..head.len()].trim(), vw, vh) { read_block(mut sh, src, inner, stop, at, lines, vw, vh, depth + 1) }
+            if media_holds(mut sh, head[6..head.len()].trim(), vw, vh, line) { read_block(mut sh, src, inner, stop, at, lines, vw, vh, depth + 1) }
         } else if head.starts_with("@supports") {
-            read_block(mut sh, src, inner, stop, at, lines, vw, vh, depth + 1)
+            match supports_holds(head[9..head.len()].trim(), 0) {
+                .Some(yes) => { if yes { read_block(mut sh, src, inner, stop, at, lines, vw, vh, depth + 1) } },
+                .None => note(mut sh, line, "unsupported condition `$head`"),
+            }
         } else if head.starts_with("@container") {
             match container_range(head[10..head.len()]) {
                 .Some(w) => {
@@ -334,19 +391,21 @@ priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines
                     within.push(w)
                     read_block(mut sh, src, inner, stop, Place { parent: at.parent.clone(), layer: at.layer.clone(), within }, lines, vw, vh, depth + 1)
                 },
-                .None => sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "unsupported container condition `$head`" }),
+                .None => note(mut sh, line, "unsupported container condition `$head`"),
             }
         } else if head.starts_with("@property") {
             let inside: Vec<Decl> = []
-            for d in split_top(src[inner..stop], ';') { read_decl(mut inside, d, line) }
+            for d in split_top(src[inner..stop], ';') { let _ = read_decl(mut inside, d, line) }
             let reg: Registered = Registered { inherits: true, initial: .None }
             for d in inside { if d.name == "inherits" { reg.inherits = d.value == "true" } else if d.name == "initial-value" { reg.initial = .Some(d.value.clone()) } }
             sh.props.insert(head[9..head.len()].trim().clone(), move reg)
         } else if head.starts_with("@") {
-            if !head.starts_with("@keyframes") && !head.starts_with("@page") { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "ignored `$head`" }) }
+            // `@page` is about paper, so leaving it out changes nothing here.
+            if !head.starts_with("@page") { note(mut sh, line, "ignored `$head`") }
         } else {
             let sel: str = head.clone()
-            if at.parent != "" { sel = if head.contains("&") { head.replace("&", ":is(${at.parent})") } else { ":is(${at.parent}) $head" } }
+            if at.parent != "" { sel = nested(head, at.parent) }
+            if sel.len() > MAX_SELECTOR { note(mut sh, line, "a selector grew too long by nesting"); continue }
             read_block(mut sh, src, inner, stop, Place { parent: sel, layer: at.layer.clone(), within: at.within.clone() }, lines, vw, vh, depth + 1)
         }
     }
@@ -355,14 +414,44 @@ priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines
 
 priv fn joined(outer: str, name: str) -> str { if outer == "" { name.clone() } else { "$outer.$name" } }
 
-priv fn read_decl(mut out: Vec<Decl>, s: str, line: u32) {
+/// A nested selector list written out in full: `&` is the parent, and is implied where absent.
+priv fn nested(head: str, parent: str) -> str {
+    let out: str = ""
+    for piece in split_top(head, ',') {
+        if out != "" { out.push(", ") }
+        let one: str = ""
+        let used: bool = false
+        let quote: u8 = 0
+        let from: u64 = 0
+        let i: u64 = 0
+        while i < piece.len() {
+            let c: u8 = piece.byte(i)
+            if c == '\\' { i += 2; continue }
+            if quote != 0 { if c == quote { quote = 0 } } else if c == '"' || c == '\'' { quote = c }
+            else if c == '&' { one.push(piece[from..i]); one.push(":is($parent)"); from = i + 1; used = true }
+            i += 1
+            if one.len() > MAX_SELECTOR { return one }
+        }
+        one.push(piece[from..piece.len()])
+        if !used { out.push(":is($parent) ") }
+        out.push(one)
+        if out.len() > MAX_SELECTOR { return out }
+    }
+    out
+}
+
+/// False when `s` is not a declaration at all.
+priv fn read_decl(mut out: Vec<Decl>, s: str, line: u32) -> bool {
     let at: u64 = std.bytes.find_byte(s, 0, s.len(), ':')
-    if at >= s.len() || at == 0 { return }
+    if at >= s.len() || at == 0 { return false }
     let name: str = s[0..at].trim().clone()
     let value: str = s[at + 1..s.len()].trim().clone()
-    let important: bool = value.ends_with("!important")
-    if important { value = value[0..value.len() - 10].trim().clone() }
+    let mark: u64 = value.len()
+    for k in 0..value.len() { if value.byte(k) == '!' { mark = k } }
+    let important: bool = mark < value.len() && lower(value[mark + 1..value.len()].trim()) == "important"
+    if important { value = value[0..mark].trim().clone() }
     out.push(Decl { name: if name.starts_with("--") { name } else { lower(name) }, value, important, line })
+    true
 }
 
 priv fn flush(mut sh: Sheet, mut decls: Vec<Decl>, at: Place, line: u32) {
@@ -371,9 +460,20 @@ priv fn flush(mut sh: Sheet, mut decls: Vec<Decl>, at: Place, line: u32) {
     let first: u32 = mine[0].line
     let layer: u32 = layer_index(mut sh, at.layer)
     match move parse_selectors(at.parent) {
-        .Some(sels) => sh.rules.push(Rule { sels: move sels, text: at.parent.clone(), decls: move mine, layer, within: at.within.clone(), line: first }),
-        .None => sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "selector not understood: `${at.parent}`" }),
+        .Some(sels) => {
+            for s in sels { report_unsure(mut sh, s, first) }
+            sh.rules.push(Rule { sels: move sels, text: at.parent.clone(), decls: move mine, layer, within: at.within.clone(), line: first })
+        },
+        .None => note(mut sh, line, "selector not understood: `${at.parent}`"),
     }
+}
+
+priv fn report_unsure(mut sh: Sheet, s: Selector, line: u32) {
+    for p in s.parts { for one in p.simples { match one {
+        .Unsure(name) => note(mut sh, line, "`:$name` is not worked out, so it never matches"),
+        .Is(list) | .Not(list) => { for x in list { report_unsure(mut sh, x, line) } },
+        _ => {},
+    } } }
 }
 
 /// Pixels in a media or container length; font-relative units use the initial 16px.
@@ -414,24 +514,66 @@ priv fn container_range(head: str) -> Option<Within> {
     if seen { .Some(out) } else { .None }
 }
 
-/// A still, light, colour screen with a mouse.
-priv fn media_holds(query: str, vw: f64, vh: f64) -> bool {
+/// A still, light, colour screen with a mouse. Conditions this does not know are reported and false.
+priv fn media_holds(mut sh: Sheet, query: str, vw: f64, vh: f64, line: u32) -> bool {
+    let any: bool = false
     for q in split_top(query, ',') {
         let ok: bool = true
         let flip: bool = false
+        let known: bool = true
         for t in split_top(q, ' ') {
             if t == "and" || t == "only" || t == "screen" || t == "all" { continue }
             if t == "not" { flip = true; continue }
             if t == "print" { ok = false; continue }
-            if !t.starts_with("(") || !t.ends_with(")") { ok = false; continue }
-            let c: str = t[1..t.len() - 1].trim().clone()
-            if width_range(c) is .Some(w) { if vw < w.min || vw > w.max { ok = false } }
-            else if c.starts_with("prefers-color-scheme") { if !c.ends_with("light") { ok = false } }
-            else if c.starts_with("prefers-reduced-motion") { if !c.ends_with("reduce") { ok = false } }
-            else if c.starts_with("orientation") { if c.ends_with("portrait") != (vh >= vw) { ok = false } }
-            else if !(c.starts_with("hover") || c.starts_with("pointer") || c.starts_with("any-")) { ok = false }
+            let holds: Option<bool> = if t.starts_with("(") && t.ends_with(")") { media_feature(t[1..t.len() - 1].trim(), vw, vh) } else { .None }
+            match holds { .Some(h) => { ok = ok && h }, .None => { known = false } }
         }
-        if ok != flip { return true }
+        if !known { note(mut sh, line, "unsupported media condition `$q`") } else if ok != flip { any = true }
     }
-    false
+    any
+}
+
+priv fn media_feature(c: str, vw: f64, vh: f64) -> Option<bool> {
+    if width_range(c) is .Some(w) { return .Some(vw >= w.min && vw <= w.max) }
+    if c.contains("height") { if width_range(c.replace("height", "width")) is .Some(h) { return .Some(vh >= h.min && vh <= h.max) }; return .None }
+    let at: u64 = std.bytes.find_byte(c, 0, c.len(), ':')
+    let name: str = c[0..at].trim().clone()
+    let want: str = if at < c.len() { c[at + 1..c.len()].trim().clone() } else { "" }
+    let have: str = match name {
+        "prefers-color-scheme" => "light",
+        "prefers-reduced-motion" => "reduce",
+        "prefers-contrast" | "prefers-reduced-transparency" => "no-preference",
+        "forced-colors" | "inverted-colors" | "scripting" | "update" => "none",
+        "orientation" => if vh >= vw { "portrait" } else { "landscape" },
+        "hover" | "any-hover" => "hover",
+        "pointer" | "any-pointer" => "fine",
+        _ => return .None,
+    }
+    .Some(if want == "" { have != "none" && have != "no-preference" } else { want == have })
+}
+
+/// `@supports`: a declaration holds when `set` in `style.blood` takes it.
+priv fn supports_holds(cond: str, depth: u64) -> Option<bool> {
+    if depth > MAX_DEPTH { return .None }
+    let out: Option<bool> = .None
+    let flip: bool = false
+    let either: bool = false
+    for t in split_top(cond, ' ') {
+        if t == "not" { flip = true; continue }
+        if t == "and" { either = false; continue }
+        if t == "or" { either = true; continue }
+        if !t.starts_with("(") || !t.ends_with(")") { return .None }
+        let inner: str = t[1..t.len() - 1].trim().clone()
+        let one: bool = false
+        if inner.starts_with("(") || inner.starts_with("not ") {
+            match supports_holds(inner, depth + 1) { .Some(x) => { one = x }, .None => return .None }
+        } else {
+            let d: Vec<Decl> = []
+            if !read_decl(mut d, inner, 0) { return .None }
+            one = supports_decl(d[0].name, d[0].value)
+        }
+        if flip { one = !one; flip = false }
+        out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one })
+    }
+    out
 }
