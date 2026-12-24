@@ -1,0 +1,273 @@
+/// Which glyphs stand for a piece of text: ligatures, and letterforms that depend on their neighbours, as
+/// the font's GSUB table has them. For text from left to right whose letters do not join. Every offset
+/// comes from the file, so all work is counted and stops at a limit.
+namespace leech
+
+/// One glyph and the characters it stands for.
+@derive(Copy)
+priv struct Letter {
+    priv glyph: u64,
+    priv font: u32 = 0,
+    /// The first character and the last.
+    priv c: u32,
+    priv last: u32,
+    /// A line may end after it, whatever comes next.
+    priv split: bool = false,
+}
+
+/// The substitutions of a font that a page gets without asking, as places in its list of lookups.
+priv struct Swaps {
+    priv at: u64 = 0,
+    /// Glyph classes, which tell marks from letters; 0 without them.
+    priv classes: u64 = 0,
+    priv always: Vec<u32> = [],
+    /// Left out when letters are spaced, `calt` too, as Chromium does.
+    priv joins: Vec<u32> = [],
+    /// Digits of one width.
+    priv digits: Vec<u32> = [],
+    /// One bit per glyph: whether something in `always` or `joins` can start there.
+    priv starts: Vec<u64> = [],
+}
+
+priv const TAG_LATN: u64 = 0x6C61746E
+priv const TAG_DFLT: u64 = 0x44464C54
+
+priv fn read_swaps(d: [u8], t: u64, gdef: u64) -> Swaps {
+    let out: Swaps = Swaps { at: t, classes: if gdef > 0 && b16(d, gdef + 4) > 0 { gdef + b16(d, gdef + 4) } else { 0 } }
+    let scripts: u64 = t + b16(d, t + 4)
+    let system: u64 = 0
+    for want in [TAG_DFLT, TAG_LATN] { for i in 0..b16(d, scripts) {
+        let r: u64 = scripts + 2 + i * 6
+        if b32(d, r) != want { continue }
+        let script: u64 = scripts + b16(d, r + 4)
+        if b16(d, script) > 0 { system = script + b16(d, script) }
+    } }
+    if system == 0 { return out }
+    let feats: u64 = t + b16(d, t + 6)
+    // Counts come from the file, and lists may overlap, so reading has a limit as well.
+    let left: u64 = 200_000
+    for i in 0..b16(d, system + 4) {
+        let r: u64 = feats + 2 + b16(d, system + 6 + i * 2) * 6
+        let feat: u64 = feats + b16(d, r + 4)
+        let found: Vec<u32> = []
+        for k in 0..b16(d, feat + 2) { if left == 0 { break }; left -= 1; found.push(b16(d, feat + 4 + k * 2).to_u32()) }
+        // ccmp, locl, rlig; liga, clig, calt; tnum.
+        match b32(d, r) {
+            0x63636D70 | 0x6C6F636C | 0x726C6967 => { for x in found { out.always.push(x) } },
+            0x6C696761 | 0x636C6967 | 0x63616C74 => { for x in found { out.joins.push(x) } },
+            0x746E756D => { for x in found { out.digits.push(x) } },
+            _ => {},
+        }
+    }
+    out.starts = Vec.filled<u64>(1024, 0)
+    for list in [out.always.clone(), out.joins.clone()] { for x in list {
+        let look: u64 = lookup_at(d, t, x)
+        for s in 0..b16(d, look + 4) {
+            if left == 0 { break }
+            left -= 1
+            let (kind, sub): (u64, u64) = subtable(d, look, s)
+            // The first glyph of the input, which is not at the same place in every kind.
+            let cover: u64 = sub + (if b16(d, sub) == 3 && kind == 5 { b16(d, sub + 6) } else if b16(d, sub) == 3 && kind == 6 { b16(d, sub + 6 + b16(d, sub + 2) * 2) } else { b16(d, sub + 2) })
+            let wide: bool = b16(d, cover) == 2
+            for k in 0..b16(d, cover + 2) {
+                if left == 0 { break }
+                left -= 1
+                let r: u64 = cover + 4 + k * (if wide { 6 } else { 2 })
+                let g: u64 = b16(d, r)
+                while g <= (if wide { b16(d, r + 2) } else { b16(d, r) }) && left > 0 { out.starts[g / 64] |= 1u64 << (g % 64); g += 1; left -= 1 }
+            }
+        }
+    } }
+    // Too much to list: look everywhere.
+    if left == 0 { for i in 0..1024 { out.starts[i] = 0xFFFF_FFFF_FFFF_FFFF } }
+    out
+}
+
+priv fn lookup_at(d: [u8], t: u64, i: u32) -> u64 { let list: u64 = t + b16(d, t + 8); if i.to_u64() < b16(d, list) { list + b16(d, list + 2 + i.to_u64() * 2) } else { d.len } }
+
+/// The kind of a subtable and where it is, past the detour that large tables take.
+priv fn subtable(d: [u8], look: u64, s: u64) -> (u64, u64) {
+    let sub: u64 = look + b16(d, look + 6 + s * 2)
+    let kind: u64 = b16(d, look)
+    if kind == 7 { (b16(d, sub + 2), sub + b32(d, sub + 4)) } else { (kind, sub) }
+}
+
+/// Replaces glyphs in `run`, which is all of one font. `even` asks for digits of one width, `spaced` says
+/// that letters are set apart, so that none may be joined.
+priv fn swap_glyphs(f: Font, mut run: Vec<Letter>, even: bool, spaced: bool) {
+    let s: view Swaps = f.swaps
+    let any: bool = even && s.digits.len() > 0
+    if !any && s.starts.len() > 0 { for x in run { if (s.starts[(x.glyph & 0xFFFF) / 64] >> (x.glyph % 64)) & 1 == 1 { any = true; break } } }
+    if !any { return }
+    let list: Vec<u32> = s.always.clone()
+    if !spaced { for x in s.joins { list.push(x) } }
+    if even { for x in s.digits { list.push(x) } }
+    // The font's own order, whatever feature a lookup came from.
+    list.sort()
+    // Fonts for code go through some 150 lookups for every character.
+    let left: u64 = 4096 + std.num.min(run.len() * 2048, 200_000_000)
+    let most: u64 = run.len() * 4 + 64
+    let last: u32 = 0xFFFF_FFFF
+    for x in list {
+        if x == last { continue }
+        last = x
+        let i: u64 = 0
+        while i < run.len() && left > 0 { left -= 1; let to: u64 = swap_at(f, x, mut run, i, 0, most, mut left); i = if to > i { to } else { i + 1 } }
+    }
+}
+
+/// Tries one lookup at `i`. Answers where to go on, or 0 if nothing was replaced.
+priv fn swap_at(f: Font, lookup: u32, mut run: Vec<Letter>, i: u64, depth: u64, most: u64, mut left: u64) -> u64 {
+    let d: [u8] = f.data.view_of()
+    let look: u64 = lookup_at(d, f.swaps.at, lookup)
+    let flag: u64 = b16(d, look + 2)
+    let g: u64 = run[i].glyph
+    if passed_over(d, f.swaps.classes, flag, g) { return 0 }
+    for s in 0..b16(d, look + 4) {
+        if left == 0 { return 0 }
+        left -= 1
+        let (kind, sub): (u64, u64) = subtable(d, look, s)
+        let format: u64 = b16(d, sub)
+        if kind == 5 || kind == 6 {
+            let to: u64 = swap_in_context(f, kind == 6, sub, flag, mut run, i, depth, most, mut left)
+            if to > 0 { return to }
+            continue
+        }
+        if !(kind is 1 | 2 | 4) { continue }
+        let .Some(ix) = coverage_of(d, sub + b16(d, sub + 2), g) else { continue }
+        if kind == 1 {
+            if format == 2 && ix >= b16(d, sub + 4) { continue }
+            run[i].glyph = if format == 1 { (g + b16(d, sub + 4)) & 0xFFFF } else { b16(d, sub + 6 + ix * 2) }
+            return i + 1
+        }
+        if ix >= b16(d, sub + 4) { continue }
+        let set: u64 = sub + b16(d, sub + 6 + ix * 2)
+        if kind == 2 {
+            let n: u64 = b16(d, set)
+            if n == 0 || run.len() + n > most { continue }
+            left -= std.num.min(left, n + run.len() / 16)
+            let rest: Vec<Letter> = run[i + 1..].to_vec()
+            let one: Letter = run[i]
+            run.truncate(i)
+            for k in 0..n { run.push(Letter { glyph: b16(d, set + 2 + k * 2), split: one.split && k + 1 == n, ..one }) }
+            for x in rest { run.push(x) }
+            return i + n
+        }
+        for k in 0..b16(d, set) {
+            if left == 0 { return 0 }
+            left -= 1
+            let lig: u64 = set + b16(d, set + 2 + k * 2)
+            let n: u64 = b16(d, lig + 2)
+            if n == 0 { continue }
+            let at: Vec<u64> = [i]
+            if !follow(d, f.swaps.classes, flag, run, 1, 0, lig + 4, n - 1, false, mut at, mut left) { continue }
+            let end: u64 = at[at.len() - 1]
+            run[i].glyph = b16(d, lig)
+            run[i].last = run[end].last
+            run[i].split = run[end].split
+            left -= std.num.min(left, at.len() + run.len() / 16)
+            let kept: Vec<Letter> = []
+            for q in 0..run.len() { if q == i || q > end || !at.contains(q) { kept.push(run[q]) } }
+            run = move kept
+            return i + 1
+        }
+    }
+    0
+}
+
+/// Whether a lookup does not see a glyph, by its class: 1 is a letter, 2 a ligature, 3 a mark.
+priv fn passed_over(d: [u8], classes: u64, flag: u64, g: u64) -> bool {
+    if (flag & 14) == 0 || classes == 0 { return false }
+    match class_of(d, classes, g) { 1 => (flag & 2) != 0, 2 => (flag & 4) != 0, 3 => (flag & 8) != 0, _ => false }
+}
+
+/// Matches `n` values, from `from` on, with the glyphs after the last of `at`, or before the first one when
+/// `behind`. How a value is meant: 1 a glyph, 2 a class of the table at `base`, 3 a coverage table from there.
+priv fn follow(d: [u8], classes: u64, flag: u64, run: Vec<Letter>, mode: u64, base: u64, from: u64, n: u64, behind: bool, mut at: Vec<u64>, mut left: u64) -> bool {
+    let i: u64 = if behind { at[0] } else { at[at.len() - 1] }
+    for k in 0..n {
+        loop {
+            if left == 0 { return false }
+            left -= 1
+            if behind { if i == 0 { return false }; i -= 1 } else { i += 1; if i >= run.len() { return false } }
+            if !passed_over(d, classes, flag, run[i].glyph) { break }
+        }
+        if !stands_for(d, mode, base, b16(d, from + k * 2), run[i].glyph) { return false }
+        if !behind { at.push(i) }
+    }
+    true
+}
+
+priv fn stands_for(d: [u8], mode: u64, base: u64, v: u64, g: u64) -> bool { if mode == 1 { v == g } else if mode == 2 { class_of(d, base, g) == v } else { coverage_of(d, base + v, g) is .Some(_) } }
+
+/// Kinds 5 and 6: other lookups at places in a sequence, when the glyphs around it are right.
+priv fn swap_in_context(f: Font, chained: bool, sub: u64, flag: u64, mut run: Vec<Letter>, i: u64, depth: u64, most: u64, mut left: u64) -> u64 {
+    if depth > 5 { return 0 }
+    let d: [u8] = f.data.view_of()
+    let mode: u64 = b16(d, sub)
+    let g: u64 = run[i].glyph
+    let rules: Vec<u64> = []
+    // Where the classes of what comes before, in and after the sequence are.
+    let bases: [u64; 3] = [sub, sub, sub]
+    if mode == 3 { rules.push(sub + 2) } else if mode == 1 || mode == 2 {
+        let .Some(ix) = coverage_of(d, sub + b16(d, sub + 2), g) else { return 0 }
+        let head: u64 = sub + 4
+        if mode == 2 {
+            if chained { bases = [sub + b16(d, sub + 4), sub + b16(d, sub + 6), sub + b16(d, sub + 8)]; head = sub + 10 } else { bases = [sub, sub + b16(d, sub + 4), sub]; head = sub + 6 }
+            ix = class_of(d, bases[1], g)
+        }
+        if ix >= b16(d, head) || b16(d, head + 2 + ix * 2) == 0 { return 0 }
+        let set: u64 = sub + b16(d, head + 2 + ix * 2)
+        for k in 0..std.num.min(b16(d, set), left) { left -= 1; rules.push(set + b16(d, set + 2 + k * 2)) }
+    } else { return 0 }
+    for r in rules {
+        if left == 0 { return 0 }
+        left -= 1
+        let at: Vec<u64> = [i]
+        // The counts and lists stand in a different order for each kind.
+        let (back, input, ahead, records, count): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let first: u64 = if mode == 3 { 0 } else { 1 }
+        let (before, inside, after): (u64, u64, u64) = (0, 0, 0)
+        if chained {
+            before = b16(d, r)
+            back = r + 2
+            inside = b16(d, back + before * 2)
+            input = back + before * 2 + 2
+            if inside == 0 { continue }
+            after = b16(d, input + (inside - first) * 2)
+            ahead = input + (inside - first) * 2 + 2
+            count = b16(d, ahead + after * 2)
+            records = ahead + after * 2 + 2
+        } else {
+            inside = b16(d, r)
+            count = b16(d, r + 2)
+            input = r + 4
+            if inside == 0 { continue }
+            records = input + (inside - first) * 2
+        }
+        if mode == 3 {
+            if !stands_for(d, 3, sub, b16(d, input), g) { continue }
+            input += 2
+        }
+        if !follow(d, f.swaps.classes, flag, run, mode, bases[1], input, inside - 1, false, mut at, mut left) { continue }
+        let around: Vec<u64> = at.clone()
+        if !follow(d, f.swaps.classes, flag, run, mode, bases[0], back, before, true, mut around, mut left) || !follow(d, f.swaps.classes, flag, run, mode, bases[2], ahead, after, false, mut around, mut left) { continue }
+        let end: u64 = at[at.len() - 1] + 1
+        for k in 0..count {
+            if left == 0 { break }
+            left -= 1
+            let q: u64 = b16(d, records + k * 4)
+            if q >= at.len() || at[q] >= run.len() || left == 0 { continue }
+            let long: u64 = run.len()
+            let _ = swap_at(f, b16(d, records + k * 4 + 2).to_u32(), mut run, at[q], depth + 1, most, mut left)
+            if run.len() == long { continue }
+            // What follows has moved, and glyphs that were joined are gone.
+            let moved_on: Vec<u64> = at[..q + 1].to_vec()
+            if run.len() < long { let gone: u64 = long - run.len(); for z in q + 1 + gone..at.len() { moved_on.push(at[z] - gone) }; end = if end > gone { end - gone } else { 0 } }
+            else { let more: u64 = run.len() - long; for z in 1..=more { moved_on.push(at[q] + z) }; for z in q + 1..at.len() { moved_on.push(at[z] + more) }; end += more }
+            at = move moved_on
+        }
+        return std.num.max(end, i + 1)
+    }
+    0
+}

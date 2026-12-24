@@ -827,8 +827,10 @@ priv fn check_text(mut f: Flow, d: Dom, id: u32) {
     let face: u32 = f.faces[f.frames[id.to_u64()].style.to_u64()]
     let missing: str = ""
     let hard: bool = false
+    let marks: bool = false
     for c in f.frames[id.to_u64()].text.chars() {
         if c < 0x80 { continue }
+        if (c >= 0x300 && c <= 0x36F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF) { marks = true }
         if (c >= 0x590 && c <= 0x109F) || (c >= 0x1780 && c <= 0x17FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFE) { hard = true }
         if c == 0xAD || c == 0xA0 || c == 0x202F || (c >= 0x200B && c <= 0x200F) || c == 0xFE0F || c == 0x2060 || c == 0xFEFF { continue }
         let (_, glyph) = find_glyph(f, face, c)
@@ -836,6 +838,7 @@ priv fn check_text(mut f: Flow, d: Dom, id: u32) {
     }
     let line: u32 = line_of(f, d, id)
     if missing != "" { f.css.say(line, "no font has `$missing`, so an empty box is drawn") }
+    if marks { f.css.say(line, "an accent written as a character of its own is only put on its letter where the font joins the two") }
     if hard { f.css.say(line, "text in a script that runs from right to left or joins its letters is drawn letter by letter, from left to right") }
 }
 
@@ -887,38 +890,54 @@ priv fn shape_text(f: Flow, id: u32, mut out: Vec<Cell>, mut gap: bool) {
     let keep: bool = t.space is "preserve" | "break-spaces"
     let lines: bool = keep || t.space == "preserve-breaks"
     let even: bool = t.numeric.contains("tabular-nums")
-    let last: u32 = 0
-    let last_glyph: u64 = 0
-    let last_font: u32 = 0
+    let run: Vec<Letter> = []
     let word_start: bool = true
     for raw in f.frames[id.to_u64()].text.chars() {
         let c: u32 = raw
         let white: bool = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
         if c == '\r' { continue }
-        if c == '\n' && lines { out.push(Cell { kind: .Newline, frame: id }); gap = true; last_glyph = 0; last = 0; continue }
+        if c == '\n' && lines { set_run(f, t, id, mut run, even, mut out); out.push(Cell { kind: .Newline, frame: id }); gap = true; continue }
         if white && !keep { if gap { continue }; c = ' ' }
         gap = white && !keep
         if c == 0xAD || c == 0x200D { continue }
-        if c == 0x200B { let n: u64 = out.len(); if n > 0 && !t.nowrap { out[n - 1].split = true }; continue }
+        if c == 0x200B { if !t.nowrap { let n: u64 = run.len(); if n > 0 { run[n - 1].split = true } else if out.len() > 0 { let k: u64 = out.len(); out[k - 1].split = true } }; continue }
         c = match t.transform { "uppercase" => upper_char(c), "lowercase" => lower_char(c), "capitalize" => if word_start { upper_char(c) } else { c }, _ => c }
         word_start = white
-        let (font, found) = find_glyph(f, face, if c == '\t' || c == 0xA0 || c == 0x202F { ' ' } else { c })
-        let glyph: u64 = if even && found != 0 { f.fonts[font.to_u64()].tabular_glyph(found) } else { found }
-        let w: f64 = t.size * 0.5
-        if f.fonts.len() > 0 {
-            let one: view Font = f.fonts[font.to_u64()]
-            let k: f64 = t.size / one.upem
-            w = one.advance(glyph) * k
-            if last_glyph != 0 && last_font == font { let n: u64 = out.len(); out[n - 1].w += one.kern(last_glyph, glyph) * k }
-        }
-        w += t.spacing
-        if last != 0 && !white && !t.nowrap && splits_between(last, c) { let n: u64 = out.len(); out[n - 1].split = true }
-        if c == ' ' || c == 0xA0 { w += t.word_spacing }
-        out.push(Cell { kind: if c == '\t' { .Tab } else if c == ' ' { .Space } else { .Glyph }, frame: id, font, glyph, w: if c == '\t' { t.tab * w } else { w }, split: white && !t.nowrap })
-        last = c
-        last_glyph = glyph
-        last_font = font
+        let (font, glyph) = find_glyph(f, face, if c == '\t' || c == 0xA0 || c == 0x202F { ' ' } else { c })
+        run.push(Letter { glyph, font, c, last: c, split: white && !t.nowrap })
     }
+    set_run(f, t, id, mut run, even, mut out)
+}
+
+/// Turns letters into cells: replaces glyphs font by font, then works out widths and where lines may end.
+priv fn set_run(f: Flow, t: TextStyle, id: u32, mut run: Vec<Letter>, even: bool, mut out: Vec<Cell>) {
+    let from: u64 = 0
+    let last: u32 = 0
+    while from < run.len() {
+        let font: u32 = run[from].font
+        let to: u64 = from
+        while to < run.len() && run[to].font == font { to += 1 }
+        let part: Vec<Letter> = run[from..to].to_vec()
+        if f.fonts.len() > 0 { swap_glyphs(f.fonts[font.to_u64()], mut part, even, t.spacing != 0.0) }
+        for i in 0..part.len() {
+            let x: Letter = part[i]
+            let w: f64 = t.size * 0.5
+            if f.fonts.len() > 0 {
+                let one: view Font = f.fonts[font.to_u64()]
+                let k: f64 = t.size / one.upem
+                w = one.advance(x.glyph) * k
+                if i > 0 { let n: u64 = out.len(); out[n - 1].w += one.kern(part[i - 1].glyph, x.glyph) * k }
+            }
+            w += t.spacing
+            let white: bool = x.c == ' ' || x.c == '\t'
+            if last != 0 && !white && !t.nowrap && splits_between(last, x.c) { let n: u64 = out.len(); out[n - 1].split = true }
+            if x.c == ' ' || x.c == 0xA0 { w += t.word_spacing }
+            out.push(Cell { kind: if x.c == '\t' { .Tab } else if x.c == ' ' { .Space } else { .Glyph }, frame: id, font, glyph: x.glyph, w: if x.c == '\t' { t.tab * w } else { w }, split: x.split })
+            last = x.last
+        }
+        from = to
+    }
+    run.clear()
 }
 
 priv fn upper_char(c: u32) -> u32 { if (c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F) { c - 32 } else if c >= 0x450 && c <= 0x45F { c - 80 } else if c >= 0x100 && c <= 0x17F && c % 2 == 1 && !(c >= 0x138 && c <= 0x148) && c < 0x178 { c - 1 } else { c } }

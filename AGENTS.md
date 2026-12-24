@@ -29,8 +29,12 @@ where a choice costs the same, take the one that lets the tree change and be sty
 
 Done:
 - `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF Type 2 outlines, GPOS pair kerning. Checked by eye on
-  Inter (CFF) and DejaVu Sans Mono (glyf). `tnum` digits. **No tests or fuzzing of its own yet**; nested CFF subroutine calls
+  Inter (CFF) and DejaVu Sans Mono (glyf). **No tests of its own yet**; nested CFF subroutine calls
   are limited in depth but not in total work, so a hostile font can still be slow.
+- `shape.blood`: glyph substitution from GSUB for text from left to right: `ccmp`, `locl`, `rlig`, `liga`, `clig`,
+  `calt`, and `tnum` when asked. All kinds of lookup but reverse chaining. `letter-spacing` turns off `liga`, `clig` and
+  `calt`, as in Chromium. Always the `latn` script and its default language. The work is counted, and past
+  the limit (2048 steps a character) the rest is left as it is, without a report.
 - `html.blood`: tokenizer and tree with source lines. Not the full HTML parsing algorithm (no foster
   parenting, no adoption agency); tables do get their missing `<tbody>` and `<tr>`. `<title>`, `<script>`
   and `<style>` are left out of the tree.
@@ -57,12 +61,16 @@ Done:
   page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
   or in the colour of its background). Contrast comes from painting the page without its text and with a block
   for every letter. It leaves alone what is placed by hand, disabled controls, and text for screen readers.
-- `inspect.blood`: computed styles, boxes, problems and findings as JSON.
+- `why.blood`: which declaration won each property, by running the cascade a second time with `Cascade.watched` on.
+  Every finding has `from`: the declarations behind it, through inheritance and `var()`. `inspect` lists for each
+  box the author's rules that count, with the declarations that won. Colours of pseudo-elements are followed in
+  findings only. `inspect` leaves out the browser's rules and custom properties that nothing on the element takes.
+- `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON.
 - `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
 
-Not there yet, and reported as such: text that runs from right to left or joins its letters, ligatures
-(not reported), floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
+Not there yet, and reported as such: text that runs from right to left or joins its letters, accents
+written as characters of their own (only where the font joins the two), floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
 `<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, dashes, text, masks and clips inside an SVG, inline boxes with a filter, wavy and
 dotted underlines, sliders and date fields. A moving GIF or WebP shows its first frame, without a report.
 
@@ -76,10 +84,14 @@ and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,00
 damaged values and 20,000 pages for the cascade. No failures.
 
 Next, in order:
-1. `leech inspect`: which rule won.
-2. Report ligatures that are not made, and draw dashes inside an SVG.
-3. The C ABI, then a call into it from a program that is not Blood.
-4. Text shaping: ligatures, right to left, scripts that join their letters.
+1. The C ABI, then a call into it from a program that is not Blood.
+2. Dashes inside an SVG.
+3. Text shaping: accents (Unicode composition and GPOS marks), right to left, scripts that join their letters.
+
+Of the shaping: with HarfBuzz given the same characters, 45,000 short Latin texts in 150 installed fonts gave the same
+glyphs, and so did Greek and Cyrillic (9,000 each). Over all 666 fonts, 50 of 39,960 differed, in three fonts: Noto Sans Duployan,
+which grows past the limit, and Noto Sans Math, for a letter it lacks. Only glyph choice was compared, not places. 12,000 copies of
+three fonts with damaged tables, mostly GSUB, caused no crash, the slowest taking a second for some 1,400 characters.
 
 Of the checks: they look at text, and at boxes only for sticking out. A cut-off picture, text over other text, and
 the contrast of icons are not looked at. Against Chromium on the ten pages and a page of faults, the 241 texts
@@ -100,9 +112,9 @@ The first needs numpy and Pillow (`uv run --no-project --with numpy --with pillo
 compare every computed style and every box with the Chromium on this machine. Try `boxes.py --page` on a
 page of your own as well: the ten pages no longer find much.
 
-leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.14%, 03 0.11%, 04 0.26%, 05 0.12%, 06 0.40%,
+leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.11%, 06 0.40%,
 07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 20 to 26 ms for a whole run including the
-PNG, 14 to 23 MB, 2.7 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, Arabic, and
+PNG, 14 to 23 MB, 2.9 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, Arabic, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,
