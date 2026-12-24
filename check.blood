@@ -1,0 +1,340 @@
+/// What is wrong with a page that is drawn just as it asks: text that sticks out of its box, is cut off,
+/// or is hard to read. It looks at the finished layout and at painted pixels, not at the CSS.
+namespace leech
+
+pub struct Fault {
+    /// `overflow`, `wide`, `clipped`, `shortened`, `contrast` or `hidden`.
+    pub kind: str,
+    /// The element it is about, and its source line.
+    pub node: u32,
+    pub line: u32,
+    pub text: str,
+    /// The first words of the element, to tell it from others like it.
+    pub words: str = "",
+    /// Where on the page, as x, y, width and height.
+    pub box: [f64; 4],
+    /// Pixels too far, characters left out, the contrast found, or the share that is covered.
+    pub amount: f64,
+    key: str = "",
+}
+
+/// Everything found, by source line. The page has to be laid out; its fonts and pictures count.
+pub fn find_faults(d: Dom, mut f: Flow) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    find_strays(d, f, mut out)
+    find_faint(d, mut f, mut out)
+    let order: Vec<u64> = [i for i in 0..out.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering => if out[a].line == out[b].line { a.cmp(b) } else { out[a].line.cmp(out[b].line) } }
+    [out[i].clone() for i in order.view_of()]
+}
+
+// ── boxes ───────────────────────────────────────────────────────────────────────────────────
+
+/// Less than this is rounding, or an edge nobody sees.
+priv const SLACK: f64 = 1.0
+
+priv const SIDES: [str; 4] = ["top", "right", "bottom", "left"]
+
+priv fn find_strays(d: Dom, f: Flow, mut out: Vec<Fault>) {
+    for i in 0..f.frames.len() {
+        let id: u32 = i.to_u32()
+        let one: view Frame = f.frames[i]
+        if !(one.what is .Block | .Atom) || one.node == 0 || unseen(f, id) { continue }
+        let s: view Style = f.look(id)
+        let solid: bool = one.replaced || has_background(s) || s.border[0] + s.border[1] + s.border[2] + s.border[3] > 0.0
+        if solid && one.node != NO_NODE && one.w > 0.0 && one.h > 0.0 { climb(d, f, id, frame_rect(f, id), frame_rect(f, id), false, false, mut out) }
+        // What does not fit in a field can be scrolled to.
+        if one.control is "text" | "area" | "select" { continue }
+        let left_out: u64 = 0
+        let all: u64 = 0
+        let short: bool = false
+        for l in one.lines {
+            if l.dots is .Some(_) { short = true }
+            let r: Rect = Rect { x: 1e30, y: 1e30, w: 0.0, h: 0.0 }
+            let (right, low): (f64, f64) = (-1e30, -1e30)
+            for k in l.from..l.to {
+                let c: Cell = one.cells[k]
+                if c.kind != .Glyph { continue }
+                all += 1
+                if c.gone { left_out += 1; continue }
+                if f.look(c.frame).text.visibility != "visible" { continue }
+                let (up, down): (f64, f64) = letter_reach(f, c)
+                r.x = std.f64.min(r.x, c.x)
+                r.y = std.f64.min(r.y, c.y - up)
+                right = std.f64.max(right, c.x + c.w)
+                low = std.f64.max(low, c.y + down)
+            }
+            if right < r.x { continue }
+            let ink: Rect = Rect { x: one.x + r.x, y: one.y + r.y, w: right - r.x, h: low - r.y }
+            // Lines closer together than the letters are high are a choice, not text that does not fit.
+            let top: f64 = std.f64.max(ink.y, one.y + l.y)
+            climb(d, f, id, ink, Rect { y: top, h: std.f64.max(0.0, std.f64.min(ink.y + ink.h, one.y + l.y + l.h) - top), ..ink }, true, l.dots is .Some(_), mut out)
+        }
+        if short {
+            for c in one.cells { if c.gone && c.kind == .Glyph && f.look(c.frame).text.visibility != "visible" { left_out -= 1 } }
+            found(mut out, d, f, id, "shortened", "", frame_rect(f, id), left_out.to_f64(), "text is cut short: $left_out of $all characters are left out")
+        }
+    }
+}
+
+/// How far a letter really goes above and below its baseline.
+priv fn letter_reach(f: Flow, c: Cell) -> (f64, f64) {
+    let size: f64 = f.look(c.frame).text.size
+    if f.fonts.len() == 0 { return (size * 0.72, size * 0.2) }
+    let font: view Font = f.fonts[c.font.to_u64()]
+    let path: svg.PathBuf = svg.path_buf_new(32)
+    font.outline(c.glyph, 0.0, 0.0, size / font.upem, mut path)
+    let (up, down): (f64, f64) = (0.0, 0.0)
+    for m in path.cmds { let y: f64 = match m { .Move { x: _, y } => y, .Line { x: _, y } => y, .Quad { cx: _, cy: _, x: _, y } => y, .Cubic { c1x: _, c1y: _, c2x: _, c2y: _, x: _, y } => y, .Close => 0.0 }; up = std.f64.max(up, -y); down = std.f64.max(down, y) }
+    (up, down)
+}
+
+/// Follows a rectangle outwards from `id` until something cuts it off or lets it scroll. Text starts at
+/// the box that holds it, anything else at the box around it. `ink` is what shows, `room` what it takes up.
+priv fn climb(d: Dom, f: Flow, id: u32, ink: Rect, room: Rect, words: bool, dotted: bool, mut out: Vec<Fault>) {
+    let r: Rect = ink
+    let u: Rect = room
+    let k: u32 = id
+    // Whether it lies where the flow put it. What a page moves by hand may stick out on purpose.
+    let still: bool = true
+    let open: [bool; 2] = [true, true]
+    let told: [bool; 2] = [false, false]
+    let what: str = if words { "text" } else { "`<${d.nodes[f.frames[id.to_u64()].node.to_u64()].tag}>`" }
+    let first: bool = true
+    while k != NO_NODE {
+        let one: view Frame = f.frames[k.to_u64()]
+        let s: view Style = f.look(k)
+        let tag: str = if one.node == NO_NODE || one.node == 0 { "" } else { d.nodes[one.node.to_u64()].tag.clone() }
+        if one.node == 0 || tag is "html" | "body" { break }
+        if one.what != .Inline && (words || !first) {
+            let box: Rect = frame_rect(f, k)
+            let inner: Rect = inset(box, s.border)
+            for axis in 0..2 {
+                if !open[axis] { continue }
+                let rule: str = s.overflow[axis].clone()
+                if rule is "auto" | "scroll" { open[axis] = false; continue }
+                let cuts: bool = rule is "hidden" | "clip"
+                let past: [f64; 4] = if cuts { past_edges(r, inner) } else { past_edges(u, box) }
+                for side in [1 - axis, 3 - axis] {
+                    // `side` counts from the top, clockwise: 1 and 3 lie across, 0 and 2 along the height.
+                    let far: f64 = past[side]
+                    if far <= SLACK { continue }
+                    if cuts {
+                        // A box of a pixel holds text for screen readers.
+                        if !words || inner.w <= 2.0 || inner.h <= 2.0 || (dotted && axis == 0) { continue }
+                        let whole: bool = far >= (if axis == 0 { r.w } else { r.h }) - 0.01
+                        found(mut out, d, f, k, "clipped", SIDES[side], r, far, if whole { "text past the ${SIDES[side]} edge is cut off, at least a whole line of it" } else { "text is cut off at the ${SIDES[side]}: ${short(far)} px of it does not show" })
+                    } else if still && !told[axis] {
+                        told[axis] = true
+                        found(mut out, d, f, k, "overflow", SIDES[side], r, far, "$what sticks out ${short(far)} px at the ${SIDES[side]}")
+                    }
+                }
+                if cuts { open[axis] = false }
+            }
+        }
+        first = false
+        if !open[0] && !open[1] { return }
+        if one.what != .Inline {
+            if moved(s) { r = bounds(transform_of(s, frame_rect(f, k)), r); u = bounds(transform_of(s, frame_rect(f, k)), u); still = false }
+            for m in s.margin { if m is .Len { px, pct } { if px < 0.0 || pct < 0.0 { still = false } } }
+            if s.position == "relative" && (s.inset[0] != .Auto || s.inset[1] != .Auto || s.inset[2] != .Auto || s.inset[3] != .Auto) { still = false }
+        }
+        let out_of_flow: bool = one.out
+        k = one.up
+        if out_of_flow {
+            still = false
+            // Boxes between it and the one it is placed against do not cut it off.
+            while k != NO_NODE && f.look(k).position == "static" && !moved(f.look(k)) && f.look(k).filters.len() == 0 { k = f.frames[k.to_u64()].up }
+        }
+    }
+    window_edges(d, f, id, r, words, open, what, mut out)
+}
+
+/// What sticks out of the window: it can be scrolled to, unless the page says that it does not scroll.
+priv fn window_edges(d: Dom, f: Flow, id: u32, r: Rect, words: bool, open: [bool; 2], what: str, mut out: Vec<Fault>) {
+    let shut: [bool; 2] = [false, false]
+    for one in f.frames {
+        if one.node == NO_NODE || one.node == 0 || one.what == .Text || !(d.nodes[one.node.to_u64()].tag is "html" | "body") { continue }
+        let s: view Style = f.styles[one.style.to_u64()]
+        for axis in 0..2 { if s.overflow[axis] is "hidden" | "clip" { shut[axis] = true } }
+        if d.nodes[one.node.to_u64()].tag == "body" { break }
+    }
+    let past: [f64; 4] = past_edges(r, Rect { x: 0.0, y: 0.0, w: f.frames[0].w, h: f.frames[0].h })
+    if open[0] && past[1] > SLACK {
+        if !shut[0] { found(mut out, d, f, id, "wide", "", r, past[1], "$what reaches ${short(past[1])} px past the window, so the page scrolls sideways") } else if words { found(mut out, d, f, id, "clipped", "right", r, past[1], "text is cut off at the right of the window: ${short(std.f64.min(past[1], r.w))} px of it does not show") }
+    }
+    // Far to the left is an old way to hide something from sight only.
+    if open[0] && words && past[3] > SLACK && past[3] < r.w { found(mut out, d, f, id, "clipped", "left", r, past[3], "text is cut off at the left of the window: ${short(past[3])} px of it does not show") }
+    if open[1] && words && past[2] > SLACK && shut[1] { found(mut out, d, f, id, "clipped", "bottom", r, past[2], "text lies ${short(past[2])} px below the window, and the page does not scroll") }
+}
+
+/// How far `r` sticks out of `box`: top, right, bottom, left.
+priv fn past_edges(r: Rect, box: Rect) -> [f64; 4] { [box.y - r.y, r.x + r.w - box.x - box.w, r.y + r.h - box.y - box.h, box.x - r.x] }
+
+/// Adds something found, or makes what is there already worse: one thing per element, kind and side.
+/// Too much width is one thing for the whole page.
+priv fn found(mut out: Vec<Fault>, d: Dom, f: Flow, id: u32, kind: str, side: str, r: Rect, amount: f64, text: str) {
+    let node: u32 = element_of(f, id)
+    let key: str = if kind == "wide" { "wide" } else { "$kind $node $side" }
+    let made: Fault = Fault { kind: kind.clone(), node, line: if node == NO_NODE { 0 } else { d.nodes[node.to_u64()].line }, text: text.clone(), words: first_words(d, node), box: [r.x, r.y, r.w, r.h], amount, key: key.clone() }
+    for i in 0..out.len() { if out[i].key == key { if out[i].amount < amount { out[i] = move made }; return } }
+    out.push(move made)
+}
+
+/// Up to 40 characters of what an element says.
+priv fn first_words(d: Dom, node: u32) -> str {
+    let out: str = ""
+    if node == NO_NODE { return out }
+    let todo: Vec<u32> = [node]
+    let n: u64 = 0
+    let gap: bool = false
+    while n < 40 {
+        let got: Option<u32> = try todo.pop()
+        let .Some(k) = got else { break }
+        let one: view Node = d.nodes[k.to_u64()]
+        if one.tag is "input" { for c in (one.attr("value") ?? one.attr("placeholder") ?? "").chars() { if n < 40 { out.push_char(std.text.Char(c)); n += 1 } } }
+        for c in one.text.chars() {
+            if c == ' ' || c == '\n' || c == '\t' || c == '\r' { gap = true; continue }
+            if n >= 40 { break }
+            if gap && out != "" { out.push(" "); n += 1 }
+            gap = false
+            out.push_char(std.text.Char(c))
+            n += 1
+        }
+        if one.tag != "" { gap = true }
+        for i in 0..one.kids.len() { todo.push(one.kids[one.kids.len() - 1 - i]) }
+    }
+    if n >= 40 { out.push("...") }
+    out
+}
+
+/// The element a frame belongs to.
+priv fn element_of(f: Flow, id: u32) -> u32 {
+    let k: u32 = id
+    while k != NO_NODE && (f.frames[k.to_u64()].node == NO_NODE || f.frames[k.to_u64()].what == .Text) { k = f.frames[k.to_u64()].up }
+    if k == NO_NODE { NO_NODE } else { f.frames[k.to_u64()].node }
+}
+
+/// Hidden on purpose: by `visibility`, or see-through altogether, as before a hover.
+priv fn unseen(f: Flow, id: u32) -> bool {
+    if f.look(id).text.visibility != "visible" { return true }
+    let k: u32 = id
+    while k != NO_NODE { if f.look(k).opacity < 0.01 { return true }; k = f.frames[k.to_u64()].up }
+    false
+}
+
+// ── contrast ────────────────────────────────────────────────────────────────────────────────
+
+/// A point inside a letter, on the canvas, and the text it belongs to.
+@derive(Copy)
+priv struct Mark { priv frame: u32, priv x: f64, priv y: f64 }
+
+/// What the text of one element looked like at one point.
+@derive(Copy)
+priv struct Look { priv node: u32, priv ratio: f64, priv ink: u32, priv back: u32, priv covered: bool }
+
+/// Strips keep the canvases small on a long page.
+priv const STRIP: u64 = 512
+/// Pages longer than this many strips are checked down to there.
+priv const MOST_STRIPS: u64 = 64
+
+/// Paints the page twice, without its text and with a block for every letter, and compares the two at
+/// points inside the letters. That takes in gradients, pictures, opacity, filters and what lies on top.
+priv fn find_faint(d: Dom, mut f: Flow, mut out: Vec<Fault>) {
+    let w: u64 = std.f64.clamp(f.frames[0].w, 1.0, 1e5).to_u64()
+    let strips: Vec<bool> = Vec.filled<bool>(MOST_STRIPS, false)
+    let deeper: bool = false
+    for one in f.frames { for l in one.lines {
+        let y: f64 = one.y + l.y
+        for v in [y, y + l.h] { if v >= 0.0 { let n: f64 = v / STRIP.to_f64(); if n < MOST_STRIPS.to_f64() { strips[n.to_u64()] = true } else { deeper = true } } }
+    } }
+    if deeper { f.css.say(0, "the contrast of text more than ${MOST_STRIPS * STRIP} px down the page was not checked") }
+    let looks: Vec<Look> = []
+    for n in 0..MOST_STRIPS {
+        if !strips[n] { continue }
+        let top: f64 = (n * STRIP).to_f64()
+        let marks: Vec<Mark> = []
+        let bare: Option<svg.Canvas> = paint_part(d, mut f, w, STRIP, top, .Left, mut marks)
+        marks.clear()
+        let full: Option<svg.Canvas> = paint_part(d, mut f, w, STRIP, top, .Blocks, mut marks)
+        let .Some(back) = move bare else { return }
+        let .Some(ink) = move full else { return }
+        for m in marks.view_of() {
+            let (x, y): (u64, u64) = (m.x.to_u64(), m.y.to_u64())
+            let (a, b): (u32, u32) = (px_at(ink, x, y), px_at(back, x, y))
+            looks.push(Look { node: element_of(f, m.frame), ratio: contrast_of(a, b), ink: a, back: b, covered: a == b && apart(f.look(m.frame).text.color, b) })
+        }
+    }
+    looks.sort_by { (a: Look, b: Look) -> Ordering => if a.node != b.node { a.node.cmp(b.node) } else if a.ratio < b.ratio { .Less } else if a.ratio > b.ratio { .Greater } else { .Equal } }
+    let from: u64 = 0
+    while from < looks.len() {
+        let to: u64 = from
+        while to < looks.len() && looks[to].node == looks[from].node { to += 1 }
+        judge(d, f, looks[from..to], mut out)
+        from = to
+    }
+}
+
+/// `looks` are the points of one element, the weakest first.
+priv fn judge(d: Dom, f: Flow, looks: [Look], mut out: Vec<Fault>) {
+    let node: u32 = looks[0].node
+    if node == NO_NODE || switched_off(d, node) { return }
+    let id: u32 = NO_NODE
+    for i in 0..f.frames.len() { if f.frames[i].node == node && f.frames[i].what != .Text { id = i.to_u32(); break } }
+    if id == NO_NODE || unseen(f, id) { return }
+    let lost: u64 = 0
+    let covered: u64 = 0
+    while lost < looks.len && looks[lost].ink == looks[lost].back { if looks[lost].covered { covered += 1 }; lost += 1 }
+    let part: f64 = covered.to_f64() / looks.len.to_f64()
+    if covered * 5 >= looks.len && lost < looks.len { found(mut out, d, f, id, "hidden", "", frame_rect(f, id), part, "something lies over about ${std.f64.round(part * 100.0).to_i64()}% of the text") }
+    if lost == looks.len {
+        found(mut out, d, f, id, "hidden", "", frame_rect(f, id), 1.0, if covered * 2 > lost { "text cannot be seen: something lies over it" } else { "text cannot be seen: it has the colour of what is behind it, ${rgb_text(looks[0].back)}" })
+        return
+    }
+    // A few points at an edge say little, so the weakest tenth is passed over.
+    let at: view Look = looks[lost + (looks.len - lost) / 10]
+    let s: view Style = f.look(id)
+    let large: bool = s.text.size >= 24.0 || (s.text.size >= 18.66 && s.text.weight >= 700.0)
+    let need: f64 = if large { 3.0 } else { 4.5 }
+    if at.ratio >= need { return }
+    let best: f64 = looks[looks.len - 1].ratio
+    // Rounded down, so that 4.496 does not read as enough.
+    let shown: str = short(std.f64.floor(at.ratio * 100.0) / 100.0)
+    found(mut out, d, f, id, "contrast", "", frame_rect(f, id), at.ratio, "text has a contrast of $shown${if best >= need { " in places" } else { "" }}, ${rgb_text(at.ink)} on ${rgb_text(at.back)}; ${if large { "large text" } else { "text of this size" }} needs ${short(need)}")
+}
+
+/// Controls that are switched off may be faint.
+priv fn switched_off(d: Dom, node: u32) -> bool {
+    let k: u32 = node
+    while k != NO_NODE { let n: view Node = d.nodes[k.to_u64()]; if n.attr("disabled") is .Some(_) || (n.attr("aria-disabled") ?? "") == "true" { return true }; k = n.parent }
+    false
+}
+
+priv fn apart(c: Color, p: u32) -> bool { let b: Color = unpacked(p); c.a > 0.0 && (std.f64.clamp(c.r, 0.0, 1.0) - b.r).abs() + (std.f64.clamp(c.g, 0.0, 1.0) - b.g).abs() + (std.f64.clamp(c.b, 0.0, 1.0) - b.b).abs() > 0.02 }
+
+/// The contrast between two colours as WCAG 2 has it: from 1 to 21.
+priv fn contrast_of(a: u32, b: u32) -> f64 { let (x, y): (f64, f64) = (light_of(a), light_of(b)); (std.f64.max(x, y) + 0.05) / (std.f64.min(x, y) + 0.05) }
+
+priv fn light_of(p: u32) -> f64 {
+    let c: Color = unpacked(p)
+    let v: [f64; 3] = [c.r, c.g, c.b]
+    for k in 0..3 { v[k] = if v[k] <= 0.04045 { v[k] / 12.92 } else { std.f64.pow((v[k] + 0.055) / 1.055, 2.4) } }
+    0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+}
+
+priv fn rgb_text(p: u32) -> str { hex(unpacked(p)) }
+
+/// The findings as a JSON list.
+priv fn faults_json(mut out: std.bytes.Bytes, list: Vec<Fault>) {
+    out.push_byte('[')
+    for k in 0..list.len() {
+        let x: view Fault = list[k]
+        out.push_str(if k == 0 { "" } else { ",\n" })
+        out.push_str("{\"kind\":\"${x.kind}\",\"node\":${if x.node == NO_NODE { 0 } else { x.node }},\"line\":${x.line},\"box\":[${short(x.box[0])},${short(x.box[1])},${short(x.box[2])},${short(x.box[3])}],\"amount\":${short(x.amount)},\"text\":")
+        std.json.push_str(mut out, x.text)
+        out.push_str(",\"words\":")
+        std.json.push_str(mut out, x.words)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}

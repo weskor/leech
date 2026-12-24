@@ -11,6 +11,10 @@ priv struct Painter {
     priv art: svg.Context,
     /// Pictures unpacked before, by their number and size, while they are small enough to keep.
     priv kept: Vec<Unpacked>,
+    priv words: Words,
+    priv marks: Vec<Mark>,
+    /// What boxes around leave to be seen, on the canvas; only kept for `marks`.
+    priv cut: Rect,
     priv tf: svg.Transform,
     priv w: u64,
     priv h: u64,
@@ -24,10 +28,17 @@ priv struct Rect { priv x: f64, priv y: f64, priv w: f64, priv h: f64 }
 priv struct Corners { priv x: [f64; 4] = [0.0, 0.0, 0.0, 0.0], priv y: [f64; 4] = [0.0, 0.0, 0.0, 0.0] }
 
 /// Draws the page on a canvas of `w` by `h` pixels. `.None` when that is too large.
-pub fn paint(d: Dom, mut f: Flow, w: u64, h: u64) -> Option<svg.Canvas> {
+pub fn paint(d: Dom, mut f: Flow, w: u64, h: u64) -> Option<svg.Canvas> { let marks: Vec<Mark> = []; paint_part(d, mut f, w, h, 0.0, .Drawn, mut marks) }
+
+/// How text goes on the canvas: as it is, not at all, or as a block for every letter.
+@derive(Copy, Eq)
+priv enum Words { Drawn, Left, Blocks }
+
+/// Draws the part of the page that starts `top` pixels down. With `.Blocks`, `marks` gets points in every letter.
+priv fn paint_part(d: Dom, mut f: Flow, w: u64, h: u64, top: f64, words: Words, mut marks: Vec<Mark>) -> Option<svg.Canvas> {
     let made: Option<svg.Canvas> = try svg.canvas_try_new(w, h)
     let .Some(cv) = move made else { return .None }
-    let p: Painter = Painter { cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: svg.svg_context_new(), kept: [], tf: svg.tf_identity(), w, h }
+    let p: Painter = Painter { cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: svg.svg_context_new(), kept: [], words, marks: [], cut: Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, tf: svg.tf_translate(0.0, -top), w, h }
     svg.canvas_clear(mut p.cv, 0xFFFFFFFF)
     // The background of the root, or else of the body, covers the whole canvas.
     let root: u32 = NO_NODE
@@ -38,21 +49,25 @@ pub fn paint(d: Dom, mut f: Flow, w: u64, h: u64) -> Option<svg.Canvas> {
         if d.nodes[one.node.to_u64()].tag == "html" && root == NO_NODE { root = i.to_u32() }
         if d.nodes[one.node.to_u64()].tag == "body" && body == NO_NODE { body = i.to_u32() }
     }
+    let held: Option<(u64, Color, Vec<Gradient>)> = .None
     for id in [root, body] {
         if id == NO_NODE || !has_background(f.look(id)) { continue }
         let one: view Frame = f.frames[(if root == NO_NODE { id } else { root }).to_u64()]
         let s: Style = f.look(id).to_owned()
         let area: Rect = Rect { x: one.x, y: one.y, w: one.w, h: one.h }
-        let whole: svg.PathBuf = box_path(Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, Corners {})
+        let whole: svg.PathBuf = box_path(Rect { x: 0.0, y: top, w: w.to_f64(), h: h.to_f64() }, Corners {})
         fill(mut p, whole, s.background)
-        backdrop(mut p, d, mut f, id, s, whole, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, area)
+        backdrop(mut p, d, mut f, id, s, whole, Rect { x: 0.0, y: top, w: w.to_f64(), h: h.to_f64() }, area)
         let style: u64 = f.frames[id.to_u64()].style.to_u64()
+        held = .Some((style, f.styles[style].background, std.mem.take(mut f.styles[style].images)))
         f.styles[style].background = Color { a: 0.0 }
-        f.styles[style].images = []
         break
     }
     paint_box(mut p, d, mut f, 0, true)
-    let Painter { cv: out, .. } = move p
+    // The page can be painted again.
+    if move held is .Some(t) { let (style, color, images): (u64, Color, Vec<Gradient>) = move t; f.styles[style].background = color; f.styles[style].images = move images }
+    let Painter { cv: out, marks: seen, .. } = move p
+    marks = move seen
     .Some(move out)
 }
 
@@ -159,8 +174,10 @@ priv fn paint_box(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     let one: view Frame = f.frames[id.to_u64()]
     // Clipping puts back what was there before, so blending inside still sees what is behind.
     let held: Option<(svg.Canvas, svg.Canvas, Area)> = .None
+    let cut: Rect = p.cut
     if clips(s) && one.kids.len() > 0 {
         let inner: Rect = inset(r, s.border)
+        p.cut = shared_part(p.cut, bounds(p.tf, inner))
         let round: Corners = shrunk(corners(s, r), s.border)
         let ink: Rect = ink_of(f, id, svg.tf_identity(), true)
         let cut: f64 = 0.0
@@ -185,6 +202,7 @@ priv fn paint_box(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     paint_wholes(mut p, d, mut f, id)
     paint_fronts(mut p, d, mut f, id)
     for t in raised.view_of() { let (z, k): (i64, u32) = t; if z >= 0 { paint_whole(mut p, d, mut f, k, is_context(f, k)) } }
+    p.cut = cut
     if move held is .Some(t) {
         let (old, mask, a): (svg.Canvas, svg.Canvas, Area) = move t
         restore_outside(mut p.cv, old, mask, a)
@@ -248,6 +266,8 @@ priv fn frame_rect(f: Flow, id: u32) -> Rect { let one: view Frame = f.frames[id
 priv fn snapped(r: Rect) -> Rect { let x: f64 = std.f64.round(r.x); let y: f64 = std.f64.round(r.y); Rect { x, y, w: std.f64.round(r.x + r.w) - x, h: std.f64.round(r.y + r.h) - y } }
 
 priv fn inset(r: Rect, by: [f64; 4]) -> Rect { Rect { x: r.x + by[3], y: r.y + by[0], w: std.f64.max(0.0, r.w - by[1] - by[3]), h: std.f64.max(0.0, r.h - by[0] - by[2]) } }
+
+priv fn shared_part(a: Rect, b: Rect) -> Rect { let x: f64 = std.f64.max(a.x, b.x); let y: f64 = std.f64.max(a.y, b.y); Rect { x, y, w: std.f64.max(0.0, std.f64.min(a.x + a.w, b.x + b.w) - x), h: std.f64.max(0.0, std.f64.min(a.y + a.h, b.y + b.h) - y) } }
 
 priv fn grown(r: Rect, by: f64) -> Rect { Rect { x: r.x - by, y: r.y - by, w: std.f64.max(0.0, r.w + 2.0 * by), h: std.f64.max(0.0, r.h + 2.0 * by) } }
 
@@ -762,7 +782,15 @@ priv fn inner_shadow(mut p: Painter, x: Shadow, r: Rect, round: Corners) {
 
 /// Adds a glyph to `path` in canvas pixels. Upright text sits on whole pixels down and quarters across.
 priv fn add_glyph(p: Painter, f: Flow, c: Cell, x: f64, y: f64, size: f64, slant: bool, mut path: svg.PathBuf) {
-    if f.fonts.len() == 0 || c.kind != .Glyph { return }
+    if c.kind != .Glyph || p.words == .Left { return }
+    if p.words == .Blocks {
+        let at: svg.Pt = p.tf.apply(x, y - 0.55 * size)
+        path.move_to(at.x, at.y)
+        for q in [p.tf.apply(x + c.w, y - 0.55 * size), p.tf.apply(x + c.w, y), p.tf.apply(x, y)] { path.line_to(q.x, q.y) }
+        path.close()
+        return
+    }
+    if f.fonts.len() == 0 { return }
     let one: view Font = f.fonts[c.font.to_u64()]
     let upright: bool = p.tf.b == 0.0 && p.tf.c == 0.0
     let at: svg.Pt = p.tf.apply(x, y)
@@ -788,7 +816,7 @@ priv fn leans(f: Flow, c: Cell, s: Style) -> bool { s.text.slant != "normal" && 
 /// The outline of all text in a frame, back in the page's own coordinates, for `background-clip: text`.
 priv fn text_path(p: Painter, f: Flow, id: u32) -> svg.PathBuf {
     let out: svg.PathBuf = svg.path_buf_new(256)
-    let flat: Painter = Painter { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(1, 1), spare: [], art: svg.svg_context_new(), kept: [], tf: svg.tf_identity(), w: 0, h: 0 }
+    let flat: Painter = Painter { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(1, 1), spare: [], art: svg.svg_context_new(), kept: [], words: p.words, marks: [], cut: p.cut, tf: svg.tf_identity(), w: 0, h: 0 }
     let home: u32 = id
     // The text of an inline box is kept by the block around it.
     while f.frames[home.to_u64()].what == .Inline && f.frames[home.to_u64()].up != NO_NODE { home = f.frames[home.to_u64()].up }
@@ -870,6 +898,8 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
                 color = if s.text.visibility == "visible" { s.text.color } else { Color { a: 0.0 } }
                 color.a = color.a * inline_opacity(f, c.frame, id)
             }
+            // Clear of where a line through the text goes.
+            if p.words == .Blocks && f.look(c.frame).text.visibility == "visible" { let size: f64 = f.look(c.frame).text.size; for dx in [0.25f64, 0.75] { for dy in [0.12f64, 0.46] { let q: svg.Pt = p.tf.apply(x + c.x + c.w * dx, y + c.y - size * dy); if q.x >= p.cut.x && q.y >= p.cut.y && q.x < p.cut.x + p.cut.w && q.y < p.cut.y + p.cut.h { p.marks.push(Mark { frame: c.frame, x: q.x, y: q.y }) } } } }
             if color.a <= 0.0 { continue }
             let s: view Style = f.look(c.frame)
             add_glyph(p, f, c, x + c.x, y + c.y, s.text.size, leans(f, c, s), mut path)

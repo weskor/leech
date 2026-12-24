@@ -18,5 +18,6 @@ wait $seen
 mkdir -p bench/out
 for page in bench/pages/*.html bench/more/*.html; do
     ./leech check "$page" || [ $? -eq 1 ]
+    ./leech check "$page" 1200 900 bench/fonts || [ $? -eq 1 ]
     ./leech render "$page" bench/out/check.png 1200 900 bench/fonts || [ $? -eq 1 ]
 done

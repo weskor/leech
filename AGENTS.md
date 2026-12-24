@@ -53,8 +53,12 @@ Done:
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
 - `paint.blood`: stacking order, borders, shadows, clipping, transforms, layers, text, list markers, SVG
   through the `svg` package. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
-- `inspect.blood`: computed styles and boxes as JSON.
-- `main.blood`: `leech check PAGE`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
+- `check.blood`: `find_faults`, for what is wrong with a page that is drawn as it asks: `overflow`, `wide` (the
+  page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
+  or in the colour of its background). Contrast comes from painting the page without its text and with a block
+  for every letter. It leaves alone what is placed by hand, disabled controls, and text for screen readers.
+- `inspect.blood`: computed styles, boxes, problems and findings as JSON.
+- `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: text that runs from right to left or joins its letters, ligatures
@@ -72,10 +76,15 @@ and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,00
 damaged values and 20,000 pages for the cascade. No failures.
 
 Next, in order:
-1. `leech inspect`: which rule won, and the checks for overflow, clipped text and low contrast.
+1. `leech inspect`: which rule won.
 2. Report ligatures that are not made, and draw dashes inside an SVG.
 3. The C ABI, then a call into it from a program that is not Blood.
 4. Text shaping: ligatures, right to left, scripts that join their letters.
+
+Of the checks: they look at text, and at boxes only for sticking out. A cut-off picture, text over other text, and
+the contrast of icons are not looked at. Against Chromium on the ten pages and a page of faults, the 241 texts
+on plain colours gave the same verdict, and the same contrast where it was too low, apart from a disabled button, which is skipped on
+purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
 
 ## Measuring
 
