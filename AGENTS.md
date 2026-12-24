@@ -92,6 +92,9 @@ Done:
   a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
 - `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
+- `travel.blood`: `offset` in all its parts: `path()`, `ray()`, shapes, boxes and `url()`, on boxes of the page and in drawings. The place is found once all boxes are placed (`lead_all`) and is
+  one more step between `scale` and `transform`.
+- `revert`, `revert-layer` and `all`: the style is worked out once more for each layer that something goes back to (`Cascade.sink`), and the declaration takes its value from there.
 - `depth.blood`: `perspective` and `preserve-3d`. A box seen askew is drawn flat on a canvas of its own (at most 4 million pixels, with a `Painter` of its own) and laid
   down by a 3 by 3 matrix. Boxes in one space are `Leaf`s: cut where they go through each other, then drawn after all that lies behind them. `pose_of` says where a box stands.
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host hands them over as
@@ -161,7 +164,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `offset-path`, `revert`, `shape-rendering`.
+Next: `shape-rendering`, `vector-effect`.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -173,6 +176,11 @@ pixel of Chromium. Those are odd: `unicode-bidi: plaintext` with isolates, edges
 
 Of 1,800 more with nested inline boxes, many of them empty and with edges: 86 have a box off. Most of those looked at are inline boxes without edges around one with them, which
 Chromium reports as high as what is inside. An empty box after a space stays with the word before it, and the line may end after the box.
+
+Of `revert`, `revert-layer`, `all` and the like: 160 random cascades with layers, 636,000 computed values against Chromium's. All agree but for the padding of table cells, which Chromium takes from
+`cellpadding`, as the standard does not.
+
+Of `offset`: 2,600 random boxes: 37 are off, most of them by a pixel on curves, which Chromium measures more coarsely, and by corners larger than an `inset()` leaves room for.
 
 Of shadow trees: 3,000 random ones of 200 by 200, up to three deep, with slots, parts and up to five rules each, against Chromium's pixels: 52 have more than 60 pixels off by over
 100 of 255, 6 more than 300. Half of the largest show the text of a `<style>`, the others looked at are a third of a pixel after a slanted word, and `:host::part()::after`,
