@@ -46,6 +46,11 @@ Done:
   controls. Boxes hang in one list of `Frame`s; `lay` answers with a height and remembers its last answer.
 - `grid.blood`: placing, track sizes, `auto-fill`, `subgrid` for rows. `table.blood`: column widths, spans,
   shared borders, captions.
+- `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host calls
+  `wanted_pictures`, reads the bytes and passes a `read_picture` for each; `data:` URLs need no host.
+  Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
+  are turned upright by their EXIF. `object-fit`, `object-position`, `background-size`, `-position` and
+  `-repeat`, also for gradients. A lost picture leaves its `alt` text.
 - `paint.blood`: stacking order, borders, shadows, clipping, transforms, layers, text, list markers, SVG
   through the `svg` package. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
 - `inspect.blood`: computed styles and boxes as JSON.
@@ -53,20 +58,22 @@ Done:
   `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: text that runs from right to left or joins its letters, ligatures
-(not reported), floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, pictures (`<img>`
-gets an empty box), dashes, text, masks and clips inside an SVG, inline boxes with a filter, wavy and
-dotted underlines, sliders and date fields.
+(not reported), floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
+`<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, dashes, text, masks and clips inside an SVG, inline boxes with a filter, wavy and
+dotted underlines, sliders and date fields. A moving GIF or WebP shows its first frame, without a report.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
-All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's.
-Fuzzed: 20,000 damaged pages through layout and paint after the last change, without fonts and at 120 by 90;
-before it 57,000 for the parsers, 41,000 damaged values and 20,000 pages for the cascade. No failures.
+All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
+so are the 91 on `bench/more/pictures.html`.
+Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
+and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
+damaged values and 20,000 pages for the cascade. No failures.
 
 Next, in order:
-1. `<img>` from bytes the host passes (the `image` package reads PNG), and dashes inside an SVG.
-2. `leech inspect`: which rule won, and the checks for overflow, clipped text and low contrast.
+1. `leech inspect`: which rule won, and the checks for overflow, clipped text and low contrast.
+2. Report ligatures that are not made, and draw dashes inside an SVG.
 3. The C ABI, then a call into it from a program that is not Blood.
 4. Text shaping: ligatures, right to left, scripts that join their letters.
 
@@ -74,6 +81,7 @@ Next, in order:
 
 `bench/pages` holds ten self-contained Tailwind 4.3.5 pages and `bench/chromium` how headless Chromium
 drew them with the fonts in `bench/fonts`. `bench/tailwind/gen.py` makes the pages.
+`bench/more` holds pages of our own, which only `boxes.py` compares.
 
     python3 bench/compare.py --time -- ./leech render {html} {png} {w} {h} bench/fonts
     python3 bench/styles.py
@@ -84,8 +92,8 @@ compare every computed style and every box with the Chromium on this machine. Tr
 page of your own as well: the ten pages no longer find much.
 
 leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.14%, 03 0.11%, 04 0.26%, 05 0.12%, 06 0.40%,
-07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 34 ms for a whole run including the
-PNG, 14 to 23 MB, 1.7 MB binary. What is left on 06 is a Japanese word no bench font has, Arabic, and
+07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 20 to 26 ms for a whole run including the
+PNG, 14 to 23 MB, 2.7 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, Arabic, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,

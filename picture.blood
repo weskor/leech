@@ -1,0 +1,271 @@
+/// Pictures, from bytes the host passes under the name the page uses. Only the header is read before
+/// layout. The pixels are unpacked while painting, at the size they are drawn, so that a photograph
+/// shown as a thumbnail never takes up its full size in memory.
+namespace leech
+
+pub struct Picture {
+    /// What the page calls it: the `src`, or what stands in `url()`.
+    pub name: str,
+    /// Its own size in pixels; 0 for an SVG that has none.
+    pub w: f64,
+    pub h: f64,
+    /// Width through height; 0 if it has none.
+    pub ratio: f64,
+    data: Vec<u8> = [],
+    jpeg: bool = false,
+    /// How a camera was held, as EXIF counts it: 1 is upright, 5 to 8 lie on their side.
+    turn: u8 = 1,
+    /// Has a colour profile, which nothing here applies.
+    profile: bool = false,
+    art: Option<Dom> = .None,
+}
+
+/// Reads the header of a PNG, JPEG, GIF, WebP, BMP or QOI, or a whole SVG. `.None` if it is none of those.
+pub fn read_picture(name: str, move data: Vec<u8>) -> Option<Picture> {
+    let got: Option<image.Header> = try image.inspect(data, image.Caps.default())
+    if got is .Some(head) {
+        let jpeg: bool = head.format == .Jpeg
+        let (turn, profile): (u8, bool) = if jpeg { jpeg_notes(data) } else { (1, head.format == .Png && png_profile(data)) }
+        let (w, h): (f64, f64) = if turn >= 5 { (head.h.to_f64(), head.w.to_f64()) } else { (head.w.to_f64(), head.h.to_f64()) }
+        return .Some(Picture { name: name.clone(), w, h, ratio: w / h, data: move data, jpeg, turn, profile })
+    }
+    let text: Option<str> = try std.text.from_utf8(data)
+    let .Some(src) = move text else { return .None }
+    if !src.contains("<svg") { return .None }
+    let d: Dom = parse_html(src)
+    let root: u32 = svg_root(d)
+    if root == NO_NODE { return .None }
+    let n: view Node = d.nodes[root.to_u64()]
+    let ratio: f64 = view_ratio(n)
+    let w: f64 = svg_side(n, "width")
+    let h: f64 = svg_side(n, "height")
+    if w > 0.0 && h > 0.0 { if ratio == 0.0 { ratio = w / h } } else if ratio > 0.0 { if w > 0.0 { h = w / ratio } else if h > 0.0 { w = h * ratio } } else { if w == 0.0 { w = 300.0 }; if h == 0.0 { h = 150.0 }; ratio = w / h }
+    .Some(Picture { name: name.clone(), w, h, ratio, art: .Some(move d) })
+}
+
+/// The names of the pictures a page asks for, each once, as the page writes them. The host passes bytes
+/// for those it has; what is written out in a `data:` URL needs nothing from it and is left out.
+pub fn wanted_pictures(d: Dom, css: Cascade) -> Vec<str> { [n.clone() for n in all_pictures(d, css).view_of() if !is_data(n)] }
+
+priv fn all_pictures(d: Dom, css: Cascade) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let found: Vec<str> = []
+    for n in d.nodes {
+        if n.tag == "img" { found.push((n.attr("src") ?? "").trim().clone()) }
+        if n.attr("style") is .Some(s) { urls_in(s, mut found) }
+    }
+    for r in css.sheet.rules { for x in r.decls { if x.value.contains("url(") { urls_in(x.value, mut found) } } }
+    for x in found { if x != "" && !x.starts_with("#") && seen.insert(x.clone()) { out.push(x.clone()) } }
+    out
+}
+
+priv fn is_data(name: str) -> bool { name.len() > 5 && lower(name[0..5].clone()) == "data:" }
+
+priv fn urls_in(s: str, mut out: Vec<str>) {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i + 4 < b.len {
+        if !(b[i] == 'u' && b[i + 1] == 'r' && b[i + 2] == 'l' && b[i + 3] == '(') { i += 1; continue }
+        let from: u64 = i + 4
+        let to: u64 = from
+        let quote: u8 = 0
+        while to < b.len { let c: u8 = b[to]; if quote != 0 { if c == quote { quote = 0 } } else if c == '"' || c == '\'' { quote = c } else if c == ')' { break }; to += 1 }
+        out.push(bare_url(s[from..to].clone()))
+        i = to
+    }
+}
+
+/// What stands in `url()`, without the quotes.
+priv fn bare_url(s: str) -> str {
+    let t: str = s.trim().clone()
+    let n: u64 = t.len()
+    if n >= 2 && (t.byte(0) == '"' || t.byte(0) == '\'') && t.byte(n - 1) == t.byte(0) { t[1..n - 1].clone() } else { t }
+}
+
+/// The bytes a `data:` URL holds.
+priv fn data_bytes(url: str) -> Option<Vec<u8>> {
+    let comma: u64 = std.bytes.find_byte(url, 0, url.len(), ',')
+    if comma >= url.len() { return .None }
+    let body: Vec<u8> = unescaped_url(url[comma + 1..].clone())
+    if !lower(url[0..comma].clone()).ends_with(";base64") { return .Some(move body) }
+    let kept: Vec<u8> = []
+    for c in body { if !is_space(c) && c != '=' { kept.push(c) } }
+    while kept.len() % 4 != 0 { kept.push('=') }
+    let got: Option<Vec<u8>> = try std.enc.base64_decode_vec(kept, .Standard)
+    got
+}
+
+/// Turns `%20` and the like back into bytes.
+priv fn unescaped_url(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == '%' && i + 2 < b.len + 0 && hex_digit(b[i + 1]) < 16 && hex_digit(b[i + 2]) < 16 { out.push(hex_digit(b[i + 1]) * 16 + hex_digit(b[i + 2])); i += 3 } else { out.push(b[i]); i += 1 }
+    }
+    out
+}
+
+priv fn hex_digit(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 } }
+
+/// Which way up a JPEG goes, and whether it has a colour profile.
+priv fn jpeg_notes(b: [u8]) -> (u8, bool) {
+    let turn: u8 = 1
+    let profile: bool = false
+    let i: u64 = 2
+    while i + 4 <= b.len && b[i] == 0xFF {
+        let mark: u8 = b[i + 1]
+        if mark == 0xDA || mark == 0xD9 { break }
+        let long: u64 = std.bytes.load_u16_be(b, i + 2).to_u64()
+        if long < 2 || i + 2 + long > b.len { break }
+        let part: [u8] = b[i + 4..i + 2 + long]
+        if mark == 0xE1 && part.len > 14 && part[0] == 'E' && part[1] == 'x' && part[2] == 'i' && part[3] == 'f' { turn = exif_turn(part[6..]) }
+        if mark == 0xE2 && part.len > 11 && part[0] == 'I' && part[1] == 'C' && part[2] == 'C' { profile = true }
+        i += 2 + long
+    }
+    (turn, profile)
+}
+
+priv fn exif_turn(b: [u8]) -> u8 {
+    if b.len < 8 { return 1 }
+    let little: bool = b[0] == 'I'
+    let at: u64 = exif_long(b, 4, little)
+    if at + 2 > b.len { return 1 }
+    for k in 0..exif_short(b, at, little) {
+        let e: u64 = at + 2 + k * 12
+        if e + 12 > b.len { return 1 }
+        if exif_short(b, e, little) == 0x112 { let v: u64 = exif_short(b, e + 8, little); return if v >= 1 && v <= 8 { v.to_u8() } else { 1 } }
+    }
+    1
+}
+
+priv fn exif_short(b: [u8], at: u64, little: bool) -> u64 { if little { std.bytes.load_u16_le(b, at).to_u64() } else { std.bytes.load_u16_be(b, at).to_u64() } }
+priv fn exif_long(b: [u8], at: u64, little: bool) -> u64 { if little { std.bytes.load_u32_le(b, at).to_u64() } else { std.bytes.load_u32_be(b, at).to_u64() } }
+
+priv fn png_profile(b: [u8]) -> bool {
+    let i: u64 = 8
+    while i + 8 <= b.len {
+        if b[i + 4] == 'I' && b[i + 5] == 'D' { return false }
+        if b[i + 4] == 'i' && b[i + 5] == 'C' && b[i + 6] == 'C' && b[i + 7] == 'P' { return true }
+        i += std.bytes.load_u32_be(b, i).to_u64() + 12
+    }
+    false
+}
+
+// ── SVG ─────────────────────────────────────────────────────────────────────────────────────
+
+priv fn svg_root(d: Dom) -> u32 { for i in 0..d.nodes.len() { if d.nodes[i].tag == "svg" { return i.to_u32() } }; NO_NODE }
+
+priv fn view_ratio(n: Node) -> f64 {
+    let .Some(b) = view_box(n) else { return 0.0 }
+    b[2] / b[3]
+}
+
+priv fn view_box(n: Node) -> Option<[f64; 4]> {
+    let .Some(v) = n.attr("viewBox") else { return .None }
+    let t: Vec<str> = split_top(v.replace(",", " "), ' ')
+    if t.len() != 4 { return .None }
+    let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4 { let .Some(x) = plain(t[k], Around {}) else { return .None }; out[k] = x }
+    if out[2] > 0.0 && out[3] > 0.0 { .Some(out) } else { .None }
+}
+
+priv fn svg_side(n: Node, name: str) -> f64 {
+    let .Some(v) = n.attr(name) else { return 0.0 }
+    let got: f64 = plain(v, Around {}) ?? pixels(v, Around {}) ?? 0.0
+    if got > 0.0 && got < 1e6 { got } else { 0.0 }
+}
+
+// ── pixels ──────────────────────────────────────────────────────────────────────────────────
+
+/// How often a picture can be halved and still be `w` by `h` pixels or more, which is what Chromium
+/// goes by as well.
+priv fn halvings(one: Picture, w: f64, h: f64) -> u32 {
+    let n: u32 = 0
+    let part: f64 = 0.5
+    while std.f64.floor(one.w * part) >= std.f64.max(w, 1.0) && std.f64.floor(one.h * part) >= std.f64.max(h, 1.0) { n += 1; part /= 2.0 }
+    n
+}
+
+/// Unpacks a picture to draw it `w` by `h` pixels large. `.None` if the data is broken or too large.
+priv fn unpack(one: Picture, w: f64, h: f64) -> Option<svg.Canvas> {
+    let side: bool = one.turn >= 5
+    let (full_w, full_h): (f64, f64) = if side { (one.h, one.w) } else { (one.w, one.h) }
+    let part: f64 = 1.0
+    for _ in 0..halvings(one, w, h) { part /= 2.0 }
+    let caps: image.Caps = image.Caps.default()
+    // A JPEG can be unpacked at a half, a quarter or an eighth straight away.
+    let made: Option<image.Image> = if one.jpeg && part < 1.0 { try image.jpeg_decode_with(one.data, caps, image.JpegOptions { scale: std.f64.max(1.0, part * 8.0).to_u32() }) } else { try image.decode(one.data, caps) }
+    let .Some(img) = move made else { return .None }
+    let to_w: u32 = std.f64.floor(full_w * part).to_u32()
+    let to_h: u32 = std.f64.floor(full_h * part).to_u32()
+    if part < 1.0 && (img.w > to_w || img.h > to_h) { let small: Option<image.Image> = try image.resample(img, to_w, to_h, .Box); let .Some(s) = move small else { return .None }; img = move s }
+    let image.Image { w: iw, h: ih, pixels: px } = move img
+    let n: u64 = px.len() / 4
+    let row = px.slice_mut(0, n * 4)
+    for i in 0..n { let c: u32 = std.bytes.load_u32_le(row, i * 4); let a: u32 = c >> 24; if a != 255 { std.bytes.store_u32_le_slice(mut row, i * 4, (dim(c, a) & 0xFFFFFF) | (a << 24)) } }
+    let out: svg.Canvas = svg.Canvas { width: iw.to_u64(), height: ih.to_u64(), pixels: move px }
+    .Some(if one.turn == 1 { move out } else { upright(out, one.turn) })
+}
+
+priv fn upright(c: svg.Canvas, turn: u8) -> svg.Canvas {
+    let (w, h): (u64, u64) = (c.width, c.height)
+    let (nw, nh): (u64, u64) = if turn >= 5 { (h, w) } else { (w, h) }
+    let out: svg.Canvas = svg.Canvas { width: nw, height: nh, pixels: Vec.filled<u8>(nw * nh * 4, 0) }
+    for y in 0..nh { for x in 0..nw {
+        let (sx, sy): (u64, u64) = match turn { 2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x), 6 => (y, h - 1 - x), 7 => (w - 1 - y, h - 1 - x), 8 => (w - 1 - y, x), _ => (x, y) }
+        px_put(mut out, x, y, px_at(c, sx, sy))
+    } }
+    out
+}
+
+/// Draws `from` over `c` where `mask` covers it, stretched over the box `x`, `y`, `w`, `h`. Beyond that
+/// box it repeats in the directions that `again` allows. `covers` says the box is all there is to draw,
+/// so that pixels cut by its edge take the nearest colour. `back` leads from the canvas to the box.
+priv fn pour_picture(mut c: svg.Canvas, mask: svg.Canvas, a: Area, from: svg.Canvas, box: [f64; 4], again: [bool; 2], covers: bool, back: svg.Transform) {
+    let kx: f64 = from.width.to_f64() / box[2]
+    let ky: f64 = from.height.to_f64() / box[3]
+    let sw: f64 = from.width.to_f64()
+    let sh: f64 = from.height.to_f64()
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let m: u32 = px_at(mask, x, y) >> 24
+        if m == 0 { continue }
+        let at: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+        let u: f64 = (at.x - box[0]) * kx
+        let v: f64 = (at.y - box[1]) * ky
+        if u < 0.0 || u >= sw { if covers { u = std.f64.clamp(u, 0.0, sw - 0.001) } else if again[0] { u = std.f64.rem_euclid(u, sw) } else { continue } }
+        if v < 0.0 || v >= sh { if covers { v = std.f64.clamp(v, 0.0, sh - 0.001) } else if again[1] { v = std.f64.rem_euclid(v, sh) } else { continue } }
+        px_put(mut c, x, y, over(px_at(c, x, y), dim(mixed_at(from, u, v, again), m)))
+    } }
+}
+
+/// The colour at a point of a picture, mixed from the four pixels around it.
+@inline
+priv fn mixed_at(c: svg.Canvas, u: f64, v: f64, again: [bool; 2]) -> u32 {
+    let (x0, x1, fx): (u64, u64, u32) = neighbours(u, c.width, again[0])
+    let (y0, y1, fy): (u64, u64, u32) = neighbours(v, c.height, again[1])
+    if fx == 0 && fy == 0 { return px_at(c, x0, y0) }
+    mix_two(mix_two(px_at(c, x0, y0), px_at(c, x1, y0), fx), mix_two(px_at(c, x0, y1), px_at(c, x1, y1), fx), fy)
+}
+
+/// The pixels on both sides of a point, and how far it is towards the second, out of 256.
+@inline
+priv fn neighbours(u: f64, n: u64, again: bool) -> (u64, u64, u32) {
+    let t: i64 = std.f64.floor((u - 0.5) * 256.0 + 0.5).to_i64()
+    let far: i64 = n.to_i64() - 1
+    let lo: i64 = t >> 8
+    let part: u32 = (t & 255).to_u32()
+    let hi: i64 = lo + 1
+    if lo < 0 { lo = if again { far } else { 0 } }
+    if hi > far { hi = if again { 0 } else { far } }
+    (std.num.min(lo, far).to_u64(), hi.to_u64(), part)
+}
+
+@inline
+priv fn mix_two(a: u32, b: u32, by: u32) -> u32 {
+    if by == 0 || a == b { return a }
+    let low: u32 = ((a & 0xFF00FF) * (256 - by) + (b & 0xFF00FF) * by + 0x800080) >> 8
+    let high: u32 = ((a >> 8) & 0xFF00FF) * (256 - by) + ((b >> 8) & 0xFF00FF) * by + 0x800080
+    (low & 0xFF00FF) | (high & 0xFF00FF00)
+}

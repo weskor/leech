@@ -1,4 +1,4 @@
-"""Compares where every element ends up with Chromium, on the ten pages.
+"""Compares where every element ends up with Chromium, on the ten pages and those in bench/more.
 
     python3 bench/boxes.py [--only 08] [--all]
     python3 bench/boxes.py --page FILE.html 1200 900 [--all]
@@ -32,6 +32,8 @@ SCRIPT = """<script>addEventListener('load', async () => {
 def chromium(name, src, w, h):
     faces = json.dumps([[n, k, base64.b64encode((HERE / "fonts" / f).read_bytes()).decode()] for n, k, f in FONTS])
     page = src.read_text().replace("</head>", SCRIPT.replace("FACES", faces) + "</head>", 1)
+    # The page moves to a folder of its own, but its pictures stay where they are.
+    page = page.replace("<head>", f'<head><base href="{src.resolve().parent.as_uri()}/">', 1)
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "page.html").write_text(page)
         # The window size counts the browser's own bars, which take 87 pixels of height.
@@ -65,6 +67,8 @@ def page(job):
 def main():
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     jobs = [(n, HERE / f"pages/{n}.html", *s) for n, s in json.loads((HERE / "pages/meta.json").read_text()).items() if n.startswith(only)]
+    # Pages of our own, for what the ten leave out; they have no reference picture.
+    jobs += [(p.stem, p, 900, 1600) for p in sorted((HERE / "more").glob("*.html")) if p.stem.startswith(only)]
     if "--page" in sys.argv:
         file, w, h = sys.argv[sys.argv.index("--page") + 1:][:3]
         jobs = [(Path(file).stem, Path(file), int(w), int(h))]

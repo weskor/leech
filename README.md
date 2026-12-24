@@ -2,6 +2,7 @@
 
 An embeddable HTML and CSS renderer written in [Blood](https://blood-lang.org). Early, but it draws
 whole pages: HTML and CSS in, a PNG or JSON out, and a line for everything it could not do.
+Pictures are read from beside the page; nothing is fetched from the network.
 [AGENTS.md](AGENTS.md) has the plan and the
 current state, [docs/findings.md](docs/findings.md) what was measured and learned so far.
 

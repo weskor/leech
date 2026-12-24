@@ -125,6 +125,14 @@ pub struct Style {
     pub container: str = "normal",
     pub content: Option<str> = .None,
     pub fit: str = "fill",
+    /// Where a picture sits in its box.
+    pub fit_at: [Size; 2] = [.Len { px: 0.0, pct: 50.0 }, .Len { px: 0.0, pct: 50.0 }],
+    /// How the background images are laid out, one after the other; they start over when there are
+    /// fewer than images, and none at all means what a browser does by itself.
+    pub back_sizes: Vec<BackSize> = [],
+    pub back_places: Vec<[Size; 2]> = [],
+    /// Across and down.
+    pub back_repeats: Vec<[bool; 2]> = [],
     pub accent: Ink = .Auto,
     pub appearance: str = "none",
     /// A rule for this element waits on the size of a container that was not given.
@@ -159,9 +167,14 @@ pub enum Move { By { x: Size, y: Size }, Scale { x: f64, y: f64 }, Turn(f64), Sk
 @derive(Copy)
 pub struct Stop { pub color: Color, pub at: Option<Size> }
 
+/// `fit` is `cover`, `contain`, or empty for a width and a height.
+pub struct BackSize { pub fit: str = "", pub w: Size = .Auto, pub h: Size = .Auto }
+
+/// An image in a background or mask: a gradient, or a picture by its name.
 pub struct Gradient {
-    /// `linear`, `radial` or `conic`.
+    /// `linear`, `radial`, `conic` or `url`.
     pub kind: str = "linear",
+    pub url: str = "",
     pub repeat: bool = false,
     /// Degrees, 0 pointing up and growing clockwise; where a conic gradient starts.
     pub angle: f64 = 180.0,
@@ -181,7 +194,7 @@ pub struct Gradient {
 /// What browsers do before any page has its say. No legacy attributes, no quirks.
 priv const BROWSER_CSS: str = "
 address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, main, menu, nav, ol, optgroup, option, p, pre, search, section, summary, ul { display: block }
-head, link, meta, script, style, title, template, noscript, base, param, datalist, source, track, area, dialog:not([open]) { display: none }
+head, link, meta, script, style, title, template, noscript, base, param, datalist, area, dialog:not([open]) { display: none }
 [hidden] { display: none }
 li, summary { display: list-item }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0 }
@@ -704,16 +717,14 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "color" => tint(mut s.text.color, o.text.color, v, c),
         "background-color" => tint(mut s.background, o.background, v, c),
         "background-image" => images(mut s.images, o.images, v, c),
-        "mask-image" => images(mut s.masks, o.masks, v, c),
+        "mask-image" => !v.contains("url(") && images(mut s.masks, o.masks, v, c),
+        "background-size" => back_sizes(mut s.back_sizes, o.back_sizes, v, c),
+        "background-position" => back_places(mut s.back_places, o.back_places, v, c),
+        "background-repeat" => back_repeats(mut s.back_repeats, o.back_repeats, v),
         "background-clip" => word(mut s.background_clip, o.background_clip, v, "border-box padding-box content-box text"),
         "background" => {
-            // One layer: gradients and a colour. Position, size and repeat are not supported yet.
-            let kept: Vec<str> = []
-            let base: str = "transparent"
-            if v == "inherit" { kept.push("inherit"); base = "inherit" } else if v != "none" {
-                for part in split_top(v, ',') { if parse_color(part, c) is .Some(_) { base = part.clone() } else { kept.push(part.clone()) } }
-            }
-            return both(set(mut s, o, c, "background-color", base), set(mut s, o, c, "background-image", if kept.len() == 0 { "none" } else { std.text.join(kept, ",") }))
+            if v == "inherit" { for n in ["background-color", "background-image", "background-size", "background-position", "background-repeat", "background-clip"] { let _ = set(mut s, o, c, n, v) }; return .Yes }
+            return if backdrop_of(mut s, v, c) { .Yes } else { .No }
         },
         "opacity" => { let ok: bool = part_of(mut s.opacity, o.opacity, v, c); s.opacity = std.f64.clamp(s.opacity, 0.0, 1.0); ok },
         "mix-blend-mode" => word(mut s.blend, o.blend, v, "normal multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity plus-lighter plus-darker"),
@@ -786,6 +797,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             if v == "inherit" { s.z = o.z } else if v == "auto" { s.z = .None } else { match whole(v, c) { .Some(n) => { s.z = .Some(n) }, .None => return .No } }
             true
         },
+        "object-position" => { if v == "inherit" { s.fit_at = o.fit_at; return .Yes }; match place(split_top(v, ' '), c) { .Some(at) => { s.fit_at = at; true }, .None => false } },
         "object-fit" => word(mut s.fit, o.fit, v, "fill contain cover none scale-down"),
         "container-type" => word(mut s.container, o.container, v, "normal inline-size size"),
 
@@ -1319,8 +1331,100 @@ priv fn images(mut to: Vec<Gradient>, from: Vec<Gradient>, v: str, c: Around) ->
     true
 }
 
+/// All of `background`: every layer an image with its place, size and repeat, the last with a colour.
+priv fn backdrop_of(mut s: Style, v: str, c: Around) -> bool {
+    let (pics, sizes, places, repeats): (Vec<Gradient>, Vec<BackSize>, Vec<[Size; 2]>, Vec<[bool; 2]>) = ([], [], [], [])
+    let base: Color = Color { a: 0.0 }
+    let clip: str = "border-box"
+    let layers: Vec<str> = split_top(v, ',')
+    if layers.len() == 0 { return false }
+    for k in 0..layers.len() {
+        if layers[k].trim() == "" { return false }
+        let at: Vec<str> = []
+        let size: Vec<str> = []
+        let again: Vec<str> = []
+        let sized: bool = false
+        let seen: bool = false
+        let tinted: bool = false
+        for t in split_top(layers[k].replace("/", " / ").replace(" /  / ", "//"), ' ') {
+            let low: str = lower(t)
+            if t == "/" { sized = true; continue }
+            if low is "none" | "scroll" | "local" { continue }
+            if has_word("repeat no-repeat repeat-x repeat-y", low) { again.push(low); continue }
+            if has_word("border-box padding-box content-box text", low) { clip = low; continue }
+            if low.contains("gradient(") || low.starts_with("url(") {
+                if seen { return false }
+                seen = true
+                match move gradient(t.replace(" / ", "/"), c) { .Some(g) => pics.push(move g), .None => return false }
+                continue
+            }
+            if !tinted && k + 1 == layers.len() && parse_color(t.replace(" / ", "/"), c) is .Some(x) { base = x; tinted = true; continue }
+            if sized && size.len() < 2 && (low is "auto" | "cover" | "contain" || length(t, c) is .Some(_)) { size.push(low) } else { at.push(low) }
+        }
+        if sized && (size.len() == 0 || at.len() == 0) { return false }
+        if !seen { if at.len() + size.len() > 0 && place(at, c) is .None { return false }; continue }
+        let (one_at, one_size, one_again): (Vec<[Size; 2]>, Vec<BackSize>, Vec<[bool; 2]>) = ([], [], [])
+        if at.len() > 0 { if !back_places(mut one_at, [], std.text.join(at, " "), c) { return false } } else { one_at.push([ZERO, ZERO]) }
+        if size.len() > 0 { if !back_sizes(mut one_size, [], std.text.join(size, " "), c) { return false } } else { one_size.push(BackSize {}) }
+        if again.len() > 0 { if !back_repeats(mut one_again, [], std.text.join(again, " ")) { return false } } else { one_again.push([true, true]) }
+        for x in one_at { places.push(x) }
+        for x in one_size { sizes.push(x.clone()) }
+        for x in one_again { repeats.push(x) }
+    }
+    s.background = base
+    s.background_clip = clip
+    s.images = move pics
+    s.back_sizes = move sizes
+    s.back_places = move places
+    s.back_repeats = move repeats
+    true
+}
+
+priv fn back_sizes(mut to: Vec<BackSize>, from: Vec<BackSize>, v: str, c: Around) -> bool {
+    if v == "inherit" { to = from.clone(); return true }
+    let out: Vec<BackSize> = []
+    for part in split_top(lower(v), ',') {
+        let t: Vec<str> = split_top(part, ' ')
+        if t.len() == 1 && t[0] is "cover" | "contain" { out.push(BackSize { fit: t[0].clone() }); continue }
+        if t.len() == 0 || t.len() > 2 { return false }
+        let one: BackSize = BackSize {}
+        if t[0] != "auto" && !distance(mut one.w, .Auto, t[0], c) { return false }
+        if t.len() == 2 && t[1] != "auto" && !distance(mut one.h, .Auto, t[1], c) { return false }
+        out.push(move one)
+    }
+    if out.len() == 0 { return false }
+    to = move out
+    true
+}
+
+priv fn back_places(mut to: Vec<[Size; 2]>, from: Vec<[Size; 2]>, v: str, c: Around) -> bool {
+    if v == "inherit" { to = from.clone(); return true }
+    let out: Vec<[Size; 2]> = []
+    for part in split_top(lower(v), ',') { let .Some(at) = place(split_top(part, ' '), c) else { return false }; out.push(at) }
+    if out.len() == 0 { return false }
+    to = move out
+    true
+}
+
+/// `space` and `round` are not supported.
+priv fn back_repeats(mut to: Vec<[bool; 2]>, from: Vec<[bool; 2]>, v: str) -> bool {
+    if v == "inherit" { to = from.clone(); return true }
+    let out: Vec<[bool; 2]> = []
+    for part in split_top(lower(v), ',') {
+        let t: Vec<str> = split_top(part, ' ')
+        if t.len() == 1 && t[0] is "repeat-x" | "repeat-y" { out.push([t[0] == "repeat-x", t[0] == "repeat-y"]); continue }
+        if t.len() == 0 || t.len() > 2 { return false }
+        for x in t { if !(x is "repeat" | "no-repeat") { return false } }
+        out.push([t[0] == "repeat", t[t.len() - 1] == "repeat"])
+    }
+    if out.len() == 0 { return false }
+    to = move out
+    true
+}
+
 priv fn gradient(s: str, c: Around) -> Option<Gradient> {
     let .Some((name, arg)) = call(s) else { return .None }
+    if name == "url" { return .Some(Gradient { kind: "url", url: bare_url(arg) }) }
     let g: Gradient = Gradient { repeat: name.starts_with("repeating-") }
     let kind: str = name.replace("repeating-", "")
     if !(kind is "linear-gradient" | "radial-gradient" | "conic-gradient") { return .None }

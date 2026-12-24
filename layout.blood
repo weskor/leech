@@ -24,6 +24,8 @@ pub struct Frame {
     pub out: bool = false,
     /// Drawn by something else, such as an inline SVG: its elements get no frames.
     pub replaced: bool = false,
+    /// The picture it shows, in `Flow.pictures`.
+    pub shows: u32 = NO_NODE,
     /// Text in lines, for a frame whose kids are inline. Places are relative to its border box.
     pub cells: Vec<Cell> = [],
     pub lines: Vec<LineBox> = [],
@@ -124,6 +126,7 @@ priv const MAX_WORK: u64 = 400_000
 pub struct Flow {
     pub css: Cascade,
     pub fonts: Vec<Font>,
+    pub pictures: Vec<Picture>,
     pub frames: Vec<Frame> = [],
     pub styles: Vec<Style> = [],
     /// The first font each style asks for.
@@ -132,8 +135,12 @@ pub struct Flow {
 }
 
 /// Lays out the whole page in a window of the given size.
-pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, vw: f64, vh: f64) -> Flow {
-    let f: Flow = Flow { css: move css, fonts: move fonts }
+pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64) -> Flow {
+    let f: Flow = Flow { css: move css, fonts: move fonts, pictures: move pictures }
+    for name in all_pictures(d, f.css) {
+        if !is_data(name) { continue }
+        if move data_bytes(name) is .Some(data) { if move read_picture(name, move data) is .Some(p) { f.pictures.push(move p) } }
+    }
     let page: Style = plain_box("flow-root", TextStyle {})
     let root: u32 = add_frame(mut f, 0, .Block, add_style(mut f, move page), NO_NODE)
     grow(d, mut f, root, .None)
@@ -267,7 +274,12 @@ priv fn add_kids(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container:
         let waits: bool = s.container != "normal"
         let what: What = if n.tag == "br" { .Break } else { match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block } }
         let kind: str = control_kind(n)
-        let replaced: bool = n.tag is "svg" | "img" | "video" | "canvas" | "iframe" || kind != ""
+        let shows: u32 = if n.tag == "img" { shown_by(d, mut f, n) } else { NO_NODE }
+        let replaced: bool = n.tag is "svg" | "video" | "canvas" | "iframe" || kind != "" || shows != NO_NODE
+        // Without its picture an image is the text that stands in for it, in a box if it asks for a size.
+        let lost: bool = n.tag == "img" && !replaced
+        if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
+        if lost && what != .Inline { s.overflow = ["hidden", "hidden"] }
         if kind == "select" {
             // Chromium keeps a pixel above and below the text and four beside it, and its own line height.
             s.text.line = .Normal
@@ -283,6 +295,14 @@ priv fn add_kids(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container:
         let kid: u32 = add_frame(mut f, k, if replaced && what == .Inline { .Atom } else { what }, own, id)
         f.frames[kid.to_u64()].out = out
         f.frames[kid.to_u64()].replaced = replaced
+        f.frames[kid.to_u64()].shows = shows
+        if lost {
+            let words: u32 = add_frame(mut f, NO_NODE, .Text, own, kid)
+            f.frames[words.to_u64()].text = n.attr("alt") ?? ""
+            f.frames[kid.to_u64()].kids = [words]
+            kids.push(kid)
+            continue
+        }
         f.frames[kid.to_u64()].control = kind.clone()
         if listed { mark_item(d, mut f, kid, container) }
         if kind != "" { fill_control(d, mut f, kid, container) }
@@ -373,13 +393,41 @@ priv fn mark_item(d: Dom, mut f: Flow, id: u32, container: Option<f64>) {
     f.frames[id.to_u64()].nth = nth
 }
 
+/// The picture an `<img>` shows, if the host gave it.
+priv fn shown_by(d: Dom, mut f: Flow, n: Node) -> u32 {
+    let name: str = (n.attr("src") ?? "").trim().clone()
+    if n.attr("srcset") is .Some(_) || beside_source(d, n) { f.css.say(n.line, "`srcset` is not looked at, only the `src` of the `<img>`") }
+    if name == "" { f.css.say(n.line, "`<img>` has no `src`"); return NO_NODE }
+    find_picture(mut f, name, n.line)
+}
+
+priv fn beside_source(d: Dom, n: Node) -> bool { let up: view Node = d.nodes[n.parent.to_u64()]; if up.tag != "picture" { return false }; for k in up.kids { if d.nodes[k.to_u64()].tag == "source" { return true } }; false }
+
+/// Looks a picture up by name, and says so when it is not there.
+priv fn find_picture(mut f: Flow, name: str, line: u32) -> u32 {
+    for i in 0..f.pictures.len() { if f.pictures[i].name == name {
+        if f.pictures[i].profile { f.css.say(line, "${short_name(name)} has a colour profile, which is not applied: its colours may be off") }
+        return i.to_u32()
+    } }
+    f.css.say(line, if is_data(name) { "${short_name(name)} does not hold a picture this reads" } else { "no picture was given for ${short_name(name)}" })
+    NO_NODE
+}
+
+priv fn short_name(name: str) -> str {
+    if !is_data(name) && name.len() <= 200 { return "`$name`" }
+    let out: str = ""
+    let n: u64 = 0
+    for c in name.chars() { if n == 40 { break }; out.push_char(std.text.Char(c)); n += 1 }
+    "`$out...`"
+}
+
 /// What is styled but not laid out yet, so that nobody has to find out from the picture.
 priv fn report_missing(mut f: Flow, n: Node, s: Style) {
     if s.position is "fixed" | "sticky" { f.css.say(n.line, "`position: ${s.position}` is treated as `${if s.position == "fixed" { "absolute" } else { "relative" }}`") }
     if s.text.wrap == "pretty" { f.css.say(n.line, "`text-wrap: pretty` is treated as `wrap`") }
     if s.vertical is "top" | "bottom" | "text-top" | "text-bottom" && s.display.starts_with("inline") { f.css.say(n.line, "`vertical-align: ${s.vertical}` is treated as `baseline`") }
     let kind: str = control_kind(n)
-    if n.tag is "img" | "video" | "canvas" | "iframe" || kind == "other" { f.css.say(n.line, "`<${n.tag}>` gets a box, but what is in it is not drawn yet") }
+    if n.tag is "video" | "canvas" | "iframe" || kind == "other" { f.css.say(n.line, "`<${n.tag}>` gets a box, but what is in it is not drawn yet") }
     if s.width == .Auto && kind is "text" | "area" | "select" { f.css.say(n.line, "the width of a `<${n.tag}>` that does not set one is an estimate") }
 }
 
@@ -496,38 +544,47 @@ priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Opt
     (match want { .Some(h) => .Some(within(h, lo, hi)), .None => .None }, Room { cb: cw, lo, hi })
 }
 
-/// Width through height of a picture, from its `viewBox` or its attributes; 0 if it has none.
-priv fn picture_ratio(d: Dom, f: Flow, id: u32) -> f64 {
-    let n: view Node = d.nodes[f.frames[id.to_u64()].node.to_u64()]
-    if n.tag != "svg" { return 0.0 }
-    let .Some(v) = n.attr("viewBox") else { return 0.0 }
-    let t: Vec<str> = split_top(v.replace(",", " "), ' ')
-    if t.len() != 4 { return 0.0 }
-    let w: f64 = plain(t[2], Around {}) ?? 0.0
-    let h: f64 = plain(t[3], Around {}) ?? 0.0
-    if w > 0.0 && h > 0.0 { w / h } else { 0.0 }
+/// The size a picture has by itself, and its width through its height; each 0 if it has none.
+priv fn natural(d: Dom, f: Flow, id: u32) -> (f64, f64, f64) {
+    let one: view Frame = f.frames[id.to_u64()]
+    if one.shows != NO_NODE { let p: view Picture = f.pictures[one.shows.to_u64()]; return (p.w, p.h, p.ratio) }
+    if one.control != "" { return (0.0, 0.0, 0.0) }
+    let n: view Node = d.nodes[one.node.to_u64()]
+    if n.tag == "svg" { (0.0, 0.0, view_ratio(n)) } else { (300.0, 150.0, 0.0) }
 }
 
 /// The width of a picture or control as a border box; `fill` is what an open width comes to.
-priv fn picture_width(d: Dom, f: Flow, id: u32, cw: f64, fill: f64) -> f64 {
+priv fn picture_width(d: Dom, f: Flow, id: u32, cw: f64, ch: Option<f64>, fill: f64) -> f64 {
     let s: view Style = f.look(id)
     let e: Edges = edges(s, cw)
     let (lo, hi) = width_limits(f, id, cw)
-    let ratio: f64 = picture_ratio(d, f, id)
-    let w: f64 = match px_of(s.width, .Some(cw)) {
-        .Some(v) => outer(s, v, e.l + e.r),
-        .None => match px_of(s.height, .None) {
-            .Some(h) if ratio > 0.0 => (outer(s, h, e.t + e.b) - e.t - e.b) * ratio + e.l + e.r,
-            _ => if ratio > 0.0 { fill } else { own_width(d, f, id) + e.l + e.r },
-        },
-    }
-    within(w, lo, hi)
+    within(if px_of(s.width, .Some(cw)) is .Some(v) { outer(s, v, e.l + e.r) } else { open_width(d, f, id, cw, ch, .None, fill) }, lo, hi)
 }
+
+/// The width a picture or control comes to when it asks for none. `tall` is a height it gets from outside,
+/// as a border box.
+priv fn open_width(d: Dom, f: Flow, id: u32, cw: f64, ch: Option<f64>, tall: Option<f64>, fill: f64) -> f64 {
+    let s: view Style = f.look(id)
+    let e: Edges = edges(s, cw)
+    let (own, _, ratio): (f64, f64, f64) = natural(d, f, id)
+    let boxed: bool = false
+    if f.frames[id.to_u64()].control == "" && s.ratio > 0.0 { ratio = s.ratio; boxed = s.sizing == "border-box" }
+    if ratio <= 0.0 { return own_width(d, f, id) + e.l + e.r }
+    let high: Option<f64> = match px_of(s.height, ch) { .Some(h) => .Some(outer(s, h, e.t + e.b)), .None => tall }
+    let w: f64 = match high { .Some(h) => wide_for(e, ratio, boxed, h), .None => if own > 0.0 { own + e.l + e.r } else { fill } }
+    // Limits on the height hold the width back too, so that the picture keeps its shape.
+    if px_of(s.max_height, ch) is .Some(h) { w = std.f64.min(w, wide_for(e, ratio, boxed, outer(s, h, e.t + e.b))) }
+    if px_of(s.min_height, ch) is .Some(h) { w = std.f64.max(w, wide_for(e, ratio, boxed, outer(s, h, e.t + e.b))) }
+    w
+}
+
+/// The width that goes with a height, both as border boxes. `boxed` says the ratio is that of the border box.
+priv fn wide_for(e: Edges, ratio: f64, boxed: bool, h: f64) -> f64 { if boxed { h * ratio } else { std.f64.max(0.0, h - e.t - e.b) * ratio + e.l + e.r } }
 
 /// The width of the content of something that brings its own.
 priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     let one: view Frame = f.frames[id.to_u64()]
-    if one.control == "" { return 300.0 }
+    if one.control == "" { let (w, _, _): (f64, f64, f64) = natural(d, f, id); return w }
     if one.control == "tick" { return 13.0 }
     let n: view Node = d.nodes[one.node.to_u64()]
     let size: f64 = f.look(id).text.size
@@ -557,7 +614,7 @@ priv fn spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let hi: f64 = 0.0
     let fixed: Option<f64> = px_of(f.look(id).width, .None)
     if fixed is .Some(v) { lo = outer(f.look(id), v, side); hi = lo }
-    else if f.frames[i].replaced { hi = picture_width(d, f, id, 0.0, 300.0 + side); lo = hi; if f.look(id).width is .Len { px: _, pct: _ } { lo = side } }
+    else if f.frames[i].replaced { hi = open_width(d, f, id, 0.0, height_inside(f, f.frames[i].up), .None, 300.0 + side); lo = hi; if f.look(id).width is .Len { px: _, pct: _ } { lo = side } else if f.look(id).max_width is .Len { px: _, pct } { if pct != 0.0 { lo = side } } }
     else if f.look(id).container != "normal" { lo = side; hi = side }
     else {
         let (a, b) = inner_spans(d, mut f, id)
@@ -622,6 +679,14 @@ priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     }
     for k in kids { if !f.frames[k.to_u64()].out { let (a, b) = outer_spans(d, mut f, k); lo = std.f64.max(lo, a); hi = std.f64.max(hi, b) } }
     (lo, hi)
+}
+
+/// The height of the content of a frame that sets one in pixels.
+priv fn height_inside(f: Flow, id: u32) -> Option<f64> {
+    if id == NO_NODE { return .None }
+    let s: view Style = f.look(id)
+    let e: Edges = edges(s, 0.0)
+    match px_of(s.height, .None) { .Some(h) => .Some(outer(s, h, e.t + e.b) - e.t - e.b), .None => .None }
 }
 
 /// As wide as the content, but no wider than the room there is.
@@ -691,10 +756,10 @@ priv fn lay(d: Dom, mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room) ->
 
 /// Lays out something that brings its own content: a picture or a form control.
 priv fn lay_own(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>) -> Flowed {
-    let ratio: f64 = picture_ratio(d, f, id)
+    let (_, high, ratio): (f64, f64, f64) = natural(d, f, id)
     if ratio > 0.0 { return Flowed { h: cw / ratio } }
     let kind: str = f.frames[id.to_u64()].control.clone()
-    if kind is "" | "other" { return Flowed { h: 150.0 } }
+    if kind is "" | "other" { return Flowed { h: if high > 0.0 { high } else { 150.0 } } }
     if kind == "tick" { return Flowed { h: 13.0 } }
     let (up, down) = line_reach(f, f.frames[id.to_u64()].style)
     if kind == "area" {
@@ -726,7 +791,7 @@ priv fn lay_blocks(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f
         let m: Edges = edges(f.look(k), cw)
         let (lo, hi) = width_limits(f, k, cw)
         let open: f64 = cw - m.ml - m.mr
-        let w: f64 = if f.frames[i].replaced { picture_width(d, f, k, cw, open) } else {
+        let w: f64 = if f.frames[i].replaced { picture_width(d, f, k, cw, ch, open) } else {
             let asked: Option<f64> = asked_width(d, mut f, k, cw)
             within(asked ?? (if hugs(d, f, k) { fit(d, mut f, k, open) } else { open }), lo, hi)
         }
@@ -911,12 +976,23 @@ priv fn lay_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let cells: Vec<Cell> = std.mem.take(mut f.frames[me].cells)
     let kids: Vec<u32> = f.frames[me].kids.clone()
     for k in kids { if f.frames[k.to_u64()].out { f.frames[k.to_u64()].x = e.l; f.frames[k.to_u64()].y = e.t } }
+    // Empty inline elements without edges make no line.
+    let hollow: bool = cells.len() > 0 && f.frames[me].control == ""
+    for c in cells { if !(c.kind is .Open | .Close) || c.w != 0.0 { hollow = false } }
+    for k in kids { if f.frames[k.to_u64()].what == .Block { hollow = false } }
+    if hollow {
+        for k in kids { f.frames[k.to_u64()].x = e.l; f.frames[k.to_u64()].y = e.t }
+        f.frames[me].cells = move cells
+        f.frames[me].lines = []
+        f.frames[me].parts = []
+        return Flowed { through: true }
+    }
     for i in 0..cells.len() {
         if cells[i].kind != .Atom { continue }
         let k: u32 = cells[i].frame
         let m: Edges = edges(f.look(k), cw)
         let (lo, hi) = width_limits(f, k, cw)
-        let w: f64 = if f.frames[k.to_u64()].replaced { picture_width(d, f, k, cw, cw) } else { let asked: Option<f64> = asked_width(d, mut f, k, cw); within(asked ?? fit(d, mut f, k, cw - m.ml - m.mr), lo, hi) }
+        let w: f64 = if f.frames[k.to_u64()].replaced { picture_width(d, f, k, cw, .None, cw) } else { let asked: Option<f64> = asked_width(d, mut f, k, cw); within(asked ?? fit(d, mut f, k, cw - m.ml - m.mr), lo, hi) }
         let (kh, room) = asked_height(f, k, w, cw, .None)
         let _ = lay(d, mut f, k, w, kh, room)
         cells[i].w = w + m.ml + m.mr
@@ -937,7 +1013,7 @@ priv fn lay_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         if before { f.css.say(if f.frames[i].node == NO_NODE { 0 } else { d.nodes[f.frames[i].node.to_u64()].line }, "a `float` after text is placed at the top of its paragraph") }
         let m: Edges = edges(f.look(k), cw)
         let (lo, hi) = width_limits(f, k, cw)
-        let w: f64 = if f.frames[i].replaced { picture_width(d, f, k, cw, cw) } else { let asked: Option<f64> = asked_width(d, mut f, k, cw); within(asked ?? fit(d, mut f, k, cw - m.ml - m.mr), lo, hi) }
+        let w: f64 = if f.frames[i].replaced { picture_width(d, f, k, cw, .None, cw) } else { let asked: Option<f64> = asked_width(d, mut f, k, cw); within(asked ?? fit(d, mut f, k, cw - m.ml - m.mr), lo, hi) }
         let (kh, room) = asked_height(f, k, w, cw, .None)
         let told: Flowed = lay(d, mut f, k, w, kh, room)
         let whole: f64 = w + m.ml + m.mr
@@ -1253,7 +1329,8 @@ priv fn lay_flex(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64
             f.frames[i2].x = e.l + (if row { along } else { at + it.c0 + c })
             f.frames[i2].y = e.t + (if row { at + it.c0 + c } else { along })
             let base: f64 = f.frames[i2].told.first
-            if out.first < 0.0 && base >= 0.0 { out.first = f.frames[i2].y + base; out.last = out.first }
+            // The first item gives the baseline: that of its text, or else its bottom edge.
+            if out.first < 0.0 { out.first = f.frames[i2].y + (if base >= 0.0 { base } else { f.frames[i2].h }); out.last = out.first }
             x += it.main + it.m1 + (if it.am1 { each } else { 0.0 }) + gap + apart
         }
         at += thick[l] + cross_gap + between
@@ -1291,8 +1368,13 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
         am0: if row { auto[3] } else { auto[0] }, am1: if row { auto[1] } else { auto[2] }, ac0: if row { auto[0] } else { auto[3] }, ac1: if row { auto[2] } else { auto[1] },
     }
     if row {
-        let own: Option<f64> = if replaced { .Some(picture_width(d, f, k, cw, cw)) } else { asked_width(d, mut f, k, cw) }
+        // A picture gets its width from the height it is stretched to, and does not shrink below what its height gives.
+        let tall: Option<f64> = if stretch && !wraps && ch is .Some(h) { .Some(h - m.mt - m.mb) } else { .None }
+        let open: f64 = if replaced { within(open_width(d, f, k, cw, ch, tall, cw), lo_w, hi_w) } else { 0.0 }
+        let asks: bool = px_of(f.look(k).width, .Some(cw)) is .Some(_)
+        let own: Option<f64> = if replaced { .Some(if asks { picture_width(d, f, k, cw, ch, cw) } else { open }) } else { asked_width(d, mut f, k, cw) }
         let (least, most) = spans(d, mut f, k)
+        if replaced { least = open }
         out.base = match basis {
             .Auto => own ?? (if f.look(k).ratio > 0.0 && px_of(f.look(k).height, ch) is .Some(h) { h * f.look(k).ratio } else { most }),
             .Len { px: _, pct: _ } => outer(f.look(k), px_or(basis, cw, 0.0), extra),
@@ -1306,7 +1388,7 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
     }
     // A column: the width comes first, the height follows from it.
     let open: f64 = cw - m.ml - m.mr
-    let w: f64 = if replaced { picture_width(d, f, k, cw, open) } else { let asked: Option<f64> = asked_width(d, mut f, k, cw); within(asked ?? (if stretch && !wraps { open } else { fit(d, mut f, k, open) }), lo_w, hi_w) }
+    let w: f64 = if replaced { picture_width(d, f, k, cw, ch, open) } else { let asked: Option<f64> = asked_width(d, mut f, k, cw); within(asked ?? (if stretch && !wraps { open } else { fit(d, mut f, k, open) }), lo_w, hi_w) }
     out.cross = w
     let (want, room) = asked_height(f, k, w, cw, ch)
     out.hi = room.hi
@@ -1420,7 +1502,7 @@ priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, block: Part) {
     let side: [Option<f64>; 4] = [.None, .None, .None, .None]
     for k in 0..4 { side[k] = px_of(f.look(id).inset[k], .Some(if k % 2 == 0 { block.h } else { block.w })) }
     let (lo, hi) = width_limits(f, id, block.w)
-    let asked: Option<f64> = if f.frames[i].replaced { .Some(picture_width(d, f, id, block.w, 300.0)) } else { asked_width(d, mut f, id, block.w) }
+    let asked: Option<f64> = if f.frames[i].replaced { .Some(picture_width(d, f, id, block.w, .Some(block.h), 300.0)) } else { asked_width(d, mut f, id, block.w) }
     let room: f64 = block.w - m.ml - m.mr - (side[3] ?? 0.0) - (side[1] ?? 0.0)
     let both: bool = side[3] is .Some(_) && side[1] is .Some(_)
     let w: f64 = within(asked ?? (if both { room } else { fit(d, mut f, id, room) }), lo, hi)

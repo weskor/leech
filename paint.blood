@@ -9,6 +9,8 @@ priv struct Painter {
     /// Canvases to use again, all of them empty.
     priv spare: Vec<svg.Canvas>,
     priv art: svg.Context,
+    /// Pictures unpacked before, by their number and size, while they are small enough to keep.
+    priv kept: Vec<Unpacked>,
     priv tf: svg.Transform,
     priv w: u64,
     priv h: u64,
@@ -25,7 +27,7 @@ priv struct Corners { priv x: [f64; 4] = [0.0, 0.0, 0.0, 0.0], priv y: [f64; 4] 
 pub fn paint(d: Dom, mut f: Flow, w: u64, h: u64) -> Option<svg.Canvas> {
     let made: Option<svg.Canvas> = try svg.canvas_try_new(w, h)
     let .Some(cv) = move made else { return .None }
-    let p: Painter = Painter { cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: svg.svg_context_new(), tf: svg.tf_identity(), w, h }
+    let p: Painter = Painter { cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: svg.svg_context_new(), kept: [], tf: svg.tf_identity(), w, h }
     svg.canvas_clear(mut p.cv, 0xFFFFFFFF)
     // The background of the root, or else of the body, covers the whole canvas.
     let root: u32 = NO_NODE
@@ -39,10 +41,11 @@ pub fn paint(d: Dom, mut f: Flow, w: u64, h: u64) -> Option<svg.Canvas> {
     for id in [root, body] {
         if id == NO_NODE || !has_background(f.look(id)) { continue }
         let one: view Frame = f.frames[(if root == NO_NODE { id } else { root }).to_u64()]
-        let s: view Style = f.look(id)
+        let s: Style = f.look(id).to_owned()
+        let area: Rect = Rect { x: one.x, y: one.y, w: one.w, h: one.h }
         let whole: svg.PathBuf = box_path(Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, Corners {})
         fill(mut p, whole, s.background)
-        for k in 0..s.images.len() { pour_in(mut p, whole, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, s.images[s.images.len() - 1 - k], Rect { x: one.x, y: one.y, w: one.w, h: one.h }) }
+        backdrop(mut p, d, mut f, id, s, whole, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, area)
         let style: u64 = f.frames[id.to_u64()].style.to_u64()
         f.styles[style].background = Color { a: 0.0 }
         f.styles[style].images = []
@@ -138,7 +141,7 @@ priv fn paint_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     if s.masks.len() > 0 {
         let mask: svg.Canvas = fresh(mut p)
         std.mem.swap(mut p.cv, mut mask)
-        for g in s.masks { pour_in(mut p, box_path(one, Corners {}), one, g, one) }
+        for g in s.masks { pour_in(mut p, box_path(one, Corners {}), one, g, one, [true, true]) }
         std.mem.swap(mut p.cv, mut mask)
         keep_masked(mut layer, mask, a)
         hand_back(mut p, move mask, a)
@@ -226,6 +229,7 @@ priv fn paint_fronts(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let shown: bool = f.look(id).text.visibility == "visible"
     if f.frames[i].replaced && f.frames[i].node != NO_NODE && shown {
         if d.nodes[f.frames[i].node.to_u64()].tag == "svg" { paint_svg(mut p, d, mut f, id); return }
+        if f.frames[i].shows != NO_NODE { paint_picture(mut p, d, mut f, id); return }
         if f.frames[i].control != "" { paint_control(mut p, d, mut f, id) }
     }
     if f.frames[i].lines.len() > 0 { paint_lines(mut p, d, mut f, id) }
@@ -384,6 +388,120 @@ priv fn transform_of(s: Style, r: Rect) -> svg.Transform {
     svg.tf_mul(t, svg.tf_translate(-cx, -cy))
 }
 
+// ── pictures ────────────────────────────────────────────────────────────────────────────────
+
+/// The background images of a box, the first on top. `r` is what `path` covers, `area` the box they go by.
+priv fn backdrop(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, path: svg.PathBuf, r: Rect, area: Rect) {
+    for n in 0..s.images.len() {
+        let k: u64 = s.images.len() - 1 - n
+        let g: view Gradient = s.images[k]
+        let which: u32 = NO_NODE
+        let (nw, nh, ratio): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        if g.kind == "url" {
+            let line: u32 = line_of(f, d, id)
+            which = find_picture(mut f, g.url, line)
+            if which == NO_NODE { continue }
+            let own: view Picture = f.pictures[which.to_u64()]
+            nw = own.w
+            nh = own.h
+            ratio = own.ratio
+        }
+        let size: BackSize = if s.back_sizes.len() == 0 { BackSize {} } else { s.back_sizes[k % s.back_sizes.len()].clone() }
+        let at: [Size; 2] = if s.back_places.len() == 0 { [ZERO, ZERO] } else { s.back_places[k % s.back_places.len()] }
+        let again: [bool; 2] = if s.back_repeats.len() == 0 { [true, true] } else { s.back_repeats[k % s.back_repeats.len()] }
+        let w: f64 = area.w
+        let h: f64 = area.h
+        let fit: str = size.fit.clone()
+        let (aw, ah): (Option<f64>, Option<f64>) = (px_of(size.w, .Some(area.w)), px_of(size.h, .Some(area.h)))
+        // Something with a shape but no size of its own is made to fit.
+        if fit == "" && aw is .None && ah is .None && nw <= 0.0 && ratio > 0.0 { fit = "contain" }
+        if fit != "" {
+            if ratio > 0.0 { if (area.h * ratio > area.w) == (fit == "cover") { w = std.f64.round(area.h * ratio) } else { h = std.f64.round(area.w / ratio) } }
+        } else {
+            w = aw ?? (match ah { .Some(v) if ratio > 0.0 => v * ratio, _ => if nw > 0.0 { nw } else { area.w } })
+            h = ah ?? (match aw { .Some(v) if ratio > 0.0 => v / ratio, _ => if nh > 0.0 { nh } else { area.h } })
+        }
+        if w < 0.01 || h < 0.01 { continue }
+        let x: f64 = px_or(at[0], area.w - w, 0.0)
+        let y: f64 = px_or(at[1], area.h - h, 0.0)
+        let tile: Rect = Rect { x: area.x + (if again[0] || w > area.w { x } else { std.f64.round(x) }), y: area.y + (if again[1] || h > area.h { y } else { std.f64.round(y) }), w, h }
+        if which == NO_NODE { pour_in(mut p, path, r, g, tile, again) } else { show(mut p, d, mut f, id, which, path, r, tile, again) }
+    }
+}
+
+/// What an `<img>` shows, in its content box and cut off at its corners.
+priv fn paint_picture(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let s: Style = f.look(id).to_owned()
+    let e: Edges = edges(s, 0.0)
+    let whole: Rect = snapped(frame_rect(f, id))
+    let box: Rect = snapped(inset(frame_rect(f, id), [e.t, e.r, e.b, e.l]))
+    if box.w <= 0.0 || box.h <= 0.0 { return }
+    let which: u32 = f.frames[id.to_u64()].shows
+    let (nw, nh, ratio): (f64, f64, f64) = natural(d, f, id)
+    let w: f64 = box.w
+    let h: f64 = box.h
+    if ratio > 0.0 && s.fit != "fill" {
+        let least: f64 = std.f64.min(box.w, box.h * ratio)
+        w = match s.fit { "cover" => std.f64.max(box.w, box.h * ratio), "contain" => least, "none" => if nw > 0.0 { nw } else { least }, _ => if nw > 0.0 { std.f64.min(nw, least) } else { least } }
+        h = if s.fit == "none" && nh > 0.0 { nh } else { w / ratio }
+    }
+    let at: Rect = snapped(Rect { x: box.x + px_or(s.fit_at[0], box.w - w, 0.0), y: box.y + px_or(s.fit_at[1], box.h - h, 0.0), w, h })
+    if at.w <= 0.0 || at.h <= 0.0 { return }
+    show(mut p, d, mut f, id, which, box_path(box, shrunk(corners(s, whole), [box.y - whole.y, whole.x + whole.w - box.x - box.w, whole.y + whole.h - box.y - box.h, box.x - whole.x])), box, at, [false, false])
+}
+
+/// Draws picture `which` stretched over `tile`, where `path` covers it.
+priv fn show(mut p: Painter, d: Dom, mut f: Flow, id: u32, which: u32, path: svg.PathBuf, r: Rect, tile: Rect, again: [bool; 2]) {
+    let .Some(back) = p.tf.invert() else { return }
+    let a: Area = reach_of(p, grown(r, 1.0))
+    if no_area(a) { return }
+    let scale: f64 = p.tf.max_scale()
+    let line: u32 = line_of(f, d, id)
+    // A photograph is kept by how often it was halved, an SVG by its size.
+    let (kw, kh): (u64, u64) = if f.pictures[which.to_u64()].art is .None { (halvings(f.pictures[which.to_u64()], tile.w * scale, tile.h * scale).to_u64(), 0) } else { ((tile.w * scale).to_u64(), (tile.h * scale).to_u64()) }
+    let .Some(cv) = move unpacked_for(mut p, mut f, which, tile.w * scale, tile.h * scale, kw, kh, line) else { return }
+    let mask: svg.Canvas = mask_of(mut p, path)
+    let covers: bool = tile.x <= r.x + 0.01 && tile.y <= r.y + 0.01 && tile.x + tile.w >= r.x + r.w - 0.01 && tile.y + tile.h >= r.y + r.h - 0.01
+    pour_picture(mut p.cv, mask, a, cv, [tile.x, tile.y, tile.w, tile.h], again, covers, back)
+    hand_back(mut p, move mask, a)
+    // Enough for the icons and avatars of a page that uses them many times over.
+    let held: u64 = cv.width * cv.height
+    for k in p.kept { held += k.cv.width * k.cv.height }
+    if held <= MOST_KEPT { p.kept.push(Unpacked { which, w: kw, h: kh, cv: move cv }) }
+}
+
+priv struct Unpacked { priv which: u32, priv w: u64, priv h: u64, priv cv: svg.Canvas }
+
+priv const MOST_KEPT: u64 = 1_000_000
+
+/// The pixels of a picture, for drawing it `w` by `h` pixels large.
+priv fn unpacked_for(mut p: Painter, mut f: Flow, which: u32, w: f64, h: f64, kw: u64, kh: u64, line: u32) -> Option<svg.Canvas> {
+    for i in 0..p.kept.len() { if p.kept[i].which == which && p.kept[i].w == kw && p.kept[i].h == kh { let got: Option<Unpacked> = try p.kept.swap_remove(i); let .Some(one) = move got else { break }; let Unpacked { cv, .. } = move one; return .Some(move cv) } }
+    let i: u64 = which.to_u64()
+    if f.pictures[i].art is .None {
+        let got: Option<svg.Canvas> = unpack(f.pictures[i], w, h)
+        if got is .None { f.css.say(line, "${short_name(f.pictures[i].name)} is broken or too large, so it is not drawn") }
+        return move got
+    }
+    // An SVG is drawn at the size it is needed, with its own styles, on at most the pixels of the page.
+    let most: f64 = std.f64.max(1.0, std.f64.max(w / (p.w.to_f64() * 2.0), h / (p.h.to_f64() * 2.0)))
+    let cw: f64 = std.f64.max(1.0, std.f64.ceil(w / most - 0.01))
+    let ch: f64 = std.f64.max(1.0, std.f64.ceil(h / most - 0.01))
+    let made: Option<svg.Canvas> = try svg.canvas_try_new(cw.to_u64(), ch.to_u64())
+    let .Some(cv) = move made else { return .None }
+    let size: [f64; 2] = [f.pictures[i].w, f.pictures[i].h]
+    let told: Vec<str> = []
+    if f.pictures[i].art is .Some(art) {
+        let root: u32 = svg_root(art)
+        let css: Cascade = Cascade.new(art, size[0], size[1])
+        let s: Style = css.style(art, root, "", .None, .None)
+        draw_svg(mut cv, mut p.art, art, mut css, root, s, svg.tf_identity(), cw, ch, size, 1)
+        for x in css.sheet.problems { told.push("line ${x.line}: ${x.text}") }
+    }
+    for x in told { f.css.say(line, "in ${short_name(f.pictures[i].name)}, $x") }
+    .Some(move cv)
+}
+
 // ── layers ──────────────────────────────────────────────────────────────────────────────────
 
 priv fn fresh(mut p: Painter) -> svg.Canvas {
@@ -399,12 +517,12 @@ priv fn hand_back(mut p: Painter, move c: svg.Canvas, a: Area) { wipe(mut c, a);
 priv fn mask_of(mut p: Painter, path: svg.PathBuf) -> svg.Canvas { let c: svg.Canvas = fresh(mut p); svg.raster_fill_solid(mut c, path, p.tf, .NonZero, 0xFFFFFFFF, mut p.sc); c }
 
 /// Fills `path`, which lies within `r`, with a gradient made for `area`.
-priv fn pour_in(mut p: Painter, path: svg.PathBuf, r: Rect, g: Gradient, area: Rect) {
+priv fn pour_in(mut p: Painter, path: svg.PathBuf, r: Rect, g: Gradient, area: Rect, again: [bool; 2]) {
     let .Some(back) = p.tf.invert() else { return }
     let a: Area = reach_of(p, grown(r, 1.0))
     if no_area(a) { return }
     let mask: svg.Canvas = mask_of(mut p, path)
-    pour(mut p.cv, mask, a, ramp_for(g, area.x, area.y, area.w, area.h), back)
+    pour(mut p.cv, mask, a, ramp_for(g, area.x, area.y, area.w, area.h), again, back)
     hand_back(mut p, move mask, a)
 }
 
@@ -448,7 +566,7 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     let part_round: Corners = if s.background_clip is "padding-box" | "content-box" { let by: [f64; 4] = [part.y - r.y, r.x + r.w - part.x - part.w, r.y + r.h - part.y - part.h, part.x - r.x]; shrunk(round, by) } else { round }
     let back: svg.PathBuf = if s.background_clip == "text" { text_path(p, f, id) } else { box_path(part, part_round) }
     if s.background.a > 0.0 { fill(mut p, back, s.background) }
-    for k in 0..s.images.len() { pour_in(mut p, back, part, s.images[s.images.len() - 1 - k], inner) }
+    backdrop(mut p, d, mut f, id, s, back, part, inner)
     for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inner, shrunk(round, edge)) } }
     // Shared table borders are drawn by the table; rows and groups never have their own.
     if s.display.starts_with("table-") && !(s.display is "table-cell" | "table-caption") || (s.text.collapse == "collapse" && s.display is "table" | "inline-table" | "table-cell") { return }
@@ -670,7 +788,7 @@ priv fn leans(f: Flow, c: Cell, s: Style) -> bool { s.text.slant != "normal" && 
 /// The outline of all text in a frame, back in the page's own coordinates, for `background-clip: text`.
 priv fn text_path(p: Painter, f: Flow, id: u32) -> svg.PathBuf {
     let out: svg.PathBuf = svg.path_buf_new(256)
-    let flat: Painter = Painter { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(1, 1), spare: [], art: svg.svg_context_new(), tf: svg.tf_identity(), w: 0, h: 0 }
+    let flat: Painter = Painter { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(1, 1), spare: [], art: svg.svg_context_new(), kept: [], tf: svg.tf_identity(), w: 0, h: 0 }
     let home: u32 = id
     // The text of an inline box is kept by the block around it.
     while f.frames[home.to_u64()].what == .Inline && f.frames[home.to_u64()].up != NO_NODE { home = f.frames[home.to_u64()].up }
@@ -871,35 +989,40 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let e: Edges = edges(s, 0.0)
     let one: Rect = inset(frame_rect(f, id), [e.t, e.r, e.b, e.l])
     if one.w <= 0.0 || one.h <= 0.0 { return }
-    let n: view Node = d.nodes[node.to_u64()]
-    let box: [f64; 4] = [0.0, 0.0, one.w, one.h]
-    let parts: Vec<str> = split_top((n.attr("viewBox") ?? "").replace(",", " "), ' ')
-    if parts.len() == 4 { for k in 0..4 { box[k] = plain(parts[k], Around {}) ?? box[k] } }
-    if box[2] <= 0.0 || box[3] <= 0.0 { return }
-    let kx: f64 = one.w / box[2]
-    let ky: f64 = one.h / box[3]
-    let how: str = n.attr("preserveAspectRatio") ?? "xMidYMid meet"
-    if how != "none" { kx = std.f64.min(kx, ky); ky = kx; if !(how is "xMidYMid meet" | "xMidYMid") { report(mut f, d, id, "`preserveAspectRatio=\"$how\"` is treated as `xMidYMid meet`") } }
-    let at: svg.Transform = svg.tf_mul(svg.tf_translate(one.x + (one.w - box[2] * kx) / 2.0, one.y + (one.h - box[3] * ky) / 2.0), svg.tf_mul(svg.tf_scale(kx, ky), svg.tf_translate(-box[0], -box[1])))
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    write_svg(d, mut f, node, s, true, mut out)
-    let text: str = out.to_str() ?? ""
-    let view_box: svg.Viewport = svg.Viewport { width: p.w, height: p.h, root_tf: svg.tf_mul(p.tf, at), ref_w: box[2], ref_h: box[3] }
-    svg.render_svg_into(text, view_box, 0, false, mut p.cv, mut p.art)
+    let line: u32 = line_of(f, d, id)
+    draw_svg(mut p.cv, mut p.art, d, mut f.css, node, s, svg.tf_mul(p.tf, svg.tf_translate(one.x, one.y)), one.w, one.h, [one.w, one.h], line)
 }
 
-priv fn write_svg(d: Dom, mut f: Flow, node: u32, s: Style, root: bool, mut out: std.bytes.Bytes) {
+/// Draws the SVG at `node` in a box of `w` by `h`. `size` is what it measures without a `viewBox`.
+priv fn draw_svg(mut cv: svg.Canvas, mut art: svg.Context, d: Dom, mut css: Cascade, node: u32, s: Style, tf: svg.Transform, w: f64, h: f64, size: [f64; 2], line: u32) {
+    let n: view Node = d.nodes[node.to_u64()]
+    let box: [f64; 4] = view_box(n) ?? [0.0, 0.0, size[0], size[1]]
+    if box[2] <= 0.0 || box[3] <= 0.0 { return }
+    let kx: f64 = w / box[2]
+    let ky: f64 = h / box[3]
+    // Without a `viewBox` the drawing has no shape to keep.
+    let how: str = if view_box(n) is .None { "none" } else { n.attr("preserveAspectRatio") ?? "xMidYMid meet" }
+    if how != "none" { kx = std.f64.min(kx, ky); ky = kx; if !(how is "xMidYMid meet" | "xMidYMid") { css.say(line, "`preserveAspectRatio=\"$how\"` is treated as `xMidYMid meet`") } }
+    let at: svg.Transform = svg.tf_mul(svg.tf_translate((w - box[2] * kx) / 2.0, (h - box[3] * ky) / 2.0), svg.tf_mul(svg.tf_scale(kx, ky), svg.tf_translate(-box[0], -box[1])))
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    write_svg(d, mut css, node, s, true, mut out)
+    let text: str = out.to_str() ?? ""
+    let view_box: svg.Viewport = svg.Viewport { width: cv.width, height: cv.height, root_tf: svg.tf_mul(tf, at), ref_w: box[2], ref_h: box[3] }
+    svg.render_svg_into(text, view_box, 0, false, mut cv, mut art)
+}
+
+priv fn write_svg(d: Dom, mut css: Cascade, node: u32, s: Style, root: bool, mut out: std.bytes.Bytes) {
     let n: view Node = d.nodes[node.to_u64()]
     // The HTML tree has its tags in lower case.
     let tag: str = match n.tag { "lineargradient" => "linearGradient", "radialgradient" => "radialGradient", "clippath" => "clipPath", _ => n.tag.clone() }
-    if tag is "text" | "clipPath" | "mask" | "filter" | "pattern" | "image" | "foreignobject" | "marker" { f.css.say(n.line, "`<$tag>` inside an SVG is not drawn"); return }
-    if moved(s) && !root { f.css.say(n.line, "CSS transforms inside an SVG do nothing yet") }
+    if tag is "text" | "clipPath" | "mask" | "filter" | "pattern" | "image" | "foreignobject" | "marker" { css.say(n.line, "`<$tag>` inside an SVG is not drawn"); return }
+    if moved(s) && !root { css.say(n.line, "CSS transforms inside an SVG do nothing yet") }
     out.push_str("<$tag")
     if root { out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"") }
     for a in n.attrs {
         if a.name is "class" | "style" | "xmlns" | "width" | "height" | "viewBox" && root { continue }
         if a.name is "class" | "style" | "fill" | "stroke" | "stroke-width" && !a.value.starts_with("url(") { continue }
-        if a.name is "clip-path" | "mask" | "filter" | "stroke-dasharray" { f.css.say(n.line, "`${a.name}` inside an SVG does nothing yet"); continue }
+        if a.name is "clip-path" | "mask" | "filter" | "stroke-dasharray" { css.say(n.line, "`${a.name}` inside an SVG does nothing yet"); continue }
         out.push_str(" ${a.name}=\"${a.value.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")}\"")
     }
     for (name, ink) in [("fill", s.text.fill), ("stroke", s.text.stroke)] {
@@ -913,8 +1036,8 @@ priv fn write_svg(d: Dom, mut f: Flow, node: u32, s: Style, root: bool, mut out:
     out.push_str(">")
     for k in n.kids {
         if d.nodes[k.to_u64()].tag == "" || d.nodes[k.to_u64()].tag is "title" | "desc" { continue }
-        let kid: Style = f.css.style(d, k, "", .Some(s), .None)
-        if kid.display != "none" { write_svg(d, mut f, k, kid, false, mut out) }
+        let kid: Style = css.style(d, k, "", .Some(s), .None)
+        if kid.display != "none" { write_svg(d, mut css, k, kid, false, mut out) }
     }
     out.push_str("</$tag>")
 }
