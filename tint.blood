@@ -1,0 +1,279 @@
+/// The colours of a picture that has its own idea of red, green and blue: a colour profile, or what a PNG says in `cICP`,
+/// `gAMA` and `cHRM`. Profiles made of three curves and a matrix are turned into sRGB while unpacking; those with tables,
+/// and those for ink, are reported. Also here: whether a picture moves, as only its first frame is drawn.
+namespace leech
+
+/// The way from the numbers of a picture to those of sRGB.
+priv struct Tint {
+    /// How much light each of the 256 steps is, for red, green and blue after each other.
+    priv light: Vec<f64>,
+    /// From that light to that of sRGB, row by row.
+    priv mix: [f64; 9],
+}
+
+/// What a file says about its colours and frames.
+priv struct Notes { priv tint: Option<Tint> = .None, priv odd: Vec<str> = [] }
+
+priv const MOST_PROFILE: u64 = 4_000_000
+priv const TABLED: str = "has a colour profile that is not worked out here, so its colours may be off"
+
+/// The colours of sRGB as light seen under D50, as profiles have them, column by column.
+priv const OWN_LIGHT: [f64; 9] = [0.436065674, 0.385147095, 0.143066406, 0.222488403, 0.716873169, 0.060607910, 0.013916016, 0.097076416, 0.714096069]
+
+priv fn after_other(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
+    let out: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for r in 0..3u64 { for c in 0..3u64 { for k in 0..3u64 { out[r * 3 + c] += a[r * 3 + k] * b[k * 3 + c] } } }
+    out
+}
+
+/// The light of three colours given as `x`, `y` with their white, seen under D50.
+priv fn seen_light(p: [f64; 8]) -> Option<[f64; 9]> {
+    for k in 0..4 { if !(p[k * 2 + 1] > 0.0001) || !(p[k * 2] >= 0.0) || p[k * 2] + p[k * 2 + 1] > 1.0001 { return .None } }
+    let white: [f64; 3] = [p[0] / p[1], 1.0, (1.0 - p[0] - p[1]) / p[1]]
+    let raw: [f64; 9] = [p[2], p[4], p[6], p[3], p[5], p[7], 1.0 - p[2] - p[3], 1.0 - p[4] - p[5], 1.0 - p[6] - p[7]]
+    let .Some(back) = undone(raw) else { return .None }
+    for c in 0..3u64 { let s: f64 = back[c * 3] * white[0] + back[c * 3 + 1] * white[1] + back[c * 3 + 2] * white[2]; for r in 0..3u64 { raw[r * 3 + c] = raw[r * 3 + c] * s } }
+    // From one white to the other by Bradford's way.
+    let eye: [f64; 9] = [0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296]
+    let to: [f64; 3] = [0.9642, 1.0, 0.8249]
+    let step: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for r in 0..3u64 {
+        let (was, now): (f64, f64) = (eye[r * 3] * white[0] + eye[r * 3 + 1] * white[1] + eye[r * 3 + 2] * white[2], eye[r * 3] * to[0] + eye[r * 3 + 1] * to[1] + eye[r * 3 + 2] * to[2])
+        if was.abs() < 1e-9 { return .None }
+        step[r * 4] = now / was
+    }
+    let .Some(shut) = undone(eye) else { return .None }
+    .Some(after_other(after_other(after_other(shut, step), eye), raw))
+}
+
+/// How much light a step of sRGB is, and the step that goes with light.
+priv fn srgb_light(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) } }
+priv fn srgb_step(v: f64) -> f64 { let x: f64 = std.f64.clamp(v, 0.0, 1.0); if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+
+/// Puts light and colours together. Nothing when that comes to what the picture says already.
+priv fn tint_from(move light: Vec<f64>, own: [f64; 9], mut out: Notes) {
+    let .Some(back) = undone(OWN_LIGHT) else { return }
+    let one: Tint = Tint { light: move light, mix: after_other(back, own) }
+    for x in one.light { if !x.is_finite() { out.odd.push(TABLED.clone()); return } }
+    for x in one.mix { if !x.is_finite() { out.odd.push(TABLED.clone()); return } }
+    let same: bool = true
+    for i in 0..125u64 {
+        let c: [u64; 3] = [i % 5 * 63, i / 5 % 5 * 63, i / 25 * 63]
+        let got: [f64; 3] = tinted(one, c)
+        for k in 0..3 { if (srgb_step(got[k]) * 255.0 - c[k].to_f64()).abs() > 1.0 { same = false } }
+    }
+    if !same { out.tint = .Some(move one) }
+}
+
+/// The light in sRGB of one pixel.
+priv fn tinted(t: Tint, c: [u64; 3]) -> [f64; 3] {
+    let (r, g, b): (f64, f64, f64) = (t.light[c[0]], t.light[256 + c[1]], t.light[512 + c[2]])
+    [t.mix[0] * r + t.mix[1] * g + t.mix[2] * b, t.mix[3] * r + t.mix[4] * g + t.mix[5] * b, t.mix[6] * r + t.mix[7] * g + t.mix[8] * b]
+}
+
+/// Gives all pixels their colours in sRGB, before they are mixed with how see-through they are.
+priv fn to_srgb(mut px: Vec<u8>, t: Tint) {
+    // Dark steps are close together, so the light goes in by its root.
+    let steps: Vec<u8> = [near_byte((srgb_step(k.to_f64() / 4095.0 * (k.to_f64() / 4095.0)) * 255.0).to_f32()).to_u8() for k in 0..4096u64]
+    let was: u32 = 0
+    let now: u32 = 0
+    let any: bool = false
+    for i in 0..px.len() / 4 {
+        let c: u32 = std.bytes.load_u32_le(px, i * 4)
+        if !any || c != was {
+            let got: [f64; 3] = tinted(t, [(c & 255).to_u64(), ((c >> 8) & 255).to_u64(), ((c >> 16) & 255).to_u64()])
+            now = c & 0xFF000000
+            for k in 0..3u64 { let at: u64 = (std.f64.sqrt(std.f64.clamp(got[k], 0.0, 1.0)) * 4095.0 + 0.5).to_u64(); now |= steps[at].to_u32() << (k * 8).to_u32() }
+            was = c
+            any = true
+        }
+        for k in 0..4u64 { px[i * 4 + k] = ((now >> (k * 8).to_u32()) & 255).to_u8() }
+    }
+}
+
+// ── profiles ────────────────────────────────────────────────────────────────────────────────
+
+priv fn long_at(b: [u8], at: u64) -> u64 { if at + 4 > b.len { 0 } else { std.bytes.load_u32_be(b, at).to_u64() } }
+/// A number with 16 bits after the point.
+priv fn fixed_at(b: [u8], at: u64) -> f64 { let v: f64 = long_at(b, at).to_f64(); (if v >= 2147483648.0 { v - 4294967296.0 } else { v }) / 65536.0 }
+priv fn name_at(b: [u8], at: u64, name: str) -> bool { if at + 4 > b.len { return false }; for k in 0..4 { if b[at + k] != name.byte(k) { return false } }; true }
+
+/// Where a part of a profile starts, or 0.
+priv fn part_at(b: [u8], name: str) -> u64 {
+    for k in 0..std.num.min(long_at(b, 128), 200) { let at: u64 = 132 + k * 12; if name_at(b, at, name) { let from: u64 = long_at(b, at + 4); return if from >= 132 && from + 12 <= b.len { from } else { 0 } } }
+    0
+}
+
+/// Adds the light of 256 steps along a curve. False for one that cannot be read.
+priv fn curve_at(b: [u8], at: u64, mut out: Vec<f64>) -> bool {
+    if name_at(b, at, "curv") {
+        let n: u64 = long_at(b, at + 8)
+        if n > 65_536 || at + 12 + n * 2 > b.len { return false }
+        for i in 0..256u64 {
+            let x: f64 = i.to_f64() / 255.0
+            if n == 0 { out.push(x); continue }
+            if n == 1 { out.push(std.f64.pow(x, std.bytes.load_u16_be(b, at + 12).to_f64() / 256.0)); continue }
+            let q: f64 = x * (n - 1).to_f64()
+            let k: u64 = std.num.min(q.to_u64(), n - 2)
+            let (lo, hi): (f64, f64) = (std.bytes.load_u16_be(b, at + 12 + k * 2).to_f64(), std.bytes.load_u16_be(b, at + 14 + k * 2).to_f64())
+            out.push((lo + (hi - lo) * (q - k.to_f64())) / 65535.0)
+        }
+        return true
+    }
+    if !name_at(b, at, "para") { return false }
+    let kind: u64 = long_at(b, at + 8) >> 16
+    let sizes: [u64; 5] = [1, 3, 4, 5, 7]
+    if kind > 4 || at + 12 + sizes[kind] * 4 > b.len { return false }
+    let p: [f64; 7] = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in 0..sizes[kind] { p[k] = fixed_at(b, at + 12 + k * 4) }
+    let (g, a, m, c, d, e, h): (f64, f64, f64, f64, f64, f64, f64) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6])
+    for i in 0..256u64 {
+        let x: f64 = i.to_f64() / 255.0
+        let root: f64 = std.f64.pow(std.f64.max(0.0, a * x + m), g)
+        out.push(match kind {
+            0 => std.f64.pow(x, g),
+            1 => if a * x + m >= 0.0 { root } else { 0.0 },
+            2 => if a * x + m >= 0.0 { root + c } else { c },
+            3 => if x >= d { root } else { c * x },
+            _ => if x >= d { root + e } else { c * x + h },
+        })
+    }
+    true
+}
+
+/// Reads an ICC profile for a picture in red, green and blue.
+priv fn read_profile(b: [u8], mut out: Notes) {
+    if b.len < 132 || !name_at(b, 36, "acsp") { out.odd.push("has a colour profile that is damaged, and drawn as if it had none"); return }
+    // Greys have only a curve, and one of a grey picture is about always that of sRGB.
+    if name_at(b, 16, "GRAY") {
+        let light: Vec<f64> = []
+        for _ in 0..3 { if !curve_at(b, part_at(b, "kTRC"), mut light) { out.odd.push(TABLED.clone()); return } }
+        tint_from(move light, OWN_LIGHT, mut out)
+        return
+    }
+    if !name_at(b, 16, "RGB ") || !name_at(b, 20, "XYZ ") { out.odd.push(TABLED.clone()); return }
+    let own: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let light: Vec<f64> = []
+    let names: [(str, str); 3] = [("rXYZ", "rTRC"), ("gXYZ", "gTRC"), ("bXYZ", "bTRC")]
+    for k in 0..3u64 {
+        let (color, curve): (str, str) = names[k].clone()
+        let at: u64 = part_at(b, color)
+        if at == 0 || at + 20 > b.len || !curve_at(b, part_at(b, curve), mut light) { out.odd.push(TABLED.clone()); return }
+        for r in 0..3u64 { own[r * 3 + k] = fixed_at(b, at + 8 + r * 4) }
+    }
+    tint_from(move light, own, mut out)
+}
+
+// ── what the files say ──────────────────────────────────────────────────────────────────────
+
+/// The parts of a profile in a JPEG, put back in order.
+priv fn jpeg_profile(b: [u8]) -> Vec<u8> {
+    let parts: Vec<(u64, u64, u64)> = []
+    let i: u64 = 2
+    while i + 4 <= b.len && b[i] == 0xFF {
+        let mark: u8 = b[i + 1]
+        if mark == 0xDA || mark == 0xD9 { break }
+        let long: u64 = std.bytes.load_u16_be(b, i + 2).to_u64()
+        if long < 2 || i + 2 + long > b.len { break }
+        if mark == 0xE2 && long >= 16 && name_at(b, i + 4, "ICC_") && name_at(b, i + 8, "PROF") { parts.push((b[i + 16].to_u64(), i + 18, i + 2 + long)) }
+        i += 2 + long
+    }
+    let out: Vec<u8> = []
+    for want in 1..256u64 { let any: bool = false; for q in parts.view_of() { let (n, from, to): (u64, u64, u64) = q; if n == want && !any && out.len() < MOST_PROFILE && from <= to { any = true; out.push_bytes(b[from..to]) } }; if !any { break } }
+    out
+}
+
+/// What a PNG says before its pixels.
+priv fn png_notes(b: [u8], mut out: Notes) {
+    let gamma: f64 = 0.0
+    let spots: Option<[f64; 8]> = .None
+    let plain: bool = false
+    let i: u64 = 8
+    let done: bool = false
+    let packed: Vec<u8> = []
+    let code: [u8; 4] = [0, 0, 0, 0]
+    let coded: bool = false
+    while i + 12 <= b.len {
+        let long: u64 = long_at(b, i)
+        let at: u64 = i + 8
+        if name_at(b, i + 4, "IDAT") || at + long > b.len { break }
+        if name_at(b, i + 4, "acTL") && long_at(b, at) > 1 { done = true }
+        if name_at(b, i + 4, "gAMA") && long == 4 { gamma = long_at(b, at).to_f64() / 100000.0 }
+        if name_at(b, i + 4, "sRGB") { plain = true }
+        if name_at(b, i + 4, "cICP") && long == 4 { coded = true; for k in 0..4u64 { code[k] = b[at + k] } }
+        if name_at(b, i + 4, "cHRM") && long == 32 { let p: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; for k in 0..8u64 { p[k] = long_at(b, at + k * 4).to_f64() / 100000.0 }; spots = .Some(p) }
+        if name_at(b, i + 4, "iCCP") && packed.len() == 0 {
+            let end: u64 = std.bytes.find_byte(b, at, at + long, 0)
+            if end + 2 < at + long { packed = b[end + 2..at + long].to_vec() } else { packed = [0] }
+        }
+        i = at + long + 4
+    }
+    if done { out.odd.push(MOVES.clone()) }
+    // The newest way to say it counts first.
+    if coded { coded_colors(code, mut out); return }
+    if packed.len() > 0 {
+        let got: Option<Vec<u8>> = try std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: MOST_PROFILE })
+        match move got { .Some(all) => read_profile(all, mut out), .None => out.odd.push("has a colour profile that is damaged, and drawn as if it had none") }
+        return
+    }
+    // A gamma of 1/2.2 on its own is how old programs say sRGB.
+    if plain || gamma <= 0.0 || (spots is .None && (gamma - 0.45455).abs() < 0.0001) { return }
+    let light: Vec<f64> = []
+    for _ in 0..3 { for k in 0..256u64 { light.push(std.f64.pow(k.to_f64() / 255.0, 1.0 / gamma)) } }
+    let own: [f64; 9] = match spots { .Some(p) => seen_light(p) ?? OWN_LIGHT, .None => OWN_LIGHT }
+    tint_from(move light, own, mut out)
+}
+
+/// `cICP`: colours and curve by their number in the standard for video.
+priv fn coded_colors(code: [u8; 4], mut out: Notes) {
+    let spots: Option<[f64; 8]> = match code[0] {
+        1 => .Some([0.3127, 0.329, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06]),
+        9 => .Some([0.3127, 0.329, 0.708, 0.292, 0.17, 0.797, 0.131, 0.046]),
+        12 => .Some([0.3127, 0.329, 0.68, 0.32, 0.265, 0.69, 0.15, 0.06]),
+        _ => .None,
+    }
+    let .Some(p) = spots else { out.odd.push(TABLED.clone()); return }
+    let .Some(own) = seen_light(p) else { return }
+    if code[2] != 0 || code[3] != 1 || !(code[1] is 1 | 4 | 5 | 6 | 8 | 13 | 14 | 15) { out.odd.push(TABLED.clone()); return }
+    let light: Vec<f64> = []
+    for _ in 0..3 { for k in 0..256u64 {
+        let x: f64 = k.to_f64() / 255.0
+        light.push(match code[1] { 4 => std.f64.pow(x, 2.2), 5 => std.f64.pow(x, 2.8), 8 => x, 13 => srgb_light(x), _ => if x < 0.081 { x / 4.5 } else { std.f64.pow((x + 0.099) / 1.099, 1.0 / 0.45) } })
+    } }
+    tint_from(move light, own, mut out)
+}
+
+priv const MOVES: str = "is a moving picture, of which the first frame is drawn"
+
+/// The profile of a WebP, and whether it has more than one frame.
+priv fn webp_notes(b: [u8], mut out: Notes) {
+    let i: u64 = 12
+    let frames: u64 = 0
+    let read: bool = false
+    while i + 8 <= b.len {
+        let long: u64 = std.bytes.load_u32_le(b, i + 4).to_u64()
+        if name_at(b, i, "ANMF") { frames += 1; if frames == 2 { out.odd.push(MOVES.clone()); break } }
+        if name_at(b, i, "ICCP") && !read && i + 8 + long <= b.len { read = true; read_profile(b[i + 8..i + 8 + long], mut out) }
+        i += 8 + long + long % 2
+    }
+}
+
+/// Whether a GIF has a second frame.
+priv fn gif_moves(b: [u8]) -> bool {
+    if b.len < 13 { return false }
+    let i: u64 = 13
+    if b[10] >= 128 { i += 3u64 << ((b[10] & 7).to_u32() + 1) }
+    let frames: u64 = 0
+    while i + 1 < b.len {
+        if b[i] == 0x21 { i += 2 } else if b[i] == 0x2C {
+            frames += 1
+            if frames == 2 { return true }
+            if i + 10 >= b.len { return false }
+            let more: u64 = if b[i + 9] >= 128 { 3u64 << ((b[i + 9] & 7).to_u32() + 1) } else { 0 }
+            i += 11 + more
+        } else { return false }
+        while i < b.len && b[i] != 0 { i += 1 + b[i].to_u64() }
+        i += 1
+    }
+    false
+}

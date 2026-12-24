@@ -105,3 +105,96 @@ test "damaged animations never stop the painter" (seed: u64) {
     let p: Page = Page.new()
     assert p.load(page, 40.0, 40.0) && p.draw(0, 40) is .Some(_)
 }
+
+priv fn long_bytes(n: u64) -> [u8; 4] { [((n >> 24) & 255).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8()] }
+
+/// A colour profile with the lights of Display P3 and one kind of curve for all three.
+priv fn test_profile(curve: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(128, 0)
+    let words: [(u64, str); 3] = [(16, "RGB "), (20, "XYZ "), (36, "acsp")]
+    for (at, w) in words { for k in 0..4u64 { out[at + k] = w.byte(k) } }
+    let light: [f64; 9] = [0.51512, 0.29198, 0.15710, 0.24120, 0.69225, 0.06657, -0.00105, 0.04189, 0.78407]
+    let names: [str; 6] = ["rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"]
+    out.push_bytes(long_bytes(6))
+    for k in 0..6u64 { out.push_bytes(text_bytes(names[k])); out.push_bytes(long_bytes(204 + std.num.min(k, 3) * 20)); out.push_bytes(long_bytes(20)) }
+    for k in 0..3u64 { out.push_bytes(text_bytes("XYZ ")); out.push_bytes(long_bytes(0)); for r in 0..3u64 { out.push_bytes(long_bytes(((light[r * 3 + k] * 65536.0 + 4294967296.5).to_u64()) & 0xFFFFFFFF)) } }
+    match curve {
+        "line" => { out.push_bytes(text_bytes("curv")); out.push_bytes(long_bytes(0)); out.push_bytes(long_bytes(0)); out.push_bytes(long_bytes(0)) },
+        "table" => { out.push_bytes(text_bytes("curv")); out.push_bytes(long_bytes(0)); out.push_bytes(long_bytes(3)); out.push_bytes([0, 0, 0x40, 0, 255, 255, 0, 0]) },
+        _ => { out.push_bytes(text_bytes("para")); out.push_bytes(long_bytes(0)); out.push_bytes(long_bytes(3 << 16)); for v in [157_286u64, 62_119, 3_417, 5_072, 2_651] { out.push_bytes(long_bytes(v)) } },
+    }
+    out
+}
+
+priv fn in_srgb(n: Notes, c: [u8; 4]) -> Vec<u8> { let px: Vec<u8> = c.to_vec(); if n.tint is .Some(t) { to_srgb(mut px, t) }; px }
+
+test "pictures in other colours come out as the page would write them" {
+    let n: Notes = Notes {}
+    read_profile(test_profile("srgb"), mut n)
+    assert n.odd.len() == 0 && n.tint is .Some(_)
+    for c in [[200u8, 100, 50, 255], [30, 160, 90, 255], [128, 128, 128, 7]] {
+        let want: Color = parse_color("color(display-p3 ${c[0].to_f64() / 255.0} ${c[1].to_f64() / 255.0} ${c[2].to_f64() / 255.0})", Around {}) ?? Color {}
+        let got: Vec<u8> = in_srgb(n, c)
+        assert got[3] == c[3]
+        for (a, b) in [(got[0], want.r), (got[1], want.g), (got[2], want.b)] { assert (a.to_f64() - std.f64.clamp(b, 0.0, 1.0) * 255.0).abs() < 1.6 }
+    }
+    // Light as it is, and by a table.
+    let line: Notes = Notes {}
+    read_profile(test_profile("line"), mut line)
+    assert in_srgb(line, [55, 55, 55, 255])[1] is 127 | 128 | 129
+    let table: Notes = Notes {}
+    read_profile(test_profile("table"), mut table)
+    assert in_srgb(table, [255, 255, 255, 255])[0] == 255 && in_srgb(table, [128, 128, 128, 255])[0] is 136 | 137 | 138 | 139
+}
+
+test "a profile that cannot be used is reported" {
+    let ink: Vec<u8> = test_profile("srgb")
+    for k in 0..4u64 { ink[16 + k] = "CMYK".byte(k) }
+    let n: Notes = Notes {}
+    read_profile(ink, mut n)
+    assert n.tint is .None && n.odd.len() == 1 && n.odd[0].contains("not worked out")
+    let m: Notes = Notes {}
+    read_profile([1, 2, 3], mut m)
+    assert m.odd.len() == 1 && m.odd[0].contains("damaged")
+}
+
+test "a GIF with a second frame is a moving one" {
+    let head: [u8; 13] = ['G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0]
+    let frame: [u8; 14] = [0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1, 0x44, 0]
+    let b: Vec<u8> = head.to_vec()
+    for _ in 0..6 { b.push(9) }
+    b.push_bytes([0x21, 0xF9, 4, 0, 0, 0, 0, 0])
+    b.push_bytes(frame)
+    assert !gif_moves(b)
+    b.push_bytes(frame)
+    assert gif_moves(b)
+}
+
+test "damaged profiles never stop the reader" (seed: u64) {
+    let x: u64 = (seed * 104_729 + 7) % 2_147_483_648
+    let own: Vec<u8> = test_profile(if seed % 3 == 0 { "srgb" } else if seed % 3 == 1 { "table" } else { "line" })
+    let webp: Vec<u8> = text_bytes("RIFF    WEBPICCP")
+    webp.push_bytes([(own.len() & 255).to_u8(), (own.len() >> 8).to_u8(), 0, 0])
+    webp.push_bytes(own)
+    let jpeg: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE2, ((own.len() + 16) >> 8).to_u8(), ((own.len() + 16) & 255).to_u8()]
+    jpeg.push_bytes(text_bytes("ICC_PROFILE"))
+    jpeg.push_bytes([0, 1, 1])
+    jpeg.push_bytes(own)
+    let png: Vec<u8> = test_png(4, 2)
+    let more: Vec<u8> = png[0..33].to_vec()
+    for (name, n) in [("gAMA", 4u64), ("cHRM", 32), ("cICP", 4), ("acTL", 8), ("iCCP", 40)] { x = (x * 1_103_515_245 + 12_345) % 2_147_483_648; if (x / 1024) % 2 == 0 { continue }; more.push_bytes(long_bytes(n)); more.push_bytes(text_bytes(name)); for _ in 0..n + 4 { x = (x * 1_103_515_245 + 12_345) % 2_147_483_648; more.push(((x / 65_536) % (if name == "cICP" { 14 } else { 256 })).to_u8()) } }
+    more.push_bytes(png[33..])
+    for b in [own, webp, jpeg, more] {
+        let bad: Vec<u8> = b.clone()
+        for _ in 0..seed % 9 { x = (x * 1_103_515_245 + 12_345) % 2_147_483_648; let at: u64 = (x / 256) % bad.len(); bad[at] = if x % 7 < 2 { 255 } else { ((x / 65_536) % 256).to_u8() } }
+        if seed % 5 == 0 { bad.truncate((x / 128) % (bad.len() + 1)) }
+        let n: Notes = Notes {}
+        read_profile(bad, mut n)
+        read_profile(jpeg_profile(bad), mut n)
+        png_notes(bad, mut n)
+        webp_notes(bad, mut n)
+        let _ = gif_moves(bad)
+        let _ = in_srgb(n, [9, 200, 255, 3])
+        if move read_picture("x", move bad) is .Some(p) { let _ = unpack(p, 4.0, 4.0) }
+    }
+}
