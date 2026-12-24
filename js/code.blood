@@ -134,6 +134,8 @@ struct Name {
     early: bool = false,
     /// The place that gives it a value has been passed.
     passed: bool = false,
+    /// A function in strict code, or an async one or generator: another of the same name is a mistake.
+    odd: bool = false,
     /// It lives in the table all scripts share.
     shared: bool = false,
     /// In a module: a cell that was there before the module ran, by its number.
@@ -209,7 +211,7 @@ fn Maker.declare(mut m: Maker, scope: u32, text: str, way: Way, line: u32) {
         return
     }
     let func: u32 = m.scopes[s].func
-    let shared: bool = scope == 0 && !m.module
+    let shared: bool = scope == 0 && !m.module && way != .Hidden
     m.names.push(Name { text: text.clone(), way, func, shared })
     let id: u32 = (m.names.len() - 1).to_u32()
     m.scopes[s].names.insert(text.clone(), id)
@@ -294,7 +296,11 @@ fn Maker.declare_list(mut m: Maker, list: [u32], scope: u32, outer: bool) {
             .FuncDecl => {
                 let name: str = m.leaves[i].name.clone()
                 if name == "" { continue }
+                // In a block, and in a module, a name can be a function only once, but for plain ones in loose code.
+                let odd: bool = m.leaves[i].flag & (STRICT | ASYNC | GENERATOR) != 0
+                if !outer || (m.module && scope == 0) { let old: u32 = m.scopes[scope.to_u64()].names.get(name) ?? NOTHING; if old != NOTHING && m.names[old.to_u64()].way == .Func && (odd || m.names[old.to_u64()].odd) { m.wrong(line, "`$name` is declared twice") } }
                 m.declare(scope, name, .Func, line)
+                if odd { let k: u32 = m.look(scope, name); m.names[k.to_u64()].odd = true }
                 // Outside strict code a function in a block is a variable of the function around it too.
                 if !outer && m.leaves[i].flag & (STRICT | ASYNC | GENERATOR) == 0 {
                     let f: u32 = m.scopes[scope.to_u64()].func
@@ -328,6 +334,22 @@ fn Maker.file_of(mut m: Maker, name: str) -> u32 {
 
 fn Maker.pass(mut m: Maker, id: u32, scope: u32) { let names: Vec<str> = []; names_in(m.leaves, id, mut names); for n in names { let k: u32 = m.look(scope, n); if k != NOTHING { m.names[k.to_u64()].passed = !m.scopes[scope.to_u64()].is_switch } } }
 
+/// A `var` cannot pass a `let`, class or function of the same name on its way out of the blocks around it.
+fn Maker.no_let_between(mut m: Maker, id: u32, scope: u32) {
+    let home: u32 = m.works[m.scopes[scope.to_u64()].func.to_u64()].scope
+    if scope == home { return }
+    let names: Vec<str> = []
+    for k in m.leaves[id.to_u64()].list.clone() { names_in(m.leaves, m.leaves[k.to_u64()].a, mut names) }
+    for n in names {
+        let at: u32 = scope
+        while at != home && at != NOTHING {
+            let k: u32 = m.scopes[at.to_u64()].names.get(n) ?? NOTHING
+            if k != NOTHING && m.names[k.to_u64()].way is .Let | .Const | .Class | .Func { m.wrong(m.leaves[id.to_u64()].line, "`$n` is declared twice"); return }
+            at = m.scopes[at.to_u64()].above
+        }
+    }
+}
+
 /// Goes through a leaf and what hangs from it.
 fn Maker.walk(mut m: Maker, id: u32, scope: u32) {
     if id == 0 || m.why != "" { return }
@@ -353,6 +375,7 @@ fn Maker.walk_in(mut m: Maker, id: u32, scope: u32) {
             m.declare_list(list, inner, false)
             for k in list { m.walk(k, inner) }
         },
+        .Var => { m.no_let_between(id, scope); for k in m.leaves[i].list.clone() { m.walk(k, scope) } },
         .Declare => { m.walk_pattern(a, scope); m.walk(b, scope); m.pass(a, scope) },
         .For => {
             let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
@@ -467,6 +490,7 @@ fn Maker.uses_arguments(mut m: Maker, scope: u32) {
     // Outside every function it is a name like any other.
     let at: u32 = m.scopes[scope.to_u64()].func
     while m.works[at.to_u64()].flag & ARROW != 0 { at = m.scopes[m.scopes[m.works[at.to_u64()].scope.to_u64()].above.to_u64()].func }
+    if m.works[at.to_u64()].flag & (SHORT | METHOD) == SHORT | METHOD { m.wrong(m.leaves[m.works[at.to_u64()].leaf.to_u64()].line, "`arguments` in the value of a field") }
     if at != 0 { m.uses_own(scope, "arguments") }
 }
 
@@ -534,6 +558,8 @@ fn Maker.walk_class(mut m: Maker, id: u32, scope: u32) {
     let name: str = m.leaves[i].name.clone()
     let line: u32 = m.leaves[i].line
     if name != "" { m.declare(inner, name, .Const, line) }
+    // The names of this class cannot be used in what it comes from.
+    m.walk(m.leaves[i].a, inner)
     let list: Vec<u32> = m.leaves[i].list.clone()
     let seen: Vec<(str, u32)> = []
     for k in list {
@@ -548,7 +574,6 @@ fn Maker.walk_class(mut m: Maker, id: u32, scope: u32) {
         if !twice { m.declare(inner, "#$hash", .Const, line) }
         seen.push((hash.clone(), kind))
     }
-    m.walk(m.leaves[i].a, inner)
     for k in list { let key: u32 = m.leaves[k.to_u64()].a; if m.leaves[k.to_u64()].flag & COMPUTED != 0 { m.walk(key, inner) }; m.walk(m.leaves[k.to_u64()].b, inner) }
     if name != "" { let k: u32 = m.look(inner, name); m.names[k.to_u64()].passed = true }
     if m.leaves[i].op == .ClassDecl && name != "" { let k: u32 = m.look(scope, name); m.names[k.to_u64()].passed = !m.scopes[scope.to_u64()].is_switch }
