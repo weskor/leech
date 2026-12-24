@@ -173,6 +173,14 @@ priv fn grow(d: Dom, mut f: Flow, id: u32, container: Option<f64>) {
     let style: u32 = f.frames[id.to_u64()].style
     let kids: Vec<u32> = []
     add_kids(d, mut f, id, node, style, container, mut kids)
+    arrange(d, mut f, id, container, move kids)
+}
+
+/// Settles what sort of box a frame is, now that its kids are known.
+@inline(never)
+priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<f64>, move kids: Vec<u32>) {
+    let node: u32 = f.frames[id.to_u64()].node
+    let style: u32 = f.frames[id.to_u64()].style
     let inside: str = f.styles[style.to_u64()].display.clone()
     let boxes: bool = inside is "flex" | "inline-flex" | "grid" | "inline-grid"
     let blocks: bool = false
@@ -261,57 +269,71 @@ priv fn blank(s: str) -> bool { let b: [u8] = s; for c in b { if !is_space(c) { 
 priv fn add_kids(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container: Option<f64>, mut kids: Vec<u32>) {
     add_pseudo(d, mut f, id, node, style, "before", container, mut kids)
     for k in d.nodes[node.to_u64()].kids {
-        let n: view Node = d.nodes[k.to_u64()]
-        if n.tag == "" {
-            let t: u32 = add_frame(mut f, k, .Text, style, id)
-            f.frames[t.to_u64()].text = n.text.clone()
-            kids.push(t)
-            continue
+        match add_one(d, mut f, id, k, style, container) {
+            .Nothing => {},
+            .Done(kid) => kids.push(kid),
+            .Into(kid) => { grow(d, mut f, kid, container); kids.push(kid) },
+            .Through(own) => add_kids(d, mut f, id, k, own, container, mut kids),
         }
-        let s: Style = f.css.style(d, k, "", .Some(f.styles[style.to_u64()]), container)
-        if s.display == "none" { continue }
-        report_missing(mut f, n, s)
-        let waits: bool = s.container != "normal"
-        let what: What = if n.tag == "br" { .Break } else { match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block } }
-        let kind: str = control_kind(n)
-        let shows: u32 = if n.tag == "img" { shown_by(d, mut f, n) } else { NO_NODE }
-        let replaced: bool = n.tag is "svg" | "video" | "canvas" | "iframe" || kind != "" || shows != NO_NODE
-        // Without its picture an image is the text that stands in for it, in a box if it asks for a size.
-        let lost: bool = n.tag == "img" && !replaced
-        if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
-        if lost && what != .Inline { s.overflow = ["hidden", "hidden"] }
-        if kind == "select" {
-            // Chromium keeps a pixel above and below the text and four beside it, and its own line height.
-            s.text.line = .Normal
-            for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 0 { 1.0 } else { 4.0 }), pct } } }
-        }
-        if kind is "text" | "select" { s.text.nowrap = true; s.text.space = "preserve" }
-        if s.float != "none" && f.frames[id.to_u64()].what == .Inline { f.css.say(n.line, "`float` inside an inline element stays in its line"); if what == .Block { what = .Atom } }
-        let listed: bool = s.display == "list-item" && s.text.list_type != "none"
-        let out: bool = s.position is "absolute" | "fixed"
-        let through: bool = s.display == "contents"
-        let own: u32 = add_style(mut f, move s)
-        if through { add_kids(d, mut f, id, k, own, container, mut kids); continue }
-        let kid: u32 = add_frame(mut f, k, if replaced && what == .Inline { .Atom } else { what }, own, id)
-        f.frames[kid.to_u64()].out = out
-        f.frames[kid.to_u64()].replaced = replaced
-        f.frames[kid.to_u64()].shows = shows
-        if lost {
-            let words: u32 = add_frame(mut f, NO_NODE, .Text, own, kid)
-            f.frames[words.to_u64()].text = n.attr("alt") ?? ""
-            f.frames[kid.to_u64()].kids = [words]
-            kids.push(kid)
-            continue
-        }
-        f.frames[kid.to_u64()].control = kind.clone()
-        if listed { mark_item(d, mut f, kid, container) }
-        if kind != "" { fill_control(d, mut f, kid, container) }
-        if !replaced && !waits && what != .Break { grow(d, mut f, kid, container) }
-        kids.push(kid)
     }
     add_pseudo(d, mut f, id, node, style, "after", container, mut kids)
 }
 
+/// What became of a node: a frame, a frame whose own kids are still to be added, or a style for kids that
+/// go in its place.
+@derive(Copy)
+priv enum Added { Nothing, Done(u32), Into(u32), Through(u32) }
+
+// Pages can be nested deep, and this needs a lot of room, so it must not be part of what calls itself.
+@inline(never)
+priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Option<f64>) -> Added {
+    let n: view Node = d.nodes[k.to_u64()]
+    if n.tag == "" {
+        let t: u32 = add_frame(mut f, k, .Text, style, id)
+        f.frames[t.to_u64()].text = n.text.clone()
+        return .Done(t)
+    }
+    let s: Style = f.css.style(d, k, "", .Some(f.styles[style.to_u64()]), container)
+    if s.display == "none" { return .Nothing }
+    report_missing(mut f, n, s)
+    let waits: bool = s.container != "normal"
+    let what: What = if n.tag == "br" { .Break } else { match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block } }
+    let kind: str = control_kind(n)
+    let shows: u32 = if n.tag == "img" { shown_by(d, mut f, n) } else { NO_NODE }
+    let replaced: bool = n.tag is "svg" | "video" | "canvas" | "iframe" || kind != "" || shows != NO_NODE
+    // Without its picture an image is the text that stands in for it, in a box if it asks for a size.
+    let lost: bool = n.tag == "img" && !replaced
+    if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
+    if lost && what != .Inline { s.overflow = ["hidden", "hidden"] }
+    if kind == "select" {
+        // Chromium keeps a pixel above and below the text and four beside it, and its own line height.
+        s.text.line = .Normal
+        for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 0 { 1.0 } else { 4.0 }), pct } } }
+    }
+    if kind is "text" | "select" { s.text.nowrap = true; s.text.space = "preserve" }
+    if s.float != "none" && f.frames[id.to_u64()].what == .Inline { f.css.say(n.line, "`float` inside an inline element stays in its line"); if what == .Block { what = .Atom } }
+    let listed: bool = s.display == "list-item" && s.text.list_type != "none"
+    let out: bool = s.position is "absolute" | "fixed"
+    let through: bool = s.display == "contents"
+    let own: u32 = add_style(mut f, move s)
+    if through { return .Through(own) }
+    let kid: u32 = add_frame(mut f, k, if replaced && what == .Inline { .Atom } else { what }, own, id)
+    f.frames[kid.to_u64()].out = out
+    f.frames[kid.to_u64()].replaced = replaced
+    f.frames[kid.to_u64()].shows = shows
+    if lost {
+        let words: u32 = add_frame(mut f, NO_NODE, .Text, own, kid)
+        f.frames[words.to_u64()].text = n.attr("alt") ?? ""
+        f.frames[kid.to_u64()].kids = [words]
+        return .Done(kid)
+    }
+    f.frames[kid.to_u64()].control = kind.clone()
+    if listed { mark_item(d, mut f, kid, container) }
+    if kind != "" { fill_control(d, mut f, kid, container) }
+    if !replaced && !waits && what != .Break { .Into(kid) } else { .Done(kid) }
+}
+
+@inline(never)
 priv fn add_pseudo(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, name: str, container: Option<f64>, mut kids: Vec<u32>) {
     if node == 0 || !f.css.speaks_of(d, node, name, container) { return }
     let s: Style = f.css.style(d, node, name, .Some(f.styles[style.to_u64()]), container)

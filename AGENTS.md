@@ -36,7 +36,8 @@ Done:
   `calt`, as in Chromium. Always the `latn` script and its default language. The work is counted, and past
   the limit (2048 steps a character) the rest is left as it is, without a report.
 - `html.blood`: tokenizer and tree with source lines. Not the full HTML parsing algorithm (no foster
-  parenting, no adoption agency); tables do get their missing `<tbody>` and `<tr>`. `<title>`, `<script>`
+  parenting, no adoption agency); a page always gets its `<html>` and `<body>`, a table its `<tbody>` and `<tr>`. Nesting
+  stops at 512, as in Chromium, with a report. `<title>`, `<script>`
   and `<style>` are left out of the tree.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
   `@property`, `@container` width ranges. Named containers and `@keyframes` are reported.
@@ -66,6 +67,11 @@ Done:
   box the author's rules that count, with the declarations that won. Colours of pseudo-elements are followed in
   findings only. `inspect` leaves out the browser's rules and custom properties that nothing on the element takes.
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON.
+- `page.blood`: `Page`, what a host works with: fonts, HTML, window and pictures in; `report`, `inspect`, `styles`,
+  `height` and `draw` (any rows) out. It lays out when an answer needs it and forgets that on a change.
+- `cabi/`: the C interface over `Page`, a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
+  holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
+  handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
 - `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
 
@@ -84,9 +90,8 @@ and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,00
 damaged values and 20,000 pages for the cascade. No failures.
 
 Next, in order:
-1. The C ABI, then a call into it from a program that is not Blood.
-2. Dashes inside an SVG.
-3. Text shaping: accents (Unicode composition and GPOS marks), right to left, scripts that join their letters.
+1. Dashes inside an SVG.
+2. Text shaping: accents (Unicode composition and GPOS marks), right to left, scripts that join their letters.
 
 Of the shaping: with HarfBuzz given the same characters, 45,000 short Latin texts in 150 installed fonts gave the same
 glyphs, and so did Greek and Cyrillic (9,000 each). Over all 666 fonts, 50 of 39,960 differed, in three fonts: Noto Sans Duployan,
@@ -97,6 +102,12 @@ Of the checks: they look at text, and at boxes only for sticking out. A cut-off 
 the contrast of icons are not looked at. Against Chromium on the ten pages and a page of faults, the 241 texts
 on plain colours gave the same verdict, and the same contrast where it was too low, apart from a disabled button, which is skipped on
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
+
+Of the C interface, on this desktop: the shared library is 2.6 MB and needs only libc and libm. A page drawn from C came out
+byte for byte as from the command line, and so did four bench pages from WebAssembly in Node (3.2 MB, 1.1 MB
+gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
+kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
+600 random mixes of nested elements took at most 1.8 MB of stack.
 
 ## Measuring
 
@@ -146,5 +157,9 @@ and net, providers supplied by the host, a very fast cold start.
 - `flex: 1` has a basis of `0%`, which counts as `content` where the height is open. `Style.basis` holds
   it as zero pixels, so the difference still has to be made in layout.
 - `currentcolor` is passed down as a word, not as a colour: it is `Ink.Auto` until painting.
+- Functions that call themselves for every level of a page keep their locals small: what needs a `Style` or a canvas
+  goes in an `@inline(never)` helper that is done before going deeper. A level cost 10 KB of stack before that.
+- WebAssembly needs `wasm-ld` 23 (`BLOOD_WASM_LD`) and `BLOOD_CPU=-mno-simd128`: LLVM 23.1.5 crashes on `unpremultiply` in `image`
+  with SIMD, and `--dev` makes a module that does not validate.
 - Don't use `ui`: on Linux it brings HarfBuzz, FreeType, Fontconfig and wgpu.
 - Reports must be true: say what was measured, where, and what was not tried.

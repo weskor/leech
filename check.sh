@@ -1,7 +1,8 @@
 #!/bin/sh
-# Everything that must pass before a change lands. Needs blood.
+# Everything that must pass before a change lands. Needs blood and a C compiler.
 set -eu
 cd "$(dirname "$0")"
+mkdir -p bench/out
 blood check
 blood test
 # The slow ones run side by side.
@@ -13,8 +14,13 @@ for from in 0 500 1000 1500; do blood test --seeds $from:500 --engine native -k 
 blood test --seeds 2000 --engine native -k "damaged pictures" & seen=$!
 blood test --seeds 5000 --engine native -k "damaged substitutions" & shaped=$!
 blood build -o leech
+# The library, called from C: the header has to say what the library has, and host.c checks what it promises.
+blood build cabi --emit cdylib --rt-prefix leech --emit-header bench/out/generated.h -o bench/out/libleech.so
+printf '#include "generated.h"\n#include "../../cabi/leech.h"\n' > bench/out/agree.c
+cc -std=c11 -Wall -Wextra -Werror -c bench/out/agree.c -o bench/out/agree.o
+cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -o bench/out/host cabi/host.c -Lbench/out -lleech -Wl,-rpath,'$ORIGIN' -lpthread
+./bench/out/host bench/more/pictures.html 900 1600 bench/out/host.ppm bench/fonts/*.?tf
 # Exit 1 only means the page asks for something not supported yet, which the output names.
-mkdir -p bench/out
 draw() {
     ./leech check "$1" || [ $? -eq 1 ] || return 1
     ./leech check "$1" 1200 900 bench/fonts || [ $? -eq 1 ] || return 1

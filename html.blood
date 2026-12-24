@@ -17,7 +17,12 @@ pub struct Node {
     pub line: u32 = 0,
 }
 
-pub struct Dom { pub nodes: Vec<Node> = [], pub css: Vec<StyleText> = [] }
+pub struct Dom {
+    pub nodes: Vec<Node> = [],
+    pub css: Vec<StyleText> = [],
+    /// The line where elements first went more than 512 deep, as far as Chromium goes; 0 when they never did.
+    pub too_deep: u32 = 0,
+}
 
 /// The text of one `<style>` and the line it starts on.
 pub struct StyleText { pub text: str, pub line: u32 }
@@ -68,8 +73,14 @@ pub fn unescape(s: str) -> str {
     out
 }
 
-pub fn parse_html(src: str) -> Dom {
+/// A whole page. It always gets an `<html>` and a `<body>`, as in a browser, also when the text leaves them out.
+pub fn parse_html(src: str) -> Dom { read_markup(src, true) }
+
+/// `page` says that this is a page, and not an SVG of its own.
+priv fn read_markup(src: str, page: bool) -> Dom {
     let d: Dom = Dom {}
+    // The `<html>` and `<body>` elements, 0 until there is one.
+    let (html, body): (u32, u32) = (0, 0)
     let open: Vec<u32> = []
     // A document always has a root, whether or not the text says so.
     d.nodes.push(Node { tag: "#document" })
@@ -82,6 +93,7 @@ pub fn parse_html(src: str) -> Dom {
             let end: u64 = i + 1
             while end < b.len && !(b[end] == '<' && opens_tag(b, end + 1)) { end += 1 }
             let part: str = src[i..end].clone()
+            if page && body == 0 && part.trim() != "" { open_body(mut d, mut open, mut html, mut body, line) }
             add_text(mut d, open[open.len() - 1], unescape(part), line)
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
@@ -129,11 +141,24 @@ pub fn parse_html(src: str) -> Dom {
         }
         i = std.num.min(j + 1, b.len)
         if closing {
+            // What comes after the end of the body still goes into it.
+            if page && (tag == "body" || tag == "html") { continue }
             let k: u64 = open.len()
             while k > 1 && d.nodes[open[k - 1].to_u64()].tag != tag { k -= 1 }
             if k > 1 { open.truncate(k - 1) }
             continue
         }
+        if page && (tag == "html" || tag == "body") {
+            let had: u32 = if tag == "html" { html } else { body }
+            if tag == "html" { open_html(mut d, mut open, mut html, here) } else if body == 0 { open_body(mut d, mut open, mut html, mut body, here) }
+            // A second tag adds the attributes that the first did not have.
+            let one: u32 = if tag == "html" { html } else { body }
+            if had == 0 { d.nodes[one.to_u64()].line = here }
+            for a in attrs { if d.nodes[one.to_u64()].attr(a.name) is .None { if a.name == "class" { d.nodes[one.to_u64()].classes = classes_of(a.value) }; d.nodes[one.to_u64()].attrs.push(a.clone()) } }
+            continue
+        }
+        if page && body == 0 { if one_of(HEAD_TAGS, tag) { open_html(mut d, mut open, mut html, here) } else { open_body(mut d, mut open, mut html, mut body, here) } }
+        else if page && tag == "head" { continue }
         if one_of(BLOCK_TAGS, tag) { close_open(mut open, d, "p", ["div", "section", "article", "td", "li", "button"]) }
         if tag == "li" { close_open(mut open, d, "li", ["ul", "ol"]) }
         else if tag == "tr" { close_open(mut open, d, "tr", ["table"]) }
@@ -147,7 +172,7 @@ pub fn parse_html(src: str) -> Dom {
             if tag != "tr" && one_of(["thead", "tbody", "tfoot"], d.nodes[open[open.len() - 1].to_u64()].tag) { let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag: "tr", line: here }); open.push(id) }
         }
         let classes: Vec<str> = []
-        for a in attrs { if a.name == "class" { for c in a.value.replace("\n", " ").split(" ") { if c.len() > 0 { classes.push(c.clone()) } } } }
+        for a in attrs { if a.name == "class" { classes = classes_of(a.value); break } }
         let raw: bool = tag == "style" || tag == "script" || tag == "textarea" || tag == "title"
         if raw {
             let end: u64 = match (try src.find_from("</$tag", i)) { .Ok(e) => e, .Err(_) => b.len }
@@ -159,10 +184,35 @@ pub fn parse_html(src: str) -> Dom {
             continue
         }
         let is_void: bool = one_of(VOID_TAGS, tag)
+        let bare: bool = is_void || (self_close && (!page || tag == "svg" || in_svg(d, open)))
         let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag, attrs: move attrs, classes: move classes, line: here })
-        if !is_void && !self_close && open.len() < 512 { open.push(id) }
+        // Outside an SVG the slash in `<div/>` means nothing.
+        if bare { continue }
+        if open.len() < 512 { open.push(id) } else if d.too_deep == 0 { d.too_deep = here }
     }
+    if page && body == 0 { open_body(mut d, mut open, mut html, mut body, line) }
     d
+}
+
+priv const HEAD_TAGS: [str; 10] = ["head", "title", "meta", "link", "style", "script", "base", "template", "noscript", "basefont"]
+
+priv fn classes_of(v: str) -> Vec<str> { [c.clone() for c in v.replace("\n", " ").replace("\t", " ").split(" ") if c.len() > 0] }
+
+priv fn in_svg(d: Dom, open: Vec<u32>) -> bool { for k in open { if d.nodes[k.to_u64()].tag == "svg" { return true } }; false }
+
+priv fn open_html(mut d: Dom, mut open: Vec<u32>, mut html: u32, line: u32) {
+    if html != 0 { return }
+    html = add_node(mut d, 0, Node { tag: "html", line })
+    open.truncate(1)
+    open.push(html)
+}
+
+/// Ends the head and starts the body.
+priv fn open_body(mut d: Dom, mut open: Vec<u32>, mut html: u32, mut body: u32, line: u32) {
+    open_html(mut d, mut open, mut html, line)
+    open.truncate(2)
+    body = add_node(mut d, html, Node { tag: "body", line })
+    open.push(body)
 }
 
 priv fn add_node(mut d: Dom, parent: u32, move n: Node) -> u32 {

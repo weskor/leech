@@ -22,47 +22,41 @@ priv fn check_page(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
 /// Lays the page out as well, and looks for text that is cut off, sticks out or is hard to read.
 priv fn check_drawn(path: str, w: str, h: str, fonts: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(job) = move read_job(path, w, h, fonts) else { return 2 }
-    let Job { dom, css, fonts: list, pictures, w: vw, h: vh } = move job
-    let f: Flow = lay_out(dom, move css, move list, move pictures, vw, vh)
-    let faults: Vec<Fault> = find_faults(dom, mut f)
-    say("$path: ${f.css.sheet.problems.len()} problems, ${faults.len()} findings")
-    for p in f.css.sheet.problems { say("$path:${p.line}: ${p.text}") }
+    let .Some(page) = move open_page(path, w, h, fonts) else { return 2 }
+    let faults: Vec<Fault> = page.findings()
+    let problems: Vec<Problem> = page.problems()
+    say("$path: ${problems.len()} problems, ${faults.len()} findings")
+    for p in problems { say("$path:${p.line}: ${p.text}") }
     for x in faults {
-        say("$path:${x.line}: ${x.kind}: ${if x.node == NO_NODE { "" } else { "`<${dom.nodes[x.node.to_u64()].tag}>` ${if x.words == "" { "" } else { "\"${x.words}\": " }}" }}${x.text}")
+        say("$path:${x.line}: ${x.kind}: ${if x.node == NO_NODE { "" } else { "`<${page.dom.nodes[x.node.to_u64()].tag}>` ${if x.words == "" { "" } else { "\"${x.words}\": " }}" }}${x.text}")
         for c in x.from { say("    ${cause_text(c)}") }
     }
-    if f.css.sheet.problems.len() + faults.len() > 0 { 1 } else { 0 }
+    if problems.len() + faults.len() > 0 { 1 } else { 0 }
 }
 
-/// A page, a window size and the fonts of a folder, as the commands below need them.
-priv struct Job { priv dom: Dom, priv css: Cascade, priv fonts: Vec<Font>, priv pictures: Vec<Picture>, priv w: f64, priv h: f64 }
-
-priv fn read_job(path: str, w: str, h: str, fonts: str) -> Option<Job> needs { std.sys.Fs, std.sys.Stdio } {
+/// A page with its pictures and the fonts of a folder.
+priv fn open_page(path: str, w: str, h: str, fonts: str) -> Option<Page> needs { std.sys.Fs, std.sys.Stdio } {
     let got: Option<str> = try std.sys.Fs.read_text(path)
     let .Some(src) = move got else { std.sys.Stdio.eprintln("leech: cannot read $path"); return .None }
     let vw: Option<f64> = try std.num.parse_f64(w)
     let vh: Option<f64> = try std.num.parse_f64(h)
-    if !((vw ?? 0.0) >= 1.0 && (vh ?? 0.0) >= 1.0) { std.sys.Stdio.eprintln("leech: `$w` by `$h` is not a window size"); return .None }
-    let list: Vec<Font> = []
-    if fonts != "" {
-        let names: Vec<str> = []
-        let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(fonts)
-        for e in found ?? [] { let low: str = lower(e.name); if low.ends_with(".ttf") || low.ends_with(".otf") { names.push(e.name.clone()) } }
-        names.sort()
-        for n in names { let data: Option<Vec<u8>> = read_bytes("$fonts/$n"); if data is .Some(_) { if read_font(move data ?? []) is .Some(f) { list.push(move f) } else { std.sys.Stdio.eprintln("leech: $fonts/$n is not a font this reads") } } }
-        if list.len() == 0 { std.sys.Stdio.eprintln("leech: no fonts in $fonts"); return .None }
-    }
-    let dom: Dom = parse_html(src)
-    let css: Cascade = Cascade.new(dom, vw ?? 0.0, vh ?? 0.0)
-    let pictures: Vec<Picture> = []
+    let page: Page = Page.new()
+    if !page.load(src, vw ?? 0.0, vh ?? 0.0) { std.sys.Stdio.eprintln("leech: `$w` by `$h` is not a window size"); return .None }
+    if fonts == "" { return .Some(move page) }
+    let names: Vec<str> = []
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(fonts)
+    for e in found ?? [] { let low: str = lower(e.name); if low.ends_with(".ttf") || low.ends_with(".otf") { names.push(e.name.clone()) } }
+    names.sort()
+    let n: u64 = 0
+    for name in names { if move read_bytes("$fonts/$name") is .Some(data) { if page.add_font(move data) { n += 1 } else { std.sys.Stdio.eprintln("leech: $fonts/$name is not a font this reads") } } }
+    if n == 0 { std.sys.Stdio.eprintln("leech: no fonts in $fonts"); return .None }
     // Only files on this machine: nothing here goes to the network.
-    if fonts != "" { for name in wanted_pictures(dom, css) {
+    for name in page.wanted() {
         let at: str = local_path(path, name)
         if at == "" { continue }
-        if move read_bytes(at) is .Some(data) { if move read_picture(name, move data) is .Some(p) { pictures.push(move p) } else { std.sys.Stdio.eprintln("leech: $at is not a picture this reads") } }
-    } }
-    .Some(Job { dom: move dom, css: move css, fonts: move list, pictures: move pictures, w: vw ?? 0.0, h: vh ?? 0.0 })
+        if move read_bytes(at) is .Some(data) { if !page.add_picture(name, move data) { std.sys.Stdio.eprintln("leech: $at is not a picture this reads") } }
+    }
+    .Some(move page)
 }
 
 /// The file a page means by the name of a picture; empty when it is not a file.
@@ -79,31 +73,27 @@ priv fn local_path(page: str, name: str) -> str {
 }
 
 priv fn style_page(path: str, w: str, h: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(job) = move read_job(path, w, h, "") else { return 2 }
-    say(styles_json(job.dom, mut job.css))
+    let .Some(page) = move open_page(path, w, h, "") else { return 2 }
+    say(page.styles())
     0
 }
 
 priv fn inspect_page(path: str, w: str, h: str, fonts: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(job) = move read_job(path, w, h, fonts) else { return 2 }
-    let Job { dom, css, fonts: list, pictures, w: vw, h: vh } = move job
-    let f: Flow = lay_out(dom, move css, move list, move pictures, vw, vh)
-    let faults: Vec<Fault> = find_faults(dom, mut f)
-    say(boxes_json(dom, mut f, faults))
+    let .Some(page) = move open_page(path, w, h, fonts) else { return 2 }
+    say(page.inspect())
     0
 }
 
 priv fn render_page(path: str, to: str, w: str, h: str, fonts: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(job) = move read_job(path, w, h, fonts) else { return 2 }
-    let Job { dom, css, fonts: list, pictures, w: vw, h: vh } = move job
-    let f: Flow = lay_out(dom, move css, move list, move pictures, vw, vh)
-    let .Some(cv) = move paint(dom, mut f, vw.to_u64(), vh.to_u64()) else { std.sys.Stdio.eprintln("leech: $w by $h is too large"); return 2 }
-    for p in f.css.sheet.problems { std.sys.Stdio.eprintln("$path:${p.line}: ${p.text}") }
+    let .Some(page) = move open_page(path, w, h, fonts) else { return 2 }
+    let .Some(cv) = move page.draw(0, page.h.to_u64()) else { std.sys.Stdio.eprintln("leech: $w by $h is too large"); return 2 }
+    let problems: Vec<Problem> = page.problems()
+    for p in problems { std.sys.Stdio.eprintln("$path:${p.line}: ${p.text}") }
     let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: cv.width.to_u32(), h: cv.height.to_u32(), pixels: move cv.pixels })
     let .Some(data) = move png else { return 2 }
     let ok: Option<()> = try std.sys.Fs.write(to, data)
     if ok is .None { std.sys.Stdio.eprintln("leech: cannot write $to"); return 2 }
-    if f.css.sheet.problems.len() > 0 { 1 } else { 0 }
+    if problems.len() > 0 { 1 } else { 0 }
 }
 
 /// Draws `text` black on white at `size` pixels and returns the PNG.

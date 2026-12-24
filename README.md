@@ -8,6 +8,15 @@ Pictures are read from beside the page; nothing is fetched from the network.
 [AGENTS.md](AGENTS.md) has the plan and the
 current state, [docs/findings.md](docs/findings.md) what was measured and learned so far.
 
+To use it from another program, build the library; [cabi/leech.h](cabi/leech.h) says what it does and
+[cabi/host.c](cabi/host.c) and [cabi/host.mjs](cabi/host.mjs) are small hosts in C and JavaScript.
+
+    blood build cabi --emit cdylib --rt-prefix leech -o libleech.so
+    blood build cabi --emit staticlib --rt-prefix leech -o libleech.a
+    BLOOD_CPU=-mno-simd128 blood build cabi --target wasm32-unknown-unknown --emit cdylib --rt-prefix leech -o leech.wasm
+
+The command line:
+
     blood build -o leech
     ./leech check bench/pages/08-container.html
     ./leech render bench/pages/08-container.html out.png 1200 700 bench/fonts

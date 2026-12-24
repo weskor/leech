@@ -1,0 +1,161 @@
+/// A page as a host uses it: give it fonts, HTML, a window and pictures, then ask or draw. It lays out when
+/// an answer needs it and forgets that when something changes. The C interface and the command line sit on this.
+namespace leech
+
+pub struct Page {
+    dom: Dom = Dom {},
+    /// Fonts and pictures move into the layout and back out.
+    fonts: Vec<Font> = [],
+    pictures: Vec<Picture> = [],
+    w: f64 = 0.0,
+    h: f64 = 0.0,
+    flow: Option<Flow> = .None,
+    /// What `find_faults` said of this layout.
+    faults: Option<Vec<Fault>> = .None,
+    /// How many pictures the host gave.
+    given: u64 = 0,
+}
+
+/// A window wider or higher than this is refused.
+priv const MOST_SIDE: f64 = 100_000.0
+
+pub fn Page.new() -> Page { Page {} }
+
+/// False when the bytes are not a font this reads. Fonts stay when another page is loaded.
+pub fn Page.add_font(mut me: Page, move data: Vec<u8>) -> bool {
+    let .Some(f) = move read_font(move data) else { return false }
+    me.changed()
+    me.fonts.push(move f)
+    true
+}
+
+/// Takes another page and forgets the pictures of the last. False when the size makes no sense.
+pub fn Page.load(mut me: Page, html: str, w: f64, h: f64) -> bool {
+    if !is_window(w, h) { return false }
+    me.changed()
+    me.pictures.clear()
+    me.dom = parse_html(html)
+    me.w = w
+    me.h = h
+    true
+}
+
+/// The same page in a window of another size.
+pub fn Page.resize(mut me: Page, w: f64, h: f64) -> bool {
+    if me.w == 0.0 || !is_window(w, h) { return false }
+    if w != me.w || h != me.h { me.changed(); me.w = w; me.h = h }
+    true
+}
+
+/// The pictures the page asks for, by the names it uses.
+pub fn Page.wanted(me: Page) -> Vec<str> { if me.w == 0.0 { [] } else { wanted_pictures(me.dom, Cascade.new(me.dom, me.w, me.h)) } }
+
+/// The same as a JSON list; empty without a page.
+pub fn Page.wanted_json(me: Page) -> str {
+    if me.w == 0.0 { return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('[')
+    let list: Vec<str> = me.wanted()
+    for k in 0..list.len() { if k > 0 { out.push_byte(',') }; std.json.push_str(mut out, list[k]) }
+    out.push_str("]\n")
+    out.to_str() ?? ""
+}
+
+/// How many pixels a row of `draw` has.
+pub fn Page.width(me: Page) -> u64 { me.w.to_u64() }
+
+/// Hands over the bytes behind a name; a second time replaces the first. False when they are not a picture.
+pub fn Page.add_picture(mut me: Page, name: str, move data: Vec<u8>) -> bool {
+    let .Some(p) = move read_picture(name, move data) else { return false }
+    me.changed()
+    for i in 0..me.pictures.len() { if me.pictures[i].name == name { me.pictures[i] = move p; return true } }
+    me.pictures.push(move p)
+    true
+}
+
+/// What the page asks for that will not work. Checking and drawing can add to it.
+pub fn Page.problems(me: Page) -> Vec<Problem> { match me.flow { .Some(f) => f.css.sheet.problems.clone(), .None => [] } }
+
+/// What is wrong with the page as it is drawn.
+pub fn Page.findings(mut me: Page) -> Vec<Fault> {
+    let .Some(f) = move me.take_flow() else { return [] }
+    if me.faults is .None { me.faults = .Some(find_faults(me.dom, mut f)) }
+    me.flow = .Some(move f)
+    match me.faults { .Some(l) => l.clone(), .None => [] }
+}
+
+/// Problems and findings as JSON. Empty without a page, like every answer below.
+pub fn Page.report(mut me: Page) -> str {
+    if me.w == 0.0 { return "" }
+    let faults: Vec<Fault> = me.findings()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"problems\":")
+    problems_json(mut out, me.problems())
+    out.push_str(",\n\"findings\":")
+    faults_json(mut out, faults)
+    out.push_str("}\n")
+    out.to_str() ?? ""
+}
+
+/// Every box with its rules, and what `report` has, as JSON.
+pub fn Page.inspect(mut me: Page) -> str {
+    let faults: Vec<Fault> = me.findings()
+    let .Some(f) = move me.take_flow() else { return "" }
+    let out: str = boxes_json(me.dom, mut f, faults)
+    me.flow = .Some(move f)
+    out
+}
+
+/// The computed style of every element, as JSON.
+pub fn Page.styles(me: Page) -> str { if me.w == 0.0 { "" } else { let css: Cascade = Cascade.new(me.dom, me.w, me.h); styles_json(me.dom, mut css) } }
+
+/// How far down the page goes, and no less than the window.
+pub fn Page.height(mut me: Page) -> f64 {
+    let .Some(f) = move me.take_flow() else { return 0.0 }
+    let low: f64 = me.h
+    // What a box cuts off or scrolls does not make the page longer.
+    let shut: Vec<bool> = []
+    for i in 0..f.frames.len() {
+        let one: view Frame = f.frames[i]
+        let up: u64 = one.up.to_u64()
+        let tag: str = if one.up == NO_NODE || f.frames[up].node == NO_NODE { "" } else { me.dom.nodes[f.frames[up].node.to_u64()].tag.clone() }
+        shut.push(one.up != NO_NODE && ((up < i && shut[up]) || (f.look(one.up).overflow[1] != "visible" && !(tag is "html" | "body" | "#document"))))
+        if !shut[i] && one.what is .Block | .Atom && one.node != 0 { low = std.f64.max(low, one.y + one.h) }
+    }
+    me.flow = .Some(move f)
+    std.f64.min(std.f64.ceil(low), 1e9)
+}
+
+/// Draws `rows` rows of the page from `top` pixels down, as wide as the window: RGBA, 8 bits each, the first
+/// row first, nothing see-through. `.None` without a page or when it is too large.
+pub fn Page.draw(mut me: Page, top: u64, rows: u64) -> Option<svg.Canvas> {
+    let .Some(f) = move me.take_flow() else { return .None }
+    let marks: Vec<Mark> = []
+    let out: Option<svg.Canvas> = paint_part(me.dom, mut f, me.w.to_u64(), rows, top.to_f64(), .Drawn, mut marks)
+    me.flow = .Some(move f)
+    out
+}
+
+priv fn is_window(w: f64, h: f64) -> bool { w >= 1.0 && w <= MOST_SIDE && h >= 1.0 && h <= MOST_SIDE }
+
+/// Lays out when that is still to be done and hands over the result, which has to be put back.
+priv fn Page.take_flow(mut me: Page) -> Option<Flow> {
+    if me.w == 0.0 { return .None }
+    let had: Option<Flow> = std.mem.replace(mut me.flow, .None)
+    if had is .Some(_) { return move had }
+    let fonts: Vec<Font> = std.mem.replace(mut me.fonts, [])
+    let pictures: Vec<Picture> = std.mem.replace(mut me.pictures, [])
+    me.given = pictures.len()
+    .Some(lay_out(me.dom, Cascade.new(me.dom, me.w, me.h), move fonts, move pictures, me.w, me.h))
+}
+
+/// Drops the layout and keeps what the host gave.
+priv fn Page.changed(mut me: Page) {
+    me.faults = .None
+    let had: Option<Flow> = std.mem.replace(mut me.flow, .None)
+    let .Some(f) = move had else { return }
+    me.fonts = std.mem.replace(mut f.fonts, [])
+    me.pictures = std.mem.replace(mut f.pictures, [])
+    // Behind those are the pictures written out in the page, which layout adds again.
+    me.pictures.truncate(me.given)
+}
