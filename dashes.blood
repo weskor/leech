@@ -1,0 +1,203 @@
+/// Strokes in pieces. The `svg` package draws whole ones only, so a dashed shape is written as a path with
+/// every dash as a line of its own.
+namespace leech
+
+/// More dashes than this in one drawing are not worth the time.
+priv const MAX_DASHES: u64 = 100_000
+
+/// How many straight parts a curve is measured with.
+priv const RULER: u64 = 64
+
+/// One line or curve of a path, from `a` to `d`, that starts `from` along it.
+@derive(Copy)
+priv struct Leg { priv a: [f64; 2], priv b: [f64; 2], priv c: [f64; 2], priv d: [f64; 2], priv flat: bool, priv from: f64, priv long: f64 }
+
+/// The outline of a shape by its attributes, or nothing for an element that has none.
+priv fn outline_of(n: Node, tag: str, reach: [f64; 2]) -> Option<svg.PathBuf> {
+    let out: svg.PathBuf = svg.path_buf_new(16)
+    let across: f64 = std.f64.sqrt((reach[0] * reach[0] + reach[1] * reach[1]) / 2.0)
+    match tag {
+        "path" => { let t: str = n.attr("d") ?? ""; svg.parse_path_d(t, svg.Span { start: 0, end: t.len() }, mut out) },
+        "polyline" | "polygon" => { let t: str = n.attr("points") ?? ""; svg.build_points_path(t, svg.Span { start: 0, end: t.len() }, tag == "polygon", mut out) },
+        "line" => { out.move_to(far(n, "x1", reach[0], 0.0), far(n, "y1", reach[1], 0.0)); out.line_to(far(n, "x2", reach[0], 0.0), far(n, "y2", reach[1], 0.0)) },
+        "circle" => { let r: f64 = far(n, "r", across, 0.0); svg.build_ellipse_path(mut out, far(n, "cx", reach[0], 0.0), far(n, "cy", reach[1], 0.0), r, r) },
+        "ellipse" => svg.build_ellipse_path(mut out, far(n, "cx", reach[0], 0.0), far(n, "cy", reach[1], 0.0), far(n, "rx", reach[0], 0.0), far(n, "ry", reach[1], 0.0)),
+        "rect" => {
+            let rx: f64 = far(n, "rx", reach[0], -1.0)
+            let ry: f64 = far(n, "ry", reach[1], -1.0)
+            if rx < 0.0 { rx = std.f64.max(ry, 0.0) }
+            if ry < 0.0 { ry = rx }
+            svg.build_rect_path(mut out, far(n, "x", reach[0], 0.0), far(n, "y", reach[1], 0.0), far(n, "width", reach[0], 0.0), far(n, "height", reach[1], 0.0), rx, ry)
+        },
+        _ => return .None,
+    }
+    .Some(move out)
+}
+
+/// A length in an attribute, with percentages of `whole`.
+priv fn far(n: Node, name: str, whole: f64, or: f64) -> f64 {
+    let v: str = (n.attr(name) ?? "").trim().clone()
+    if v == "" { return or }
+    if plain(v, Around {}) is .Some(k) { return k }
+    match length(v, Around {}) { .Some(.Len { px, pct }) => px + pct / 100.0 * whole, _ => or }
+}
+
+/// The dashes of a shape as path data, or nothing where its stroke is whole. `left` counts down over a drawing.
+@inline(never)
+priv fn dashes_of(n: Node, tag: str, s: Style, reach: [f64; 2], mut left: u64) -> Option<str> {
+    if s.text.dash.len() == 0 || s.text.stroke is .None || s.text.stroke_width <= 0.0 { return .None }
+    let .Some(line) = outline_of(n, tag, reach) else { return .None }
+    let across: f64 = std.f64.sqrt((reach[0] * reach[0] + reach[1] * reach[1]) / 2.0)
+    let lines: Vec<Vec<Leg>> = []
+    let shut: Vec<bool> = []
+    let whole: f64 = contours(line, mut lines, mut shut)
+    // With a `pathLength` the author says how long the path counts.
+    let said: f64 = plain((n.attr("pathLength") ?? "").trim(), Around {}) ?? -1.0
+    let by: f64 = if said > 0.0 { whole / said } else { 1.0 }
+    let steps: Vec<f64> = []
+    let sum: f64 = 0.0
+    for k in 0..s.text.dash.len() * (1 + s.text.dash.len() % 2) { let v: f64 = std.f64.max(0.0, px_or(s.text.dash[k % s.text.dash.len()], across, 0.0)) * by; steps.push(v); sum += v }
+    if !(sum > 0.0) || !sum.is_finite() || !whole.is_finite() || said == 0.0 { return .None }
+    let start: f64 = px_or(s.text.dash_from, across, 0.0) * by
+    if whole / sum * (steps.len() / 2).to_f64() + lines.len().to_f64() > left.to_f64() { left = 0; return .None }
+    let out: svg.PathBuf = svg.path_buf_new(64)
+    // A dash without a length is a dot in the shape of its ends, turned along the line.
+    let dot: f64 = if s.text.line_cap == "butt" { 0.0 } else { s.text.stroke_width * 0.02 }
+    for k in 0..lines.len() { cut(lines[k], shut[k], steps, start - std.f64.floor(start / sum) * sum, dot, mut left, mut out) }
+    // The corners of the shape, so that a gradient over it spans the same.
+    let b: svg.BBox = svg.path_bbox(line)
+    if b.valid { out.move_to(b.min_x, b.min_y); out.move_to(b.max_x, b.max_y) }
+    .Some(path_text(out))
+}
+
+/// Takes a path apart into its lines, each a list of legs, and answers with how long all of it is.
+priv fn contours(path: svg.PathBuf, mut lines: Vec<Vec<Leg>>, mut shut: Vec<bool>) -> f64 {
+    let whole: f64 = 0.0
+    let at: [f64; 2] = [0.0, 0.0]
+    let first: [f64; 2] = at
+    let legs: Vec<Leg> = []
+    for c in path.cmds {
+        let leg: Leg = match c {
+            .Move { x, y } => {
+                if legs.len() > 0 { lines.push(std.mem.take(mut legs)); shut.push(false) }
+                at = [x, y]
+                first = at
+                continue
+            },
+            .Line { x, y } => straight(at, [x, y]),
+            .Quad { cx, cy, x, y } => Leg { a: at, b: [at[0] + (cx - at[0]) * 2.0 / 3.0, at[1] + (cy - at[1]) * 2.0 / 3.0], c: [x + (cx - x) * 2.0 / 3.0, y + (cy - y) * 2.0 / 3.0], d: [x, y], flat: false, from: 0.0, long: 0.0 },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => Leg { a: at, b: [c1x, c1y], c: [c2x, c2y], d: [x, y], flat: false, from: 0.0, long: 0.0 },
+            .Close => straight(at, first),
+        }
+        if !leg.flat { leg.long = along(leg, 1.0) }
+        let past: f64 = if legs.len() > 0 { legs[legs.len() - 1].from + legs[legs.len() - 1].long } else { 0.0 }
+        leg.from = past
+        whole += leg.long
+        at = leg.d
+        if leg.long > 0.0 || legs.len() == 0 { legs.push(leg) }
+        if c is .Close { lines.push(std.mem.take(mut legs)); shut.push(true) }
+    }
+    if legs.len() > 0 { lines.push(move legs); shut.push(false) }
+    whole
+}
+
+priv fn straight(a: [f64; 2], d: [f64; 2]) -> Leg { Leg { a, b: a, c: d, d, flat: true, from: 0.0, long: std.f64.hypot(d[0] - a[0], d[1] - a[1]) } }
+
+priv fn part_way(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] }
+
+/// The part of a curve before `t`.
+priv fn before(l: Leg, t: f64) -> Leg {
+    let ab: [f64; 2] = part_way(l.a, l.b, t)
+    let bc: [f64; 2] = part_way(l.b, l.c, t)
+    let abc: [f64; 2] = part_way(ab, bc, t)
+    Leg { b: ab, c: abc, d: part_way(abc, part_way(bc, part_way(l.c, l.d, t), t), t), ..l }
+}
+
+priv fn turned_back(l: Leg) -> Leg { Leg { a: l.d, b: l.c, c: l.b, d: l.a, ..l } }
+
+/// How long a curve is up to `t`.
+priv fn along(l: Leg, t: f64) -> f64 {
+    let sum: f64 = 0.0
+    let p: [f64; 2] = l.a
+    for k in 1..=RULER { let q: [f64; 2] = before(l, t * k.to_f64() / RULER.to_f64()).d; sum += std.f64.hypot(q[0] - p[0], q[1] - p[1]); p = q }
+    sum
+}
+
+/// Where on a leg the length `want` is reached, from 0 to 1.
+priv fn reached(l: Leg, want: f64) -> f64 {
+    if want <= 0.0 || l.long <= 0.0 { return 0.0 }
+    if want >= l.long { return 1.0 }
+    if l.flat { return want / l.long }
+    let sum: f64 = 0.0
+    let p: [f64; 2] = l.a
+    for k in 1..=RULER {
+        let q: [f64; 2] = before(l, k.to_f64() / RULER.to_f64()).d
+        let step: f64 = std.f64.hypot(q[0] - p[0], q[1] - p[1])
+        if sum + step >= want && step > 0.0 { return ((k - 1).to_f64() + (want - sum) / step) / RULER.to_f64() }
+        sum += step
+        p = q
+    }
+    1.0
+}
+
+/// Cuts one line into dashes. `at` is how far into the pattern it starts.
+priv fn cut(legs: Vec<Leg>, shut: bool, steps: Vec<f64>, at: f64, dot: f64, mut left: u64, mut out: svg.PathBuf) {
+    if legs.len() == 0 { return }
+    let end: f64 = legs[legs.len() - 1].from + legs[legs.len() - 1].long
+    if !(end > 0.0) { return }
+    let k: u64 = 0
+    let used: f64 = at
+    while used >= steps[k] && (used > 0.0 || steps[k] == 0.0 && at > 0.0) { used -= steps[k]; k = (k + 1) % steps.len() }
+    // On a closed line the dash that runs over its start is drawn last, in one piece.
+    let over: f64 = if shut && k % 2 == 0 { std.f64.min(steps[k] - used, end) } else { 0.0 }
+    let from: f64 = 0.0
+    let leg: u64 = 0
+    let first: bool = true
+    while from < end {
+        let to: f64 = std.f64.min(from + steps[k] - used, end)
+        let last: bool = from + steps[k] - used >= end
+        if k % 2 == 0 && !(first && over > 0.0 && !last) {
+            if left == 0 { return }
+            left -= 1
+            if to - from > 0.0 { piece(legs, from, to, mut leg, true, mut out) } else if dot > 0.0 { piece(legs, std.f64.max(0.0, from - dot), std.f64.min(end, from + dot), mut leg, true, mut out) }
+            if last && over > 0.0 { let again: u64 = 0; if first { out.close() } else { piece(legs, 0.0, over, mut again, false, mut out) }; return }
+        }
+        first = false
+        from = to
+        used = 0.0
+        k = (k + 1) % steps.len()
+    }
+    if over > 0.0 { let again: u64 = 0; piece(legs, 0.0, over, mut again, true, mut out) }
+}
+
+/// Adds the part of a line between two lengths. `leg` is where to start looking.
+priv fn piece(legs: Vec<Leg>, from: f64, to: f64, mut leg: u64, fresh: bool, mut out: svg.PathBuf) {
+    while leg > 0 && legs[leg].from > from { leg -= 1 }
+    while leg + 1 < legs.len() && legs[leg + 1].from <= from { leg += 1 }
+    let new: bool = fresh
+    for i in leg..legs.len() {
+        let l: Leg = legs[i]
+        if l.from >= to && !new { return }
+        let a: f64 = reached(l, from - l.from)
+        let b: f64 = reached(l, to - l.from)
+        let part: Leg = if l.flat { straight(part_way(l.a, l.d, a), part_way(l.a, l.d, b)) } else if b < 1.0 { before(l, b) } else { l }
+        if !l.flat && a > 0.0 && b > 0.0 { part = turned_back(before(turned_back(part), 1.0 - a / b)) }
+        if new { out.move_to(part.a[0], part.a[1]); new = false }
+        if l.flat { out.line_to(part.d[0], part.d[1]) } else { out.cubic_to(part.b[0], part.b[1], part.c[0], part.c[1], part.d[0], part.d[1]) }
+        if l.from + l.long >= to { return }
+    }
+}
+
+priv fn path_text(path: svg.PathBuf) -> str {
+    let out: str = ""
+    for c in path.cmds {
+        match c {
+            .Move { x, y } => out.push("M$x $y"),
+            .Line { x, y } => out.push("L$x $y"),
+            .Quad { cx, cy, x, y } => out.push("Q$cx $cy $x $y"),
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => out.push("C$c1x $c1y $c2x $c2y $x $y"),
+            .Close => out.push("Z"),
+        }
+    }
+    out
+}

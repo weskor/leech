@@ -1150,7 +1150,30 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let one: Rect = inset(frame_rect(f, id), [e.t, e.r, e.b, e.l])
     if one.w <= 0.0 || one.h <= 0.0 { return }
     let line: u32 = line_of(f, d, id)
-    draw_svg(mut p.cv, mut p.art, d, mut f.css, node, s, svg.tf_mul(p.tf, svg.tf_translate(one.x, one.y)), one.w, one.h, [one.w, one.h], line)
+    let tf: svg.Transform = svg.tf_mul(p.tf, svg.tf_translate(one.x, one.y))
+    if !clips(s) { draw_svg(mut p.cv, mut p.art, d, mut f.css, node, s, tf, one.w, one.h, [one.w, one.h], line); return }
+    let round: Corners = shrunk(corners(s, frame_rect(f, id)), [e.t, e.r, e.b, e.l])
+    let seen: Rect = shared_part(p.cut, bounds(p.tf, one))
+    let out: Rect = Rect { x: std.f64.round(seen.x), y: std.f64.round(seen.y), w: std.f64.round(seen.x + seen.w) - std.f64.round(seen.x), h: std.f64.round(seen.y + seen.h) - std.f64.round(seen.y) }
+    let whole: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+    if p.tf.b == 0.0 && p.tf.c == 0.0 && round.x == [0.0, 0.0, 0.0, 0.0] {
+        // Most of them are upright: then a piece of the canvas of that size does the clipping.
+        let a: Area = area_of(out.x, out.y, out.x + out.w, out.y + out.h, p.w, p.h)
+        if no_area(a) { return }
+        let part: svg.Canvas = svg.Canvas { width: a.x1 - a.x0, height: a.y1 - a.y0, pixels: Vec.filled<u8>((a.x1 - a.x0) * (a.y1 - a.y0) * 4, 0) }
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut part, x - a.x0, y - a.y0, px_at(p.cv, x, y)) } }
+        draw_svg(mut part, mut p.art, d, mut f.css, node, s, svg.tf_mul(svg.tf_translate(-a.x0.to_f64(), -a.y0.to_f64()), tf), one.w, one.h, [one.w, one.h], line)
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut p.cv, x, y, px_at(part, x - a.x0, y - a.y0)) } }
+        return
+    }
+    if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return }
+    let mask: svg.Canvas = mask_of(mut p, box_path(one, round))
+    let old: svg.Canvas = fresh(mut p)
+    copy_area(mut old, p.cv, whole)
+    draw_svg(mut p.cv, mut p.art, d, mut f.css, node, s, tf, one.w, one.h, [one.w, one.h], line)
+    restore_outside(mut p.cv, old, mask, whole)
+    hand_back(mut p, move old, whole)
+    hand_back(mut p, move mask, whole)
 }
 
 /// Draws the SVG at `node` in a box of `w` by `h`. `size` is what it measures without a `viewBox`.
@@ -1165,25 +1188,31 @@ priv fn draw_svg(mut cv: svg.Canvas, mut art: svg.Context, d: Dom, mut css: Casc
     if how != "none" { kx = std.f64.min(kx, ky); ky = kx; if !(how is "xMidYMid meet" | "xMidYMid") { css.say(line, "`preserveAspectRatio=\"$how\"` is treated as `xMidYMid meet`") } }
     let at: svg.Transform = svg.tf_mul(svg.tf_translate((w - box[2] * kx) / 2.0, (h - box[3] * ky) / 2.0), svg.tf_mul(svg.tf_scale(kx, ky), svg.tf_translate(-box[0], -box[1])))
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    write_svg(d, mut css, node, s, true, mut out)
+    let left: u64 = MAX_DASHES
+    write_svg(d, mut css, node, s, true, [box[2], box[3]], mut left, mut out)
+    if left == 0 { css.say(line, "this SVG has more than $MAX_DASHES dashes; some of its strokes are drawn whole or in part") }
     let text: str = out.to_str() ?? ""
     let view_box: svg.Viewport = svg.Viewport { width: cv.width, height: cv.height, root_tf: svg.tf_mul(tf, at), ref_w: box[2], ref_h: box[3] }
     svg.render_svg_into(text, view_box, 0, false, mut cv, mut art)
 }
 
-priv fn write_svg(d: Dom, mut css: Cascade, node: u32, s: Style, root: bool, mut out: std.bytes.Bytes) {
+/// `reach` is what percentages refer to, and `left` how many dashes may still be drawn.
+priv fn write_svg(d: Dom, mut css: Cascade, node: u32, s: Style, root: bool, reach: [f64; 2], mut left: u64, mut out: std.bytes.Bytes) {
     let n: view Node = d.nodes[node.to_u64()]
     // The HTML tree has its tags in lower case.
     let tag: str = match n.tag { "lineargradient" => "linearGradient", "radialgradient" => "radialGradient", "clippath" => "clipPath", _ => n.tag.clone() }
     if tag is "text" | "clipPath" | "mask" | "filter" | "pattern" | "image" | "foreignobject" | "marker" { css.say(n.line, "`<$tag>` inside an SVG is not drawn"); return }
     if moved(s) && !root { css.say(n.line, "CSS transforms inside an SVG do nothing yet") }
-    out.push_str("<$tag")
+    // A dashed shape becomes a group of its inside and its dashes, so that opacity, `<use>` and gradients hold for both.
+    let dashes: Option<str> = dashes_of(n, tag, s, reach, mut left)
+    out.push_str(if dashes is .Some(_) { "<g" } else { "<$tag" })
     if root { out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"") }
     for a in n.attrs {
         if a.name is "class" | "style" | "xmlns" | "width" | "height" | "viewBox" && root { continue }
         if a.name is "class" | "style" | "fill" | "stroke" | "stroke-width" && !a.value.starts_with("url(") { continue }
-        if a.name is "clip-path" | "mask" | "filter" | "stroke-dasharray" { css.say(n.line, "`${a.name}` inside an SVG does nothing yet"); continue }
-        out.push_str(" ${a.name}=\"${a.value.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")}\"")
+        if a.name is "stroke-linecap" | "stroke-linejoin" | "stroke-dasharray" | "stroke-dashoffset" | "pathLength" { continue }
+        if a.name is "clip-path" | "mask" | "filter" | "vector-effect" { css.say(n.line, "`${a.name}` inside an SVG does nothing yet"); continue }
+        add_attr(a, mut out)
     }
     for (name, ink) in [("fill", s.text.fill), ("stroke", s.text.stroke)] {
         if (n.attr(name) ?? "").starts_with("url(") { continue }
@@ -1191,16 +1220,24 @@ priv fn write_svg(d: Dom, mut css: Cascade, node: u32, s: Style, root: bool, mut
         out.push_str(" $name=\"${hex(c)}\"")
         if c.a < 1.0 { out.push_str(" $name-opacity=\"${c.a}\"") }
     }
-    out.push_str(" stroke-width=\"${s.text.stroke_width}\"")
+    out.push_str(" stroke-width=\"${s.text.stroke_width}\" stroke-linecap=\"${s.text.line_cap}\" stroke-linejoin=\"${s.text.line_join}\"")
     if !root && s.opacity < 1.0 && n.attr("opacity") is .None { out.push_str(" opacity=\"${s.opacity}\"") }
     out.push_str(">")
+    if dashes is .Some(path) {
+        out.push_str("<$tag stroke=\"none\"")
+        for a in n.attrs { if a.name is "d" | "points" | "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "r" | "x1" | "y1" | "x2" | "y2" { add_attr(a, mut out) } }
+        out.push_str("/><path fill=\"none\" d=\"$path\"/></g>")
+        return
+    }
     for k in n.kids {
         if d.nodes[k.to_u64()].tag == "" || d.nodes[k.to_u64()].tag is "title" | "desc" { continue }
         let kid: Style = css.style(d, k, "", .Some(s), .None)
-        if kid.display != "none" { write_svg(d, mut css, k, kid, false, mut out) }
+        if kid.display != "none" { write_svg(d, mut css, k, kid, false, reach, mut left, mut out) }
     }
     out.push_str("</$tag>")
 }
+
+priv fn add_attr(a: Attr, mut out: std.bytes.Bytes) { out.push_str(" ${a.name}=\"${a.value.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")}\"") }
 
 priv fn hex(c: Color) -> str {
     let out: str = "#"
