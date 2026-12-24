@@ -88,7 +88,9 @@ Done:
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
   a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
 - `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
-- `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead. `perspective` is reported.
+- `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
+- `depth.blood`: `perspective` and `preserve-3d`. A box seen askew is drawn flat on a canvas of its own (at most 4 million pixels, with a `Painter` of its own) and laid
+  down by a 3 by 3 matrix. Boxes in one space are `Leaf`s: cut where they go through each other, then drawn after all that lies behind them. `pose_of` says where a box stands.
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host hands them over as
   it does sheets; `data:` URLs need no host.
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
@@ -155,7 +157,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `perspective` and `preserve-3d`, `<template shadowrootmode>`, `<base>`.
+Next: `<template shadowrootmode>`, `<base>`.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -181,6 +183,10 @@ ask for lines it does not have. Of transforms: 1,804 random boxes in boxes, in t
 Of tables: 540 random ones with `<col>`, spans, percentages and fixed columns, a third from right to left: 20 are off, and 16 of 180 wilder ones. Before the
 steps were redone 111 of 360 were. What is left is mostly shared borders in rows that have fewer cells than others. Obsolete attributes such as `bgcolor` and
 `cellpadding` are reported and not read.
+
+Of boxes in space: 500 random scenes of 200 by 200, up to 7 boxes with `perspective`, `preserve-3d`, hidden backs and three functions each. 56 have more than 40 pixels off by over a quarter of the
+scale; the boxes themselves are where Chromium says but for four. Those looked at were a hidden back of which Chromium still shows the children, and boxes it draws shorter than its own
+`getBoundingClientRect`. A sweep in the test build goes a hundred times slower than the program: use `blood test --release` for those.
 
 Of floats: 700 random boxes of floats, cleared blocks, text and boxes that keep floats out, counted the same way: 34 are off, and 52 of 700 from right to
 left, most of them by the place of a box with nothing in it. Known differences: an empty box after a `<br>` or after floats, `clear` on a block that
