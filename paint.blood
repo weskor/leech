@@ -1027,15 +1027,17 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let parts: Vec<Part> = std.mem.take(mut f.frames[i].parts)
     let lines: Vec<LineBox> = std.mem.take(mut f.frames[i].lines)
     paint_parts(mut p, d, mut f, id, cells, parts)
+    let marked: Vec<Part> = marked_parts(p, f, id, parts)
     for k in 0..lines.len() {
-        paint_line_marks(mut p, d, mut f, id, cells, parts, lines[k], false)
+        if line_passed(p, f, id, lines[k]) { continue }
+        paint_line_marks(mut p, d, mut f, id, cells, marked, lines[k], false)
         let n: u64 = lines[k].from
         while n < lines[k].to {
             n = paint_run(mut p, f, id, cells, lines[k], n)
             if n < lines[k].to { if !lifted(f, cells[n].frame) { paint_box(mut p, d, mut f, cells[n].frame, false) }; n += 1 }
         }
         paint_dots(mut p, f, id, lines[k])
-        paint_line_marks(mut p, d, mut f, id, cells, parts, lines[k], true)
+        paint_line_marks(mut p, d, mut f, id, cells, marked, lines[k], true)
     }
     outline_parts(mut p, d, mut f, id, parts)
     f.frames[i].cells = move cells
@@ -1204,17 +1206,57 @@ priv fn line_end(cells: Vec<Cell>, l: LineBox) -> f64 {
     if l.both { let out: f64 = l.x; for n in l.from..text_end(cells, l) { if !cells[n].gone && cells[n].kind is .Glyph | .Space | .Atom | .Tab { out = std.f64.max(out, cells[n].x + cells[n].w) } }; return out }
      let n: u64 = l.to; while n > l.from && (cells[n - 1].kind is .Space | .Newline || cells[n - 1].gone) { n -= 1 }; if n > l.from { cells[n - 1].x + cells[n - 1].w } else { l.x } }
 
-/// Whether the lines of an element can be on the canvas, before its style is copied. Those with a place, thickness or shadow of their own are looked at later.
-priv fn marks_canvas(p: Painter, f: Flow, id: u32, x0: f64, x1: f64, base: f64) -> bool {
+/// The pieces of inline boxes with a line to them that can be on the canvas: every line of text goes past all of these.
+@inline(never)
+priv fn marked_parts(p: Painter, f: Flow, id: u32, parts: Vec<Part>) -> Vec<Part> {
+    let (x, y): (f64, f64) = (f.frames[id.to_u64()].x, f.frames[id.to_u64()].y)
+    [q for q in parts if f.look(q.frame).decoration != "none" && marks_canvas(p, f, q.frame, x - 1e7, x + 1e7, y + q.y, q.h)]
+}
+
+/// Whether nothing a box draws itself can be on the canvas. Only for a page that was painted before, as nothing is reported for it.
+priv fn far_off(p: Painter, f: Flow, id: u32) -> bool {
+    let far: f64 = own_reach(f, id)
+    far < 1e29 && !near_canvas(p, grown(frame_rect(f, id), far))
+}
+
+/// How far what a box draws itself can stick out of it, and no end to it where that is not simple.
+priv fn own_reach(f: Flow, id: u32) -> f64 {
+    let one: view Frame = f.frames[id.to_u64()]
+    let s: view Style = f.look(id)
+    if one.pieces.count > 1.0 || one.rules[3] > 1.0 || s.edging.len() > 0 || one.strokes.len() > 0 || one.guests.len() > 0 || one.mark_box != NO_NODE { return 1e30 }
+    let far: f64 = 4.0 + std.f64.max(0.0, s.outline + s.outline_offset)
+    for x in s.shadows { far = std.f64.max(far, 4.0 + x.blur * 3.0 + std.f64.max(0.0, x.spread) + std.f64.max(x.x.abs(), x.y.abs())) }
+    far
+}
+
+/// Whether nothing in a frame can be on the canvas, where the page is painted again and stands straight.
+priv fn passed(p: Painter, f: Flow, id: u32) -> bool {
+    if f.reach.len() == 0 || !stands_straight(p.tf) { return false }
+    let r: Extent = f.reach[id.to_u64()]
+    r.low + p.tf.f < 0.0 || r.top + p.tf.f > p.h.to_f64()
+}
+
+/// The same for a line of text.
+priv fn line_passed(p: Painter, f: Flow, id: u32, l: LineBox) -> bool {
+    if f.reach.len() == 0 || !stands_straight(p.tf) { return false }
+    let r: Extent = f.reach[id.to_u64()]
+    let y: f64 = f.frames[id.to_u64()].y + l.y + p.tf.f
+    !r.boxes && (y + l.h + r.text < 0.0 || y - r.text > p.h.to_f64())
+}
+
+priv fn stands_straight(t: svg.Transform) -> bool { t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 }
+
+/// Whether the lines of an element can be on the canvas, for a baseline from `base` to `deep` below it, before its style is copied. Those with a place, thickness or shadow of their own are looked at later.
+priv fn marks_canvas(p: Painter, f: Flow, id: u32, x0: f64, x1: f64, base: f64, deep: f64) -> bool {
     let s: view Style = f.look(id)
     if s.text.shadows.len() > 0 || !(s.decoration_width is .Auto) || !(s.underline_offset is .Auto) { return true }
     let far: f64 = s.text.size * 4.0 + 8.0
-    near_canvas(p, Rect { x: x0 - 8.0, y: base - far, w: x1 - x0 + 16.0, h: 2.0 * far })
+    near_canvas(p, Rect { x: x0 - 8.0, y: base - far, w: x1 - x0 + 16.0, h: 2.0 * far + deep })
 }
 
 /// The line `text-decoration` puts under, over or through text, with gaps where letters cross it.
 priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
-    if x1 <= x0 || !marks_canvas(p, f, id, x0, x1, oy + l.base) { return }
+    if x1 <= x0 || !marks_canvas(p, f, id, x0, x1, oy + l.base, 0.0) { return }
     let s: Style = f.look(id).to_owned()
     if s.text.visibility != "visible" { return }
     // What the size of the text gives, and the whole pixels that are drawn of it.
