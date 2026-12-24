@@ -50,7 +50,8 @@ Done:
 - `unicode.blood`, `unicode_data.blood`: what a character is. `perl bench/unicode.pl > unicode_data.blood` writes the tables.
 - `bidi.blood`: the order of text that runs both ways. `lines.blood`: from the text of a block to glyphs in order: fonts,
   directions, scripts, shaping across elements without edges, and the pieces of inline boxes in such a line.
-  Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character.
+  Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character, and a second one for
+  `word-break: break-all`. Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
 - `direction`, `dir`, `unicode-bidi` and all names for the start and end of a line. A box from right to left is laid out as one from
   left to right with its sides swapped, and `turn_kids` turns the places around at the end.
 - `html.blood`: tokenizer with source lines. Knows the 252 characters HTML 4 has names for and reports others. A page without a doctype is
@@ -82,7 +83,7 @@ Done:
   to the pixel). Those through the text go over the letters. `-webkit-text-stroke` is there too. `:in-range`, `:out-of-range` and `:default` are worked out from the page; a number field
   without limits is in neither range, as the standard says, where Chromium has it in range.
 - `text-box` takes off what is above the first line and below the last. `text-wrap: pretty` breaks the last four lines again where one short word would
-  stand alone, as Chromium does.
+  stand alone, as Chromium does. `balance` takes the least sum of squared room left over (`even_lines`), up to the first forced break and for at most six lines.
 - `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` both ways. `named.blood`: named lines and areas,
   `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths by Chromium's steps (`Wish`), `<col>`, `table-layout: fixed`, spans,
   shared borders, captions, and rows and cells for what stands loose in a table.
@@ -166,7 +167,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<textPath>`, `<foreignObject>`, `text-wrap: balance` with inline boxes.
+Next: `<textPath>`, `<foreignObject>`.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -178,6 +179,11 @@ pixel of Chromium. Those are odd: `unicode-bidi: plaintext` with isolates, edges
 
 Of 1,800 more with nested inline boxes, many of them empty and with edges: 86 have a box off. Most of those looked at are inline boxes without edges around one with them, which
 Chromium reports as high as what is inside. An empty box after a space stays with the word before it, and the line may end after the box.
+
+Of `text-wrap: balance`: 28,000 words in inline boxes in some 1,900 paragraphs, with `<br>`s, floats and up to 50 lines: 3 words, in one paragraph, are off. Of `word-break`: all pairs of 49
+characters as in Chromium, but for 7 of the 2,401 with `break-all`. Of 1,200 random paragraphs with
+`overflow-wrap`, `word-break` and `nowrap` on parts of them, many of them 30 pixels wide or less, 220 have a box off (470 before this was done per letter). Of the short ones most
+have a `<br>` or an empty inline box, or are a quarter of a pixel apart where a word is broken.
 
 Of `revert`, `revert-layer`, `all` and the like: 160 random cascades with layers, 636,000 computed values against Chromium's. All agree but for the padding of table cells, which Chromium takes from
 `cellpadding`, as the standard does not.
@@ -333,4 +339,6 @@ and net, providers supplied by the host, a very fast cold start.
 - WebAssembly needs `wasm-ld` 23 (`BLOOD_WASM_LD`) and `BLOOD_CPU=-mno-simd128`: LLVM 23.1.5 crashes on `unpremultiply` in `image`
   with SIMD, and `--dev` makes a module that does not validate.
 - Don't use `ui`: on Linux it brings HarfBuzz, FreeType, Fontconfig and wgpu.
+- The checks paint a page in strips of 512, twice each. What is drawn per line or per inline box has to pass over what is off the canvas (`near_canvas`)
+  before it copies a `Style` or unpacks a glyph: 75,000 underlined words took over a minute before that, and 8 seconds after.
 - Reports must be true: say what was measured, where, and what was not tried.

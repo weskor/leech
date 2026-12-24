@@ -147,6 +147,8 @@ pub struct Cell {
     pub level: u8 = 0,
     /// Goes with the cell before it.
     pub tied: bool = false,
+    /// Whether a word may be broken here when it does not fit: 1, or 2 when that counts for how narrow a box can be.
+    pub loose: u8 = 0,
 }
 
 @derive(Copy)
@@ -1201,6 +1203,9 @@ priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         let aside: [f64; 2] = [0.0, 0.0]
         // The ends of boxes up to here are counted with the word or line before them.
         let counted: u64 = 0
+        // Whether a word may be broken after the last letter, and the edges of boxes that opened after it.
+        let soft: bool = false
+        let since: f64 = 0.0
         for k in 0..f.frames[i].cells.len() {
             let c: Cell = f.frames[i].cells[k]
             if k < counted && !marks_float(f, id, c) { if c.kind is .Close | .Open { line += c.w } else if c.kind == .Space { held += c.w }; continue }
@@ -1222,6 +1227,11 @@ priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
             if c.kind == .Wall { if c.split { lo = std.f64.max(lo, word); word = 0.0 }; continue }
             if c.kind == .Tab { c.w = tab_reach(c, line + held) }
             if c.kind is .Space | .Tab { held += c.w; if keeps_space(f, c.frame) { kept += c.w }; if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more); word = 0.0; pause = 0.0; counted = end } else if keeps_space(f, c.frame) { word += c.w } else { pause += c.w }; continue }
+            if c.kind == .Glyph {
+                if soft && !c.tied { lo = std.f64.max(lo, word - since); word = since; pause = 0.0 }
+                soft = c.loose == 2
+                since = 0.0
+            } else if c.kind == .Open { since += c.w } else if c.kind != .Close { soft = false }
             let (a, b): (f64, f64) = if c.kind == .Atom { outer_spans(d, mut f, c.frame) } else { (c.w, c.w) }
             if c.kind is .Close | .Open { line += b } else { line += held + b; held = 0.0; kept = 0.0 }
             if c.kind != .Close && (a != 0.0 || c.kind != .Open) { word += pause; pause = 0.0 }
@@ -1748,6 +1758,16 @@ priv const LINE_BREAKS: [u64; 34] = [
     0x0, 0x277AD595C, 0x263AD595C, 0x0,
 ]
 
+/// The same with `word-break: break-all`.
+priv const LETTER_BREAKS: [u64; 34] = [
+    0x263ACDB5C, 0x1040, 0x263A4DB4C, 0x240A80010, 0x263ACDB5C, 0x0,
+    0x0, 0x263ACDB4C, 0x262ACDB4C, 0x261A9DB76, 0x263ACDB4C, 0x263A4DB4C,
+    0x263A4DB4C, 0x263ACDB5C, 0x263A4DB4C, 0x263ADDB4C, 0x0, 0x0,
+    0x263A4DB4C, 0x263ACDB5C, 0x261A90958, 0x2638C595C, 0x263AC595C, 0x240A80158,
+    0x263A4594C, 0x263A4DB4C, 0x261A90958, 0x263ACDB5C, 0x263ACDB5C, 0x263A4DB4C,
+    0x0, 0x277ADDB5C, 0x263ADDB5C, 0x0,
+]
+
 priv fn line_group(c: u32) -> u64 {
     if c < 0x7F { for k in 0..14 { for x in LINE_GROUPS[k].chars() { if x == c { return k } } }; return if c == '|' { 15 } else { 14 } }
     if c == 0xA0 || c == 0x2011 || c == 0x202F { return 16 }
@@ -1785,6 +1805,19 @@ priv fn after_letter(before: u32, c: u32) -> u32 {
     if c != '-' { return c }
     if (before >= '0' && before <= '9') || (before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z') { return HYPHEN }
     if before == 0 || before == ' ' || before == 0x3000 || before == 0xA0 || is_hebrew(before) { c } else { LATER_HYPHEN }
+}
+
+/// The same by what `word-break` says: anywhere between letters, or never where both are letters.
+priv fn splits_by(how: str, a: u32, b: u32) -> bool {
+    if how == "break-all" && a != 0x2060 && b != 0x2060 && !(b >= 0x1F3FB && b <= 0x1F3FF) { return (LETTER_BREAKS[line_group(if a >= HYPHEN { '-' } else { a })] >> line_group(b)) & 1 == 1 || splits_between(a, b) }
+    if how == "keep-all" && in_word(a) && in_word(b) { return false }
+    splits_between(a, b)
+}
+
+priv fn in_word(c: u32) -> bool {
+    if c < 0x7F { return (c >= '0' && c <= '9') || (c | 32) >= 'a' && (c | 32) <= 'z' }
+    let k: u64 = line_group(c)
+    c == 0x3005 || k == 25 || k == 29 || (k == 24 && !(c >= 0x2600 && c < 0x2800) && c < 0x1F000) || (k == 24 && c >= 0x20000 && c < HYPHEN) || (k == 18 && c >= 0xC0 && c != 0xD7 && c != 0xF7 && !(c >= 0x2010 && c < 0x2C00) && !(c >= 0xE00 && c < 0x1100) && !(c >= 0x1780 && c < 0x1800))
 }
 
 /// Whether a line may end between two characters that are not spaces.
@@ -1862,6 +1895,50 @@ priv fn line_width(cells: Vec<Cell>, from: u64, to: u64) -> f64 {
     w
 }
 
+/// Makes lines alike in width, without taking more of them: the least sum of what is left over on each, squared. As in Chromium only up to the
+/// first forced break, and only where that takes at most six lines.
+@inline(never)
+priv fn even_lines(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wide: f64, indent: f64) {
+    let n: u64 = 1
+    while n < rows.len() && n <= 6 && !ends_forced(cells, rows[n - 1]) { n += 1 }
+    if n < 2 || n > 6 { return }
+    let to: u64 = rows[n - 1].1
+    let words: Vec<(u64, u64)> = break_lines(mut cells, 0.0, 0.0, false)
+    let m: u64 = 0
+    while m < words.len() && words[m].0 < to { m += 1 }
+    if m < n || m > 400 { return }
+    // Broken inside a word: that stays as it is.
+    for q in 0..n { let found: bool = false; for w in 0..m { if words[w].0 == rows[q].0 { found = true } }; if !found { return } }
+    // For so many lines and so many words: the least it can cost, and with which word the last of those lines starts.
+    let least: Vec<f64> = Vec.filled((n + 1) * (m + 1), 1e30)
+    let at: Vec<u64> = Vec.filled((n + 1) * (m + 1), 0)
+    least[0] = 0.0
+    for j in 1..=m {
+        let stop: u64 = if j == m { to } else { words[j].0 }
+        let i: u64 = j
+        while i > 0 {
+            i -= 1
+            let w: f64 = line_width(cells, words[i].0, stop) + (if i == 0 { indent } else { 0.0 })
+            if w > wide + HAIR && i + 1 < j { break }
+            for k in 1..=n {
+                let cost: f64 = least[(k - 1) * (m + 1) + i] + (wide - w) * (wide - w)
+                if cost < least[k * (m + 1) + j] - 1e-9 { least[k * (m + 1) + j] = cost; at[k * (m + 1) + j] = i }
+            }
+        }
+    }
+    if least[n * (m + 1) + m] >= 1e29 { return }
+    let j: u64 = m
+    let k: u64 = n
+    while k > 0 { let i: u64 = at[k * (m + 1) + j]; rows[k - 1] = (words[i].0, if j == m { to } else { words[j].0 }); j = i; k -= 1 }
+}
+
+/// Whether a line ends because it was told to.
+priv fn ends_forced(cells: Vec<Cell>, row: (u64, u64)) -> bool {
+    let k: u64 = row.1
+    while k > row.0 && cells[k - 1].kind is .Close | .Wall { k -= 1 }
+    k > row.0 && cells[k - 1].kind == .Newline
+}
+
 /// `text-wrap: pretty` as Chromium does it: where one short word is left for the last line, the last four lines are broken again,
 /// so that they are as even as they can be with more than that word at the end.
 @inline(never)
@@ -1916,6 +1993,11 @@ priv fn next_line(mut cells: Vec<Cell>, start: u64, wide: f64, taken: f64, anywh
     let may: bool = false
     // How many boxes were opened since then.
     let fresh: u64 = 0
+    // Whether the last letter was one that may be broken off, whether a box ended since, the first box opened since, and
+    // the last place where a word may be broken.
+    let (soft, shut): (bool, bool) = (false, false)
+    let opened: Option<u64> = .None
+    let broken: u64 = start
     let i: u64 = start
     while i < cells.len() {
         let c: Cell = cells[i]
@@ -1925,12 +2007,14 @@ priv fn next_line(mut cells: Vec<Cell>, start: u64, wide: f64, taken: f64, anywh
             while i + 1 < cells.len() && cells[i + 1].kind is .Close | .Wall { i += 1 }
             return i + 1
         }
+        if c.kind == .Glyph && i > start && !c.tied && (soft || (shut && c.loose > 0)) { broken = opened ?? i }
         if c.kind == .Tab { c.w = tab_reach(c, x); cells[i].w = c.w }
         if c.kind is .Space | .Tab { held += c.w } else {
             let last: bool = i >= tail || (c.kind is .Open | .Close && only_edges(cells, i))
-            if (!closes || held == 0.0 || last) && (!last || (c.kind != .Open && fresh == 0)) && x - (if closes { held } else { 0.0 }) + c.w > wide + HAIR && (best > start || (anywhere && i > start && c.kind == .Glyph && !c.tied)) { return if best > start { best } else { i } }
+            if (!closes || held == 0.0 || last) && (!last || (c.kind != .Open && fresh == 0)) && x - (if closes { held } else { 0.0 }) + c.w > wide + HAIR && (best > start || (anywhere && broken > start)) { return if best > start { best } else { broken } }
             if !closes && !last { held = 0.0 }
         }
+        if c.kind == .Glyph { soft = c.loose > 0; shut = false; opened = .None } else if c.kind == .Close { shut = true; opened = .None } else if c.kind == .Open && opened is .None { opened = .Some(i) } else if !(c.kind is .Open | .Wall) { soft = false }
         if c.kind == .Open { fresh += 1 } else if c.kind == .Close { if fresh > 0 { fresh -= 1 } } else if !(c.kind is .Space | .Wall) { fresh = 0 }
         x += c.w
         i += 1
@@ -1975,7 +2059,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let among: bool = f.low > f.at[1]
     for c in cells { if marks_float(f, id, c) { among = true } }
     if hollow {
-        if among { let _ = rows_among(d, mut f, id, e, cw, mut cells, 0.0, false) }
+        if among { let _ = rows_among(d, mut f, id, e, cw, mut cells, 0.0) }
         for k in kids { if floats(f, k) { continue }; f.frames[k.to_u64()].x = side; f.frames[k.to_u64()].y = e.t }
         let near: f64 = match f.look(id).text.align { "center" => 0.5, "end" => 1.0, "right" => if rtl { 0.0 } else { 1.0 }, "left" => if rtl { 1.0 } else { 0.0 }, _ => 0.0 }
         for c in cells { let k: u64 = c.frame.to_u64(); if c.kind == .Wall && f.frames[k].out { f.frames[k].x = side + (if f.look(c.frame).in_line { near * cw * (if rtl { -1.0 } else { 1.0 }) } else { 0.0 }); f.frames[k].y = e.t } }
@@ -1992,18 +2076,11 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     }
     let style: u32 = f.frames[me].style
     let indent: f64 = px_or(f.look(id).text.indent, cw, 0.0)
-    let anywhere: bool = f.look(id).text.over_wrap != "normal" || f.look(id).text.word_break is "break-all" | "break-word"
     let rows: Vec<(u64, u64)> = []
     // Beside floats, every line has a place and room of its own.
-    let (near, filled): (Vec<RowAt>, f64) = if among { rows_among(d, mut f, id, e, cw, mut cells, indent, anywhere) } else { ([], 0.0) }
-    if among { rows = [(q.from, q.to) for q in near] } else { rows = break_lines(mut cells, cw, indent, anywhere) }
-    if f.look(id).text.wrap == "balance" && !among && rows.len() > 1 && rows.len() <= 6 {
-        // The narrowest width that takes no more lines.
-        let lo: f64 = 0.0
-        let hi: f64 = cw
-        while hi - lo > 0.25 { let mid: f64 = (lo + hi) / 2.0; let tried: Vec<(u64, u64)> = break_lines(mut cells, mid, indent, anywhere); if tried.len() > rows.len() || too_wide(cells, tried, mid) { lo = mid } else { hi = mid } }
-        rows = break_lines(mut cells, hi, indent, anywhere)
-    }
+    let (near, filled): (Vec<RowAt>, f64) = if among { rows_among(d, mut f, id, e, cw, mut cells, indent) } else { ([], 0.0) }
+    if among { rows = [(q.from, q.to) for q in near] } else { rows = break_lines(mut cells, cw, indent, true) }
+    if f.look(id).text.wrap == "balance" && !among && rows.len() > 1 { even_lines(mut cells, mut rows, cw, indent) }
     if f.look(id).text.wrap == "pretty" && !among && rows.len() > 1 { pretty_lines(mut cells, mut rows, cw, indent) }
     let align: str = f.look(id).text.align.clone()
     let lines: Vec<LineBox> = []
@@ -2246,19 +2323,6 @@ priv fn cut_short(f: Flow, id: u32, mut cells: Vec<Cell>, order: Vec<u64>, rtl: 
         if full { cells[i].gone = true } else if c.kind != .Space { at = if rtl { c.x } else { c.x + c.w } }
     }
     Cell { kind: .Glyph, frame: id, font, glyph, w, x: if rtl { at - w } else { at }, y: base }
-}
-
-/// Whether some line does not fit, which balancing must not cause.
-priv fn too_wide(cells: Vec<Cell>, rows: Vec<(u64, u64)>, wide: f64) -> bool {
-    for r in rows.view_of() {
-        let (from, to): (u64, u64) = r
-        let end: u64 = to
-        while end > from && (cells[end - 1].kind is .Space | .Newline) { end -= 1 }
-        let w: f64 = 0.0
-        for i in from..end { w += cells[i].w }
-        if w > wide + HAIR { return true }
-    }
-    false
 }
 
 /// Moves what is in inline boxes with `position: relative`, which changes nothing for the lines.

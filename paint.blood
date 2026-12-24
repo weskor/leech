@@ -15,6 +15,8 @@ priv struct Painter {
     priv kept: Vec<Unpacked>,
     /// Where boxes that cut off draw what they hold in the flow, worked out once.
     priv inks: Map<u32, Rect> = Map.new(),
+    /// Where a glyph comes through a line under it, from its own place: by font, glyph, size, and the top and height of the line.
+    priv bands: Map<Band, (f64, f64)> = Map.new(),
     /// The context that clips are counted from, and those that the parts of the next box have to see to themselves.
     priv base: u32 = 0,
     priv wait: Vec<u32> = [],
@@ -924,6 +926,9 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     f.frames[i].lines = move lines
 }
 
+/// Whether an inline element draws outside of its box, or has something to report.
+priv fn draws_apart(f: Flow, id: u32) -> bool { let s: view Style = f.look(id); s.shadows.len() > 0 || s.edging.len() > 0 || s.filters.len() > 0 || s.mask.len() > 0 || s.blend != "normal" }
+
 /// The boxes of inline elements, behind their text.
 @inline(never)
 priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>) {
@@ -934,6 +939,7 @@ priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cel
     order.sort_by { (a: u64, b: u64) -> Ordering => if parts[a].frame == parts[b].frame { a.cmp(b) } else { parts[a].frame.cmp(parts[b].frame) } }
     for k in order {
         let q: Part = parts[k]
+        if !draws_apart(f, q.frame) && !near_canvas(p, Rect { x: x + q.x - 2.0, y: y + q.y - 2.0, w: q.w + 4.0, h: q.h + 4.0 }) { continue }
         let s: Style = f.look(q.frame).to_owned()
         if s.filters.len() > 0 || s.mask.len() > 0 || s.blend != "normal" { report(mut f, d, q.frame, "`filter`, `mask` and `mix-blend-mode` do nothing on inline text yet") }
         if s.opacity < 1.0 { s.background.a = s.background.a * inline_opacity(f, q.frame, id) }
@@ -1006,6 +1012,9 @@ priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Ve
     for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); underline(mut p, d, mut f, q.frame, cells, line, through, x, y, x + q.x + (if q.first { e.l } else { 0.0 }), x + q.x + q.w - (if q.last { e.r } else { 0.0 })) } }
 }
 
+/// Whether any of `r` can be on the canvas.
+priv fn near_canvas(p: Painter, r: Rect) -> bool { let b: Rect = bounds(p.tf, r); b.x < p.w.to_f64() && b.y < p.h.to_f64() && b.x + b.w > 0.0 && b.y + b.h > 0.0 }
+
 /// The letters of a line from `from` on, up to a box among them. Answers where that is, or the line's end.
 @inline(never)
 priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: LineBox, from: u64) -> u64 {
@@ -1037,6 +1046,8 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
         if p.words == .Blocks && c.w > 0.0 && f.look(c.frame).text.visibility == "visible" { let size: f64 = f.look(c.frame).text.size; for dx in [0.25f64, 0.75] { for dy in [0.12f64, 0.46] { let q: svg.Pt = p.tf.apply(x + c.x + c.w * dx, y + c.y - size * dy); if q.x >= p.cut.x && q.y >= p.cut.y && q.x < p.cut.x + p.cut.w && q.y < p.cut.y + p.cut.h { p.marks.push(Mark { frame: c.frame, x: q.x, y: q.y }) } } } }
         if color.a <= 0.0 && casts.len() == 0 && rim.wide <= 0.0 { continue }
         let s: view Style = f.look(c.frame)
+        // Far from the canvas there is nothing to see of it.
+        if casts.len() == 0 { let far: f64 = s.text.size * 4.0 + rim.wide; if !near_canvas(p, Rect { x: x + c.x + c.dx - far, y: y + c.y - c.dy - far, w: c.w + 2.0 * far, h: 2.0 * far }) { continue } }
         add_glyph(p, f, c, x + c.x, y + c.y, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path)
     }
     write_rimmed(mut p, path, color, casts, see, rim)
@@ -1068,10 +1079,19 @@ priv fn line_end(cells: Vec<Cell>, l: LineBox) -> f64 {
     if l.both { let out: f64 = l.x; for n in l.from..text_end(cells, l) { if !cells[n].gone && cells[n].kind is .Glyph | .Space | .Atom | .Tab { out = std.f64.max(out, cells[n].x + cells[n].w) } }; return out }
      let n: u64 = l.to; while n > l.from && (cells[n - 1].kind is .Space | .Newline || cells[n - 1].gone) { n -= 1 }; if n > l.from { cells[n - 1].x + cells[n - 1].w } else { l.x } }
 
+/// Whether the lines of an element can be on the canvas, before its style is copied. Those with a place, thickness or shadow of their own are looked at later.
+priv fn marks_canvas(p: Painter, f: Flow, id: u32, x0: f64, x1: f64, base: f64) -> bool {
+    let s: view Style = f.look(id)
+    if s.text.shadows.len() > 0 || !(s.decoration_width is .Auto) || !(s.underline_offset is .Auto) { return true }
+    let far: f64 = s.text.size * 4.0 + 8.0
+    near_canvas(p, Rect { x: x0 - 8.0, y: base - far, w: x1 - x0 + 16.0, h: 2.0 * far })
+}
+
 /// The line `text-decoration` puts under, over or through text, with gaps where letters cross it.
 priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
+    if x1 <= x0 || !marks_canvas(p, f, id, x0, x1, oy + l.base) { return }
     let s: Style = f.look(id).to_owned()
-    if s.text.visibility != "visible" || x1 <= x0 { return }
+    if s.text.visibility != "visible" { return }
     // What the size of the text gives, and the whole pixels that are drawn of it.
     let asked: Option<f64> = px_of(s.decoration_width, .Some(s.text.size))
     let raw: f64 = std.f64.max(1.0, if asked is .Some(w) { std.f64.round(w) } else { s.text.size / 10.0 })
@@ -1088,7 +1108,8 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>
         let next: f64 = if kind == "overline" { -thick - 1.0 } else { thick + 1.0 }
         let shape: str = s.decoration_style.clone()
         let high: f64 = match shape { "double" => thick * 2.0 + 1.0, "wavy" => thick * 3.0 + 1.0, _ => thick }
-        if kind == "underline" && !s.text.through { crossed(p, f, cells, l, ox, oy, y, high, thick, mut gaps) }
+        if s.text.shadows.len() == 0 && !near_canvas(p, Rect { x: x0 - 2.0, y: y - high * 3.0 - 2.0, w: x1 - x0 + 4.0, h: high * 7.0 + 4.0 }) { continue }
+        if kind == "underline" && !s.text.through { crossed(mut p, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
         gaps.push((x1 + 1e6, x1 + 1e6))
         let at: f64 = x0
         let all: svg.PathBuf = svg.path_buf_new(8)
@@ -1150,16 +1171,30 @@ priv fn fill_within(mut p: Painter, line: svg.PathBuf, inside: svg.PathBuf, r: R
     hand_back(mut p, move hole, all)
 }
 
-/// Where glyphs come through the band from `y` to `y + high`, with a line's thickness to spare.
-priv fn crossed(p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, mut out: Vec<(f64, f64)>) {
+/// What decides where a glyph comes through a line.
+@derive(Copy, Eq, Hash)
+priv struct Band { font: u32, glyph: u32, size: u64, y: u64, high: u64 }
+
+/// Where glyphs come through the band from `y` to `y + high`, with a line's thickness to spare. Those that stand far outside of `x0` to `x1`
+/// are passed over: a line under every word would unpack the whole row each time.
+priv fn crossed(mut p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, x0: f64, x1: f64, mut out: Vec<(f64, f64)>) {
     let flat: svg.PathBuf = svg.path_buf_new(64)
     let base: f64 = std.f64.round(oy + l.base)
     for n in l.from..l.to {
         let c: Cell = cells[n]
         if c.kind != .Glyph || c.gone || f.fonts.len() == 0 { continue }
+        let near: f64 = f.look(c.frame).text.size * 3.0 + thick
+        if ox + c.x + c.dx + c.w < x0 - near || ox + c.x + c.dx > x1 + near { continue }
+        let size: f64 = f.look(c.frame).text.size
+        // The line as seen from the glyph.
+        let y: f64 = y - (base - c.dy)
+        let at: f64 = ox + c.x + c.dx
+        let key: Band = Band { font: c.font, glyph: c.glyph.to_u32(), size: size.to_bits(), y: y.to_bits(), high: high.to_bits() }
+        let known: Option<(f64, f64)> = try p.bands.get(key)
+        if known is .Some(b) { if b.1 >= b.0 { out.push((at + b.0 - thick, at + b.1 + thick)) }; continue }
         let one: view Font = f.fonts[c.font.to_u64()]
         flat.clear()
-        one.outline(c.glyph, ox + c.x + c.dx, base - c.dy, f.look(c.frame).text.size / one.upem, mut flat)
+        one.outline(c.glyph, 0.0, 0.0, size / one.upem, mut flat)
         let lo: f64 = 1e30
         let hi: f64 = -1e30
         let px: f64 = 0.0
@@ -1183,7 +1218,8 @@ priv fn crossed(p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: 
             px = x
             py = q
         }
-        if hi >= lo { out.push((lo - thick, hi + thick)) }
+        if hi >= lo { out.push((at + lo - thick, at + hi + thick)) }
+        p.bands.insert(key, (lo, hi))
     }
 }
 
