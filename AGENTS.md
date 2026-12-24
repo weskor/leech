@@ -56,8 +56,9 @@ Done:
   width of the nearest container.
 - `layout.blood`: blocks with meeting margins, lines of text, flex, positioned boxes, `@container`
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
-  controls. Boxes hang in one list of `Frame`s; `lay` answers with a height and remembers its last answer.
-- `grid.blood`: placing, track sizes, `auto-fill`, `subgrid` for rows. `table.blood`: column widths, spans,
+  controls, `aspect-ratio`, `align-content` on blocks. Boxes hang in one list of `Frame`s; `lay` answers with a height and
+  remembers its last answer. `Room` says what a box may be high and whether percentages inside have a height to refer to.
+- `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` for rows. `table.blood`: column widths, spans,
   shared borders, captions.
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host calls
   `wanted_pictures`, reads the bytes and passes a `read_picture` for each; `data:` URLs need no host.
@@ -97,21 +98,27 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next, in order:
-1. The layout gaps below, the common ones first.
-2. Dashes inside an SVG.
+Next: dashes inside an SVG.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
 Latin and Hebrew letters and numbers forced the other way. Only the heights of 625 Arabic texts differ, for the reason above. Bidi agrees with all of
 Unicode's own cases (BidiTest.txt and BidiCharacterTest.txt, 862,000); those files are not kept here.
 
-Of lines: 1,440 random paragraphs with Latin, Hebrew, Arabic, numbers, brackets, controls and inline boxes, 15 not within half a
+Of lines: 1,440 random paragraphs with Latin, Hebrew, Arabic, numbers, brackets, controls and inline boxes, 20 not within half a
 pixel of Chromium. Those are odd: `unicode-bidi: plaintext` with isolates, edges around a `<br>` in an isolate, `<bdo>` over Arabic.
 
-**Layout still has gaps the bench pages do not show.** Of 560 random pages of nested flex, grid, tables and positioned boxes, 143 have
-a box more than half a pixel off, and 144 when they run from right to left (two are wrong only then). Seen among them: collapsed table borders of 4 and 5 px,
-tables in `inline-flex`, `flex-direction: column` with `wrap`, and the narrowest width of grids inside grids.
+Of layout: random pages of nested flex, grid, tables and positioned boxes, counted as wrong when any box is more than half a
+pixel from Chromium's. Of 560 pages 1 is, and 2 when they run from right to left (147 and 150 before the gaps were closed). Of 560
+harsher ones, with heights, percentages, limits, ratios and overflow everywhere, 20 and 32 (337 and 339 before). The scripts
+that make these pages are not kept here. Known differences, left as they are:
+- the narrowest width of `fit-content(80px) auto` under an item that spans both, and of inline grids with items that have a ratio;
+- the width of a flex column whose items get theirs from a ratio, and of one that wraps with percentages for heights;
+- `grid-area` on a positioned box that is not a child of the grid itself, and `fit-content` with `max-height` and a ratio;
+- on purpose: collapsed borders of rows without borders, and an inline box's edge counted with the widest word.
+`safe` and `unsafe` are reported.
+
+After that, 7,500 damaged layouts with a wider list of properties: no failures.
 
 Fuzzed with text in both directions: 15,400 damaged pages, 60,000 damaged GSUB and as many GPOS tables, and 2,000 pages in five
 scripts with a damaged font. No failures. A paragraph of 30,000 Arabic words takes 0.46 s, and 20,000 accents on one letter end with a report.
@@ -122,10 +129,12 @@ on plain colours gave the same verdict, and the same contrast where it was too l
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
 
 Of the C interface, on this desktop: the shared library is 2.8 MB and needs only libc and libm. A page drawn from C came out
-byte for byte as from the command line, and so did four bench pages from WebAssembly in Node (3.4 MB, 1.2 MB
+byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (3.5 MB, 1.2 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
-600 random mixes of nested elements took at most 1.8 MB of stack.
+600 random mixes of nested elements took at most 2.1 MB of stack, and nested grids with an `aspect-ratio` 2.3 MB. **WebAssembly has
+1 MB**, which the compiler sets: nested grids and flex boxes stop the module there at 216 to 307 levels, plain blocks and inline
+blocks do not up to 511. A `wasm-ld` that adds `-z stack-size=4194304` took all of them to 511.
 
 ## Measuring
 
@@ -141,9 +150,9 @@ The first needs numpy and Pillow (`uv run --no-project --with numpy --with pillo
 compare every computed style and every box with the Chromium on this machine. Try `boxes.py --page` on a
 page of your own as well: the ten pages no longer find much.
 
-leech on 24 December 2026, with text in both directions, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.11%, 06 0.40%,
+leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.11%, 06 0.40%,
 07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 27 ms for a whole run including the
-PNG, 13 to 23 MB, 3.1 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
+PNG, 13 to 24 MB, 3.2 MB binary, 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,
@@ -174,6 +183,9 @@ and net, providers supplied by the host, a very fast cold start.
   30 cases. Take a plain `seed` for those and sweep them natively, as `style_tests.blood` does.
 - `flex: 1` has a basis of `0%`, which counts as `content` where the height is open. `Style.basis` holds
   it as zero pixels, so the difference still has to be made in layout.
+- `lay` remembers by width, height and `Room`. What else an answer comes to depend on has to go in `key_of`, or a box is taken
+  for one that was laid out before. For a height that is only needed to go on with, call `measure`: laying out twice per level
+  doubles the work at every level.
 - `currentcolor` is passed down as a word, not as a colour: it is `Ink.Auto` until painting.
 - Functions that call themselves for every level of a page keep their locals small: what needs a `Style` or a canvas
   goes in an `@inline(never)` helper that is done before going deeper. A level cost 10 KB of stack before that.
