@@ -144,6 +144,38 @@ priv fn draw_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32,
     all.tf = before
 }
 
+/// The element with the places and measures that its rules give it over those in its attributes; nothing when no rule does.
+@inline(never)
+priv fn placed(n: Node, s: Style, reach: [f64; 2]) -> Option<Node> {
+    if !(n.tag is "path" | "rect" | "circle" | "ellipse" | "image" | "use" | "foreignobject") { return .None }
+    // On a `<use>` only the place is a matter of style.
+    let sized: bool = n.tag is "rect" | "image" | "foreignobject"
+    if s.spots.len() == 0 && !(sized && (s.width != .Auto || s.height != .Auto)) { return .None }
+    let out: Node = n.clone()
+    let across: f64 = std.f64.sqrt((reach[0] * reach[0] + reach[1] * reach[1]) / 2.0)
+    for one in s.spots {
+        let fits: bool = match one.name { "d" => n.tag == "path", "cx" | "cy" => n.tag is "circle" | "ellipse", "r" => n.tag == "circle", "rx" | "ry" => n.tag is "rect" | "ellipse", "x" | "y" => sized || n.tag == "use", _ => sized }
+        if !fits { continue }
+        let whole: f64 = match one.name { "r" => across, "y" | "cy" | "ry" | "height" => reach[1], _ => reach[0] }
+        set_spot(mut out, one.name, if one.name == "d" { one.path.clone() } else { match exact_px(one.at, .Some(whole)) { .Some(v) => "$v", .None => "" } })
+    }
+    if sized { if exact_px(s.width, .Some(reach[0])) is .Some(v) { set_spot(mut out, "width", "$v") }; if exact_px(s.height, .Some(reach[1])) is .Some(v) { set_spot(mut out, "height", "$v") } }
+    .Some(move out)
+}
+
+/// Whether a rule gives an inner `<svg>` another place or size than its attributes do.
+@inline(never)
+priv fn placed_by_rule(n: Node, s: Style, reach: [f64; 2]) -> bool {
+    for one in s.spots { if one.name is "x" | "y" { return true } }
+    let own: [f64; 4] = box_in(n, reach)
+    ((exact_px(s.width, .Some(reach[0])) ?? own[2]) - own[2]).abs() > 0.01 || ((exact_px(s.height, .Some(reach[1])) ?? own[3]) - own[3]).abs() > 0.01
+}
+
+priv fn set_spot(mut n: Node, name: str, value: str) {
+    for i in 0..n.attrs.len() { if n.attrs[i].name == name { n.attrs[i].value = value.clone(); return } }
+    n.attrs.push(Attr { name: name.clone(), value: value.clone() })
+}
+
 /// Where an inner `<svg>` stands.
 priv fn box_in(n: Node, reach: [f64; 2]) -> [f64; 4] { [far(n, "x", reach[0], 0.0), far(n, "y", reach[1], 0.0), far(n, "width", reach[0], reach[0]), far(n, "height", reach[1], reach[1])] }
 
@@ -166,11 +198,12 @@ priv fn start_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32
     // In a clip a group does not count.
     if all.flat && !(n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "use") { return .Nothing }
     if start_effects(d, mut f, mut art, mut all, node, s, reach) { s.opacity = 1.0 }
-    if n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" { draw_shape(d, mut f, mut art, mut all, n, s, reach); return .Nothing }
-    if n.tag == "image" { draw_inlay(mut f, mut art, mut all, n, s, reach); return .Nothing }
+    if n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" { if placed(n, s, reach) is .Some(own) { draw_shape(d, mut f, mut art, mut all, own, s, reach) } else { draw_shape(d, mut f, mut art, mut all, n, s, reach) }; return .Nothing }
+    if n.tag == "image" { draw_inlay(mut f, mut art, mut all, placed(n, s, reach) ?? n.to_owned(), s, reach); return .Nothing }
     if n.tag == "text" { draw_label(d, mut f, mut art, mut all, node, s, reach); return .Nothing }
     if s.opacity < 1.0 { let _ = start_layer(mut f, mut art, mut all, n.line, s.opacity, .None) }
     if n.tag == "foreignobject" { draw_guest(d, mut f, mut art, mut all, node, s, reach); return .Nothing }
+    if n.tag == "svg" && placed_by_rule(n, s, reach) { f.css.say(n.line, "`x`, `y`, `width` and `height` from a rule do nothing on an `<svg>` inside another, as in Chromium: use the attributes") }
     let rest: Rest = match n.tag { "use" => .Use, "svg" => .View, _ => .Kids }
     all.styles.push(move s)
     rest
@@ -179,11 +212,12 @@ priv fn start_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32
 /// Draws what a `<use>` points at, as if it stood here.
 priv fn draw_use(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, reach: [f64; 2]) {
     let .Some(to) = used_by(d, mut f, all, node) else { return }
-    start_use(mut all, d.nodes[node.to_u64()], to, reach)
+    let own: Node = placed(d.nodes[node.to_u64()], all.styles[all.styles.len() - 1], reach) ?? d.nodes[node.to_u64()].clone()
+    start_use(mut all, own, to, reach)
     if !(d.nodes[to.to_u64()].tag is "symbol" | "svg") { draw_one(d, mut f, mut art, mut all, to, reach) } else {
         let (layers, sizes): (u64, u64) = (all.under.len(), all.sizes.len())
         if start_symbol(d, mut f, mut art, mut all, to) {
-            draw_view(d, mut f, mut art, mut all, to, box_used(d.nodes[node.to_u64()], d.nodes[to.to_u64()], reach))
+            draw_view(d, mut f, mut art, mut all, to, box_used(own, d.nodes[to.to_u64()], reach))
             all.styles.truncate(all.styles.len() - 1)
         }
         while all.under.len() > layers { end_layer(d, mut f, mut art, mut all) }

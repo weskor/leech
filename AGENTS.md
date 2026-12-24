@@ -129,6 +129,8 @@ Done:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
   at most a billion pixels, then a report. CSS transforms work inside drawings; the attribute is made into a declaration first.
+  `x`, `y`, `cx`, `cy`, `r`, `rx`, `ry`, `d`, `width` and `height` from a rule go over the attributes (`placed`, from `Style.spots`), but as in Chromium not on an inner `<svg>` (reported), and on a `<use>`
+  only `x` and `y`. What only points at a shape, as `<textPath>` and `offset-path` do, still sees its attributes.
 - `crisp.blood`: `shape-rendering` without soft edges: the outline becomes rectangles of whole pixels, which any paint can fill. A line thinner than a pixel is one pixel wide and fainter; Chromium makes it soft again
   as soon as it has a `stroke-linecap` or `-linejoin`, and this does not. `vector-effect: non-scaling-stroke` widens the path in the measures of the outer SVG (`Drawing.base`).
 - `effect.blood`: `<filter>`, on parts of a drawing and on boxes of the page: blur, offset, flood, blend, composite, merge, colours, morphology, shadow, tile, noise,
@@ -172,7 +174,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: CFF2, the light filters, `x`, `y`, `r` and the like as CSS properties in drawings.
+Next: CFF2, the light filters.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -248,6 +250,9 @@ Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<
 pixels: 19 have more than 20 pixels off by over a quarter of the scale. Of 1,200 more with radial gradients, boxes that cut off, `fill-rule` and
 `stroke-miterlimit` too, 28 have, and one of those more than 100, by its dashes. One difference on purpose: a gradient kept in a `display: none` SVG works here.
 20,000 damaged drawings: no failures. A page gets at most 100,000 elements in its SVGs, with those a `<use>` repeats, and then a report.
+
+Of shapes placed by rules: 900 random drawings of 100 by 100, counted with a shift of one pixel allowed: none has more than 20 pixels off by over a third of the scale. On purpose different and kept out:
+`transform-box: fill-box` on a `<use>` with an `x` or `y`, which Chromium forgets there and its own `getBBox` does not. 12,000 damaged ones: no failures.
 
 Of text in drawings: 1,248 random ones of 200 by 120 in Latin and Arabic, with nested `<tspan>`s and nearly every attribute above, against Chromium's
 pixels without hinting. Allowing a shift of one pixel, 14 have more than 150 pixels off by over a third of the scale and 71 more than 60. Those
