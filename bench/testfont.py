@@ -2,7 +2,7 @@
 
     uv run --no-project --with fonttools --with brotli python bench/testfont.py
 
-The same two files are in bench/more/fonts. It needs woff2_compress. Six glyphs of boxes and one round one, with weights from 100 to 900."""
+The same two files are in bench/more/fonts. It needs woff2_compress. Six glyphs of boxes and one round one, with weights from 100 to 900. The third is a WOFF with CFF2 outlines."""
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.tables.TupleVariation import TupleVariation
@@ -30,4 +30,33 @@ with tempfile.TemporaryDirectory() as tmp:
 fb.font.flavor = "woff"
 out = io.BytesIO()
 fb.font.save(out)
+print(base64.b64encode(out.getvalue()).decode())
+
+# The other kind of variable outlines, CFF2, in two parts with a subroutine each: number 0 of the first part draws a box that grows to
+# the right, that of the second one that grows upwards. `A` goes by the first, `o` by the second.
+from fontTools.misc.psCharStrings import T2CharString
+from fontTools.varLib import builder
+from fontTools.cffLib import FDSelect, SubrsIndex
+fb = FontBuilder(1000, isTTF=False); fb.setupGlyphOrder([".notdef", "space", "A", "o"]); fb.setupCharacterMap({32: "space", 65: "A", 111: "o"})
+fb.setupNameTable({"familyName": "Leech Test Two", "styleName": "Regular"}); fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+draw = lambda *ops: T2CharString(program=list(ops))
+fb.setupCFF2({".notdef": draw(), "space": draw(), "A": draw(-107, "callsubr"), "o": draw(-107, "callsubr")}, [{}, {}], [{"wght": (0, 1, 1)}, {"wght": (-1, -1, 0)}])
+top = fb.font["CFF2"].cff.topDictIndex[0]
+top.FDSelect = FDSelect(format=3); top.FDSelect.gidArray = [0, 0, 0, 1]
+top.CharStrings.fdSelect = top.FDSelect
+for part, ops in zip(top.FDArray, [
+    # Its width is 500, 200 more at 900 and 300 less at 100.
+    (50, 0, "rmoveto", 700, "vlineto", 500, 200, -300, 1, "blend", "hlineto", -700, "vlineto"),
+    (50, 0, "rmoveto", 400, "hlineto", 500, 200, -300, 1, "blend", "vlineto", -400, "hlineto")]):
+    part.Private.Subrs = SubrsIndex(); part.Private.Subrs.append(draw(*ops)); part.Private.Subrs[0].private = part.Private
+fb.setupHorizontalMetrics({".notdef": (500, 50), "space": (250, 0), "A": (600, 50), "o": (500, 50)}); fb.setupHorizontalHeader(ascent=800, descent=-200)
+fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, sTypoLineGap=0, usWinAscent=800, usWinDescent=200, sxHeight=500, sCapHeight=700, usWeightClass=400, fsSelection=0xC0); fb.setupPost(keepGlyphNames=False)
+# `A` grows wider with its box.
+store = builder.buildVarStore(builder.buildVarRegionList([{"wght": (0, 1, 1)}, {"wght": (-1, -1, 0)}], ["wght"]), [builder.buildVarData([0, 1], [(0, 0), (0, 0), (200, -300), (0, 0)], optimize=False)])
+from fontTools.ttLib import newTable
+from fontTools.ttLib.tables import otTables as ot
+fb.font["HVAR"] = h = newTable("HVAR"); h.table = ot.HVAR(); h.table.Version = 0x00010000; h.table.VarStore = store; h.table.AdvWidthMap = h.table.LsbMap = h.table.RsbMap = None
+fb.font.recalcTimestamp = False; fb.font["head"].created = fb.font["head"].modified = 0
+fb.font.flavor = "woff"
+out = io.BytesIO(); fb.font.save(out)
 print(base64.b64encode(out.getvalue()).decode())

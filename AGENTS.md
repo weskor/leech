@@ -28,17 +28,16 @@ where a choice costs the same, take the one that lets the tree change and be sty
 ## Where it stands (24 December 2026)
 
 Done:
-- `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF Type 2 outlines. Checked by eye on
-  Inter (CFF) and DejaVu Sans Mono (glyf). **No tests of its own yet**; nested CFF subroutine calls
-  are limited in depth but not in total work, so a hostile font can still be slow.
+- `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF and CFF2 outlines, also of fonts in parts, as the large Chinese and Japanese ones are (`cff_part`). A letter may take 200,000 steps, no more.
+  Its only tests are those in `files_tests.blood`.
 - `files.blood`: what a page asks for next to pictures: sheets by `<link>` and `@import`, and fonts by `@font-face` (`unicode-range`, `local()`, the
   `-override`s, `size-adjust`). The host asks `wanted` for names and answers with `add_file`, until nothing is left. Names in a sheet are as seen from the page
   (`resolved`). Lines of a sheet are counted from `FILE_LINES` times its number, so a line says which file it is in: `place_of`.
   What is on the page before layout says which fonts and instances are needed (`wishes_of`). Names on the page start from its first `<base href>` (`Dom.base`).
 - `woff.blood`, `brotli.blood`, `brotli_data.blood`: WOFF and WOFF2. No collections. Checked: 66 fonts packed with `woff2_compress` came back with the same
   127,590 glyphs, and 96 texts packed with `brotli` byte for byte.
-- `vary.blood`: variable fonts with `glyf` outlines (`gvar`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a copy of the font, at most 100
-  or 60 MB a page. `opsz` follows the size of text. Not `CFF2`. Bold letters for a font without them are made here too, as Skia does.
+- `vary.blood`: variable fonts with `glyf` or CFF2 outlines (`gvar`, `blend`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a copy of the font, at most 100
+  or 60 MB a page. `opsz` follows the size of text. Bold letters for a font without them are made here too, as Skia does.
 - `shape.blood`: which glyphs a text takes, from GSUB, as HarfBuzz does it: accents joined or parted, the forms of
   letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
   the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
@@ -174,7 +173,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: CFF2, the light filters.
+Next: the light filters.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -288,7 +287,9 @@ on plain colours gave the same verdict, and the same contrast where it was too l
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
 
 Of fonts: 17 variable ones from Google (Inter, Roboto Flex, Fraunces, Source Code Pro, Playfair Display, Noto Sans Arabic) as WOFF2 on one page: every box within half a pixel
-of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failures. The font for the tests is made by `bench/testfont.py`.
+of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failures. The fonts for the tests are made by `bench/testfont.py`.
+Of CFF and CFF2: 9,000 letters of Source Serif 4, Source Sans 3 and Source Han Sans (plain and variable) at seven places on their axes against the outlines fontTools gives, both drawn here: 2 differ, by a tenth of the
+scale. Chromium levels the strokes of two of these fonts to whole pixels even with hinting off, and this does not. After that 60,000 more damaged fonts: no failures.
 
 Of the C interface, on this desktop: the shared library is 3.7 MB and needs only libc and libm. A page drawn from C came out
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (4.2 MB, 1.6 MB

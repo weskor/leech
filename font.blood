@@ -56,7 +56,9 @@ pub struct Font {
 }
 
 @derive(Copy)
-priv struct CffTables { on: bool = false, chars: u64 = 0, gsubrs: u64 = 0, subrs: u64 = 0 }
+/// Offsets in the outlines: the letters, what they share, and for a font in parts which part each letter goes by (`pick`) and the list of
+/// those (`parts`). `new` is CFF2, whose lists are counted in 4 bytes, and `store` says how it goes along with the axes.
+priv struct CffTables { on: bool = false, new: bool = false, start: u64 = 0, chars: u64 = 0, gsubrs: u64 = 0, subrs: u64 = 0, pick: u64 = 0, parts: u64 = 0, store: u64 = 0 }
 
 priv fn b8(d: [u8], at: u64) -> u64 { if at < d.len { d[at].to_u64() } else { 0 } }
 priv fn b16(d: [u8], at: u64) -> u64 { (b8(d, at) << 8) | b8(d, at + 1) }
@@ -95,7 +97,7 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
             else if tag == 0x636D6170 { cmap = off }
             else if tag == 0x676C7966 { f.glyf = off }
             else if tag == 0x6C6F6361 { f.loca = off }
-            else if tag == 0x43464620 { cff = off }
+            else if tag == 0x43464620 || tag == 0x43464632 { cff = off }
             else if tag == 0x47504F53 { f.gpos = off }
             else if tag == 0x47535542 { f.gsub = off }
             else if tag == 0x47444546 { f.gdef = off }
@@ -239,7 +241,7 @@ fn Font.ready(mut f: Font, script: u64, backward: bool, wish: str) -> u64 {
 /// Appends the outline of `g` at `x`, `y` scaled by `s`, y pointing down.
 pub fn Font.outline(f: Font, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
     if g >= f.glyphs { return }
-    if f.cff.on { run_cff(f.data.view_of(), f.cff, g, x, y, s, mut out) } else { glyf_outline(f, g, x, y, s, s, 0, mut out) }
+    if f.cff.on { run_cff(f, g, x, y, s, mut out) } else { glyf_outline(f, g, x, y, s, s, 0, mut out) }
 }
 
 /// Where a glyph starts and ends in `glyf`.
@@ -344,14 +346,17 @@ priv fn signed8(v: u64) -> f64 { if v >= 128 { v.to_f64() - 256.0 } else { v.to_
 
 // ── CFF ─────────────────────────────────────────────────────────────────────────────────────
 
+/// How many items the INDEX at `t` has, and in how many bytes that is written.
+priv fn index_len(d: [u8], t: u64, new: bool) -> (u64, u64) { if new { (b32(d, t), 4) } else { (b16(d, t), 2) } }
+
 /// Item `i` of the INDEX at `t` as a byte range.
-priv fn index_item(d: [u8], t: u64, i: u64) -> (u64, u64) {
-    let n: u64 = b16(d, t)
+priv fn index_item(d: [u8], t: u64, i: u64, new: bool) -> (u64, u64) {
+    let (n, wide): (u64, u64) = index_len(d, t, new)
     if t == 0 || i >= n { return (0, 0) }
-    let z: u64 = b8(d, t + 2)
-    let base: u64 = t + 3 + (n + 1) * z - 1
-    let from: u64 = base + sized(d, t + 3 + i * z, z)
-    let to: u64 = base + sized(d, t + 3 + (i + 1) * z, z)
+    let z: u64 = b8(d, t + wide)
+    let base: u64 = t + wide + (n + 1) * z
+    let from: u64 = base + sized(d, t + wide + 1 + i * z, z)
+    let to: u64 = base + sized(d, t + wide + 1 + (i + 1) * z, z)
     if to < from || to > d.len { (0, 0) } else { (from, to) }
 }
 
@@ -371,7 +376,7 @@ priv fn dict_find(d: [u8], from: u64, to: u64, op: u64) -> Vec<f64> {
     while p < to {
         let b: u64 = b8(d, p)
         p += 1
-        if b <= 21 {
+        if b <= 27 {
             let o: u64 = b
             if b == 12 { o = 1200 + b8(d, p); p += 1 }
             if o == op { return args }
@@ -387,28 +392,78 @@ priv fn dict_find(d: [u8], from: u64, to: u64, op: u64) -> Vec<f64> {
 }
 
 priv fn read_cff(d: [u8], t: u64) -> CffTables {
-    let tops: u64 = index_end(d, t + b8(d, t + 2))
-    let (from, to) = index_item(d, tops, 0)
-    let gsubrs: u64 = index_end(d, index_end(d, tops))
-    let chars: Vec<f64> = dict_find(d, from, to, 17)
-    if chars.len() < 1 || chars[0] <= 0.0 { return CffTables {} }
-    let subrs: u64 = 0
-    let private: Vec<f64> = dict_find(d, from, to, 18)
-    if private.len() == 2 && private[1] > 0.0 && private[0] > 0.0 {
-        let at: u64 = t + private[1].to_u64()
-        let s: Vec<f64> = dict_find(d, at, at + private[0].to_u64(), 19)
-        if s.len() == 1 && s[0] > 0.0 { subrs = at + s[0].to_u64() }
+    let new: bool = b8(d, t) == 2
+    let (from, to, gsubrs): (u64, u64, u64) = (t + b8(d, t + 2), 0, 0)
+    if new { to = from + b16(d, t + 3); gsubrs = to } else {
+        let tops: u64 = index_end(d, from)
+        let (a, b): (u64, u64) = index_item(d, tops, 0, false)
+        from = a
+        to = b
+        gsubrs = index_end(d, index_end(d, tops))
     }
-    CffTables { on: true, chars: t + chars[0].to_u64(), gsubrs, subrs }
+    let place: Vec<u64> = []
+    // The letters, and for a font in parts which part each is from, and those parts.
+    for op in [17u64, 1237, 1236, 24] { let v: Vec<f64> = dict_find(d, from, to, op); place.push(if v.len() == 1 && v[0] > 0.0 { t + v[0].to_u64() } else { 0 }) }
+    if place[0] == 0 { return CffTables {} }
+    let subrs: u64 = if place[2] == 0 { private_of(d, t, from, to).0 } else { 0 }
+    CffTables { on: true, new, start: t, chars: place[0], gsubrs, subrs, pick: place[1], parts: place[2], store: if new && place[3] > 0 { place[3] + 2 } else { 0 } }
 }
 
-priv struct Pen { priv x: f64, priv y: f64, priv ox: f64, priv oy: f64, priv s: f64, priv open: bool, priv hints: u64, priv width_seen: bool, priv done: bool, priv st: Vec<f64> }
+/// What the letters of a part share, 0 for nothing, and by which list of regions they go.
+priv fn private_of(d: [u8], t: u64, from: u64, to: u64) -> (u64, u64) {
+    let private: Vec<f64> = dict_find(d, from, to, 18)
+    if private.len() != 2 || private[0] <= 0.0 || private[1] <= 0.0 { return (0, 0) }
+    let at: u64 = t + private[1].to_u64()
+    let end: u64 = std.num.min(at + private[0].to_u64(), d.len)
+    let s: Vec<f64> = dict_find(d, at, end, 19)
+    let v: Vec<f64> = dict_find(d, at, end, 22)
+    (if s.len() == 1 && s[0] > 0.0 { at + s[0].to_u64() } else { 0 }, if v.len() == 1 && v[0] > 0.0 { v[0].to_u64() } else { 0 })
+}
 
-priv fn run_cff(d: [u8], t: CffTables, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
-    let (from, to) = index_item(d, t.chars, g)
-    let pen: Pen = Pen { x: 0.0, y: 0.0, ox: x, oy: y, s, open: false, hints: 0, width_seen: false, done: false, st: [] }
-    charstring(d, t, from, to, 0, mut pen, mut out)
+/// The part of the font that a glyph is from.
+priv fn cff_part(d: [u8], t: u64, g: u64) -> u64 {
+    if t == 0 { return 0 }
+    let how: u64 = b8(d, t)
+    if how == 0 { return b8(d, t + 1 + g) }
+    if !(how is 3 | 4) { return 0 }
+    // Ranges, each up to the start of the next.
+    let (head, each): (u64, u64) = if how == 3 { (3, 3) } else { (5, 6) }
+    let (low, high): (u64, u64) = (0, if how == 3 { b16(d, t + 1) } else { b32(d, t + 1) })
+    while low + 1 < high {
+        let mid: u64 = (low + high) / 2
+        if sized(d, t + head + mid * each, each - each / 3) <= g { low = mid } else { high = mid }
+    }
+    sized(d, t + head + low * each + each - each / 3, each / 3)
+}
+
+/// `left` is how many steps the glyph may still take, `which` the list of regions that its changes go by, and `shares` how much of each counts.
+priv struct Pen { priv x: f64, priv y: f64, priv ox: f64, priv oy: f64, priv s: f64, priv open: bool, priv hints: u64, priv done: bool, priv st: Vec<f64>, priv left: u64, priv which: u64, priv shares: Option<Vec<f64>> }
+
+/// More than this no letter needs.
+priv const MOST_STEPS: u64 = 200_000
+
+priv fn run_cff(f: Font, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
+    let d: [u8] = f.data.view_of()
+    let (from, to) = index_item(d, f.cff.chars, g, f.cff.new)
+    let (subrs, which): (u64, u64) = (f.cff.subrs, 0)
+    if f.cff.parts > 0 { let (a, b) = index_item(d, f.cff.parts, cff_part(d, f.cff.pick, g), f.cff.new); let (own, list) = private_of(d, f.cff.start, a, b); subrs = own; which = list }
+    let pen: Pen = Pen { x: 0.0, y: 0.0, ox: x, oy: y, s, open: false, hints: 0, done: false, st: [], left: MOST_STEPS, which, shares: .None }
+    charstring(f, subrs, from, to, 0, mut pen, mut out)
     if pen.open { out.close() }
+}
+
+/// Numbers with their changes along the axes become numbers: the first ones on the stack, then for each its changes, then how many there are.
+priv fn blend_cff(f: Font, mut p: Pen) {
+    if p.shares is .None { p.shares = .Some(region_shares(f, p.which)) }
+    let n: u64 = p.st.len()
+    let .Some(shares) = p.shares.clone() else { return }
+    let k: u64 = shares.len()
+    if n == 0 || !(p.st[n - 1] >= 0.0) { p.done = true; return }
+    let many: u64 = p.st[n - 1].to_u64()
+    if many * (k + 1) + 1 > n { p.done = true; return }
+    let from: u64 = n - 1 - many * (k + 1)
+    for i in 0..many { let sum: f64 = 0.0; for j in 0..k { sum += p.st[from + many + i * k + j] * shares[j] }; p.st[from + i] += sum }
+    p.st.truncate(from + many)
 }
 
 priv fn pen_line(mut p: Pen, dx: f64, dy: f64, mut out: svg.PathBuf) { p.x += dx; p.y += dy; out.line_to(p.ox + p.x * p.s, p.oy - p.y * p.s) }
@@ -433,10 +488,13 @@ priv fn pen_move(mut p: Pen, dx: f64, dy: f64, mut out: svg.PathBuf) {
 
 priv fn subr_bias(n: u64) -> f64 { if n < 1240 { 107.0 } else if n < 33900 { 1131.0 } else { 32768.0 } }
 
-priv fn charstring(d: [u8], t: CffTables, from: u64, to: u64, depth: u64, mut p: Pen, mut out: svg.PathBuf) {
+priv fn charstring(f: Font, subrs: u64, from: u64, to: u64, depth: u64, mut p: Pen, mut out: svg.PathBuf) {
     if depth > 10 { return }
+    let d: [u8] = f.data.view_of()
     let i: u64 = from
     while i < to && !p.done {
+        if p.left == 0 { p.done = true; return }
+        p.left -= 1
         let b: u64 = b8(d, i)
         i += 1
         if b == 28 { p.st.push(s16(d, i)); i += 2; continue }
@@ -449,21 +507,23 @@ priv fn charstring(d: [u8], t: CffTables, from: u64, to: u64, depth: u64, mut p:
             continue
         }
         if b == 10 || b == 29 {
-            let at: u64 = if b == 10 { t.subrs } else { t.gsubrs }
+            let at: u64 = if b == 10 { subrs } else { f.cff.gsubrs }
             let n: u64 = p.st.len()
             if n == 0 || at == 0 { p.done = true; return }
-            let ix: f64 = p.st[n - 1] + subr_bias(b16(d, at))
+            let ix: f64 = p.st[n - 1] + subr_bias(index_len(d, at, f.cff.new).0)
             p.st.truncate(n - 1)
             if ix < 0.0 { p.done = true; return }
-            let (sf, sto) = index_item(d, at, ix.to_u64())
-            charstring(d, t, sf, sto, depth + 1, mut p, mut out)
+            let (sf, sto) = index_item(d, at, ix.to_u64(), f.cff.new)
+            charstring(f, subrs, sf, sto, depth + 1, mut p, mut out)
             continue
         }
         if b == 11 { return }
+        if f.cff.new && b == 16 { blend_cff(f, mut p); continue }
+        if f.cff.new && b == 15 { let last: Option<f64> = try p.st.pop(); if last is .Some(v) { p.which = if v > 0.0 { v.to_u64() } else { 0 }; p.shares = .None }; continue }
         let a: Vec<f64> = std.mem.take(mut p.st)
         let n: u64 = a.len()
-        if b == 1 || b == 3 || b == 18 || b == 23 { p.hints += n / 2; p.width_seen = true }
-        else if b == 19 || b == 20 { p.hints += n / 2; p.width_seen = true; i += (p.hints + 7) / 8 }
+        if b == 1 || b == 3 || b == 18 || b == 23 { p.hints += n / 2 }
+        else if b == 19 || b == 20 { p.hints += n / 2; i += (p.hints + 7) / 8 }
         else if b == 21 { if n >= 2 { pen_move(mut p, a[n - 2], a[n - 1], mut out) } }
         else if b == 22 { if n >= 1 { pen_move(mut p, a[n - 1], 0.0, mut out) } }
         else if b == 4 { if n >= 1 { pen_move(mut p, 0.0, a[n - 1], mut out) } }
