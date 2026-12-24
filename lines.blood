@@ -180,9 +180,9 @@ priv fn check_text(mut f: Flow, d: Dom, id: u32) {
     let missing: str = ""
     let hard: u64 = 0
     let unbroken: bool = false
-    let soft: bool = false
     let lone: Option<u32> = .None
     let part: Vec<Letter> = []
+    if f.look(id).text.hyphens == "auto" { let line: u32 = line_of(f, d, id); f.css.say(line, "`hyphens: auto` parts words only at soft hyphens: there is no dictionary here") }
     let simple: bool = true
     for c in f.frames[id.to_u64()].text.chars() { if c >= 0x80 { simple = false; break } }
     if simple { return }
@@ -194,7 +194,6 @@ priv fn check_text(mut f: Flow, d: Dom, id: u32) {
         let c: u32 = all[i]
         if c == ' ' || c == '\n' || c == '\t' || c == '\r' { continue }
         let k: u64 = kind_of(c)
-        if c == 0xAD { soft = true }
         let script: u64 = script_in(k)
         if hard == 0 && beyond_us(script) { hard = script }
         if SCRIPTS[script] is 0x74686169 | 0x6C616F20 { unbroken = true }
@@ -212,7 +211,6 @@ priv fn check_text(mut f: Flow, d: Dom, id: u32) {
     if missing != "" { f.css.say(line, "no font has `$missing`, so an empty box is drawn") }
     if hard != 0 { f.css.say(line, "text in the script `${script_name(hard)}` is drawn letter by letter, while its letters should change places or join") }
     if unbroken { f.css.say(line, "Thai and Lao text only breaks at spaces, not between words") }
-    if soft { f.css.say(line, "a soft hyphen never breaks a word yet") }
     if lone is .Some(i) { let name: str = f.fonts[i.to_u64()].family.clone(); f.css.say(line, "the font `$name` has no forms for letters that join, so they stand apart") }
 }
 
@@ -310,6 +308,7 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
         }
         while next < i { if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
     }
+    settle_hyphens(mut out)
     out
 }
 
@@ -337,6 +336,28 @@ priv fn add_other(x: Step, mut last: u32, mut out: Vec<Cell>) {
     out.push(Cell { kind: x.kind, frame: x.frame, w: x.w, split: x.split, level: x.level })
 }
 
+/// The hyphen that shows where a word is parted: its font, glyph and width.
+priv fn hyphen_of(f: Flow, id: u32) -> (u32, u64, f64) {
+    let t: view TextStyle = f.look(id).text
+    if f.fonts.len() == 0 { return (0, 0, t.size * 0.5) }
+    let font: u32 = f.faces[f.frames[id.to_u64()].style.to_u64()]
+    let one: view Font = f.fonts[font.to_u64()]
+    let glyph: u64 = 0
+    for c in t.hyphen.chars() { if glyph == 0 { glyph = one.glyph(c) } }
+    if t.hyphen == "auto" { glyph = one.glyph(0x2010); if glyph == 0 { glyph = one.glyph('-') } }
+    (font, glyph, if t.hyphen == "" { 0.0 } else { one.advance(glyph) * cut64(t.size) / one.upem })
+}
+
+/// A soft hyphen at the end parts nothing. Before a space of the same text it does not either, but it shows where the line ends after that.
+priv fn settle_hyphens(mut cells: Vec<Cell>) {
+    for i in 0..cells.len() {
+        if cells[i].shy < 0.0 { continue }
+        let k: u64 = i + 1
+        while k < cells.len() && cells[k].kind is .Open | .Close | .Wall { k += 1 }
+        if k == i + 1 && k < cells.len() && cells[k].kind == .Space && cells[k].frame == cells[i].frame { cells[i].split = false } else if k == cells.len() || cells[k].kind is .Space | .Tab | .Newline { cells[i].shy = -1.0; cells[i].split = false }
+    }
+}
+
 /// What is on either side of these does not run together, even when it runs the same way.
 priv fn walls_off(way: u64) -> bool { isolates(way) || way == PDI }
 
@@ -347,10 +368,25 @@ priv fn may_split(mut out: Vec<Cell>) {
     if n > 0 { out[n - 1].split = true }
 }
 
+/// Lets no line end at the last soft hyphen.
+priv fn shut_hyphen(mut out: Vec<Cell>) {
+    let n: u64 = out.len()
+    while n > 0 && out[n - 1].shy < 0.0 { n -= 1 }
+    if n > 0 { out[n - 1].shy = -1.0; out[n - 1].split = false }
+}
+
 /// Works out the width of a letter and whether a line may end around it.
 priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>) {
     let t: view TextStyle = f.look(x.frame).text
     let k: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: view Font = f.fonts[x.font.to_u64()]; cut64(t.size) / one.upem }
+    if y.c == 0xAD && !t.nowrap && t.hyphens != "none" {
+        let (font, glyph, wide) = hyphen_of(f, x.frame)
+        // Of two in a row the last one counts.
+        if last == 0xAD { shut_hyphen(mut out) }
+        out.push(Cell { kind: .Hidden, frame: x.frame, font, glyph, split: true, level: x.level, shy: wide })
+        last = 0xAD
+        return
+    }
     if y.hidden || (f.fonts.len() == 0 && is_hidden(y.kind)) {
         if y.split { may_split(mut out); last = 0 }
         if y.c == 0x200D || y.c == 0x2060 || y.c == 0xFEFF { last = 0x2060 }
@@ -366,6 +402,11 @@ priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>)
     // Letters that join stay joined.
     if !tied && (y.c == ' ' || y.c == 0xA0 || !joins_letters(x.script)) { w += t.spacing }
     let white: bool = y.c == ' ' || y.c == '\t'
+    // A soft hyphen is a place to end a line already, unless what follows may not start one.
+    if last == 0xAD {
+        if !white && !splits_between(0x65E5, y.c) { shut_hyphen(mut out) }
+        last = 0
+    }
     if !tied && last != 0 && !white && !t.nowrap && (if t.word_break is "normal" | "break-word" { splits_between(last, y.c) } else { splits_by(t.word_break, last, y.c) }) { may_split(mut out) }
     if y.c == ' ' || y.c == 0xA0 { w += t.word_spacing }
     if tied && y.split && !white { let n: u64 = out.len(); out[n - 1].split = false }

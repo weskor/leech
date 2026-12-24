@@ -51,6 +51,7 @@ Done:
   directions, scripts, shaping across elements without edges, and the pieces of inline boxes in such a line.
   Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character, and a second one for
   `word-break: break-all`. Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
+- Soft hyphens: `Cell.shy` is the width of the hyphen, which is there only when the line ends at it. The widest line, the narrowest width and evened-out lines count it.
 - `direction`, `dir`, `unicode-bidi` and all names for the start and end of a line. A box from right to left is laid out as one from
   left to right with its sides swapped, and `turn_kids` turns the places around at the end.
 - `html.blood`: tokenizer with source lines. Knows the 252 characters HTML 4 has names for and reports others. A page without a doctype is
@@ -160,7 +161,7 @@ Done:
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
-lines that break between words, soft hyphens,
+lines that break between words, `hyphens: auto` (parts words at soft hyphens only, as there is no dictionary), a `hyphenate-character` of more than one character,
 colour profiles (reported for JPEG and PNG only), `<video>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
@@ -173,7 +174,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: soft hyphens, and what else the list above names.
+Next: parts of pages of real sites that still differ, then what else the list above names.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -190,6 +191,9 @@ Of `text-wrap: balance`: 28,000 words in inline boxes in some 1,900 paragraphs, 
 characters as in Chromium, but for 7 of the 2,401 with `break-all`. Of 1,200 random paragraphs with
 `overflow-wrap`, `word-break` and `nowrap` on parts of them, many of them 30 pixels wide or less, 220 have a box off (470 before this was done per letter). Of the short ones most
 have a `<br>` or an empty inline box, or are a quarter of a pixel apart where a word is broken.
+
+Of soft hyphens: of 1,200 random paragraphs with them in plain words 22 have a box off, of 1,200 with elements and spaces right around them 95. With `text-wrap: balance` on all of them 30 of 500 are off
+(9 without the hyphens), with `pretty` 36 (1 without): Chromium also redoes the lines when the last but one ends in a hyphen, and what it then chooses was not found out. 8,000 damaged layouts: no failures.
 
 Of `revert`, `revert-layer`, `all` and the like: 160 random cascades with layers, 636,000 computed values against Chromium's. All agree but for the padding of table cells, which Chromium takes from
 `cellpadding`, as the standard does not.
