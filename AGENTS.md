@@ -126,6 +126,8 @@ Done:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
   at most a billion pixels, then a report. CSS transforms work inside drawings; the attribute is made into a declaration first.
+- `crisp.blood`: `shape-rendering` without soft edges: the outline becomes rectangles of whole pixels, which any paint can fill. A line thinner than a pixel is one pixel wide and fainter; Chromium makes it soft again
+  as soon as it has a `stroke-linecap` or `-linejoin`, and this does not. `vector-effect: non-scaling-stroke` widens the path in the measures of the outer SVG (`Drawing.base`).
 - `effect.blood`: `<filter>`, on parts of a drawing and on boxes of the page: blur, offset, flood, blend, composite, merge, colours, morphology, shadow, tile, noise,
   displacement and `feImage` with a file. Light, `feConvolveMatrix` and `stitchTiles` are reported, and so is what works along the screen in a turned drawing. `Pane` is a picture on the way,
   with its colours as light or as written. Blurs are true Gaussians, where Chromium takes three boxes and leaves blurs under 0.8 pixels out.
@@ -152,7 +154,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
-colour profiles (reported for JPEG and PNG only), `<video>`, `vector-effect`, `<textPath>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+colour profiles (reported for JPEG and PNG only), `<video>`, `<textPath>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -164,7 +166,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `shape-rendering`, `vector-effect`.
+Next: `<textPath>`, `<foreignObject>`, `text-wrap: balance` with inline boxes.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -252,7 +254,7 @@ with CSS transforms 62 and 19, as Chromium filters a turned drawing before it tu
 
 Of dashes: 1,200 random drawings of 100 by 100 against Chromium's pixels. 135 have more than 20 pixels off by over a quarter of the scale,
 nearly all by small amounts: dense dashes on curves, which Chromium measures more coarsely (measuring finer here changes nothing), and strokes that
-run over themselves. 20,000 damaged paths and dash lists: no failures. A page gets at most 300,000 dashes, then a report.
+run over themselves. 20,000 damaged paths and dash lists: no failures. With strokes that keep their width, 1,200 others: 40, 2 of them more than 100. A page gets at most 300,000 dashes, then a report.
 
 Fuzzed with text in both directions: 15,400 damaged pages, 60,000 damaged GSUB and as many GPOS tables, and 2,000 pages in five
 scripts with a damaged font. No failures. A paragraph of 30,000 Arabic words takes 0.46 s, and 20,000 accents on one letter end with a report.

@@ -41,6 +41,8 @@ priv struct Drawing {
     /// From where the drawing is to the canvas, and to the `viewBox` of the whole.
     priv tf: svg.Transform,
     priv to_box: svg.Transform,
+    /// From the box of the whole to the canvas: what a stroke that does not scale is measured in.
+    priv base: svg.Transform,
     priv root: u32,
     priv size: [f64; 2],
     /// Whether the whole is cut off at its own box.
@@ -48,6 +50,8 @@ priv struct Drawing {
     /// Whether only the outlines count, for a clip, and whether nothing is drawn at all, to see how large something is.
     priv flat: bool = false,
     priv dry: bool = false,
+    /// Whether what is drawn now has no soft edges.
+    priv crisp: bool = false,
     priv sizes: Vec<Grown> = [],
     priv tiles: Vec<Tile> = [],
     /// What the line that a marker stands on is filled and drawn with.
@@ -62,9 +66,8 @@ priv fn draw_svg(mut cv: svg.Canvas, mut art: Art, d: Dom, mut f: Flow, node: u3
     if art.spare.len() > 0 && (art.spare[0].width != cv.width || art.spare[0].height != cv.height) { art.spare.clear() }
     let whole: svg.Transform = svg.tf_mul(tf, fit_view(mut f, n, box, w, h, line))
     let .Some(back) = whole.invert() else { return }
-    let all: Drawing = Drawing { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, tf: whole, to_box: back, root: node, size: [box[2], box[3]], cut: clips(s) }
+    let all: Drawing = Drawing { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, tf: whole, base: tf, to_box: back, root: node, size: [box[2], box[3]], cut: clips(s) }
     std.mem.swap(mut cv, mut all.cv)
-    what_it_cannot(mut f, n)
     all.styles.push(s.clone())
     art.look(f, d)
     if art.mixes == 2 { let _ = start_layer(mut f, mut art, mut all, line, 1.0, .None) }
@@ -326,16 +329,12 @@ priv fn touched(path: svg.PathBuf, tf: svg.Transform, cv: svg.Canvas) -> Area {
 /// Goes where `transform` and the like say. The attribute has been made into a declaration.
 @inline(never)
 priv fn turn_in(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, s: Style, reach: [f64; 2]) {
-    what_it_cannot(mut f, d.nodes[node.to_u64()])
     if !moved(s) { return }
     let r: Rect = if s.pivot_box == "view-box" { Rect { x: 0.0, y: 0.0, w: reach[0], h: reach[1] } } else { box_of_drawn(d, mut f, mut art, mut all, node, s, reach) }
     all.tf = svg.tf_mul(all.tf, if is_led(s) { transform_of(led_drawn(d, mut f, s, r, d.nodes[node.to_u64()].line), r) } else { transform_of(s, r) })
     if all.sizes.len() > 0 { start_size(mut all) }
 }
 
-priv fn what_it_cannot(mut f: Flow, n: Node) {
-    for a in n.attrs { if a.name == "vector-effect" { if !(a.value is "none" | "normal") { f.css.say(n.line, "`${a.name}` inside an SVG does nothing yet") } } }
-}
 
 /// What a shape is filled or drawn with. A gradient is one of `Drawing.pours`, `tf` leads from its measures to those of
 /// the shape, and `at` is x1, y1, x2 and y2, or cx, cy, r, fx, fy and fr.
@@ -364,25 +363,40 @@ priv fn ink_shape(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, n: Node, 
     let stroke: Paint = if t.stroke_width > 0.0 { paint_for(d, mut f, mut all, n, path, over, reach, "stroke", t.stroke, t.stroke_from, t.color) } else { Paint {} }
     if t.visibility != "visible" { return }
     let line: svg.PathBuf = svg.path_buf_new(16)
+    let faint: f64 = 1.0
     if stroke.kind != .Nothing {
         let how: svg.StrokeStyle = stroke_style(t)
+        // A line without soft edges is a pixel wide at least, and as faint as it should be thin.
+        let pixel: f64 = 1.0 / std.f64.max(if s.steady { all.base.max_scale() } else { all.tf.max_scale() }, 1e-9)
+        if t.crisp && over is .None && how.width < pixel { faint = how.width / pixel; how.width = pixel }
         let fine: f64 = std.f64.max(0.08 / all.tf.max_scale(), 1e-9)
         // What `lengthAdjust` makes wider gets a wider stroke too.
         let narrow: svg.PathBuf = svg.path_buf_new(16)
         if wide != 1.0 { narrow = path.clone(); bend(mut narrow, 0, svg.tf_scale(1.0 / wide, 1.0)) }
         let shape: view svg.PathBuf = if wide != 1.0 { narrow } else { path }
-        if dashes_of(n, shape, s, reach, mut f.css.dashes_left) is .Some(dashed) { svg.expand_stroke(dashed, how, fine, mut art.strokes, mut line) } else { svg.expand_stroke(shape, how, fine, mut art.strokes, mut line) }
+        if s.steady {
+            // Made where the page measures, and brought back from there.
+            let out: svg.Transform = svg.tf_mul(all.base.invert() ?? svg.tf_identity(), all.tf)
+            let fine: f64 = std.f64.max(0.08 / all.base.max_scale(), 1e-9)
+            let laid: svg.PathBuf = shape.to_owned()
+            bend(mut laid, 0, out)
+            if dashes_of(n, laid, s, reach, mut f.css.dashes_left) is .Some(dashed) { svg.expand_stroke(dashed, how, fine, mut art.strokes, mut line) } else { svg.expand_stroke(laid, how, fine, mut art.strokes, mut line) }
+            match out.invert() { .Some(back) => bend(mut line, 0, back), .None => { line = svg.path_buf_new(0) } }
+        } else if dashes_of(n, shape, s, reach, mut f.css.dashes_left) is .Some(dashed) { svg.expand_stroke(dashed, how, fine, mut art.strokes, mut line) } else { svg.expand_stroke(shape, how, fine, mut art.strokes, mut line) }
         if wide != 1.0 { bend(mut line, 0, svg.tf_scale(wide, 1.0)) }
     }
+    // Letters stay soft.
+    all.crisp = t.crisp && over is .None
     // Both together are see-through as one.
     let by: f64 = opacity
     let layers: u64 = all.under.len()
     if by < 1.0 && fill.kind != .Nothing && !line.is_empty() && start_layer(mut f, mut art, mut all, n.line, by, .None) { by = 1.0 }
-    if t.stroke_first { put(mut art, mut all, line, .NonZero, stroke, t.stroke_opacity * by) }
+    if t.stroke_first { put(mut art, mut all, line, .NonZero, stroke, t.stroke_opacity * faint * by) }
     // Letters are not shapes with a rule of their own.
     put(mut art, mut all, path, if t.even && over is .None { .EvenOdd } else { .NonZero }, fill, t.fill_opacity * by)
-    if !t.stroke_first { put(mut art, mut all, line, .NonZero, stroke, t.stroke_opacity * by) }
+    if !t.stroke_first { put(mut art, mut all, line, .NonZero, stroke, t.stroke_opacity * faint * by) }
     if all.under.len() > layers { end_layer(d, mut f, mut art, mut all) }
+    all.crisp = false
 }
 
 priv fn stroke_style(t: TextStyle) -> svg.StrokeStyle {
@@ -395,24 +409,27 @@ priv fn stroke_style(t: TextStyle) -> svg.StrokeStyle {
 
 /// Fills an outline.
 @inline(never)
-priv fn put(mut art: Art, mut all: Drawing, path: svg.PathBuf, rule: svg.FillRule, p: Paint, opacity: f64) {
-    if p.kind == .Nothing || path.is_empty() || opacity <= 0.0 { return }
-    let a: Area = touched(path, all.tf, all.cv)
+priv fn put(mut art: Art, mut all: Drawing, whole: svg.PathBuf, rule: svg.FillRule, p: Paint, opacity: f64) {
+    if p.kind == .Nothing || whole.is_empty() || opacity <= 0.0 { return }
+    let a: Area = touched(whole, all.tf, all.cv)
     if no_area(a) { return }
     all.used = both_areas(all.used, a)
-    if p.kind == .Flat { svg.raster_fill_solid(mut all.cv, path, all.tf, rule, packed(Color { a: p.color.a * opacity, ..p.color }), mut art.sc); return }
+    let made: svg.PathBuf = if all.crisp { in_pixels(whole, all.tf, rule == .EvenOdd, all.cv.width, all.cv.height) } else { svg.path_buf_new(0) }
+    let path: view svg.PathBuf = if all.crisp { made } else { whole }
+    let tf: svg.Transform = if all.crisp { svg.tf_identity() } else { all.tf }
+    if p.kind == .Flat { svg.raster_fill_solid(mut all.cv, path, tf, rule, packed(Color { a: p.color.a * opacity, ..p.color }), mut art.sc); return }
     let into: svg.Transform = svg.tf_mul(all.tf, p.tf)
     if p.kind == .Line {
         all.pours[p.which].line.x1 = p.at[0]
         all.pours[p.which].line.y1 = p.at[1]
         all.pours[p.which].line.x2 = p.at[2]
         all.pours[p.which].line.y2 = p.at[3]
-        if svg.prepare_linear_gradient(all.pours[p.which].line, into, svg.bbox_empty(), opacity, mut art.shader) { svg.raster_fill_gradient(mut all.cv, path, all.tf, rule, art.shader, mut art.sc) }
+        if svg.prepare_linear_gradient(all.pours[p.which].line, into, svg.bbox_empty(), opacity, mut art.shader) { svg.raster_fill_gradient(mut all.cv, path, tf, rule, art.shader, mut art.sc) }
         return
     }
     let .Some(back) = into.invert() else { return }
     let mask: svg.Canvas = art.empty(all.cv)
-    svg.raster_fill_solid(mut mask, path, all.tf, rule, 0xFFFFFFFF, mut art.sc)
+    svg.raster_fill_solid(mut mask, path, tf, rule, 0xFFFFFFFF, mut art.sc)
     if p.kind == .Tiles { pour_tiles(mut all.cv, mask, a, all.tiles[p.which].cv, p.at, back, byte_of(opacity)) } else { pour_round(mut all.cv, mask, a, all.pours[p.which], p.at, back, byte_of(opacity)) }
     wipe(mut mask, a)
     art.spare.push(move mask)
