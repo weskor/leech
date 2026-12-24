@@ -399,17 +399,20 @@ priv fn show(mut p: Painter, d: Dom, mut f: Flow, id: u32, which: u32, path: svg
     let scale: f64 = p.tf.max_scale()
     let line: u32 = line_of(f, d, id)
     // A photograph is kept by how often it was halved, an SVG by its size.
-    let (kw, kh): (u64, u64) = if f.pictures[which.to_u64()].art is .None { (halvings(f.pictures[which.to_u64()], tile.w * scale, tile.h * scale).to_u64(), 0) } else { ((tile.w * scale).to_u64(), (tile.h * scale).to_u64()) }
-    let .Some(cv) = move unpacked_for(mut p, mut f, which, tile.w * scale, tile.h * scale, kw, kh, line) else { return }
+    // In blocks it is unpacked whole, so that every pixel is one of its own.
+    let blocky: bool = f.look(id).text.grain is "pixelated" | "crisp-edges" && f.pictures[which.to_u64()].art is .None
+    let (uw, uh): (f64, f64) = if blocky { (f.pictures[which.to_u64()].w, f.pictures[which.to_u64()].h) } else { (tile.w * scale, tile.h * scale) }
+    let (kw, kh): (u64, u64) = if blocky { (0, 0) } else if f.pictures[which.to_u64()].art is .None { (halvings(f.pictures[which.to_u64()], tile.w * scale, tile.h * scale).to_u64(), 0) } else { ((tile.w * scale).to_u64(), (tile.h * scale).to_u64()) }
+    let .Some(cv) = move unpacked_for(mut p, mut f, which, uw, uh, kw, kh, line) else { return }
     let mask: svg.Canvas = mask_of(mut p, path)
     if p.crop is .Some(c) {
-        pour_part(mut p, mask, a, cv, tile, c, back)
+        pour_part(mut p, mask, a, cv, tile, c, back, blocky)
         hand_back(mut p, move mask, a)
         p.kept.push(Unpacked { which, w: kw, h: kh, cv: move cv })
         return
     }
     let covers: bool = tile.x <= r.x + 0.01 && tile.y <= r.y + 0.01 && tile.x + tile.w >= r.x + r.w - 0.01 && tile.y + tile.h >= r.y + r.h - 0.01
-    pour_picture(mut p.cv, mask, a, cv, [tile.x, tile.y, tile.w, tile.h], step, covers, back)
+    pour_picture(mut p.cv, mask, a, cv, [tile.x, tile.y, tile.w, tile.h], step, covers, back, blocky)
     hand_back(mut p, move mask, a)
     // Enough for the icons and avatars of a page that uses them many times over.
     let held: u64 = cv.width * cv.height
@@ -514,8 +517,8 @@ priv fn is_bare(f: Flow, id: u32) -> bool {
     true
 }
 
-/// Shadows, background and border of a box. `first` and `last` say whether an inline box starts and ends here.
-priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Rect, first: bool, last: bool) {
+/// Shadows, background and border of a box. `long` is where all pieces of an inline box would be on one line. `first` and `last` say whether an inline box starts and ends here.
+priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Rect, long: Rect, first: bool, last: bool) {
     let over: f64 = std.f64.round(f.frames[id.to_u64()].over)
     let r: Rect = Rect { y: box.y + over, h: box.h - over - std.f64.round(f.frames[id.to_u64()].under), ..box }
     if s.display == "table-cell" && s.text.empty_cells == "hide" && s.text.collapse != "collapse" && is_bare(f, id) { return }
@@ -532,8 +535,19 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     let inner: Rect = inset(r, edge)
     let boxes: Boxes = boxes_for(s, r, edge, round)
     let clip: str = last_clip(s.back)
+    // One whose parts mix with each other is put together on a canvas of its own.
+    let apart: bool = mixes_inside(s)
+    let ground: svg.Canvas = if apart { fresh(mut p) } else { svg.Canvas { width: 0, height: 0, pixels: [] } }
+    if apart { std.mem.swap(mut p.cv, mut ground) }
     if s.background.a > 0.0 { fill(mut p, if clip == "text" { text_path(p, f, id) } else { clip_of(boxes, clip) }, s.background) }
+    if long.w != box.w { boxes.long = .Some(three_boxes(boxes_for(s, long, s.border, Corners {}))) }
     backdrop(mut p, d, mut f, id, s, boxes, .None)
+    if apart {
+        std.mem.swap(mut p.cv, mut ground)
+        let a: Area = reach_of(p, grown(r, 1.0))
+        if !no_area(a) { merge(mut p.cv, ground, a, 1.0, "normal") }
+        hand_back(mut p, move ground, a)
+    }
     for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inner, shrunk(round, edge)) } }
     // Shared table borders are drawn by the table.
     if (s.text.collapse == "collapse" && s.display is "table" | "inline-table" | "table-cell") { return }
@@ -1014,20 +1028,28 @@ priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cel
     let y: f64 = f.frames[i].y
     let order: Vec<u64> = [k for k in 0..parts.len()]
     order.sort_by { (a: u64, b: u64) -> Ordering => if parts[a].frame == parts[b].frame { a.cmp(b) } else { parts[a].frame.cmp(parts[b].frame) } }
-    for k in order {
+    // How wide all pieces of a box are, and how far this one is in them.
+    let (whole, past): (f64, f64) = (0.0, 0.0)
+    for n in 0..order.len() {
+        let k: u64 = order[n]
         let q: Part = parts[k]
+        if n == 0 || parts[order[n - 1]].frame != q.frame { past = 0.0; whole = q.w; let m: u64 = n + 1; while m < order.len() && parts[order[m]].frame == q.frame { whole += parts[order[m]].w; m += 1 } }
+        let before: f64 = if f.look(q.frame).text.rtl { whole - past - q.w } else { past }
+        past += q.w
         if !draws_apart(f, q.frame) && !near_canvas(p, Rect { x: x + q.x - 2.0, y: y + q.y - 2.0, w: q.w + 4.0, h: q.h + 4.0 }) { continue }
         let s: Style = f.look(q.frame).to_owned()
         if s.filters.len() > 0 || s.mask.len() > 0 || s.blend != "normal" { report(mut f, d, q.frame, "`filter`, `mask` and `mix-blend-mode` do nothing on inline text yet") }
         if s.opacity < 1.0 { s.background.a = s.background.a * inline_opacity(f, q.frame, id) }
+        let at: Rect = snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h })
+        let long: Rect = if s.repeats || whole == q.w || s.back.pics.len() == 0 { at } else { Rect { x: at.x - before, w: whole, ..at } }
         if s.back.clips.contains("text") {
             // Its text is found through the frame, which has to have its cells for a moment.
             f.frames[i].cells = cells.clone()
-            decorate(mut p, d, mut f, q.frame, s, snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h }), q.first, q.last)
+            decorate(mut p, d, mut f, q.frame, s, at, long, q.first, q.last)
             f.frames[i].cells.clear()
             continue
         }
-        decorate(mut p, d, mut f, q.frame, s, snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h }), q.first, q.last)
+        decorate(mut p, d, mut f, q.frame, s, at, long, q.first, q.last)
     }
 }
 

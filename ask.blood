@@ -10,6 +10,8 @@ pub enum Ask {
     Tall(Within),
     /// Width through height.
     Shape(Within),
+    /// `style(--name: value)`: two texts and what lies between them, `:`, `=`, `<` or `>`, and whether they may be equal. Settled by `told`.
+    Says { one: str, sign: u8, same: bool, two: str },
     Not(Vec<Ask>),
     Both(Vec<Ask>),
     Either(Vec<Ask>),
@@ -20,17 +22,21 @@ pub enum Ask {
 pub struct Within { pub min: f64 = -1e12, pub max: f64 = 1e12 }
 
 /// `@container name (...)`.
-pub struct Asked { pub name: str, pub ask: Ask, tall: bool }
+pub struct Asked { pub name: str, pub ask: Ask, tall: bool, styled: bool = false, sized: bool = true }
 
 /// What a condition is read for: the window its lengths go by, and whether it is about a box rather than a screen.
 @derive(Copy)
-priv struct Scene { priv vw: f64, priv vh: f64, priv boxed: bool = false }
+priv struct Scene {
+    priv vw: f64, priv vh: f64, priv boxed: bool = false,
+    /// Inside `style()`, and in the conditions of `if()`.
+    priv styled: bool = false, priv open: bool = false,
+}
 
 /// The answer, if there is one. A height of -1 is not known.
 priv fn holds(a: Ask, w: f64, h: f64) -> Option<bool> {
     match a {
         .Known(b) => .Some(b),
-        .Dunno => .None,
+        .Dunno | .Says { .. } => .None,
         .Wide(r) => .Some(w >= r.min && w <= r.max),
         .Tall(r) => if h < 0.0 { .None } else { .Some(h >= r.min && h <= r.max) },
         .Shape(r) => if h < 0.0 { .None } else { .Some(w >= r.min * h - 1e-6 && w <= r.max * h + 1e-6) },
@@ -50,6 +56,77 @@ priv fn settle_ask(all: Vec<Ask>, w: f64, h: f64, end: bool) -> Option<bool> {
 /// Whether the height counts in a condition.
 priv fn asks_height(a: Ask) -> bool {
     match a { .Tall(_) | .Shape(_) => true, .Not(l) | .Both(l) | .Either(l) => { for x in l { if asks_height(x) { return true } }; false }, _ => false }
+}
+
+/// Whether a condition asks for custom properties, and whether for anything else.
+priv fn asks_style(a: Ask) -> (bool, bool) {
+    match a {
+        .Says { .. } => (true, false),
+        .Not(l) | .Both(l) | .Either(l) => { let out: (bool, bool) = (false, false); for x in l { let (s, z) = asks_style(x); out = (out.0 || s, out.1 || z) }; out },
+        _ => (false, true),
+    }
+}
+
+/// The condition with what it asks about custom properties settled; `look` knows their values.
+priv fn told(a: Ask, look: str -> Option<str> from { look }) -> Ask {
+    match a {
+        .Says { one, sign, same, two } => .Known(compares(one, sign, same, two, look)),
+        .Not(l) => .Not([told(x, look) for x in l]),
+        .Both(l) => .Both([told(x, look) for x in l]),
+        .Either(l) => .Either([told(x, look) for x in l]),
+        _ => a.clone(),
+    }
+}
+
+priv fn compares(one: str, sign: u8, same: bool, two: str, look: str -> Option<str> from { look }) -> bool {
+    if sign == ':' {
+        let have: Option<str> = look(one)
+        if two == "" { return have is .Some(_) }
+        if lower(two) == "initial" { return have is .None }
+        let want: Option<str> = if two.contains("var(") { replace_vars(two, 0, look) } else { .Some(two.clone()) }
+        // Two that are not there are the same.
+        if have is .None && want is .None { return true }
+        let (.Some(a), .Some(b)) = (have, want) else { return false }
+        return parted(a) == parted(b)
+    }
+    let side: [f64; 2] = [0.0, 0.0]
+    for k in 0..2 {
+        let t: str = if k == 0 { one.clone() } else { two.clone() }
+        if t.starts_with("--") { match look(t) { .Some(v) => { t = v }, .None => return false } }
+        if t.contains("var(") { match replace_vars(t, 0, look) { .Some(v) => { t = v }, .None => return false } }
+        let got: Option<f64> = plain(t, Around {})
+        if got is .None { got = pixels(t, Around {}) }
+        match got { .Some(v) => { side[k] = v }, .None => return false }
+    }
+    if side[0] == side[1] { return same || sign == '=' }
+    if sign == '=' { false } else { (side[0] < side[1]) == (sign == '<') }
+}
+
+/// What stands in `style()`, about custom properties only.
+priv fn style_ask(s: str) -> Option<Ask> {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len && !(b[i] == ':' || b[i] == '<' || b[i] == '>' || b[i] == '=') { if b[i] == '(' { i = past_close(b, i) } else { i += 1 } }
+    let one: str = s[0..std.num.min(i, b.len)].trim().clone()
+    if i >= b.len { return if one.starts_with("--") { .Some(.Says { one, sign: ':', same: true, two: "" }) } else { .None } }
+    let sign: u8 = b[i]
+    let same: bool = sign == '=' || (sign != ':' && i + 1 < b.len && b[i + 1] == '=')
+    let two: str = s[(if same && sign != '=' { i + 2 } else { i + 1 })..b.len].trim().clone()
+    if two == "" || one == "" || (sign == ':' && !one.starts_with("--")) { return .None }
+    if sign != ':' {
+        // `10 < --x <= 20` is two questions.
+        let c: [u8] = two
+        for k in 0..c.len {
+            if c[k] == '<' || c[k] == '>' {
+                if c[k] != sign { return .None }
+                let more: bool = k + 1 < c.len && c[k + 1] == '='
+                let mid: str = two[0..k].trim().clone()
+                let end: str = two[(if more { k + 2 } else { k + 1 })..c.len].trim().clone()
+                return .Some(.Both([.Says { one, sign, same, two: mid.clone() }, .Says { one: mid, sign, same: more, two: end }]))
+            }
+        }
+    }
+    .Some(.Says { one, sign, same, two })
 }
 
 /// Splits at spaces, and after every bracket that closes: `(hover)and (pointer)` is three words.
@@ -83,9 +160,26 @@ priv fn ask_of(parts: Vec<str>, at: Scene, depth: u64, mut odd: Vec<str>) -> Ask
 }
 
 priv fn bracket(t: str, at: Scene, depth: u64, mut odd: Vec<str>) -> Ask {
+    if (at.boxed || at.open) && t.starts_with("style(") && t.ends_with(")") {
+        let deep: Scene = Scene { styled: true, ..at }
+        let all: str = t[6..t.len() - 1].trim().clone()
+        return if all.starts_with("(") || all.starts_with("not ") || all.starts_with("not(") { ask_of(words_of(all), deep, depth + 1, mut odd) } else { bracket("($all)", deep, depth + 1, mut odd) }
+    }
+    if at.open && !at.styled {
+        if t.starts_with("media(") && t.ends_with(")") {
+            // Only features go here, no kinds of screen.
+            let q: str = lower(t[6..t.len() - 1].trim())
+            return if q.starts_with("(") || q.starts_with("not ") || q.starts_with("not(") { ask_of(words_of(q), Scene { vw: at.vw, vh: at.vh }, depth + 1, mut odd) } else { bracket("($q)", Scene { vw: at.vw, vh: at.vh }, depth + 1, mut odd) }
+        }
+        if t.starts_with("supports(") && t.ends_with(")") {
+            let q: str = t[9..t.len() - 1].trim().clone()
+            return match supports_holds(if q.starts_with("(") || q.starts_with("not ") || q.starts_with("selector(") { q } else { "($q)" }, depth) { .Some(b) => .Known(b), .None => .Dunno }
+        }
+        if t == "else" { return .Known(true) }
+    }
     let inner: str = if t.len() >= 2 && t.starts_with("(") && t.ends_with(")") { t[1..t.len() - 1].trim().clone() } else { "" }
     if inner.starts_with("(") || inner.starts_with("not ") || inner.starts_with("not(") { return ask_of(words_of(inner), at, depth + 1, mut odd) }
-    match move if inner == "" { Option<Ask>.None } else { feature(inner, at) } { .Some(a) => a, .None => { odd.push(t.clone()); .Dunno } }
+    match move if inner == "" { Option<Ask>.None } else if at.styled { style_ask(inner) } else if at.open { Option<Ask>.None } else { feature(inner, at) } { .Some(a) => a, .None => { odd.push(t.clone()); .Dunno } }
 }
 
 /// `width >= 40em`, `400px < width <= 50rem`, `min-width: 1px`, `hover: hover` or `hover`.
@@ -227,8 +321,9 @@ priv fn want_of(head: str, vw: f64, vh: f64, mut odd: Vec<str>) -> Asked {
     let name: str = ""
     if parts.len() > 0 && !parts[0].contains("(") && parts[0] != "not" { name = parts[0].clone(); let _ = std.Vec.try_remove(mut parts, 0) }
     if parts.len() == 0 && name != "" { return Asked { name, ask: .Known(true), tall: false } }
-    let ask: Ask = ask_of([lower(p) for p in parts], Scene { vw, vh, boxed: true }, 0, mut odd)
+    let ask: Ask = ask_of([if p.contains("--") { p.clone() } else { lower(p) } for p in parts], Scene { vw, vh, boxed: true }, 0, mut odd)
     if odd.len() == 0 && parts.len() == 0 { odd.push(head.clone()) }
     let tall: bool = asks_height(ask)
-    Asked { name, ask: move ask, tall }
+    let (styled, sized) = asks_style(ask)
+    Asked { name, ask: move ask, tall, styled, sized: sized || !styled }
 }

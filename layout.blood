@@ -155,6 +155,8 @@ pub struct Cell {
     pub loose: u8 = 0,
     /// For a soft hyphen: how wide the hyphen is that shows where a line ends here. Below 0 for all else.
     pub shy: f64 = -1.0,
+    /// Put in by `repeat.blood`: 1 for the end of a box that has it on every line, 2 for one that only goes on.
+    pub carry: u8 = 0,
 }
 
 @derive(Copy)
@@ -639,7 +641,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     let kind: str = control_kind(n)
     let (shows, scaled): (u32, Scaled) = put_by_rule(d, mut f, k, s)
     if shows == NO_NODE && (n.tag == "img" || is_image_button(n)) { let (a, b) = shown_by(d, mut f, k); shows = a; scaled = b }
-    let replaced: bool = n.tag is "svg" | "video" | "canvas" | "iframe" || kind != "" || shows != NO_NODE
+    let replaced: bool = n.tag is "svg" | "video" | "canvas" | "iframe" || (kind != "" && !(kind == "area" && s.field == "content")) || shows != NO_NODE
     // Without its picture an image is the text that stands in for it, in a box if it asks for a size.
     let lost: bool = (n.tag == "img" || is_image_button(n)) && !replaced
     if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
@@ -668,7 +670,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
         f.styles[own.to_u64()].width = .Len { px: std.f64.ceil(digit * 34.0), pct: 0.0 }
     }
     if through { return .Through(own) }
-    let kid: u32 = add_frame(mut f, k, if replaced && what == .Inline { .Atom } else { what }, own, id)
+    let kid: u32 = add_frame(mut f, k, if (replaced || kind != "") && what == .Inline { .Atom } else { what }, own, id)
     f.frames[kid.to_u64()].out = out
     if out { f.outs += 1 }
     f.frames[kid.to_u64()].replaced = replaced
@@ -685,7 +687,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     f.frames[kid.to_u64()].fieldset = n.tag == "fieldset"
     if listed { mark_item(d, mut f, kid, container) }
     if kind != "" { fill_control(d, mut f, kid, container) }
-    if !replaced && !waits && what != .Break { .Into(kid) } else { .Done(kid) }
+    if !replaced && kind == "" && !waits && what != .Break { .Into(kid) } else { .Done(kid) }
 }
 
 @inline(never)
@@ -1131,6 +1133,8 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     if one.control == "color" { return 44.0 }
     let n: view Node = d.nodes[one.node.to_u64()]
     let size: f64 = f.look(id).text.size
+    // Room for the text and a caret.
+    if one.control is "text" && f.look(id).field == "content" { let w: f64 = 0.0; for c in one.cells { w += c.w }; return std.f64.max(1.0, w) + (if lower(n.attr("type") ?? "") is "number" | "search" { 15.0 } else { 0.0 }) }
     if one.control is "text" | "area" {
         // As Chromium has it: room for so many letters of the usual width, and a line for one of the widest.
         let (letter, widest): (f64, f64) = if f.fonts.len() == 0 { (size * 0.5, size * 0.5) } else { let (font, _) = find_glyph(f, one.style, '0'); let face: view Font = f.fonts[font.to_u64()]; (face.letter * size / face.upem, face.widest * size / face.upem) }
@@ -1141,7 +1145,11 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     }
     if one.control == "date" { let w: f64 = 24.0; for c in one.cells { w += c.w }; return std.f64.ceil(w) }
     if one.control == "bar" { return size * (if n.tag == "meter" { 5.0 } else { 10.0 }) }
-    if one.control == "select" { return std.f64.ceil(widest_option(d, f, id)) + 12.0 - (if f.look(id).appearance == "none" { 20.0 } else { 0.0 }) }
+    if one.control == "select" {
+        let wide: f64 = 0.0
+        if f.look(id).field == "content" { for c in one.cells { wide += c.w } } else { wide = std.f64.ceil(widest_option(d, f, id)) }
+        return wide + 12.0 - (if f.look(id).appearance == "none" { 20.0 } else { 0.0 })
+    }
     let w: f64 = 0.0
     for c in one.cells { w += c.w }
     w
@@ -1214,6 +1222,7 @@ priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let hi: f64 = 0.0
     if holds_text(f, id) {
         shape_once(d, mut f, id)
+        drop_repeats(mut f.frames[i].cells)
         let line: f64 = px_or(f.look(id).text.indent, 0.0, 0.0)
         let word: f64 = line
         // Spaces only count once something follows them on the line, unless they are kept.
@@ -1470,7 +1479,7 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     let names: str = f.look(id).box_name.clone()
     let node: u32 = f.frames[i].node
     let tall: Option<f64> = if f.look(id).container == "size" { ch } else { .None }
-    let me: u32 = f.css.hold(node, up, names, cw, tall)
+    let me: u32 = f.css.hold(node, up, names, cw, tall, f.look(id).scope)
     grow(d, mut f, id, .Some(me))
 }
 
@@ -2101,6 +2110,7 @@ priv fn lay_beside(d: Dom, mut f: Flow, k: u32, cw: f64, ch: Option<f64>) {
 priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let me: u64 = id.to_u64()
     let cells: Vec<Cell> = std.mem.take(mut f.frames[me].cells)
+    drop_repeats(mut cells)
     let kids: Vec<u32> = f.frames[me].kids.clone()
     let rtl: bool = starts_right(f, id)
     // Where a line starts, for boxes out of the flow.
@@ -2133,10 +2143,12 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     // Beside floats, every line has a place and room of its own.
     let (near, filled): (Vec<RowAt>, f64) = if among { rows_among(d, mut f, id, e, cw, mut cells, indent) } else { ([], 0.0) }
     if among { rows = [(q.from, q.to) for q in near] } else { rows = break_lines(mut cells, cw, indent, true) }
+    let twice: Option<Map<u32, [f64; 2]>> = if rows.len() > 1 { ends_repeated(f, cells) } else { .None }
+    if twice is .Some(ends) { if among { let line: u32 = line_of(f, d, id); f.css.say(line, "`box-decoration-break: clone` beside a float is drawn as `slice`") } else { rows = rows_repeated(mut cells, ends, cw, indent) } }
     // What a line that ends in a hyphen costs, fitted to 500 paragraphs of Chromium.
     let dear: f64 = 2.0 * f.look(id).text.size * cw
-    if f.look(id).text.wrap == "balance" && !among && rows.len() > 1 { even_lines(mut cells, mut rows, cw, indent, dear) }
-    if f.look(id).text.wrap == "pretty" && !among && rows.len() > 1 { pretty_lines(mut cells, mut rows, cw, indent, dear) }
+    if f.look(id).text.wrap == "balance" && !among && twice is .None && rows.len() > 1 { even_lines(mut cells, mut rows, cw, indent, dear) }
+    if f.look(id).text.wrap == "pretty" && !among && twice is .None && rows.len() > 1 { pretty_lines(mut cells, mut rows, cw, indent, dear) }
     show_hyphens(mut cells, rows)
     let align: str = f.look(id).text.align.clone()
     let lines: Vec<LineBox> = []
@@ -2224,12 +2236,12 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
                 .Open => {
                     let (a, b) = inline_reach(f, k)
                     let m: Edges = edges(f.look(k), cw)
-                    open.push(Part { frame: k, x: x + m.ml, y: cells[i].y - a - m.t, w: 0.0, h: a + b + m.t + m.b, first: true, last: false })
+                    open.push(Part { frame: k, x: if cells[i].carry == 2 { x } else { x + m.ml }, y: cells[i].y - a - m.t, w: 0.0, h: a + b + m.t + m.b, first: cells[i].carry != 2, last: false })
                 },
                 .Close => {
                     let m: Edges = edges(f.look(k), cw)
                     let got: Option<Part> = try open.pop()
-                    if got is .Some(p) { p.w = x + cells[i].w - m.mr - p.x; p.last = true; p.row = r; parts.push(p) }
+                    if got is .Some(p) { p.last = cells[i].carry != 2; p.w = x + cells[i].w - (if p.last { m.mr } else { 0.0 }) - p.x; p.row = r; parts.push(p) }
                 },
                 .Atom => {
                     let m: Edges = edges(f.look(k), cw)

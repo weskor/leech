@@ -17,6 +17,8 @@ pub struct Layers {
     pub holds: Vec<str> = [],
     /// Only for masks: `mask-mode` and `mask-composite`.
     pub modes: Vec<str> = [],
+    /// Only for backgrounds: `background-blend-mode`.
+    pub mixes: Vec<str> = [],
     pub joins: Vec<str> = [],
 }
 
@@ -36,6 +38,7 @@ priv fn set_layer(mut to: Layers, from: Layers, part: str, v: str, c: Around, ma
         "origin" => if up { to.origins = from.origins.clone(); true } else { word_list(mut to.origins, low, if mask { "border-box padding-box content-box fill-box stroke-box view-box" } else { "border-box padding-box content-box" }) },
         "clip" => if up { to.clips = from.clips.clone(); true } else { word_list(mut to.clips, low, if mask { "border-box padding-box content-box fill-box stroke-box view-box no-clip" } else { "border-box padding-box content-box text" }) },
         "attachment" if !mask => if up { to.holds = from.holds.clone(); true } else { word_list(mut to.holds, low, "scroll local fixed") },
+        "blend-mode" if !mask => if up { to.mixes = from.mixes.clone(); true } else { word_list(mut to.mixes, low, "normal multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity") },
         "mode" if mask => if up { to.modes = from.modes.clone(); true } else { word_list(mut to.modes, low, "match-source alpha luminance") },
         "composite" if mask => if up { to.joins = from.joins.clone(); true } else { word_list(mut to.joins, low, "add subtract intersect exclude") },
         _ => return .Unknown,
@@ -88,9 +91,14 @@ priv fn set_layers(mut to: Layers, mut base: Color, v: str, c: Around, mask: boo
         }
         if empty || sized && (size.len() == 0 || at.len() == 0) || boxes.len() > 2 { return false }
         if !seen { out.pics.push(Gradient { kind: "none" }) }
-        if at.len() > 0 { if !back_places(mut out.places, std.text.join(at, " "), c) { return false } } else { out.places.push([ZERO, ZERO]) }
-        if size.len() > 0 { if !back_sizes(mut out.sizes, std.text.join(size, " "), c) { return false } } else { out.sizes.push(BackSize {}) }
-        if again.len() > 0 { if !back_repeats(mut out.repeats, std.text.join(again, " ")) { return false } } else { out.repeats.push([.Repeat, .Repeat]) }
+        // Each reads one layer here, as the commas are gone.
+        let (spot, large, over): (Vec<[Size; 2]>, Vec<BackSize>, Vec<[Again; 2]>) = ([[ZERO, ZERO]], [BackSize {}], [[.Repeat, .Repeat]])
+        if at.len() > 0 && !back_places(mut spot, std.text.join(at, " "), c) { return false }
+        if size.len() > 0 && !back_sizes(mut large, std.text.join(size, " "), c) { return false }
+        if again.len() > 0 && !back_repeats(mut over, std.text.join(again, " ")) { return false }
+        out.places.push(spot[0])
+        out.sizes.push(large[0].clone())
+        out.repeats.push(over[0])
         // One box is for both, but `text` and `no-clip` only cut off.
         let usual: str = if mask { "border-box" } else { "padding-box" }
         let last: str = if boxes.len() > 0 { boxes[boxes.len() - 1].clone() } else { "border-box" }
@@ -235,7 +243,7 @@ priv fn layer_text(l: Layers, part: str, usual: str) -> str {
         "size" => [if x.fit != "" { x.fit.clone() } else if x.h == .Auto { x.w.text() } else { "${x.w.text()} ${x.h.text()}" } for x in l.sizes],
         "position" => ["${x[0].text()} ${x[1].text()}" for x in l.places],
         "repeat" => [if x[0] == x[1] { again_word(x[0]) } else if x[0] == .Repeat && x[1] == .Once { "repeat-x" } else if x[0] == .Once && x[1] == .Repeat { "repeat-y" } else { "${again_word(x[0])} ${again_word(x[1])}" } for x in l.repeats],
-        "origin" => l.origins.clone(), "clip" => l.clips.clone(), "attachment" => l.holds.clone(), "mode" => l.modes.clone(), _ => l.joins.clone(),
+        "origin" => l.origins.clone(), "clip" => l.clips.clone(), "attachment" => l.holds.clone(), "mode" => l.modes.clone(), "blend-mode" => l.mixes.clone(), _ => l.joins.clone(),
     }
     if all.len() == 0 { usual.clone() } else { std.text.join(all, ", ") }
 }
@@ -243,7 +251,17 @@ priv fn layer_text(l: Layers, part: str, usual: str) -> str {
 // ── painting ────────────────────────────────────────────────────────────────────────────────
 
 /// The boxes of an element that its layers go by, and the corners of the outer one.
-priv struct Boxes { priv outer: Rect, priv padding: Rect, priv content: Rect, priv round: Corners }
+priv struct Boxes {
+    priv outer: Rect, priv padding: Rect, priv content: Rect, priv round: Corners,
+    /// The same three of all pieces of an inline box together: pictures are placed in those.
+    priv long: Option<[Rect; 3]> = .None,
+}
+
+priv fn three_boxes(b: Boxes) -> [Rect; 3] { [b.outer, b.padding, b.content] }
+
+priv fn Boxes.origin(b: Boxes, name: str) -> Rect {
+    match b.long { .Some(all) => match name { "padding-box" => all[1], "content-box" | "fill-box" => all[2], _ => all[0] }, .None => b.rect(name) }
+}
 
 priv fn boxes_for(s: Style, r: Rect, edge: [f64; 4], round: Corners) -> Boxes {
     let e: Edges = edges(s, r.w)
@@ -262,7 +280,7 @@ priv fn clip_of(b: Boxes, name: str) -> svg.PathBuf {
 priv fn paint_layer(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: u64, path: svg.PathBuf, r: Rect, boxes: Boxes, usual: str) -> bool {
     let g: view Gradient = l.pics[k]
     if g.kind == "none" { return true }
-    let area: Rect = boxes.rect(if l.origins.len() == 0 { usual } else { l.origins[k % l.origins.len()] })
+    let area: Rect = boxes.origin(if l.origins.len() == 0 { usual } else { l.origins[k % l.origins.len()] })
     if l.holds.len() > 0 && l.holds[k % l.holds.len()] == "fixed" { area = Rect { x: 0.0, y: f.scroll, w: f.css.around.vw * 100.0, h: f.css.around.vh * 100.0 } }
     let which: u32 = NO_NODE
     let (nw, nh, ratio): (f64, f64, f64) = (0.0, 0.0, 0.0)
@@ -310,11 +328,30 @@ priv fn paint_layer(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: 
 priv fn backdrop(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, boxes: Boxes, whole: Option<(svg.PathBuf, Rect)>) {
     for n in 0..s.back.pics.len() {
         let k: u64 = s.back.pics.len() - 1 - n
-        let clip: str = if s.back.clips.len() == 0 { "border-box" } else { s.back.clips[k % s.back.clips.len()].clone() }
-        if whole is .Some((path, r)) { let _ = paint_layer(mut p, d, mut f, id, s.back, k, path, r, boxes, "padding-box"); continue }
-        let path: svg.PathBuf = if clip == "text" { text_path(p, f, id) } else { clip_of(boxes, clip) }
-        let _ = paint_layer(mut p, d, mut f, id, s.back, k, path, boxes.rect(clip), boxes, "padding-box")
+        let mode: str = if s.back.mixes.len() == 0 { "normal" } else { s.back.mixes[k % s.back.mixes.len()].clone() }
+        if mode != "normal" {
+            // It mixes with what lies under it in this background only.
+            let one: svg.Canvas = fresh(mut p)
+            std.mem.swap(mut p.cv, mut one)
+            paint_one(mut p, d, mut f, id, s.back, k, boxes, whole)
+            std.mem.swap(mut p.cv, mut one)
+            let a: Area = reach_of(p, grown(match whole { .Some((_, r)) => r, .None => boxes.rect("border-box") }, 1.0))
+            if !no_area(a) { merge(mut p.cv, one, a, 1.0, mode) }
+            hand_back(mut p, move one, a)
+            continue
+        }
+        paint_one(mut p, d, mut f, id, s.back, k, boxes, whole)
     }
+}
+
+/// Whether the background of a box has to be put together apart from what lies behind it.
+priv fn mixes_inside(s: Style) -> bool { for x in s.back.mixes { if x != "normal" { return s.back.pics.len() > 0 } }; false }
+
+priv fn paint_one(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: u64, boxes: Boxes, whole: Option<(svg.PathBuf, Rect)>) {
+    if whole is .Some((path, r)) { let _ = paint_layer(mut p, d, mut f, id, l, k, path, r, boxes, "padding-box"); return }
+    let clip: str = if l.clips.len() == 0 { "border-box" } else { l.clips[k % l.clips.len()].clone() }
+    let path: svg.PathBuf = if clip == "text" { text_path(p, f, id) } else { clip_of(boxes, clip) }
+    let _ = paint_layer(mut p, d, mut f, id, l, k, path, boxes.rect(clip), boxes, "padding-box")
 }
 
 /// The word that says where the colour of a background ends: that of its last layer.

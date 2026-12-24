@@ -18,8 +18,140 @@ pub struct Shape {
     pub even: bool = false,
     /// What `path()` draws, or the name in `url()`.
     pub path: str = "",
+    /// The steps of `shape()`, after the point it starts from in `points`.
+    pub steps: Vec<Stretch> = [],
     /// The box it goes by.
     pub against: str = "border-box",
+}
+
+/// One step of `shape()`: `kind` is `line`, `move`, `curve`, `smooth`, `arc` or `close`.
+@derive(Copy)
+pub struct Stretch {
+    priv kind: StretchKind = .Line,
+    /// Counted from where it starts, across and down.
+    priv by: [bool; 2] = [false, false],
+    priv to: [Size; 2] = [ZERO, ZERO],
+    /// Up to two points that steer a curve, and what each is counted from: 0 the box, 1 the start, 2 the end.
+    priv many: u64 = 0,
+    priv steer: [[Size; 2]; 2] = [[ZERO, ZERO], [ZERO, ZERO]],
+    priv from: [u8; 2] = [0, 0],
+    /// Of an arc: its radii, how far it is turned, whether it is the large one and whether it goes with the clock.
+    priv radii: [Size; 2] = [ZERO, ZERO],
+    priv turn: f64 = 0.0,
+    priv large: bool = false,
+    priv clock: bool = false,
+}
+
+@derive(Copy, Eq)
+priv enum StretchKind { Line, Move, Curve, Smooth, Arc, Close }
+
+/// Reads `shape()`: `from 0 0, line to 100% 0, ..`.
+priv fn read_strokes(mut out: Shape, arg: str, c: Around) -> bool {
+    let all: Vec<str> = split_top(arg.replace("/", " / "), ',')
+    if all.len() < 2 { return false }
+    let head: Vec<str> = split_top(all[0], ' ')
+    if head.len() > 0 && lower(head[0]) is "nonzero" | "evenodd" { out.even = lower(head[0]) == "evenodd"; let _ = std.Vec.try_remove(mut head, 0) }
+    if head.len() < 2 || lower(head[0]) != "from" { return false }
+    let .Some(first) = place([lower(head[k]) for k in 1..head.len()], c) else { return false }
+    out.points.push(first)
+    for i in 1..all.len() {
+        let t: Vec<str> = split_top(all[i], ' ')
+        if t.len() == 0 { return false }
+        let one: Stretch = Stretch {}
+        let word: str = lower(t[0])
+        one.kind = match word { "move" => .Move, "line" | "hline" | "vline" => .Line, "curve" => .Curve, "smooth" => .Smooth, "arc" => .Arc, "close" => .Close, _ => return false }
+        if one.kind == .Close { if t.len() != 1 { return false }; out.steps.push(one); continue }
+        if t.len() < 3 || !(lower(t[1]) is "to" | "by") { return false }
+        let by: bool = lower(t[1]) == "by"
+        one.by = [by, by]
+        // Its end goes on to the word that says more.
+        let k: u64 = 2
+        while k < t.len() && !(lower(t[k]) is "with" | "of") { k += 1 }
+        let end: Vec<str> = [lower(t[j]) for j in 2..k]
+        if word is "hline" | "vline" {
+            if k != t.len() || end.len() != 1 { return false }
+            let side: u64 = if word == "hline" { 0 } else { 1 }
+            one.by = [true, true]
+            one.by[side] = by
+            let word_at: Option<f64> = match end[0] { "left" | "x-start" if side == 0 => .Some(0.0), "right" | "x-end" if side == 0 => .Some(100.0), "top" | "y-start" if side == 1 => .Some(0.0), "bottom" | "y-end" if side == 1 => .Some(100.0), "center" => .Some(50.0), _ => .None }
+            if word_at is .Some(p) { if by { return false }; one.to[side] = .Len { px: 0.0, pct: p } } else { let .Some(x) = length(end[0], c) else { return false }; one.to[side] = x }
+            out.steps.push(one)
+            continue
+        }
+        if !point_in(mut one.to, end, by, c) { return false }
+        if one.kind is .Line | .Move { if k != t.len() { return false } }
+        else if one.kind == .Arc { if k >= t.len() || lower(t[k]) != "of" || !read_arc(mut one, t[k + 1..t.len()], c) { return false } }
+        else if k < t.len() {
+            if lower(t[k]) != "with" { return false }
+            let parts: Vec<str> = split_top(std.text.join(t[k + 1..t.len()].to_vec(), " "), '/')
+            if parts.len() == 0 || parts.len() > (if one.kind == .Curve { 2 } else { 1 }) { return false }
+            one.many = parts.len()
+            for j in 0..parts.len() {
+                let w: Vec<str> = [lower(x) for x in split_top(parts[j], ' ')]
+                let n: u64 = 0
+                while n < w.len() && w[n] != "from" { n += 1 }
+                one.from[j] = if by { 1 } else { 0 }
+                if n < w.len() { if n + 2 != w.len() { return false }; one.from[j] = match w[n + 1] { "start" => 1, "end" => 2, "origin" => 0, _ => return false } }
+                if !point_in(mut one.steer[j], w[0..n], by || n < w.len(), c) { return false }
+            }
+        } else if one.kind == .Curve { return false }
+        out.steps.push(one)
+    }
+    true
+}
+
+/// Two lengths, or a place in the box when it is not counted from another point.
+priv fn point_in(mut to: [Size; 2], t: [str], near: bool, c: Around) -> bool {
+    let all: Vec<str> = t.to_vec()
+    if !near { let .Some(at) = place(all, c) else { return false }; to = at; return true }
+    if all.len() != 2 { return false }
+    let (.Some(x), .Some(y)) = (length(all[0], c), length(all[1], c)) else { return false }
+    to = [x, y]
+    true
+}
+
+priv fn read_arc(mut one: Stretch, t: [str], c: Around) -> bool {
+    let radii: u64 = 0
+    let k: u64 = 0
+    while k < t.len {
+        let w: str = lower(t[k])
+        k += 1
+        match w {
+            "cw" => { one.clock = true }, "ccw" => { one.clock = false }, "large" => { one.large = true }, "small" => { one.large = false },
+            "rotate" => { if k >= t.len { return false }; let .Some(a) = angle(t[k], c) else { return false }; one.turn = a; k += 1 },
+            _ => { if radii == 2 { return false }; let .Some(r) = length(w, c) else { return false }; one.radii[radii] = r; if radii == 0 { one.radii[1] = .Auto }; radii += 1 },
+        }
+    }
+    radii > 0
+}
+
+/// `shape()` on a box, as the text of a `path()`.
+priv fn strokes_on(s: Shape, r: Rect) -> str {
+    let at: [f64; 2] = [on_side(s.points[0][0], r.w), on_side(s.points[0][1], r.h)]
+    let first: [f64; 2] = at
+    let size: [f64; 2] = [r.w, r.h]
+    let out: str = "M${at[0]} ${at[1]}"
+    for one in s.steps {
+        if one.kind == .Close { out.push("Z"); at = first; continue }
+        let to: [f64; 2] = at
+        for k in 0..2 { to[k] = on_side(one.to[k], size[k]) + (if one.by[k] { at[k] } else { 0.0 }) }
+        let steer: str = ""
+        for j in 0..one.many {
+            let from: [f64; 2] = match one.from[j] { 1 => at, 2 => to, _ => [0.0, 0.0] }
+            steer.push("${on_side(one.steer[j][0], r.w) + from[0]} ${on_side(one.steer[j][1], r.h) + from[1]} ")
+        }
+        match one.kind {
+            .Move => { out.push("M"); first = to },
+            .Curve => out.push(if one.many == 2 { "C$steer" } else { "Q$steer" }),
+            .Smooth => out.push(if one.many == 1 { "S$steer" } else { "T" }),
+            // A single radius takes percentages of the diagonal, as that of a circle does.
+            .Arc => out.push("A${on_side(one.radii[0], if one.radii[1] == .Auto { std.f64.hypot(r.w, r.h) / std.f64.sqrt(2.0) } else { r.w })} ${if one.radii[1] == .Auto { on_side(one.radii[0], std.f64.hypot(r.w, r.h) / std.f64.sqrt(2.0)) } else { on_side(one.radii[1], r.h) }} ${one.turn} ${if one.large { "1" } else { "0" }} ${if one.clock { "1" } else { "0" }} "),
+            _ => out.push("L"),
+        }
+        out.push("${to[0]} ${to[1]}")
+        at = to
+    }
+    out
 }
 
 /// Reads `clip-path`.
@@ -111,6 +243,7 @@ priv fn read_shape(mut out: Shape, name: str, arg: str, c: Around) -> bool {
             out.path = bare_url(d)
             out.path != d
         },
+        "shape" => read_strokes(mut out, arg, c),
         "url" => { out.path = bare_url(arg); true },
         _ => false,
     }
@@ -183,6 +316,7 @@ priv fn shape_path(s: Shape, r: Rect) -> svg.PathBuf {
             let one: Rect = Rect { x: r.x + x - q[0], y: r.y + y - q[1], w: 2.0 * q[0], h: 2.0 * q[1] }
             add_box(mut out, one, Corners { x: [q[0], q[0], q[0], q[0]], y: [q[1], q[1], q[1], q[1]] })
         },
+        "shape" => { let d: str = strokes_on(s, r); let raw: svg.PathBuf = svg.path_buf_new(16); svg.parse_path_d(d, svg.Span { start: 0, end: d.len() }, mut raw); move_path(raw, r.x, r.y, mut out) },
         "path" => { let raw: svg.PathBuf = svg.path_buf_new(16); svg.parse_path_d(s.path, svg.Span { start: 0, end: s.path.len() }, mut raw); move_path(raw, r.x, r.y, mut out) },
         _ => add_box(mut out, r, Corners {}),
     }
