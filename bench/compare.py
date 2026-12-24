@@ -1,24 +1,31 @@
 """How far a renderer is from Chromium on the ten pages.
 
-    python3 bench/compare.py -- ./leech render {html} {png} {w} {h}
+    python3 bench/compare.py -- ./leech render {html} {png} {w} {h} bench/fonts
     python3 bench/compare.py --time --only 08 -- COMMAND ...
 
 `off` is the share of pixels where any channel differs by more than 25 of 255. `--time` adds the
 median wall time of 7 runs and the peak memory. Renders land in bench/out/. Needs numpy and Pillow.
 """
-import json, os, statistics, subprocess, sys, time
+import json, statistics, subprocess, sys
 from pathlib import Path
 import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 
+# A child starts out with the peak memory of the process that made it, so a small one has to do that:
+# this one, with numpy loaded, would put its own size under every renderer. It adds a floor of some 10 MB.
+RUNNER = """import os, subprocess, sys, time
+t = time.perf_counter()
+p = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL)
+_, status, use = os.wait4(p.pid, 0)
+print((time.perf_counter() - t) * 1e3, use.ru_maxrss / 1024, os.waitstatus_to_exitcode(status))"""
+
 def run(cmd):
-    t = time.perf_counter()
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    err = p.stderr.read()
-    _, status, use = os.wait4(p.pid, 0)
-    return (time.perf_counter() - t) * 1e3, use.ru_maxrss / 1024, os.waitstatus_to_exitcode(status), err.decode(errors="replace")
+    p = subprocess.run([sys.executable, "-I", "-S", "-c", RUNNER, *cmd], capture_output=True, text=True, errors="replace")
+    if p.returncode: return 0.0, 0.0, p.returncode, p.stderr
+    ms, mb, code = p.stdout.split()
+    return float(ms), float(mb), int(code), p.stderr
 
 def main():
     if "--" not in sys.argv: sys.exit(__doc__)

@@ -1,0 +1,973 @@
+/// Painting: draws a laid out page. Everything goes through one transform, layers are canvases of the
+/// same size, and what cannot be drawn as asked is reported.
+namespace leech
+
+priv struct Painter {
+    /// What is drawn on now: the page, or a layer.
+    priv cv: svg.Canvas,
+    priv sc: svg.RasterScratch,
+    /// Canvases to use again, all of them empty.
+    priv spare: Vec<svg.Canvas>,
+    priv art: svg.Context,
+    priv tf: svg.Transform,
+    priv w: u64,
+    priv h: u64,
+}
+
+@derive(Copy)
+priv struct Rect { priv x: f64, priv y: f64, priv w: f64, priv h: f64 }
+
+/// Corners from the top left, clockwise, each with a radius across and one down.
+@derive(Copy)
+priv struct Corners { priv x: [f64; 4] = [0.0, 0.0, 0.0, 0.0], priv y: [f64; 4] = [0.0, 0.0, 0.0, 0.0] }
+
+/// Draws the page on a canvas of `w` by `h` pixels. `.None` when that is too large.
+pub fn paint(d: Dom, mut f: Flow, w: u64, h: u64) -> Option<svg.Canvas> {
+    let made: Option<svg.Canvas> = try svg.canvas_try_new(w, h)
+    let .Some(cv) = move made else { return .None }
+    let p: Painter = Painter { cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: svg.svg_context_new(), tf: svg.tf_identity(), w, h }
+    svg.canvas_clear(mut p.cv, 0xFFFFFFFF)
+    // The background of the root, or else of the body, covers the whole canvas.
+    let root: u32 = NO_NODE
+    let body: u32 = NO_NODE
+    for i in 0..f.frames.len() {
+        let one: view Frame = f.frames[i]
+        if one.node == NO_NODE || one.what == .Text { continue }
+        if d.nodes[one.node.to_u64()].tag == "html" && root == NO_NODE { root = i.to_u32() }
+        if d.nodes[one.node.to_u64()].tag == "body" && body == NO_NODE { body = i.to_u32() }
+    }
+    for id in [root, body] {
+        if id == NO_NODE || !has_background(f.look(id)) { continue }
+        let one: view Frame = f.frames[(if root == NO_NODE { id } else { root }).to_u64()]
+        let s: view Style = f.look(id)
+        let whole: svg.PathBuf = box_path(Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, Corners {})
+        fill(mut p, whole, s.background)
+        for k in 0..s.images.len() { pour_in(mut p, whole, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, s.images[s.images.len() - 1 - k], Rect { x: one.x, y: one.y, w: one.w, h: one.h }) }
+        let style: u64 = f.frames[id.to_u64()].style.to_u64()
+        f.styles[style].background = Color { a: 0.0 }
+        f.styles[style].images = []
+        break
+    }
+    paint_box(mut p, d, mut f, 0, true)
+    let Painter { cv: out, .. } = move p
+    .Some(move out)
+}
+
+priv fn has_background(s: Style) -> bool { s.background.a > 0.0 || s.images.len() > 0 }
+
+// ── order ───────────────────────────────────────────────────────────────────────────────────
+
+/// Whether everything in a frame is drawn as one thing, apart from what is around it.
+priv fn is_context(f: Flow, id: u32) -> bool {
+    let one: view Frame = f.frames[id.to_u64()]
+    if one.what is .Text | .Break { return false }
+    let s: view Style = f.look(id)
+    let placed: bool = s.position != "static"
+    if one.what == .Inline { return false }
+    if placed && (s.z is .Some(_) || clips(s) || s.position is "fixed" | "sticky") { return true }
+    if s.z is .Some(_) && one.up != NO_NODE && f.look(one.up).display is "flex" | "inline-flex" | "grid" | "inline-grid" { return true }
+    s.opacity < 1.0 || moved(s) || s.filters.len() > 0 || s.backdrop.len() > 0 || s.masks.len() > 0 || s.clip.len() > 0 || s.blend != "normal" || s.isolation == "isolate"
+}
+
+priv fn moved(s: Style) -> bool { s.moves.len() > 0 || s.rotate != 0.0 || s.scale[0] != 1.0 || s.scale[1] != 1.0 || s.translate[0] != ZERO || s.translate[1] != ZERO }
+priv fn clips(s: Style) -> bool { s.overflow[0] != "visible" || s.overflow[1] != "visible" }
+
+/// Drawn after the rest of the context it is in, by `z-index`.
+priv fn lifted(f: Flow, id: u32) -> bool { let w: What = f.frames[id.to_u64()].what; w is .Block | .Atom && (f.look(id).position != "static" || is_context(f, id)) }
+
+/// Drawn whole, in the place it has in the flow.
+priv fn stands_alone(f: Flow, id: u32) -> bool { let w: What = f.frames[id.to_u64()].what; w == .Atom || (w == .Block && (f.look(id).float != "none" || clips(f.look(id)))) }
+
+/// Everything lifted within `id` that no other context or whole box takes care of.
+priv fn collect(f: Flow, id: u32, mut out: Vec<(i64, u32)>) {
+    for k in f.frames[id.to_u64()].kids {
+        if lifted(f, k) { out.push((f.look(k).z ?? 0, k)); if !is_context(f, k) { collect(f, k, mut out) } } else if !stands_alone(f, k) { collect(f, k, mut out) }
+    }
+}
+
+/// One lifted or whole box, with the effects that work on all of it.
+priv fn paint_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
+    let s: Style = f.look(id).to_owned()
+    let one: Rect = frame_rect(f, id)
+    let before: svg.Transform = p.tf
+    // Chromium moves a transformed box to a whole pixel first.
+    if moved(s) { p.tf = svg.tf_mul(svg.tf_mul(p.tf, svg.tf_translate(std.f64.round(one.x) - one.x, std.f64.round(one.y) - one.y)), transform_of(s, one)) }
+    if !p.tf.is_finite() || p.tf.invert() is .None { p.tf = before; return }
+    if s.backdrop.len() > 0 && s.text.visibility == "visible" {
+        // What lies behind the box, filtered, and kept to its shape.
+        let r: Rect = snapped(one)
+        let shape: svg.PathBuf = box_path(r, corners(s, one))
+        let a: Area = reach_of(p, r)
+        if !no_area(a) {
+            let mask: svg.Canvas = mask_of(mut p, shape)
+            let old: svg.Canvas = fresh(mut p)
+            copy_area(mut old, p.cv, a)
+            filter(mut p.cv, a, s.backdrop, true)
+            restore_outside(mut p.cv, old, mask, a)
+            hand_back(mut p, move mask, a)
+            hand_back(mut p, move old, a)
+        }
+    }
+    let group: bool = s.opacity < 1.0 || s.filters.len() > 0 || s.masks.len() > 0 || s.clip.len() > 0 || s.blend != "normal"
+    if !group { paint_box(mut p, d, mut f, id, own); p.tf = before; return }
+    if s.blend != "normal" && !is_blend(s.blend) { report(mut f, d, id, "`mix-blend-mode: ${s.blend}` is drawn as `normal`") }
+    let ink: Rect = ink_of(f, id, p.tf, false)
+    let spread: f64 = 0.0
+    for one in s.filters { spread += if one.name == "blur" { one.amount * 3.0 } else if one.name == "drop-shadow" { one.shadow.blur * 3.0 + std.f64.max(one.shadow.x.abs(), one.shadow.y.abs()) } else { 0.0 } }
+    spread = spread * p.tf.max_scale() + 1.0
+    let a: Area = area_of(ink.x - spread, ink.y - spread, ink.x + ink.w + spread, ink.y + ink.h + spread, p.w, p.h)
+    if no_area(a) { p.tf = before; return }
+    let layer: svg.Canvas = fresh(mut p)
+    std.mem.swap(mut p.cv, mut layer)
+    paint_box(mut p, d, mut f, id, own)
+    std.mem.swap(mut p.cv, mut layer)
+    let scaled: Vec<Filter> = [Filter { amount: if x.name == "blur" { x.amount * p.tf.max_scale() } else { x.amount }, ..x.clone() } for x in s.filters]
+    filter(mut layer, a, scaled, false)
+    if s.clip.len() > 0 {
+        let path: svg.PathBuf = svg.path_buf_new(16)
+        for k in 0..s.clip.len() {
+            let x: f64 = one.x + px_or(s.clip[k][0], one.w, 0.0)
+            let y: f64 = one.y + px_or(s.clip[k][1], one.h, 0.0)
+            if k == 0 { path.move_to(x, y) } else { path.line_to(x, y) }
+        }
+        path.close()
+        let mask: svg.Canvas = mask_of(mut p, path)
+        keep_masked(mut layer, mask, a)
+        hand_back(mut p, move mask, a)
+    }
+    if s.masks.len() > 0 {
+        let mask: svg.Canvas = fresh(mut p)
+        std.mem.swap(mut p.cv, mut mask)
+        for g in s.masks { pour_in(mut p, box_path(one, Corners {}), one, g, one) }
+        std.mem.swap(mut p.cv, mut mask)
+        keep_masked(mut layer, mask, a)
+        hand_back(mut p, move mask, a)
+    }
+    merge(mut p.cv, layer, a, s.opacity, s.blend)
+    hand_back(mut p, move layer, a)
+    p.tf = before
+}
+
+/// A box and what is in it, back to front. `own` says that lifted boxes inside are drawn here too.
+priv fn paint_box(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
+    let s: Style = f.look(id).to_owned()
+    let r: Rect = snapped(frame_rect(f, id))
+    decorate(mut p, d, mut f, id, s, r, true, true)
+    let one: view Frame = f.frames[id.to_u64()]
+    // Clipping puts back what was there before, so blending inside still sees what is behind.
+    let held: Option<(svg.Canvas, svg.Canvas, Area)> = .None
+    if clips(s) && one.kids.len() > 0 {
+        let inner: Rect = inset(r, s.border)
+        let round: Corners = shrunk(corners(s, r), s.border)
+        let ink: Rect = ink_of(f, id, svg.tf_identity(), true)
+        let cut: f64 = 0.0
+        for k in 0..4 { cut = std.f64.max(cut, std.f64.max(round.x[k], round.y[k]) * 0.3) }
+        let fits: bool = ink.x >= inner.x + cut && ink.y >= inner.y + cut && ink.x + ink.w <= inner.x + inner.w - cut && ink.y + ink.h <= inner.y + inner.h - cut
+        if !fits {
+            let out: Rect = ink_of(f, id, p.tf, true)
+            let a: Area = area_of(out.x - 1.0, out.y - 1.0, out.x + out.w + 1.0, out.y + out.h + 1.0, p.w, p.h)
+            let mask: svg.Canvas = mask_of(mut p, box_path(inner, round))
+            let old: svg.Canvas = fresh(mut p)
+            copy_area(mut old, p.cv, a)
+            held = .Some((move old, move mask, a))
+        }
+    }
+    let raised: Vec<(i64, u32)> = []
+    if own {
+        collect(f, id, mut raised)
+        raised.sort_by { (a: (i64, u32), b: (i64, u32)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+        for t in raised.view_of() { let (z, k): (i64, u32) = t; if z < 0 { paint_whole(mut p, d, mut f, k, is_context(f, k)) } }
+    }
+    paint_backs(mut p, d, mut f, id)
+    paint_wholes(mut p, d, mut f, id)
+    paint_fronts(mut p, d, mut f, id)
+    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z >= 0 { paint_whole(mut p, d, mut f, k, is_context(f, k)) } }
+    if move held is .Some(t) {
+        let (old, mask, a): (svg.Canvas, svg.Canvas, Area) = move t
+        restore_outside(mut p.cv, old, mask, a)
+        let all: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+        hand_back(mut p, move old, a)
+        hand_back(mut p, move mask, all)
+    }
+    outline(mut p, d, mut f, id, s, r)
+}
+
+priv fn paint_backs(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids {
+        if f.frames[k.to_u64()].what != .Block || lifted(f, k) || stands_alone(f, k) { continue }
+        let s: Style = f.look(k).to_owned()
+        let r: Rect = snapped(frame_rect(f, k))
+        decorate(mut p, d, mut f, k, s, r, true, true)
+        paint_backs(mut p, d, mut f, k)
+        outline(mut p, d, mut f, k, s, r)
+    }
+    let one: view Frame = f.frames[id.to_u64()]
+    for t in one.strokes {
+        let x: f64 = std.f64.round(one.x + t.x)
+        let y: f64 = std.f64.round(one.y + t.y)
+        // A thin line keeps its thickness; its other side ends on a whole pixel.
+        let w: f64 = if t.w <= t.h { std.f64.max(1.0, std.f64.round(t.w)) } else { std.f64.round(one.x + t.x + t.w) - x }
+        let h: f64 = if t.h <= t.w { std.f64.max(1.0, std.f64.round(t.h)) } else { std.f64.round(one.y + t.y + t.h) - y }
+        fill(mut p, box_path(Rect { x, y, w, h }, Corners {}), t.color)
+    }
+}
+
+priv fn paint_wholes(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids {
+        if f.frames[k.to_u64()].what != .Block || lifted(f, k) { continue }
+        if stands_alone(f, k) { paint_box(mut p, d, mut f, k, true) } else { paint_wholes(mut p, d, mut f, k) }
+    }
+}
+
+priv fn paint_fronts(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let i: u64 = id.to_u64()
+    let shown: bool = f.look(id).text.visibility == "visible"
+    if f.frames[i].replaced && f.frames[i].node != NO_NODE && shown {
+        if d.nodes[f.frames[i].node.to_u64()].tag == "svg" { paint_svg(mut p, d, mut f, id); return }
+        if f.frames[i].control != "" { paint_control(mut p, d, mut f, id) }
+    }
+    if f.frames[i].lines.len() > 0 { paint_lines(mut p, d, mut f, id) }
+    if f.frames[i].mark != NO_NODE && shown { paint_marker(mut p, f, id) }
+    let kids: Vec<u32> = f.frames[i].kids.clone()
+    for k in kids { if f.frames[k.to_u64()].what == .Block && !lifted(f, k) && !stands_alone(f, k) { paint_fronts(mut p, d, mut f, k) } }
+}
+
+priv fn report(mut f: Flow, d: Dom, id: u32, text: str) { let line: u32 = line_of(f, d, id); f.css.say(line, text) }
+
+// ── shapes ──────────────────────────────────────────────────────────────────────────────────
+
+priv fn frame_rect(f: Flow, id: u32) -> Rect { let one: view Frame = f.frames[id.to_u64()]; Rect { x: one.x, y: one.y, w: one.w, h: one.h } }
+
+/// Edges go to whole pixels, each by itself, as Chromium does.
+priv fn snapped(r: Rect) -> Rect { let x: f64 = std.f64.round(r.x); let y: f64 = std.f64.round(r.y); Rect { x, y, w: std.f64.round(r.x + r.w) - x, h: std.f64.round(r.y + r.h) - y } }
+
+priv fn inset(r: Rect, by: [f64; 4]) -> Rect { Rect { x: r.x + by[3], y: r.y + by[0], w: std.f64.max(0.0, r.w - by[1] - by[3]), h: std.f64.max(0.0, r.h - by[0] - by[2]) } }
+
+priv fn grown(r: Rect, by: f64) -> Rect { Rect { x: r.x - by, y: r.y - by, w: std.f64.max(0.0, r.w + 2.0 * by), h: std.f64.max(0.0, r.h + 2.0 * by) } }
+
+/// The radii of a box, made smaller together when they do not fit.
+priv fn corners(s: Style, r: Rect) -> Corners {
+    let c: Corners = Corners {}
+    for k in 0..4 { c.x[k] = std.f64.max(0.0, px_or(s.radius[k], r.w, 0.0)); c.y[k] = std.f64.max(0.0, px_or(s.radius[k], r.h, 0.0)) }
+    fitted(c, r)
+}
+
+priv fn fitted(from: Corners, r: Rect) -> Corners {
+    let c: Corners = from
+    let by: f64 = 1.0
+    for (have, need) in [(r.w, c.x[0] + c.x[1]), (r.h, c.y[1] + c.y[2]), (r.w, c.x[2] + c.x[3]), (r.h, c.y[3] + c.y[0])] { if need > have && need > 0.0 { by = std.f64.min(by, have / need) } }
+    if by < 1.0 { for k in 0..4 { c.x[k] = c.x[k] * by; c.y[k] = c.y[k] * by } }
+    c
+}
+
+priv fn shrunk(c: Corners, by: [f64; 4]) -> Corners {
+    Corners {
+        x: [std.f64.max(0.0, c.x[0] - by[3]), std.f64.max(0.0, c.x[1] - by[1]), std.f64.max(0.0, c.x[2] - by[1]), std.f64.max(0.0, c.x[3] - by[3])],
+        y: [std.f64.max(0.0, c.y[0] - by[0]), std.f64.max(0.0, c.y[1] - by[0]), std.f64.max(0.0, c.y[2] - by[2]), std.f64.max(0.0, c.y[3] - by[2])],
+    }
+}
+
+/// Square corners stay square; round ones follow the edge outwards or inwards.
+priv fn widened(c: Corners, by: f64) -> Corners { let o: Corners = c; for k in 0..4 { if c.x[k] > 0.0 && c.y[k] > 0.0 { o.x[k] = std.f64.max(0.0, c.x[k] + by); o.y[k] = std.f64.max(0.0, c.y[k] + by) } }; o }
+
+priv fn box_path(r: Rect, c: Corners) -> svg.PathBuf { let out: svg.PathBuf = svg.path_buf_new(12); add_box(mut out, r, c); out }
+
+/// The space between two boxes. The inner one runs the other way round, so that where the two meet
+/// nothing is left over, not even at the edge of a pixel.
+priv fn ring_of(r: Rect, c: Corners, inner: Rect, ci: Corners) -> svg.PathBuf {
+    let out: svg.PathBuf = box_path(r, c)
+    let back: svg.PathBuf = box_path(inner, ci)
+    let n: u64 = back.cmds.len()
+    if n < 3 { return out }
+    let ends: Vec<svg.Pt> = []
+    for m in back.cmds { ends.push(match m { .Move { x, y } => svg.Pt { x, y }, .Line { x, y } => svg.Pt { x, y }, .Cubic { c1x: _, c1y: _, c2x: _, c2y: _, x, y } => svg.Pt { x, y }, _ => svg.Pt { x: 0.0, y: 0.0 } }) }
+    out.move_to(ends[n - 2].x, ends[n - 2].y)
+    for k in 0..n - 2 {
+        let to: svg.Pt = ends[n - 3 - k]
+        match back.cmds[n - 2 - k] { .Cubic { c1x, c1y, c2x, c2y, x: _, y: _ } => out.cubic_to(c2x, c2y, c1x, c1y, to.x, to.y), _ => out.line_to(to.x, to.y) }
+    }
+    out.close()
+    out
+}
+
+priv fn add_box(mut out: svg.PathBuf, r: Rect, c: Corners) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    // A quarter of a circle as one curve.
+    let k: f64 = 0.44771525
+    let x1: f64 = r.x + r.w
+    let y1: f64 = r.y + r.h
+    out.move_to(r.x + c.x[0], r.y)
+    out.line_to(x1 - c.x[1], r.y)
+    if c.x[1] > 0.0 && c.y[1] > 0.0 { out.cubic_to(x1 - c.x[1] * k, r.y, x1, r.y + c.y[1] * k, x1, r.y + c.y[1]) }
+    out.line_to(x1, y1 - c.y[2])
+    if c.x[2] > 0.0 && c.y[2] > 0.0 { out.cubic_to(x1, y1 - c.y[2] * k, x1 - c.x[2] * k, y1, x1 - c.x[2], y1) }
+    out.line_to(r.x + c.x[3], y1)
+    if c.x[3] > 0.0 && c.y[3] > 0.0 { out.cubic_to(r.x + c.x[3] * k, y1, r.x, y1 - c.y[3] * k, r.x, y1 - c.y[3]) }
+    out.line_to(r.x, r.y + c.y[0])
+    if c.x[0] > 0.0 && c.y[0] > 0.0 { out.cubic_to(r.x, r.y + c.y[0] * k, r.x + c.x[0] * k, r.y, r.x + c.x[0], r.y) }
+    out.close()
+}
+
+priv fn fill(mut p: Painter, path: svg.PathBuf, c: Color) { svg.raster_fill_solid(mut p.cv, path, p.tf, .NonZero, packed(c), mut p.sc) }
+
+/// The pixels a rectangle reaches under the transform there is.
+priv fn reach_of(p: Painter, r: Rect) -> Area { let b: Rect = bounds(p.tf, r); area_of(b.x, b.y, b.x + b.w, b.y + b.h, p.w, p.h) }
+
+priv fn bounds(t: svg.Transform, r: Rect) -> Rect {
+    let x0: f64 = 1e30
+    let y0: f64 = 1e30
+    let x1: f64 = -1e30
+    let y1: f64 = -1e30
+    for (x, y) in [(r.x, r.y), (r.x + r.w, r.y), (r.x, r.y + r.h), (r.x + r.w, r.y + r.h)] {
+        let q: svg.Pt = t.apply(x, y)
+        x0 = std.f64.min(x0, q.x)
+        y0 = std.f64.min(y0, q.y)
+        x1 = std.f64.max(x1, q.x)
+        y1 = std.f64.max(y1, q.y)
+    }
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+priv fn around_both(a: Rect, b: Rect) -> Rect {
+    if a.w <= 0.0 && a.h <= 0.0 { return b }
+    if b.w <= 0.0 && b.h <= 0.0 { return a }
+    let x: f64 = std.f64.min(a.x, b.x)
+    let y: f64 = std.f64.min(a.y, b.y)
+    Rect { x, y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
+}
+
+/// Everything a frame and what is in it may draw on, with room to spare. `inside` leaves its own box out.
+priv fn ink_of(f: Flow, id: u32, t: svg.Transform, inside: bool) -> Rect {
+    let one: view Frame = f.frames[id.to_u64()]
+    let s: view Style = f.look(id)
+    let out: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if one.what is .Block | .Atom | .Inline {
+        let r: Rect = snapped(frame_rect(f, id))
+        if !inside {
+            let more: f64 = if s.outline_style != "none" { std.f64.max(0.0, s.outline + s.outline_offset) } else { 0.0 }
+            for x in s.shadows { if !x.inset { more = std.f64.max(more, x.blur * 1.5 + std.f64.max(0.0, x.spread) + std.f64.max(x.x.abs(), x.y.abs())) } }
+            out = bounds(t, grown(r, more))
+        }
+        for l in one.lines { let size: f64 = s.text.size * 0.5; out = around_both(out, bounds(t, grown(Rect { x: one.x + l.x, y: one.y + l.y, w: l.w, h: l.h }, size))) }
+        if one.mark != NO_NODE { out = around_both(out, bounds(t, Rect { x: one.x - 4.0 * s.text.size, y: one.y, w: 4.0 * s.text.size, h: std.f64.max(1.0, one.h) })) }
+        if clips(s) && !inside { return out }
+        if one.replaced && inside { out = around_both(out, bounds(t, r)) }
+    }
+    for k in one.kids {
+        let kid: view Style = f.look(k)
+        let inner: svg.Transform = if f.frames[k.to_u64()].what is .Block | .Atom && moved(kid) { svg.tf_mul(t, transform_of(kid, frame_rect(f, k))) } else { t }
+        let b: Rect = ink_of(f, k, inner, false)
+        for x in kid.filters { if x.name == "blur" { b = grown(b, x.amount * 3.0 * inner.max_scale()) } else if x.name == "drop-shadow" { b = grown(b, (x.shadow.blur * 3.0 + std.f64.max(x.shadow.x.abs(), x.shadow.y.abs())) * inner.max_scale()) } }
+        out = around_both(out, b)
+    }
+    out
+}
+
+/// `translate`, `rotate`, `scale` and `transform` in that order, about the middle of the box.
+priv fn transform_of(s: Style, r: Rect) -> svg.Transform {
+    let cx: f64 = r.x + r.w / 2.0
+    let cy: f64 = r.y + r.h / 2.0
+    let t: svg.Transform = svg.tf_translate(cx + px_or(s.translate[0], r.w, 0.0), cy + px_or(s.translate[1], r.h, 0.0))
+    if s.rotate != 0.0 { t = svg.tf_mul(t, svg.tf_rotate_deg(s.rotate)) }
+    t = svg.tf_mul(t, svg.tf_scale(s.scale[0], s.scale[1]))
+    for m in s.moves {
+        t = svg.tf_mul(t, match m {
+            .By { x, y } => svg.tf_translate(px_or(x, r.w, 0.0), px_or(y, r.h, 0.0)),
+            .Scale { x, y } => svg.tf_scale(x, y),
+            .Turn(v) => svg.tf_rotate_deg(v),
+            .Skew { x, y } => svg.Transform { a: 1.0, b: std.f64.tan(y * std.f64.PI / 180.0), c: std.f64.tan(x * std.f64.PI / 180.0), d: 1.0, e: 0.0, f: 0.0 },
+            .Matrix(v) => svg.Transform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] },
+        })
+    }
+    svg.tf_mul(t, svg.tf_translate(-cx, -cy))
+}
+
+// ── layers ──────────────────────────────────────────────────────────────────────────────────
+
+priv fn fresh(mut p: Painter) -> svg.Canvas {
+    let got: Option<svg.Canvas> = try p.spare.pop()
+    if move got is .Some(c) { return move c }
+    svg.Canvas { width: p.w, height: p.h, pixels: Vec.filled<u8>(p.w * p.h * 4, 0) }
+}
+
+/// Empties a canvas where it was used and keeps it for later.
+priv fn hand_back(mut p: Painter, move c: svg.Canvas, a: Area) { wipe(mut c, a); p.spare.push(move c) }
+
+/// A canvas whose alpha says how much of each pixel `path` covers.
+priv fn mask_of(mut p: Painter, path: svg.PathBuf) -> svg.Canvas { let c: svg.Canvas = fresh(mut p); svg.raster_fill_solid(mut c, path, p.tf, .NonZero, 0xFFFFFFFF, mut p.sc); c }
+
+/// Fills `path`, which lies within `r`, with a gradient made for `area`.
+priv fn pour_in(mut p: Painter, path: svg.PathBuf, r: Rect, g: Gradient, area: Rect) {
+    let .Some(back) = p.tf.invert() else { return }
+    let a: Area = reach_of(p, grown(r, 1.0))
+    if no_area(a) { return }
+    let mask: svg.Canvas = mask_of(mut p, path)
+    pour(mut p.cv, mask, a, ramp_for(g, area.x, area.y, area.w, area.h), back)
+    hand_back(mut p, move mask, a)
+}
+
+priv fn filter(mut c: svg.Canvas, a: Area, list: Vec<Filter>, mirror: bool) {
+    for one in list {
+        if one.name == "blur" { blur_area(mut c, a, one.amount, mirror); continue }
+        if one.name == "opacity" { let by: u32 = byte_of(one.amount); for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut c, x, y, dim(px_at(c, x, y), by)) } }; continue }
+        if one.name == "drop-shadow" {
+            let w: u64 = a.x1 - a.x0
+            let v: Vec<f32> = blur(read_alpha(c, a), w, a.y1 - a.y0, 1, one.shadow.blur, false)
+            let (dx, dy): (i64, i64) = (std.f64.round(one.shadow.x).to_i64(), std.f64.round(one.shadow.y).to_i64())
+            let ink: u32 = packed(one.shadow.color)
+            for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+                let sx: i64 = x.to_i64() - dx
+                let sy: i64 = y.to_i64() - dy
+                if sx < a.x0.to_i64() || sy < a.y0.to_i64() || sx >= a.x1.to_i64() || sy >= a.y1.to_i64() { continue }
+                let m: u32 = near_byte(v[(sy.to_u64() - a.y0) * w + sx.to_u64() - a.x0])
+                if m > 0 { px_put(mut c, x, y, over(dim(ink, m), px_at(c, x, y))) }
+            } }
+            continue
+        }
+        if color_matrix(one.name, one.amount) is .Some(m) { recolor(mut c, a, m) }
+    }
+}
+
+// ── boxes ───────────────────────────────────────────────────────────────────────────────────
+
+/// Shadows, background and border of a box. `first` and `last` say whether an inline box starts and ends here.
+priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Rect, first: bool, last: bool) {
+    let over: f64 = std.f64.round(f.frames[id.to_u64()].over)
+    let r: Rect = Rect { y: box.y + over, h: box.h - over, ..box }
+    if s.text.visibility != "visible" || r.w <= 0.0 && r.h <= 0.0 { return }
+    let round: Corners = corners(s, r)
+    let edge: [f64; 4] = s.border
+    if !first { edge[3] = 0.0; for k in [0u64, 3u64] { round.x[k] = 0.0; round.y[k] = 0.0 } }
+    if !last { edge[1] = 0.0; for k in [1u64, 2u64] { round.x[k] = 0.0; round.y[k] = 0.0 } }
+    let shape: svg.PathBuf = box_path(r, round)
+    for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if !x.inset { drop_shadow(mut p, x, r, round) } }
+    let inner: Rect = inset(r, edge)
+    let part: Rect = match s.background_clip { "padding-box" => inner, "content-box" => { let e: Edges = edges(s, r.w); inset(r, [e.t, e.r, e.b, e.l]) }, _ => r }
+    let part_round: Corners = if s.background_clip is "padding-box" | "content-box" { let by: [f64; 4] = [part.y - r.y, r.x + r.w - part.x - part.w, r.y + r.h - part.y - part.h, part.x - r.x]; shrunk(round, by) } else { round }
+    let back: svg.PathBuf = if s.background_clip == "text" { text_path(p, f, id) } else { box_path(part, part_round) }
+    if s.background.a > 0.0 { fill(mut p, back, s.background) }
+    for k in 0..s.images.len() { pour_in(mut p, back, part, s.images[s.images.len() - 1 - k], inner) }
+    for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inner, shrunk(round, edge)) } }
+    // Shared table borders are drawn by the table; rows and groups never have their own.
+    if s.display.starts_with("table-") && !(s.display is "table-cell" | "table-caption") || (s.text.collapse == "collapse" && s.display is "table" | "inline-table" | "table-cell") { return }
+    border(mut p, d, mut f, id, s, r, round, edge)
+}
+
+priv fn border(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4]) {
+    if edge[0] + edge[1] + edge[2] + edge[3] <= 0.0 { return }
+    let color: [Color; 4] = [Color { a: 0.0 }, Color { a: 0.0 }, Color { a: 0.0 }, Color { a: 0.0 }]
+    let one: Option<Color> = .None
+    let same: bool = true
+    let broken: bool = false
+    for k in 0..4 {
+        color[k] = ink_color(s.border_color[k], s.text.color)
+        if edge[k] <= 0.0 { continue }
+        if one is .Some(c) { if c != color[k] { same = false } } else { one = .Some(color[k]) }
+        if s.border_style[k] is "dashed" | "dotted" { broken = true } else if s.border_style[k] != "solid" { report(mut f, d, id, "`border-style: ${s.border_style[k]}` is drawn as `solid`") }
+    }
+    if broken { dashes(mut p, s, r, round, edge, color); return }
+    let ring: svg.PathBuf = ring_of(r, round, inset(r, edge), shrunk(round, edge))
+    if same { fill(mut p, ring, one ?? Color {}); return }
+    // Sides of different colours meet along the line from the outer to the inner corner.
+    let a: Area = reach_of(p, r)
+    let mask: svg.Canvas = fresh(mut p)
+    svg.raster_fill_solid(mut mask, ring, p.tf, .NonZero, 0xFFFFFFFF, mut p.sc)
+    let (x0, y0, x1, y1): (f64, f64, f64, f64) = (r.x, r.y, r.x + r.w, r.y + r.h)
+    let (u0, v0, u1, v1): (f64, f64, f64, f64) = (x0 + edge[3], y0 + edge[0], x1 - edge[1], y1 - edge[2])
+    // Past the inner corner a side goes on to the middle, for round corners.
+    let deep: f64 = std.f64.min(r.w, r.h) / 2.0
+    for k in 0..4 {
+        if edge[k] <= 0.0 || color[k].a <= 0.0 { continue }
+        let path: svg.PathBuf = svg.path_buf_new(6)
+        // The two lines of a side stop where they would cross.
+        let far: f64 = std.f64.min(deep / std.f64.max(edge[k], 0.01), (if k % 2 == 0 { r.w } else { r.h }) / std.f64.max(edge[(k + 1) % 4] + edge[(k + 3) % 4], 0.01))
+        let (ax, ay, bx, by): (f64, f64, f64, f64) = match k { 0 => (x0, y0, x1, y0), 1 => (x1, y0, x1, y1), 2 => (x1, y1, x0, y1), _ => (x0, y1, x0, y0) }
+        let (iax, iay, ibx, iby): (f64, f64, f64, f64) = match k { 0 => (u0, v0, u1, v0), 1 => (u1, v0, u1, v1), 2 => (u1, v1, u0, v1), _ => (u0, v1, u0, v0) }
+        path.move_to(ax, ay)
+        path.line_to(bx, by)
+        path.line_to(bx + (ibx - bx) * far, by + (iby - by) * far)
+        path.line_to(ax + (iax - ax) * far, ay + (iay - ay) * far)
+        path.close()
+        let side: svg.Canvas = mask_of(mut p, path)
+        let c: u32 = packed(color[k])
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 { let m: u32 = px_at(side, x, y) >> 24; if m > 0 { px_put(mut p.cv, x, y, over(px_at(p.cv, x, y), dim(dim(c, m), px_at(mask, x, y) >> 24))) } } }
+        let all: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+        hand_back(mut p, move side, all)
+    }
+    hand_back(mut p, move mask, a)
+}
+
+/// Dashes and dots along each side, with whole ones at both ends.
+priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4], color: [Color; 4]) {
+    for k in 0..4 {
+        let t: f64 = edge[k]
+        if t <= 0.0 { continue }
+        let flat: bool = k % 2 == 0
+        let from: f64 = (if flat { r.x } else { r.y }) + (if flat { if k == 0 { round.x[0] } else { round.x[3] } } else { if k == 1 { round.y[1] } else { round.y[0] } })
+        let to: f64 = (if flat { r.x + r.w } else { r.y + r.h }) - (if flat { if k == 0 { round.x[1] } else { round.x[2] } } else { if k == 1 { round.y[2] } else { round.y[3] } })
+        let across: f64 = match k { 0 => r.y, 1 => r.x + r.w - t, 2 => r.y + r.h - t, _ => r.x }
+        let path: svg.PathBuf = svg.path_buf_new(64)
+        if !(s.border_style[k] is "dashed" | "dotted") { add_box(mut path, if flat { Rect { x: from, y: across, w: to - from, h: t } } else { Rect { x: across, y: from, w: t, h: to - from } }, Corners {}) } else {
+            let dot: bool = s.border_style[k] == "dotted"
+            let dash: f64 = if dot { t } else if t >= 3.0 { t * 2.0 } else { t * 3.0 }
+            let gap: f64 = if dot { t } else if t >= 3.0 { t } else { t * 2.0 }
+            let count: f64 = std.f64.max(1.0, std.f64.min(std.f64.round((to - from + gap) / (dash + gap)), 10_000.0))
+            let step: f64 = if count > 1.0 { (to - from - dash) / (count - 1.0) } else { 0.0 }
+            for i in 0..count.to_u64() {
+                let at: f64 = from + step * i.to_f64()
+                let one: Rect = if flat { Rect { x: at, y: across, w: dash, h: t } } else { Rect { x: across, y: at, w: t, h: dash } }
+                add_box(mut path, one, if dot && t >= 2.0 { let h: f64 = t / 2.0; Corners { x: [h, h, h, h], y: [h, h, h, h] } } else { Corners {} })
+            }
+        }
+        fill(mut p, path, color[k])
+        // Round corners are drawn whole.
+        let start: u64 = k
+        if round.x[start] > 0.0 && round.y[start] > 0.0 {
+            let ring: svg.PathBuf = ring_of(r, round, inset(r, edge), shrunk(round, edge))
+            let mask: svg.Canvas = fresh(mut p)
+            svg.raster_fill_solid(mut mask, ring, p.tf, .NonZero, 0xFFFFFFFF, mut p.sc)
+            let x: f64 = if start == 0 || start == 3 { r.x } else { r.x + r.w - round.x[start] }
+            let y: f64 = if start < 2 { r.y } else { r.y + r.h - round.y[start] }
+            let a: Area = reach_of(p, Rect { x, y, w: round.x[start], h: round.y[start] })
+            let c: u32 = packed(color[k])
+            for j in a.y0..a.y1 { for i in a.x0..a.x1 { let m: u32 = px_at(mask, i, j) >> 24; if m > 0 { px_put(mut p.cv, i, j, over(px_at(p.cv, i, j), dim(c, m))) } } }
+            let all: Area = reach_of(p, r)
+            hand_back(mut p, move mask, all)
+        }
+    }
+}
+
+priv fn ink_color(i: Ink, current: Color) -> Color { match i { .Is(c) => c, .Auto => current, .None => Color { a: 0.0 } } }
+
+priv fn outline(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect) {
+    if s.outline_style == "none" || s.outline <= 0.0 || s.text.visibility != "visible" { return }
+    if !(s.outline_style is "solid" | "auto") { report(mut f, d, id, "`outline-style: ${s.outline_style}` is drawn as `solid`") }
+    let round: Corners = corners(s, r)
+    let ring: svg.PathBuf = ring_of(grown(r, s.outline_offset + s.outline), widened(round, s.outline_offset + s.outline), grown(r, s.outline_offset), widened(round, s.outline_offset))
+    fill(mut p, ring, ink_color(s.outline_color, s.text.color))
+}
+
+/// A blurred box. The middle of a large one is the same all over, so it is left out: past `mid`, `cut`
+/// pixels further on in the picture are the same pixel here.
+priv struct Soft { priv v: Vec<f32>, priv w: u64, priv h: u64, priv x: i64, priv y: i64, priv mid: [i64; 2], priv cut: [i64; 2] }
+
+priv fn Soft.at(s: Soft, x: u64, y: u64) -> u32 {
+    let i: i64 = x.to_i64() - s.x
+    let j: i64 = y.to_i64() - s.y
+    if i > s.mid[0] { i = std.num.max(i - s.cut[0], s.mid[0]) }
+    if j > s.mid[1] { j = std.num.max(j - s.cut[1], s.mid[1]) }
+    if i < 0 || j < 0 || i >= s.w.to_i64() || j >= s.h.to_i64() { return 0 }
+    near_byte(s.v[j.to_u64() * s.w + i.to_u64()])
+}
+
+priv fn soft_box(mut p: Painter, r: Rect, c: Corners, sigma: f64) -> Soft {
+    let out: Soft = Soft { v: [], w: 0, h: 0, x: 0, y: 0, mid: [0, 0], cut: [0, 0] }
+    let room: f64 = std.f64.ceil(sigma * 3.0) + 2.0
+    let b: Rect = grown(bounds(p.tf, r), room)
+    let shape: Rect = r
+    // Nothing further from the canvas than the blur reaches can show on it.
+    if p.tf.b != 0.0 || p.tf.c != 0.0 || p.tf.a != 1.0 || p.tf.d != 1.0 {
+        let x: f64 = std.f64.max(b.x, -room)
+        let y: f64 = std.f64.max(b.y, -room)
+        b = Rect { x, y, w: std.f64.min(b.x + b.w, p.w.to_f64() + room) - x, h: std.f64.min(b.y + b.h, p.h.to_f64() + room) - y }
+    } else {
+        let most: [f64; 2] = [0.0, 0.0]
+        for k in 0..4 { most[0] = std.f64.max(most[0], c.x[k]); most[1] = std.f64.max(most[1], c.y[k]) }
+        let cx: f64 = std.f64.max(0.0, std.f64.floor(r.w - 2.0 * (room + most[0]) - 2.0))
+        let cy: f64 = std.f64.max(0.0, std.f64.floor(r.h - 2.0 * (room + most[1]) - 2.0))
+        shape = Rect { w: r.w - cx, h: r.h - cy, ..r }
+        b = Rect { w: b.w - cx, h: b.h - cy, ..b }
+        out.cut = [cx.to_i64(), cy.to_i64()]
+        out.mid = [(b.w / 2.0).to_i64(), (b.h / 2.0).to_i64()]
+    }
+    if b.w <= 0.0 || b.h <= 0.0 { return out }
+    let x: f64 = std.f64.floor(b.x)
+    let y: f64 = std.f64.floor(b.y)
+    let made: Option<svg.Canvas> = try svg.canvas_try_new(std.f64.ceil(b.w + 1.0).to_u64(), std.f64.ceil(b.h + 1.0).to_u64())
+    let .Some(cv) = move made else { return out }
+    svg.raster_fill_solid(mut cv, box_path(shape, c), svg.tf_mul(svg.tf_translate(-x, -y), p.tf), .NonZero, 0xFFFFFFFF, mut p.sc)
+    out.x = x.to_i64()
+    out.y = y.to_i64()
+    out.w = cv.width
+    out.h = cv.height
+    let v: Vec<f32> = read_alpha(cv, Area { x0: 0, y0: 0, x1: cv.width, y1: cv.height })
+    out.v = blur(v, cv.width, cv.height, 1, sigma, false)
+    out
+}
+
+priv fn drop_shadow(mut p: Painter, x: Shadow, r: Rect, round: Corners) {
+    if x.color.a <= 0.0 { return }
+    let cast: Rect = grown(Rect { x: r.x + x.x, y: r.y + x.y, ..r }, x.spread)
+    if cast.w <= 0.0 || cast.h <= 0.0 { return }
+    let a: Area = reach_of(p, grown(cast, x.blur * 1.5 + 2.0))
+    if no_area(a) { return }
+    let soft: Soft = soft_box(mut p, cast, fitted(widened(round, x.spread), cast), x.blur / 2.0 * p.tf.max_scale())
+    let hole: svg.Canvas = mask_of(mut p, box_path(r, round))
+    let c: u32 = packed(x.color)
+    // Nothing of it shows under the box itself, and most of that can be stepped over.
+    let under: Rect = inset(r, [std.f64.max(round.y[0], round.y[1]), 0.0, std.f64.max(round.y[2], round.y[3]), 0.0])
+    let skip: Area = if p.tf.b == 0.0 && p.tf.c == 0.0 && under.w > 4.0 && under.h > 4.0 { reach_of(p, grown(under, -1.0)) } else { Area { x0: 0, y0: 0, x1: 0, y1: 0 } }
+    for y in a.y0..a.y1 {
+        let inside: bool = y >= skip.y0 && y < skip.y1
+        let i: u64 = a.x0
+        while i < a.x1 {
+            if inside && i >= skip.x0 && i < skip.x1 { i = skip.x1; continue }
+            let m: u32 = soft.at(i, y)
+            if m > 0 { let v: u32 = dim(dim(c, m), 255 - (px_at(hole, i, y) >> 24)); if v != 0 { px_put(mut p.cv, i, y, over(px_at(p.cv, i, y), v)) } }
+            i += 1
+        }
+    }
+    let own: Area = reach_of(p, grown(r, 1.0))
+    hand_back(mut p, move hole, own)
+}
+
+priv fn inner_shadow(mut p: Painter, x: Shadow, r: Rect, round: Corners) {
+    if x.color.a <= 0.0 || r.w <= 0.0 || r.h <= 0.0 { return }
+    let a: Area = reach_of(p, grown(r, 1.0))
+    if no_area(a) { return }
+    let open: Rect = grown(Rect { x: r.x + x.x, y: r.y + x.y, ..r }, -x.spread)
+    let light: Soft = soft_box(mut p, open, fitted(widened(round, -x.spread), open), x.blur / 2.0 * p.tf.max_scale())
+    let keep: svg.Canvas = mask_of(mut p, box_path(r, round))
+    let c: u32 = packed(x.color)
+    for y in a.y0..a.y1 { for i in a.x0..a.x1 {
+        let k: u32 = px_at(keep, i, y) >> 24
+        if k == 0 { continue }
+        let m: u32 = 255 - light.at(i, y)
+        if m > 0 { px_put(mut p.cv, i, y, over(px_at(p.cv, i, y), dim(dim(c, m), k))) }
+    } }
+    hand_back(mut p, move keep, a)
+}
+
+// ── text ────────────────────────────────────────────────────────────────────────────────────
+
+/// Adds a glyph to `path` in canvas pixels. Upright text sits on whole pixels down and quarters across.
+priv fn add_glyph(p: Painter, f: Flow, c: Cell, x: f64, y: f64, size: f64, slant: bool, mut path: svg.PathBuf) {
+    if f.fonts.len() == 0 || c.kind != .Glyph { return }
+    let one: view Font = f.fonts[c.font.to_u64()]
+    let upright: bool = p.tf.b == 0.0 && p.tf.c == 0.0
+    let at: svg.Pt = p.tf.apply(x, y)
+    let from: u64 = path.cmds.len()
+    let k: f64 = size / one.upem
+    if upright && p.tf.a == p.tf.d && !slant { one.outline(c.glyph, std.f64.floor(at.x * 4.0 + 0.5) / 4.0, std.f64.round(at.y), k * p.tf.a, mut path); return }
+    one.outline(c.glyph, 0.0, 0.0, k, mut path)
+    let lean: svg.Transform = svg.Transform { a: 1.0, b: 0.0, c: if slant { -0.25 } else { 0.0 }, d: 1.0, e: 0.0, f: 0.0 }
+    let t: svg.Transform = svg.tf_mul(svg.Transform { e: at.x, f: if upright { std.f64.round(at.y) } else { at.y }, ..p.tf }, lean)
+    for i in from..path.cmds.len() {
+        path.cmds[i] = match path.cmds[i] {
+            .Move { x, y } => { let a: svg.Pt = t.apply(x, y); .Move { x: a.x, y: a.y } },
+            .Line { x, y } => { let a: svg.Pt = t.apply(x, y); .Line { x: a.x, y: a.y } },
+            .Quad { cx, cy, x, y } => { let a: svg.Pt = t.apply(cx, cy); let b: svg.Pt = t.apply(x, y); .Quad { cx: a.x, cy: a.y, x: b.x, y: b.y } },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { let a: svg.Pt = t.apply(c1x, c1y); let b: svg.Pt = t.apply(c2x, c2y); let c: svg.Pt = t.apply(x, y); .Cubic { c1x: a.x, c1y: a.y, c2x: b.x, c2y: b.y, x: c.x, y: c.y } },
+            .Close => .Close,
+        }
+    }
+}
+
+priv fn leans(f: Flow, c: Cell, s: Style) -> bool { s.text.slant != "normal" && f.fonts.len() > 0 && !f.fonts[c.font.to_u64()].italic }
+
+/// The outline of all text in a frame, back in the page's own coordinates, for `background-clip: text`.
+priv fn text_path(p: Painter, f: Flow, id: u32) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(256)
+    let flat: Painter = Painter { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(1, 1), spare: [], art: svg.svg_context_new(), tf: svg.tf_identity(), w: 0, h: 0 }
+    let home: u32 = id
+    // The text of an inline box is kept by the block around it.
+    while f.frames[home.to_u64()].what == .Inline && f.frames[home.to_u64()].up != NO_NODE { home = f.frames[home.to_u64()].up }
+    trace_text(flat, f, home, if home == id { NO_NODE } else { id }, mut out)
+    out
+}
+
+priv fn trace_text(p: Painter, f: Flow, id: u32, only: u32, mut out: svg.PathBuf) {
+    let one: view Frame = f.frames[id.to_u64()]
+    for c in one.cells {
+        if c.kind != .Glyph || c.gone { continue }
+        let k: u32 = c.frame
+        while k != only && k != id && k != NO_NODE { k = f.frames[k.to_u64()].up }
+        if only != NO_NODE && k != only { continue }
+        let s: view Style = f.look(c.frame)
+        add_glyph(p, f, c, one.x + c.x, one.y + c.y, s.text.size, leans(f, c, s), mut out)
+    }
+    for k in one.kids { if f.frames[k.to_u64()].what is .Block | .Atom && only == NO_NODE { trace_text(p, f, k, NO_NODE, mut out) } }
+}
+
+/// How see-through an inline box and those around it make their text.
+priv fn inline_opacity(f: Flow, id: u32, home: u32) -> f64 {
+    let out: f64 = 1.0
+    let k: u32 = id
+    while k != home && k != NO_NODE { if f.frames[k.to_u64()].what == .Inline { out *= f.look(k).opacity }; k = f.frames[k.to_u64()].up }
+    out
+}
+
+priv fn fill_text(mut p: Painter, path: svg.PathBuf, c: Color) { svg.raster_fill_solid(mut p.cv, path, svg.tf_identity(), .NonZero, packed(c), mut p.sc) }
+
+priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let i: u64 = id.to_u64()
+    let cells: Vec<Cell> = std.mem.take(mut f.frames[i].cells)
+    let parts: Vec<Part> = std.mem.take(mut f.frames[i].parts)
+    let lines: Vec<LineBox> = std.mem.take(mut f.frames[i].lines)
+    let x: f64 = f.frames[i].x
+    let y: f64 = f.frames[i].y
+    let order: Vec<u64> = [k for k in 0..parts.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering => if parts[a].frame == parts[b].frame { a.cmp(b) } else { parts[a].frame.cmp(parts[b].frame) } }
+    for k in order {
+        let q: Part = parts[k]
+        let s: Style = f.look(q.frame).to_owned()
+        if s.filters.len() > 0 || s.masks.len() > 0 || s.blend != "normal" { report(mut f, d, q.frame, "`filter`, `mask` and `mix-blend-mode` do nothing on inline text yet") }
+        if s.opacity < 1.0 { s.background.a = s.background.a * inline_opacity(f, q.frame, id) }
+        if s.background_clip == "text" {
+            // Its text is found through the frame, which has to have its cells for a moment.
+            f.frames[i].cells = cells.clone()
+            decorate(mut p, d, mut f, q.frame, s, snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h }), q.first, q.last)
+            f.frames[i].cells.clear()
+            continue
+        }
+        decorate(mut p, d, mut f, q.frame, s, snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h }), q.first, q.last)
+    }
+    let path: svg.PathBuf = svg.path_buf_new(1024)
+    for l in lines.view_of() {
+        let line: LineBox = l
+        // Lines under and over text, from the outermost element inwards.
+        let k: u32 = id
+        loop {
+            if f.look(k).decoration != "none" { underline(mut p, d, mut f, k, cells, line, x, y, x + line.x, x + line_end(cells, line)) }
+            let one: view Frame = f.frames[k.to_u64()]
+            if one.out || one.what == .Atom || one.up == NO_NODE || f.look(k).float != "none" { break }
+            k = one.up
+        }
+        for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); underline(mut p, d, mut f, q.frame, cells, line, x, y, x + q.x + (if q.first { e.l } else { 0.0 }), x + q.x + q.w - (if q.last { e.r } else { 0.0 })) } }
+        path.clear()
+        let now: (u32, u32) = (NO_NODE, 0)
+        let color: Color = Color { a: 0.0 }
+        for n in line.from..line.to {
+            let c: Cell = cells[n]
+            if c.gone { continue }
+            if c.kind == .Atom { if !lifted(f, c.frame) { fill_text(mut p, path, color); path.clear(); now = (NO_NODE, 0); paint_box(mut p, d, mut f, c.frame, true) }; continue }
+            if c.kind != .Glyph { continue }
+            if now.0 != c.frame || now.1 != c.font {
+                fill_text(mut p, path, color)
+                path.clear()
+                now = (c.frame, c.font)
+                let s: view Style = f.look(c.frame)
+                color = if s.text.visibility == "visible" { s.text.color } else { Color { a: 0.0 } }
+                color.a = color.a * inline_opacity(f, c.frame, id)
+            }
+            if color.a <= 0.0 { continue }
+            let s: view Style = f.look(c.frame)
+            add_glyph(p, f, c, x + c.x, y + c.y, s.text.size, leans(f, c, s), mut path)
+        }
+        fill_text(mut p, path, color)
+        if line.dots is .Some(c) {
+            path.clear()
+            add_glyph(p, f, c, x + c.x, y + c.y, f.look(id).text.size, false, mut path)
+            fill_text(mut p, path, f.look(id).text.color)
+        }
+    }
+    f.frames[i].cells = move cells
+    f.frames[i].parts = move parts
+    f.frames[i].lines = move lines
+}
+
+priv fn line_end(cells: Vec<Cell>, l: LineBox) -> f64 { let n: u64 = l.to; while n > l.from && (cells[n - 1].kind is .Space | .Newline || cells[n - 1].gone) { n -= 1 }; if n > l.from { cells[n - 1].x + cells[n - 1].w } else { l.x } }
+
+/// The line `text-decoration` puts under, over or through text, with gaps where letters cross it.
+priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, x0: f64, x1: f64) {
+    let s: Style = f.look(id).to_owned()
+    if s.text.visibility != "visible" || x1 <= x0 { return }
+    if s.decoration_style != "solid" { report(mut f, d, id, "`text-decoration-style: ${s.decoration_style}` is drawn as `solid`") }
+    let thick: f64 = std.f64.max(1.0, std.f64.round(px_of(s.decoration_width, .Some(s.text.size)) ?? s.text.size / 16.0))
+    let color: Color = ink_color(s.decoration_color, s.text.color)
+    let base: f64 = std.f64.round(oy + l.base)
+    let (up, _, _) = font_reach(f, f.frames[id.to_u64()].style)
+    for kind in split_top(s.decoration, ' ') {
+        let y: f64 = match kind { "underline" => base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.max(1.0, std.f64.ceil(thick / 2.0))), "line-through" => std.f64.round(base - up / 3.0 - thick / 2.0), "overline" => base - up - thick, _ => continue }
+        let gaps: Vec<(f64, f64)> = []
+        if kind == "underline" { crossed(p, f, cells, l, ox, oy, y, thick, mut gaps) }
+        gaps.push((x1 + 1e6, x1 + 1e6))
+        let at: f64 = x0
+        for g in gaps.view_of() {
+            let (from, to): (f64, f64) = g
+            let end: f64 = std.f64.min(from, x1)
+            if end > at { fill(mut p, box_path(Rect { x: at, y, w: end - at, h: thick }, Corners {}), color) }
+            at = std.f64.max(at, to)
+        }
+    }
+}
+
+/// Where glyphs come through the band from `y` to `y + thick`, with a line's thickness to spare.
+priv fn crossed(p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, thick: f64, mut out: Vec<(f64, f64)>) {
+    let flat: svg.PathBuf = svg.path_buf_new(64)
+    let base: f64 = std.f64.round(oy + l.base)
+    for n in l.from..l.to {
+        let c: Cell = cells[n]
+        if c.kind != .Glyph || c.gone || f.fonts.len() == 0 { continue }
+        let one: view Font = f.fonts[c.font.to_u64()]
+        flat.clear()
+        one.outline(c.glyph, ox + c.x, base, f.look(c.frame).text.size / one.upem, mut flat)
+        let lo: f64 = 1e30
+        let hi: f64 = -1e30
+        let px: f64 = 0.0
+        let py: f64 = 0.0
+        // Short straight steps along each curve are close enough.
+        for m in flat.cmds {
+            let (steps, a, b, c, e, x, q): (u64, f64, f64, f64, f64, f64, f64) = match m {
+                .Move { x, y } => { px = x; py = y; continue },
+                .Line { x, y } => (8, px, py, x, y, x, y),
+                .Quad { cx, cy, x, y } => (8, cx, cy, cx, cy, x, y),
+                .Cubic { c1x, c1y, c2x, c2y, x, y } => (12, c1x, c1y, c2x, c2y, x, y),
+                .Close => continue,
+            }
+            for i in 0..=steps {
+                let t: f64 = i.to_f64() / steps.to_f64()
+                let r: f64 = 1.0 - t
+                let gx: f64 = r * r * r * px + 3.0 * r * r * t * a + 3.0 * r * t * t * c + t * t * t * x
+                let gy: f64 = r * r * r * py + 3.0 * r * r * t * b + 3.0 * r * t * t * e + t * t * t * q
+                if gy > y && gy < y + thick { lo = std.f64.min(lo, gx); hi = std.f64.max(hi, gx) }
+            }
+            px = x
+            py = q
+        }
+        if hi >= lo { out.push((lo - thick, hi + thick)) }
+    }
+}
+
+priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
+    let one: view Frame = f.frames[id.to_u64()]
+    let s: view Style = f.styles[one.mark.to_u64()]
+    let (up, _, _) = font_reach(f, one.mark)
+    let base: f64 = std.f64.round(one.y + (if one.told.first >= 0.0 { one.told.first } else { up }))
+    if s.text.list_type == "decimal" {
+        let text: str = "${one.nth}. "
+        let cells: Vec<Cell> = []
+        let wide: f64 = 0.0
+        for c in text.chars() {
+            let (font, glyph) = find_glyph(f, f.faces[one.mark.to_u64()], c)
+            let w: f64 = if f.fonts.len() == 0 { 0.0 } else { let face: view Font = f.fonts[font.to_u64()]; face.advance(glyph) * s.text.size / face.upem }
+            cells.push(Cell { kind: if c == ' ' { .Space } else { .Glyph }, frame: id, font, glyph, w, x: wide })
+            wide += w
+        }
+        let path: svg.PathBuf = svg.path_buf_new(64)
+        for c in cells { add_glyph(p, f, c, one.x - wide + c.x, base, s.text.size, false, mut path) }
+        fill_text(mut p, path, s.text.color)
+        return
+    }
+    // Chromium's own sizes for the round and square ones.
+    let size: f64 = std.f64.floor((std.f64.floor(up * 2.0 / 3.0) + 1.0) / 2.0)
+    let two: f64 = std.f64.floor(up * 2.0 / 3.0)
+    let r: Rect = Rect { x: std.f64.round(one.x - two - 7.0), y: base - up + std.f64.floor(3.0 * (up - two) / 2.0), w: size, h: size }
+    let h: f64 = size / 2.0
+    let round: Corners = if s.text.list_type == "square" { Corners {} } else { Corners { x: [h, h, h, h], y: [h, h, h, h] } }
+    if s.text.list_type != "circle" { fill(mut p, box_path(r, round), s.text.color); return }
+    let ring: svg.PathBuf = ring_of(grown(r, 0.5), widened(round, 0.5), grown(r, -0.5), widened(round, -0.5))
+    fill(mut p, ring, s.text.color)
+}
+
+// ── pictures and controls ───────────────────────────────────────────────────────────────────
+
+/// Writes an SVG out again with its colours worked out, and lets the `svg` package draw it.
+priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let node: u32 = f.frames[id.to_u64()].node
+    let s: Style = f.look(id).to_owned()
+    let e: Edges = edges(s, 0.0)
+    let one: Rect = inset(frame_rect(f, id), [e.t, e.r, e.b, e.l])
+    if one.w <= 0.0 || one.h <= 0.0 { return }
+    let n: view Node = d.nodes[node.to_u64()]
+    let box: [f64; 4] = [0.0, 0.0, one.w, one.h]
+    let parts: Vec<str> = split_top((n.attr("viewBox") ?? "").replace(",", " "), ' ')
+    if parts.len() == 4 { for k in 0..4 { box[k] = plain(parts[k], Around {}) ?? box[k] } }
+    if box[2] <= 0.0 || box[3] <= 0.0 { return }
+    let kx: f64 = one.w / box[2]
+    let ky: f64 = one.h / box[3]
+    let how: str = n.attr("preserveAspectRatio") ?? "xMidYMid meet"
+    if how != "none" { kx = std.f64.min(kx, ky); ky = kx; if !(how is "xMidYMid meet" | "xMidYMid") { report(mut f, d, id, "`preserveAspectRatio=\"$how\"` is treated as `xMidYMid meet`") } }
+    let at: svg.Transform = svg.tf_mul(svg.tf_translate(one.x + (one.w - box[2] * kx) / 2.0, one.y + (one.h - box[3] * ky) / 2.0), svg.tf_mul(svg.tf_scale(kx, ky), svg.tf_translate(-box[0], -box[1])))
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    write_svg(d, mut f, node, s, true, mut out)
+    let text: str = out.to_str() ?? ""
+    let view_box: svg.Viewport = svg.Viewport { width: p.w, height: p.h, root_tf: svg.tf_mul(p.tf, at), ref_w: box[2], ref_h: box[3] }
+    svg.render_svg_into(text, view_box, 0, false, mut p.cv, mut p.art)
+}
+
+priv fn write_svg(d: Dom, mut f: Flow, node: u32, s: Style, root: bool, mut out: std.bytes.Bytes) {
+    let n: view Node = d.nodes[node.to_u64()]
+    // The HTML tree has its tags in lower case.
+    let tag: str = match n.tag { "lineargradient" => "linearGradient", "radialgradient" => "radialGradient", "clippath" => "clipPath", _ => n.tag.clone() }
+    if tag is "text" | "clipPath" | "mask" | "filter" | "pattern" | "image" | "foreignobject" | "marker" { f.css.say(n.line, "`<$tag>` inside an SVG is not drawn"); return }
+    if moved(s) && !root { f.css.say(n.line, "CSS transforms inside an SVG do nothing yet") }
+    out.push_str("<$tag")
+    if root { out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"") }
+    for a in n.attrs {
+        if a.name is "class" | "style" | "xmlns" | "width" | "height" | "viewBox" && root { continue }
+        if a.name is "class" | "style" | "fill" | "stroke" | "stroke-width" && !a.value.starts_with("url(") { continue }
+        if a.name is "clip-path" | "mask" | "filter" | "stroke-dasharray" { f.css.say(n.line, "`${a.name}` inside an SVG does nothing yet"); continue }
+        out.push_str(" ${a.name}=\"${a.value.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")}\"")
+    }
+    for (name, ink) in [("fill", s.text.fill), ("stroke", s.text.stroke)] {
+        if (n.attr(name) ?? "").starts_with("url(") { continue }
+        let c: Color = match ink { .None => { out.push_str(" $name=\"none\""); continue }, .Auto => s.text.color, .Is(c) => c }
+        out.push_str(" $name=\"${hex(c)}\"")
+        if c.a < 1.0 { out.push_str(" $name-opacity=\"${c.a}\"") }
+    }
+    out.push_str(" stroke-width=\"${s.text.stroke_width}\"")
+    if !root && s.opacity < 1.0 && n.attr("opacity") is .None { out.push_str(" opacity=\"${s.opacity}\"") }
+    out.push_str(">")
+    for k in n.kids {
+        if d.nodes[k.to_u64()].tag == "" || d.nodes[k.to_u64()].tag is "title" | "desc" { continue }
+        let kid: Style = f.css.style(d, k, "", .Some(s), .None)
+        if kid.display != "none" { write_svg(d, mut f, k, kid, false, mut out) }
+    }
+    out.push_str("</$tag>")
+}
+
+priv fn hex(c: Color) -> str {
+    let out: str = "#"
+    let digits: str = "0123456789abcdef"
+    for v in [c.r, c.g, c.b] { let b: u64 = byte_of(v).to_u64(); out.push(digits[b / 16..b / 16 + 1]); out.push(digits[b % 16..b % 16 + 1]) }
+    out
+}
+
+priv fn paint_control(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let node: u32 = f.frames[id.to_u64()].node
+    let n: view Node = d.nodes[node.to_u64()]
+    let kind: str = f.frames[id.to_u64()].control.clone()
+    let s: Style = f.look(id).to_owned()
+    let r: Rect = snapped(frame_rect(f, id))
+    if s.appearance == "none" && kind is "tick" | "select" { return }
+    let grey: Color = Color { r: 0.4627, g: 0.4627, b: 0.4627 }
+    if kind == "select" {
+        // The arrow, in the colour of the text.
+        let x: f64 = r.x + r.w - s.border[1] - 4.0 - 7.0
+        let y: f64 = r.y + r.h / 2.0
+        arrow(mut p, [[x - 4.0, y - 2.0], [x, y + 2.0], [x + 4.0, y - 2.0]], 1.6, s.text.color)
+        return
+    }
+    if kind != "tick" { return }
+    let on: bool = n.attr("checked") is .Some(_)
+    let radio: bool = lower(n.attr("type") ?? "") == "radio"
+    let accent: Color = match s.accent { .Is(c) => c, _ => Color { r: 0.0, g: 0.4588, b: 1.0 } }
+    let side: f64 = std.f64.min(r.w, r.h)
+    let h: f64 = if radio { side / 2.0 } else { std.f64.min(2.0 * side / 13.0, 4.0) }
+    let round: Corners = Corners { x: [h, h, h, h], y: [h, h, h, h] }
+    let line: f64 = std.f64.max(1.0, std.f64.floor(side / 13.0))
+    if on && !radio {
+        fill(mut p, box_path(r, round), accent)
+        arrow(mut p, [[r.x + side * 0.19, r.y + side * 0.53], [r.x + side * 0.41, r.y + side * 0.73], [r.x + side * 0.8, r.y + side * 0.23]], side * 0.16, Color { r: 1.0, g: 1.0, b: 1.0 })
+        return
+    }
+    fill(mut p, box_path(r, round), Color { r: 1.0, g: 1.0, b: 1.0 })
+    let ring: svg.PathBuf = ring_of(r, round, grown(r, -line), widened(round, -line))
+    fill(mut p, ring, if on { accent } else { grey })
+    if on { let dot: Rect = grown(r, -std.f64.round(side * 2.5 / 13.0)); fill(mut p, box_path(dot, fitted(Corners { x: [side, side, side, side], y: [side, side, side, side] }, dot)), accent) }
+}
+
+/// Two strokes that meet in a point.
+priv fn arrow(mut p: Painter, at: [[f64; 2]; 3], width: f64, c: Color) {
+    let line: svg.PathBuf = svg.path_buf_new(4)
+    line.move_to(at[0][0], at[0][1])
+    line.line_to(at[1][0], at[1][1])
+    line.line_to(at[2][0], at[2][1])
+    let out: svg.PathBuf = svg.path_buf_new(64)
+    let sc: svg.StrokeScratch = svg.stroke_scratch_new()
+    svg.expand_stroke(line, svg.StrokeStyle { width, cap: .Butt, join: .Miter, miter_limit: 4.0 }, 0.1, mut sc, mut out)
+    fill(mut p, out, c)
+}

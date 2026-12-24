@@ -1,0 +1,339 @@
+/// Work on pixels the rasteriser does not do: gradients in any colour space, blur, masks, colour filters
+/// and blending. Pixels are premultiplied, four bytes each, as `svg.Canvas` keeps them.
+namespace leech
+
+/// A rectangle of whole pixels inside the canvas; `x1` and `y1` are not part of it.
+@derive(Copy)
+priv struct Area { priv x0: u64, priv y0: u64, priv x1: u64, priv y1: u64 }
+
+priv fn no_area(a: Area) -> bool { a.x0 >= a.x1 || a.y0 >= a.y1 }
+
+priv fn area_of(x0: f64, y0: f64, x1: f64, y1: f64, w: u64, h: u64) -> Area {
+    let (fw, fh): (f64, f64) = (w.to_f64(), h.to_f64())
+    Area {
+        x0: std.f64.clamp(std.f64.floor(x0), 0.0, fw).to_u64(), y0: std.f64.clamp(std.f64.floor(y0), 0.0, fh).to_u64(),
+        x1: std.f64.clamp(std.f64.ceil(x1), 0.0, fw).to_u64(), y1: std.f64.clamp(std.f64.ceil(y1), 0.0, fh).to_u64(),
+    }
+}
+
+/// Scales all four channels by `by` out of 255.
+@inline
+priv fn dim(c: u32, by: u32) -> u32 {
+    if by == 255 { return c }
+    let a: u32 = (c & 0xFF00FF) * by
+    let b: u32 = ((c >> 8) & 0xFF00FF) * by
+    (((a + 0x800080 + ((a >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF) | ((b + 0x800080 + ((b >> 8) & 0xFF00FF)) & 0xFF00FF00)
+}
+
+@inline
+priv fn over(dst: u32, src: u32) -> u32 { let a: u32 = src >> 24; if a == 255 { src } else if src == 0 { dst } else { dim(dst, 255 - a) + src } }
+
+priv fn byte_of(v: f64) -> u32 { (std.f64.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+priv fn packed(c: Color) -> u32 { let a: f64 = std.f64.clamp(c.a, 0.0, 1.0); byte_of(std.f64.clamp(c.r, 0.0, 1.0) * a) | (byte_of(std.f64.clamp(c.g, 0.0, 1.0) * a) << 8) | (byte_of(std.f64.clamp(c.b, 0.0, 1.0) * a) << 16) | (byte_of(a) << 24) }
+
+@inline
+priv fn px_at(c: svg.Canvas, x: u64, y: u64) -> u32 { std.bytes.load_u32_le(c.pixels, (y * c.width + x) * 4) }
+@inline
+priv fn px_put(mut c: svg.Canvas, x: u64, y: u64, v: u32) { let at: u64 = (y * c.width + x) * 4; let four = c.pixels.slice_mut(at, at + 4); std.bytes.store_u32_le_slice(mut four, 0, v) }
+
+priv fn wipe(mut c: svg.Canvas, a: Area) { for y in a.y0..a.y1 { let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4); for i in 0..row.len { row[i] = 0 } } }
+
+priv fn copy_area(mut to: svg.Canvas, from: svg.Canvas, a: Area) { for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut to, x, y, px_at(from, x, y)) } } }
+
+/// Keeps what `mask` covers, in its alpha.
+priv fn keep_masked(mut c: svg.Canvas, mask: svg.Canvas, a: Area) { for y in a.y0..a.y1 { for x in a.x0..a.x1 { let v: u32 = px_at(c, x, y); if v != 0 { px_put(mut c, x, y, dim(v, px_at(mask, x, y) >> 24)) } } } }
+
+/// Puts `old` back wherever `mask` does not cover.
+priv fn restore_outside(mut c: svg.Canvas, old: svg.Canvas, mask: svg.Canvas, a: Area) {
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let m: u32 = px_at(mask, x, y) >> 24
+        if m == 255 { continue }
+        px_put(mut c, x, y, if m == 0 { px_at(old, x, y) } else { dim(px_at(c, x, y), m) + dim(px_at(old, x, y), 255 - m) })
+    } }
+}
+
+// ── gradients ───────────────────────────────────────────────────────────────────────────────
+
+/// A gradient worked out for one box: stops as fractions, with the colours between them laid out ahead.
+priv struct Ramp {
+    priv kind: str,
+    priv repeat: bool,
+    priv at: Vec<f64>,
+    /// `STEPS + 1` colours for each pair of stops.
+    priv colors: Vec<u32>,
+    priv x: f64, priv y: f64, priv w: f64, priv h: f64,
+    priv cx: f64, priv cy: f64,
+    /// Linear: the direction over its length. Radial: one over each radius. Conic: the start, in turns.
+    priv dx: f64, priv dy: f64,
+}
+
+priv const STEPS: u64 = 256
+
+/// `x`, `y`, `w`, `h` is the box the gradient fills; outside it the picture repeats.
+priv fn ramp_for(g: Gradient, x: f64, y: f64, w: f64, h: f64) -> Ramp {
+    let cx: f64 = x + w / 2.0
+    let cy: f64 = y + h / 2.0
+    let dx: f64 = 0.0
+    let dy: f64 = 0.0
+    let long: f64 = 1.0
+    if g.kind == "linear" {
+        let turn: f64 = g.angle * std.f64.PI / 180.0
+        dx = std.f64.sin(turn)
+        dy = -std.f64.cos(turn)
+        if g.corner[0] != 0.0 || g.corner[1] != 0.0 {
+            // Towards a corner, the middle line runs through the two other corners.
+            dx = if g.corner[1] == 0.0 { g.corner[0] } else { g.corner[0] * h }
+            dy = if g.corner[0] == 0.0 { g.corner[1] } else { g.corner[1] * w }
+            let l: f64 = std.f64.max(std.f64.hypot(dx, dy), 1e-9)
+            dx /= l
+            dy /= l
+        }
+        long = std.f64.max((w * dx).abs() + (h * dy).abs(), 1e-6)
+        dx /= long
+        dy /= long
+    } else {
+        cx = x + px_or(g.center[0], w, w / 2.0)
+        cy = y + px_or(g.center[1], h, h / 2.0)
+        if g.kind == "conic" { dx = g.angle / 360.0 } else {
+            let near_x: f64 = std.f64.min((cx - x).abs(), (x + w - cx).abs())
+            let near_y: f64 = std.f64.min((cy - y).abs(), (y + h - cy).abs())
+            let far_x: f64 = std.f64.max((cx - x).abs(), (x + w - cx).abs())
+            let far_y: f64 = std.f64.max((cy - y).abs(), (y + h - cy).abs())
+            let near: bool = g.extent.starts_with("closest")
+            let rx: f64 = if near { near_x } else { far_x }
+            let ry: f64 = if near { near_y } else { far_y }
+            let corner: bool = g.extent.ends_with("corner")
+            if g.circle { rx = if corner { std.f64.hypot(rx, ry) } else if near { std.f64.min(rx, ry) } else { std.f64.max(rx, ry) }; ry = rx } else if corner { rx *= 1.4142135623730951; ry *= 1.4142135623730951 }
+            if px_of(g.radii[0], .Some(w)) is .Some(r) { rx = r; ry = px_of(g.radii[1], .Some(h)) ?? r }
+            long = std.f64.max(rx, 1e-6)
+            dx = 1.0 / long
+            dy = 1.0 / std.f64.max(ry, 1e-6)
+        }
+    }
+    // Stops without a place are spread between their neighbours; none lies before the one ahead of it.
+    let n: u64 = g.stops.len()
+    let at: Vec<f64> = []
+    let known: Vec<bool> = []
+    for i in 0..n {
+        let v: Option<f64> = match g.stops[i].at { .Some(s) => match s { .Len { px, pct } => .Some(px / long + pct / 100.0), _ => .None }, .None => .None }
+        if v is .None && i == 0 { v = .Some(0.0) }
+        if v is .None && i + 1 == n { v = .Some(1.0) }
+        known.push(v is .Some(_))
+        at.push(v ?? 0.0)
+    }
+    let most: f64 = -1e30
+    for i in 0..n { if known[i] { most = std.f64.max(most, at[i]); at[i] = most } }
+    for i in 0..n {
+        if known[i] { continue }
+        let next: u64 = i
+        while !known[next] { next += 1 }
+        at[i] = at[i - 1] + (at[next] - at[i - 1]) / (next - i + 1).to_f64()
+        known[i] = true
+    }
+    let colors: Vec<u32> = []
+    for i in 1..std.num.max(n, 1) { for k in 0..=STEPS { colors.push(packed(blend(g.space, g.stops[i - 1].color, g.stops[i].color, k.to_f64() / STEPS.to_f64()))) } }
+    Ramp { kind: g.kind.clone(), repeat: g.repeat, at, colors, x, y, w: std.f64.max(w, 1e-6), h: std.f64.max(h, 1e-6), cx, cy, dx, dy }
+}
+
+fn Ramp.color(r: Ramp, px: f64, py: f64) -> u32 {
+    let x: f64 = if px < r.x || px > r.x + r.w { r.x + std.f64.rem_euclid(px - r.x, r.w) } else { px }
+    let y: f64 = if py < r.y || py > r.y + r.h { r.y + std.f64.rem_euclid(py - r.y, r.h) } else { py }
+    let t: f64 = if r.kind == "linear" { (x - r.cx) * r.dx + (y - r.cy) * r.dy + 0.5 } else if r.kind == "radial" { std.f64.hypot((x - r.cx) * r.dx, (y - r.cy) * r.dy) } else { std.f64.rem_euclid(std.f64.atan2(x - r.cx, r.cy - y) / std.f64.TAU - r.dx, 1.0) }
+    let n: u64 = r.at.len()
+    if n < 2 { return 0 }
+    let from: f64 = r.at[0]
+    let to: f64 = r.at[n - 1]
+    if r.repeat && to > from { t = from + std.f64.rem_euclid(t - from, to - from) }
+    if t >= to { return r.colors[r.colors.len() - 1] }
+    if t <= from { return r.colors[0] }
+    let i: u64 = 0
+    while t >= r.at[i + 1] { i += 1 }
+    let k: u64 = ((t - r.at[i]) / (r.at[i + 1] - r.at[i]) * STEPS.to_f64() + 0.5).to_u64()
+    r.colors[i * (STEPS + 1) + std.num.min(k, STEPS)]
+}
+
+/// Draws a gradient where `mask` covers; `back` leads from the canvas to where the gradient's box is.
+priv fn pour(mut c: svg.Canvas, mask: svg.Canvas, a: Area, r: Ramp, back: svg.Transform) {
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let m: u32 = px_at(mask, x, y) >> 24
+        if m == 0 { continue }
+        let at: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+        px_put(mut c, x, y, over(px_at(c, x, y), dim(r.color(at.x, at.y), m)))
+    } }
+}
+
+// ── blur ────────────────────────────────────────────────────────────────────────────────────
+
+/// Blurs `n` channels of a `w` by `h` picture. Wide blurs run on a smaller copy. Past the edge there is
+/// nothing, or with `mirror` the picture folded back.
+priv fn blur(v: Vec<f32>, w: u64, h: u64, n: u64, sigma: f64, mirror: bool) -> Vec<f32> {
+    if sigma < 0.05 || w == 0 || h == 0 { return v.clone() }
+    let s: u64 = 1
+    while sigma / s.to_f64() > 6.0 && s < 64 { s *= 2 }
+    if s == 1 { return blur_rows(blur_rows(v, w, h, n, sigma, mirror), h, w, n, sigma, mirror) }
+    let sw: u64 = (w + s - 1) / s
+    let sh: u64 = (h + s - 1) / s
+    let small: Vec<f32> = [0.0f32 for _ in 0..sw * sh * n]
+    for y in 0..sh { for x in 0..sw {
+        let x1: u64 = std.num.min((x + 1) * s, w)
+        let y1: u64 = std.num.min((y + 1) * s, h)
+        // What lies past the edge counts as nothing, or is left out of the mean.
+        let count: f32 = (if mirror { (x1 - x * s) * (y1 - y * s) } else { s * s }).to_f32()
+        for k in 0..n {
+            let sum: f32 = 0.0f32
+            for j in y * s..y1 { for i in x * s..x1 { sum += v[(j * w + i) * n + k] } }
+            small[(y * sw + x) * n + k] = sum / count
+        }
+    } }
+    // Shrinking and stretching blur a little themselves.
+    let f: f64 = s.to_f64()
+    let rest: f64 = std.f64.sqrt(std.f64.max(sigma * sigma / (f * f) - 0.25, 0.01))
+    let soft: Vec<f32> = blur_rows(blur_rows(small, sw, sh, n, rest, mirror), sh, sw, n, rest, mirror)
+    let out: Vec<f32> = [0.0f32 for _ in 0..w * h * n]
+    for y in 0..h {
+        let (y0, y1, ty) = between(y, s, sh)
+        for x in 0..w {
+            let (x0, x1, tx) = between(x, s, sw)
+            for k in 0..n {
+                let top: f32 = soft[(y0 * sw + x0) * n + k] * (1.0f32 - tx) + soft[(y0 * sw + x1) * n + k] * tx
+                let low: f32 = soft[(y1 * sw + x0) * n + k] * (1.0f32 - tx) + soft[(y1 * sw + x1) * n + k] * tx
+                out[(y * w + x) * n + k] = top * (1.0f32 - ty) + low * ty
+            }
+        }
+    }
+    out
+}
+
+/// The two pixels of the small copy around pixel `x`, and how far it is towards the second.
+priv fn between(x: u64, s: u64, n: u64) -> (u64, u64, f32) {
+    let at: f64 = std.f64.max((x.to_f64() + 0.5) / s.to_f64() - 0.5, 0.0)
+    let i: u64 = std.num.min(at.to_u64(), n - 1)
+    (i, std.num.min(i + 1, n - 1), (at - i.to_f64()).to_f32())
+}
+
+/// Blurs along rows and turns the picture on its side, so that doing it twice does both ways.
+priv fn blur_rows(v: Vec<f32>, w: u64, h: u64, n: u64, sigma: f64, mirror: bool) -> Vec<f32> {
+    let reach: u64 = std.f64.ceil(sigma * 3.0).to_u64()
+    let kernel: Vec<f32> = []
+    let sum: f64 = 0.0
+    for k in 0..=reach { let g: f64 = std.f64.exp(-(k * k).to_f64() / (2.0 * sigma * sigma)); sum += if k == 0 { g } else { 2.0 * g }; kernel.push(g.to_f32()) }
+    for k in 0..=reach { kernel[k] = kernel[k] / sum.to_f32() }
+    let out: Vec<f32> = [0.0f32 for _ in 0..w * h * n]
+    // One row with room on both sides, so that no step has to look at the edges.
+    let row: Vec<f32> = [0.0f32 for _ in 0..w + 2 * reach]
+    for y in 0..h { for k in 0..n {
+        for x in 0..w { row[reach + x] = v[(y * w + x) * n + k] }
+        if mirror { for i in 0..reach { row[reach - 1 - i] = row[reach + folded(i, w)]; row[reach + w + i] = row[reach + w - 1 - folded(i, w)] } }
+        for x in 0..w {
+            let t: f32 = row[reach + x] * kernel[0]
+            for i in 1..=reach { t += (row[reach + x - i] + row[reach + x + i]) * kernel[i] }
+            out[(x * h + y) * n + k] = t
+        }
+    } }
+    out
+}
+
+priv fn folded(i: u64, w: u64) -> u64 { let at: u64 = i % (2 * w); if at < w { at } else { 2 * w - 1 - at } }
+
+priv fn read_alpha(c: svg.Canvas, a: Area) -> Vec<f32> { let out: Vec<f32> = []; for y in a.y0..a.y1 { for x in a.x0..a.x1 { out.push((px_at(c, x, y) >> 24).to_f32()) } }; out }
+
+/// Blurs the pixels inside `a` in place.
+priv fn blur_area(mut c: svg.Canvas, a: Area, sigma: f64, mirror: bool) {
+    let w: u64 = a.x1 - a.x0
+    let v: Vec<f32> = []
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 { let p: u32 = px_at(c, x, y); for k in 0..4u32 { v.push(((p >> (k * 8)) & 255).to_f32()) } } }
+    let out: Vec<f32> = blur(v, w, a.y1 - a.y0, 4, sigma, mirror)
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let at: u64 = ((y - a.y0) * w + x - a.x0) * 4
+        let p: u32 = 0
+        for k in 0..4u32 { p |= near_byte(out[at + k.to_u64()]) << (k * 8) }
+        px_put(mut c, x, y, p)
+    } }
+}
+
+priv fn near_byte(v: f32) -> u32 { std.f64.clamp(v.to_f64() + 0.5, 0.0, 255.0).to_u32() }
+
+// ── filters and blending ────────────────────────────────────────────────────────────────────
+
+/// The colour filters as three rows of red, green, blue and a constant.
+priv fn color_matrix(name: str, v: f64) -> Option<[f64; 12]> {
+    let k: f64 = 1.0 - std.f64.min(v, 1.0)
+    .Some(match name {
+        "brightness" => [v, 0.0, 0.0, 0.0, 0.0, v, 0.0, 0.0, 0.0, 0.0, v, 0.0],
+        "contrast" => { let c: f64 = 0.5 - v / 2.0; [v, 0.0, 0.0, c, 0.0, v, 0.0, c, 0.0, 0.0, v, c] },
+        "invert" => { let c: f64 = std.f64.min(v, 1.0); let m: f64 = 1.0 - 2.0 * c; [m, 0.0, 0.0, c, 0.0, m, 0.0, c, 0.0, 0.0, m, c] },
+        "grayscale" => saturation(k),
+        "saturate" => saturation(v),
+        "sepia" => [0.393 + 0.607 * k, 0.769 - 0.769 * k, 0.189 - 0.189 * k, 0.0, 0.349 - 0.349 * k, 0.686 + 0.314 * k, 0.168 - 0.168 * k, 0.0, 0.272 - 0.272 * k, 0.534 - 0.534 * k, 0.131 + 0.869 * k, 0.0],
+        "hue-rotate" => {
+            let c: f64 = std.f64.cos(v * std.f64.PI / 180.0)
+            let s: f64 = std.f64.sin(v * std.f64.PI / 180.0)
+            [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.0,
+                0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0.0,
+                0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0.0]
+        },
+        _ => return .None,
+    })
+}
+
+priv fn saturation(v: f64) -> [f64; 12] { [0.213 + 0.787 * v, 0.715 - 0.715 * v, 0.072 - 0.072 * v, 0.0, 0.213 - 0.213 * v, 0.715 + 0.285 * v, 0.072 - 0.072 * v, 0.0, 0.213 - 0.213 * v, 0.715 - 0.715 * v, 0.072 + 0.928 * v, 0.0] }
+
+priv fn unpacked(p: u32) -> Color {
+    let a: f64 = (p >> 24).to_f64()
+    if a == 0.0 { return Color { a: 0.0 } }
+    Color { r: (p & 255).to_f64() / a, g: ((p >> 8) & 255).to_f64() / a, b: ((p >> 16) & 255).to_f64() / a, a: a / 255.0 }
+}
+
+priv fn recolor(mut c: svg.Canvas, a: Area, m: [f64; 12]) {
+    let last: u32 = 0
+    let made: u32 = 0
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let p: u32 = px_at(c, x, y)
+        if p == 0 { continue }
+        if p != last {
+            let o: Color = unpacked(p)
+            last = p
+            made = packed(Color { r: m[0] * o.r + m[1] * o.g + m[2] * o.b + m[3], g: m[4] * o.r + m[5] * o.g + m[6] * o.b + m[7], b: m[8] * o.r + m[9] * o.g + m[10] * o.b + m[11], a: o.a })
+        }
+        px_put(mut c, x, y, made)
+    } }
+}
+
+priv fn is_blend(mode: str) -> bool { mode is "multiply" | "screen" | "overlay" | "darken" | "lighten" | "color-dodge" | "color-burn" | "hard-light" | "soft-light" | "difference" | "exclusion" | "plus-lighter" }
+
+/// One channel of a blend mode: `b` is what is there, `s` what comes on top.
+priv fn mixed(mode: str, b: f64, s: f64) -> f64 {
+    match mode {
+        "multiply" => b * s,
+        "screen" => b + s - b * s,
+        "overlay" => mixed("hard-light", s, b),
+        "darken" => std.f64.min(b, s),
+        "lighten" => std.f64.max(b, s),
+        "color-dodge" => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f64.min(1.0, b / (1.0 - s)) },
+        "color-burn" => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f64.min(1.0, (1.0 - b) / s) },
+        "hard-light" => if s <= 0.5 { b * 2.0 * s } else { let t: f64 = 2.0 * s - 1.0; b + t - b * t },
+        "soft-light" => if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { let d: f64 = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f64.sqrt(b) }; b + (2.0 * s - 1.0) * (d - b) },
+        "difference" => (b - s).abs(),
+        "exclusion" => b + s - 2.0 * b * s,
+        _ => s,
+    }
+}
+
+/// Puts a layer on the canvas, with an opacity and a blend mode.
+priv fn merge(mut c: svg.Canvas, top: svg.Canvas, a: Area, opacity: f64, mode: str) {
+    let by: u32 = byte_of(opacity)
+    let plain: bool = !is_blend(mode)
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let p: u32 = px_at(top, x, y)
+        if p == 0 { continue }
+        p = dim(p, by)
+        let under: u32 = px_at(c, x, y)
+        if plain { px_put(mut c, x, y, over(under, p)); continue }
+        if mode == "plus-lighter" { let sum: u32 = 0; for k in 0..4u32 { sum |= std.num.min(((p >> (k * 8)) & 255) + ((under >> (k * 8)) & 255), 255) << (k * 8) }; px_put(mut c, x, y, sum); continue }
+        let s: Color = unpacked(p)
+        let b: Color = unpacked(under)
+        let mix: Color = Color { r: (1.0 - b.a) * s.r + b.a * mixed(mode, b.r, s.r), g: (1.0 - b.a) * s.g + b.a * mixed(mode, b.g, s.g), b: (1.0 - b.a) * s.b + b.a * mixed(mode, b.b, s.b), a: s.a }
+        px_put(mut c, x, y, over(under, packed(mix)))
+    } }
+}

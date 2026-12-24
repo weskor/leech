@@ -98,6 +98,7 @@ cryptography is unaudited. Until that changes, don't point this at hostile pages
 
 ## Not known yet
 
-- Whether layout and paint in Blood reach Blitz's 32 ms and 21 MB. Nothing here has been timed.
+- Whether layout and paint in Blood are faster than Blitz. AGENTS.md has times for leech, but from another
+  machine than Blitz's 32 ms and 21 MB, so they can't be compared.
 - How the font reader behaves on damaged fonts: it has no tests.
 - Text shaping beyond pair kerning: no ligatures, no Arabic or Indic scripts, no fallback fonts.

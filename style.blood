@@ -7,6 +7,8 @@ pub struct TextStyle {
     pub color: Color = Color {},
     pub family: Vec<str> = [],
     pub size: f64 = 16.0,
+    /// Nobody set a font size, so monospace text comes out smaller, as in every browser.
+    unsized: bool = true,
     pub weight: f64 = 400.0,
     pub slant: str = "normal",
     pub numeric: str = "normal",
@@ -136,6 +138,7 @@ priv const ZERO: Size = .Len { px: 0.0, pct: 0.0 }
 pub struct Track { pub min: Size, pub max: Size }
 
 /// Grid tracks. `repeat(auto-fill, …)` leaves its tracks at `[from, to)` to be repeated by layout.
+/// `auto` is also where `subgrid` is kept, which only rows have.
 pub struct Tracks { pub list: Vec<Track> = [], pub auto: str = "", pub from: u64 = 0, pub to: u64 = 0 }
 
 /// A line number, a span, or neither for `auto`.
@@ -198,7 +201,7 @@ h1 { font-size: 2em; margin-block: 0.67em } h2 { font-size: 1.5em; margin-block:
 h4 { margin-block: 1.33em } h5 { font-size: 0.83em; margin-block: 1.67em } h6 { font-size: 0.67em; margin-block: 2.33em }
 h1, h2, h3, h4, h5, h6, b, strong { font-weight: bold } b, strong { font-weight: bolder }
 i, em, cite, dfn, var, address { font-style: italic }
-code, kbd, samp, pre { font-family: monospace; font-size: 0.8125em } pre { white-space: pre }
+code, kbd, samp, pre { font-family: monospace; font-size: -leech-mono } pre { white-space: pre }
 small, sub, sup { font-size: smaller } sub { vertical-align: sub } sup { vertical-align: super }
 u, ins { text-decoration: underline } s, del, strike { text-decoration: line-through }
 abbr[title] { text-decoration: underline dotted }
@@ -235,6 +238,8 @@ pub struct Cascade {
     spots: Vec<Spot>,
     scopes: Vec<Scope>,
     said: Set<str>,
+    /// Pseudo-elements some rule speaks of.
+    pseudos: Set<str>,
     around: Around,
 }
 
@@ -251,9 +256,11 @@ pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade {
     let author: u64 = sheet.rules.len()
     for s in d.css { parse_css(mut sheet, s.text, s.line, vw, vh) }
     let index: Map<str, Vec<(u32, u32)>> = Map.new()
+    let pseudos: Set<str> = Set.new()
     for i in 0..sheet.rules.len() {
         for k in 0..sheet.rules[i].sels.len() {
             let sel: view Selector = sheet.rules[i].sels[k]
+            if sel.pseudo != "" { let _ = pseudos.insert(sel.pseudo.clone()) }
             let key: str = "*"
             for one in sel.parts[sel.parts.len() - 1].simples { match one { .Class(c) => { key = ".$c" }, .Id(c) => { key = "#$c" }, .Tag(c) => { if key == "*" { key = c.clone() } }, _ => {} } }
             let at: u64 = index.ensure(move key, [])
@@ -262,7 +269,7 @@ pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade {
         for k in 0..sheet.rules[i].decls.len() { let name: str = modern_name(sheet.rules[i].decls[k].name); sheet.rules[i].decls[k].name = name }
     }
     let ranks: Vec<u32> = layer_ranks(sheet)
-    Cascade { sheet: move sheet, ranks, author, index: move index, spots: spots_of(d), scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), around: Around { vw, vh } }
+    Cascade { sheet: move sheet, ranks, author, index: move index, spots: spots_of(d), scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh } }
 }
 
 priv fn spots_of(d: Dom) -> Vec<Spot> {
@@ -307,6 +314,19 @@ priv fn modern_name(s: str) -> str {
 
 /// The computed style of element `node`, or of its `pseudo` element. `container` is the content width
 /// of the nearest ancestor with a `container-type`, where layout knows it.
+/// Whether any rule speaks of this pseudo-element of `node`.
+fn Cascade.speaks_of(me: Cascade, d: Dom, node: u32, pseudo: str, container: Option<f64>) -> bool {
+    if !me.pseudos.contains(pseudo) { return false }
+    let n: view Node = d.nodes[node.to_u64()]
+    let hits: Vec<Hit> = []
+    let waits: bool = false
+    find_hits(me, d, node, "*", pseudo, container, mut hits, mut waits)
+    find_hits(me, d, node, n.tag, pseudo, container, mut hits, mut waits)
+    for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, mut hits, mut waits) }
+    if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, mut hits, mut waits) }
+    hits.len() > 0
+}
+
 pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<f64>) -> Style {
     let n: view Node = d.nodes[node.to_u64()]
     let first: Style = Style {}
@@ -367,7 +387,8 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
     out
 }
 
-priv fn Cascade.say(mut me: Cascade, line: u32, text: str) {
+/// Reports something once.
+fn Cascade.say(mut me: Cascade, line: u32, text: str) {
     if me.said.insert("$line $text") { me.sheet.problems.push(Problem { kind: "style", node: NO_NODE, line, text: text.clone() }) }
 }
 
@@ -412,7 +433,8 @@ priv fn read_hints(n: Node, mut out: Vec<Decl>) {
             let v: Option<f64> = try std.num.parse_f64(a.value)
             out.push(Decl { name: a.name.clone(), value: if v is .Some(_) { "${a.value}px" } else { a.value.clone() }, important: false, line: n.line })
         }
-        if a.name is "fill" | "stroke" | "stroke-width" { out.push(Decl { name: a.name.clone(), value: a.value.clone(), important: false, line: n.line }) }
+        // `url(#id)` stays inside the SVG, which draws it itself.
+        if a.name is "fill" | "stroke" | "stroke-width" && !a.value.starts_with("url(") { out.push(Decl { name: a.name.clone(), value: a.value.clone(), important: false, line: n.line }) }
     }
 }
 
@@ -820,7 +842,8 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             true
         },
         "font-size" => {
-            if v == "inherit" { s.text.size = o.text.size; return .Yes }
+            if v == "inherit" { s.text.size = o.text.size; s.text.unsized = o.text.unsized; return .Yes }
+            if v == "-leech-mono" { s.text.size = if o.text.unsized && !(o.text.family.len() == 1 && o.text.family[0] == "monospace") { o.text.size * 0.8125 } else { o.text.size }; return .Yes }
             let n: f64 = match lower(v) {
                 "xx-small" => 9.0, "x-small" => 10.0, "small" => 13.0, "medium" => 16.0, "large" => 18.0, "x-large" => 24.0, "xx-large" => 32.0, "xxx-large" => 48.0,
                 "smaller" => c.em / 1.2, "larger" => c.em * 1.2,
@@ -828,6 +851,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             }
             if n < 0.0 { return .No }
             s.text.size = n
+            s.text.unsized = false
             true
         },
         "font-weight" => {
@@ -962,10 +986,10 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "row-gap" => distance(mut s.gap[0], o.gap[0], if v == "normal" { "0" } else { v }, c),
         "column-gap" => distance(mut s.gap[1], o.gap[1], if v == "normal" { "0" } else { v }, c),
         "gap" => return ends(mut s, o, c, v, "row-gap", "column-gap"),
-        "grid-template-columns" => tracks(mut s.columns, o.columns, v, c),
+        "grid-template-columns" => v != "subgrid" && tracks(mut s.columns, o.columns, v, c),
         "grid-template-rows" => tracks(mut s.rows, o.rows, v, c),
-        "grid-auto-columns" => tracks(mut s.auto_columns, o.auto_columns, if v == "auto" { "none" } else { v }, c),
-        "grid-auto-rows" => tracks(mut s.auto_rows, o.auto_rows, if v == "auto" { "none" } else { v }, c),
+        "grid-auto-columns" => v != "subgrid" && tracks(mut s.auto_columns, o.auto_columns, if v == "auto" { "none" } else { v }, c),
+        "grid-auto-rows" => v != "subgrid" && tracks(mut s.auto_rows, o.auto_rows, if v == "auto" { "none" } else { v }, c),
         "grid-auto-flow" => { if v == "row dense" { s.flow = "dense"; true } else { word(mut s.flow, o.flow, v, "row column dense") || (v == "column dense" && word(mut s.flow, o.flow, "column-dense", "column-dense")) } },
         "grid-row-start" => grid_line(mut s.lines[0], o.lines[0], v, c),
         "grid-row-end" => grid_line(mut s.lines[1], o.lines[1], v, c),
@@ -1144,7 +1168,7 @@ priv fn grid_line(mut to: GridLine, from: GridLine, v: str, c: Around) -> bool {
 priv fn tracks(mut to: Tracks, from: Tracks, v: str, c: Around) -> bool {
     if v == "inherit" { to = from.clone(); return true }
     let out: Tracks = Tracks {}
-    if v != "none" {
+    if v == "subgrid" { out.auto = "subgrid" } else if v != "none" {
         for t in split_top(v, ' ') {
             if !t.starts_with("repeat(") || !t.ends_with(")") { let .Some(x) = track(t, c) else { return false }; out.list.push(x); continue }
             let inner: str = t[7..t.len() - 1].clone()

@@ -1,5 +1,6 @@
 /// The command line over the library. `check` answers what a page asks for that will not work;
-/// `style` prints every element's computed style as JSON; `text` draws a line of text. Rendering whole pages lands here once layout exists.
+/// `style` prints every element's computed style as JSON, `inspect` its box; `render` draws a page;
+/// `text` draws a line of text. Exit 1 means it worked, but the page asks for something that will not.
 namespace leech
 
 priv fn read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -19,17 +20,52 @@ priv fn check_page(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if css.sheet.problems.len() > 0 { 1 } else { 0 }
 }
 
-priv fn style_page(path: str, w: str, h: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+/// A page, a window size and the fonts of a folder, as the commands below need them.
+priv struct Job { priv dom: Dom, priv fonts: Vec<Font>, priv w: f64, priv h: f64 }
+
+priv fn read_job(path: str, w: str, h: str, fonts: str) -> Option<Job> needs { std.sys.Fs, std.sys.Stdio } {
     let got: Option<str> = try std.sys.Fs.read_text(path)
-    let .Some(src) = move got else { std.sys.Stdio.eprintln("leech: cannot read $path"); return 2 }
+    let .Some(src) = move got else { std.sys.Stdio.eprintln("leech: cannot read $path"); return .None }
     let vw: Option<f64> = try std.num.parse_f64(w)
     let vh: Option<f64> = try std.num.parse_f64(h)
-    let .Some(x) = vw else { return 2 }
-    let .Some(y) = vh else { return 2 }
-    let d: Dom = parse_html(src)
-    let css: Cascade = Cascade.new(d, x, y)
-    say(styles_json(d, mut css))
+    if !((vw ?? 0.0) >= 1.0 && (vh ?? 0.0) >= 1.0) { std.sys.Stdio.eprintln("leech: `$w` by `$h` is not a window size"); return .None }
+    let list: Vec<Font> = []
+    if fonts != "" {
+        let names: Vec<str> = []
+        let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(fonts)
+        for e in found ?? [] { let low: str = lower(e.name); if low.ends_with(".ttf") || low.ends_with(".otf") { names.push(e.name.clone()) } }
+        names.sort()
+        for n in names { let data: Option<Vec<u8>> = read_bytes("$fonts/$n"); if data is .Some(_) { if read_font(move data ?? []) is .Some(f) { list.push(move f) } else { std.sys.Stdio.eprintln("leech: $fonts/$n is not a font this reads") } } }
+        if list.len() == 0 { std.sys.Stdio.eprintln("leech: no fonts in $fonts"); return .None }
+    }
+    .Some(Job { dom: parse_html(src), fonts: move list, w: vw ?? 0.0, h: vh ?? 0.0 })
+}
+
+priv fn style_page(path: str, w: str, h: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(job) = move read_job(path, w, h, "") else { return 2 }
+    let css: Cascade = Cascade.new(job.dom, job.w, job.h)
+    say(styles_json(job.dom, mut css))
     0
+}
+
+priv fn inspect_page(path: str, w: str, h: str, fonts: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(job) = move read_job(path, w, h, fonts) else { return 2 }
+    let Job { dom, fonts: list, w: vw, h: vh } = move job
+    say(boxes_json(dom, lay_out(dom, Cascade.new(dom, vw, vh), move list, vw, vh)))
+    0
+}
+
+priv fn render_page(path: str, to: str, w: str, h: str, fonts: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(job) = move read_job(path, w, h, fonts) else { return 2 }
+    let Job { dom, fonts: list, w: vw, h: vh } = move job
+    let f: Flow = lay_out(dom, Cascade.new(dom, vw, vh), move list, vw, vh)
+    let .Some(cv) = move paint(dom, mut f, vw.to_u64(), vh.to_u64()) else { std.sys.Stdio.eprintln("leech: $w by $h is too large"); return 2 }
+    for p in f.css.sheet.problems { std.sys.Stdio.eprintln("$path:${p.line}: ${p.text}") }
+    let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: cv.width.to_u32(), h: cv.height.to_u32(), pixels: move cv.pixels })
+    let .Some(data) = move png else { return 2 }
+    let ok: Option<()> = try std.sys.Fs.write(to, data)
+    if ok is .None { std.sys.Stdio.eprintln("leech: cannot write $to"); return 2 }
+    if f.css.sheet.problems.len() > 0 { 1 } else { 0 }
 }
 
 /// Draws `text` black on white at `size` pixels and returns the PNG.
@@ -62,6 +98,8 @@ pub fn main() -> u8 {
         let a: Vec<str> = std.os.args()
         if a.len() == 2 && a[0] == "check" { return check_page(a[1]) }
         if a.len() == 4 && a[0] == "style" { return style_page(a[1], a[2], a[3]) }
+        if a.len() == 5 && a[0] == "inspect" { return inspect_page(a[1], a[2], a[3], a[4]) }
+        if a.len() == 6 && a[0] == "render" { return render_page(a[1], a[2], a[3], a[4], a[5]) }
         if a.len() == 4 && a[0] == "text" {
             let got: Option<Vec<u8>> = read_bytes(a[1])
             let .Some(data) = move got else { std.sys.Stdio.eprintln("leech: cannot read ${a[1]}"); return 2 }
@@ -71,7 +109,7 @@ pub fn main() -> u8 {
             let ok: Option<()> = try std.sys.Fs.write(a[3], png)
             return if ok is .Some(_) { 0 } else { 1 }
         }
-        std.sys.Stdio.eprintln("usage: leech check PAGE.html | leech style PAGE.html W H | leech text FONT TEXT OUT.png")
+        std.sys.Stdio.eprintln("usage: leech check PAGE.html | leech style PAGE.html W H | leech inspect PAGE.html W H FONT_FOLDER | leech render PAGE.html OUT.png W H FONT_FOLDER | leech text FONT TEXT OUT.png")
         2
     }
 }

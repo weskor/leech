@@ -1,0 +1,414 @@
+/// Grid layout: placing items, sizing tracks, and rows shared with a grid inside (`subgrid`).
+namespace leech
+
+/// A grid item and the tracks it covers, `to` not included.
+@derive(Copy)
+priv struct Placed { priv id: u32, priv r0: u64 = 0, priv r1: u64 = 0, priv c0: u64 = 0, priv c1: u64 = 0 }
+
+/// The least and the most an item wants from the tracks it covers.
+@derive(Copy)
+priv struct Want { priv from: u64, priv to: u64, priv lo: f64, priv hi: f64 }
+
+/// More tracks than any page has; past these, lines are pulled back in.
+priv const MAX_COLUMNS: u64 = 1_000
+priv const MAX_ROWS: u64 = 10_000
+
+priv fn is_grid(display: str) -> bool { display is "grid" | "inline-grid" }
+
+/// The tracks written out, with `repeat(auto-fill, …)` repeated as often as it fits.
+priv fn written_tracks(t: Tracks, room: Option<f64>, gap: f64) -> Vec<Track> {
+    if !(t.auto is "auto-fill" | "auto-fit") { return t.list.clone() }
+    let times: u64 = 1
+    if room is .Some(r) {
+        let once: f64 = 0.0
+        let rest: f64 = 0.0
+        for k in 0..t.list.len() {
+            let x: Track = t.list[k]
+            let size: f64 = std.f64.max(px_or(x.min, r, 0.0), px_or(x.max, r, 0.0))
+            if k >= t.from && k < t.to { once += size + gap } else { rest += size + gap }
+        }
+        if once > 0.0 { times = std.f64.clamp(std.f64.floor((r + gap - rest + HAIR) / once), 1.0, 1000.0).to_u64() }
+    }
+    let out: Vec<Track> = []
+    for k in 0..t.from { out.push(t.list[k]) }
+    for _ in 0..times { for k in t.from..t.to { out.push(t.list[k]) } }
+    for k in t.to..t.list.len() { out.push(t.list[k]) }
+    out
+}
+
+/// Where a pair of lines puts an item: its first track, if that is settled, and how many it covers.
+priv fn line_range(a: GridLine, b: GridLine, count: u64, most: u64) -> (Option<u64>, u64) {
+    let n: i64 = count.to_i64()
+    // Lines count from 1, and from the end below zero.
+    let from: i64 = if a.at > 0 { a.at - 1 } else { n + 1 + a.at }
+    let to: i64 = if b.at > 0 { b.at - 1 } else { n + 1 + b.at }
+    let top: i64 = most.to_i64()
+    if a.at != 0 && b.at != 0 {
+        let lo: i64 = std.num.clamp(std.num.min(from, to), 0, top - 1)
+        let hi: i64 = std.num.clamp(std.num.max(from, to), lo + 1, top)
+        return (.Some(lo.to_u64()), (hi - lo).to_u64())
+    }
+    let span: i64 = std.num.clamp(std.num.max(a.span, std.num.max(b.span, 1)), 1, top)
+    if a.at != 0 { let lo: i64 = std.num.clamp(from, 0, top - span); return (.Some(lo.to_u64()), span.to_u64()) }
+    if b.at != 0 { let lo: i64 = std.num.clamp(to - span, 0, top - span); return (.Some(lo.to_u64()), span.to_u64()) }
+    (.None, span.to_u64())
+}
+
+/// Places items in cells, growing the grid downwards (or sideways, for `column`) as needed. Answers
+/// with the number of columns and rows.
+priv fn place_items(f: Flow, id: u32, ids: Vec<u32>, columns: u64, rows: u64, mut out: Vec<Placed>) -> (u64, u64) {
+    let flow: str = f.look(id).flow.clone()
+    let down: bool = flow.starts_with("column")
+    let dense: bool = flow.contains("dense")
+    // `a` runs along the flow and stays as it is; `b` grows.
+    let (a_fixed, b_fixed): (u64, u64) = if down { (rows, columns) } else { (columns, rows) }
+    let (a_most, b_most): (u64, u64) = if down { (MAX_ROWS, MAX_COLUMNS) } else { (MAX_COLUMNS, MAX_ROWS) }
+    let wide: u64 = std.num.max(a_fixed, 1)
+    let want: Vec<(Option<u64>, u64, Option<u64>, u64)> = []
+    for k in ids {
+        let l: [GridLine; 4] = f.look(k).lines
+        let (a, an) = if down { line_range(l[0], l[1], a_fixed, a_most) } else { line_range(l[2], l[3], a_fixed, a_most) }
+        let (b, bn) = if down { line_range(l[2], l[3], b_fixed, b_most) } else { line_range(l[0], l[1], b_fixed, b_most) }
+        wide = std.num.max(wide, (a ?? 0) + an)
+        want.push((a, an, b, bn))
+        out.push(Placed { id: k })
+    }
+    let taken: Vec<bool> = []
+    let deep: u64 = b_fixed
+    let at_a: u64 = 0
+    let at_b: u64 = 0
+    // Items with a settled place go first, then those that only know how deep they sit, then the rest.
+    for pass in 0..3 {
+        for k in 0..ids.len() {
+            let (a, an, b, bn) = want[k]
+            let mine: u64 = if a is .Some(_) && b is .Some(_) { 0 } else if b is .Some(_) { 1 } else { 2 }
+            if mine != pass { continue }
+            let x: u64 = a ?? 0
+            let y: u64 = b ?? 0
+            if pass == 1 { while x + an < wide && !is_free(taken, wide, x, an, y, bn) { x += 1 }; if !is_free(taken, wide, x, an, y, bn) { x = 0 } }
+            if pass == 2 {
+                if dense { at_a = 0; at_b = 0 }
+                if a is .Some(fixed) {
+                    if !dense && fixed < at_a { at_b += 1 }
+                    at_a = fixed
+                    while at_b + bn < b_most && !is_free(taken, wide, fixed, an, at_b, bn) { at_b += 1 }
+                } else {
+                    while at_b + bn < b_most {
+                        if at_a + an > wide { at_a = 0; at_b += 1; continue }
+                        if is_free(taken, wide, at_a, an, at_b, bn) { break }
+                        at_a += 1
+                    }
+                }
+                x = std.num.min(at_a, wide - an)
+                y = at_b
+            }
+            deep = std.num.max(deep, y + bn)
+            while taken.len() < deep * wide { taken.push(false) }
+            for j in y..y + bn { for i in x..x + an { taken[j * wide + i] = true } }
+            out[k] = if down { Placed { id: ids[k], r0: x, r1: x + an, c0: y, c1: y + bn } } else { Placed { id: ids[k], c0: x, c1: x + an, r0: y, r1: y + bn } }
+        }
+    }
+    if down { (deep, wide) } else { (wide, deep) }
+}
+
+priv fn is_free(taken: Vec<bool>, wide: u64, x: u64, n: u64, y: u64, m: u64) -> bool {
+    if x + n > wide { return false }
+    for j in y..y + m { for i in x..x + n { let at: u64 = j * wide + i; if at < taken.len() && taken[at] { return false } } }
+    true
+}
+
+priv fn by_content(s: Size) -> bool { s is .Auto | .MinContent | .MaxContent | .FitContent }
+
+/// The size of every track. `room` is the space to fill, gaps included; without it the tracks come out
+/// as large as their items want, or as small as they allow when `least`.
+priv fn size_tracks(tracks: Vec<Track>, wants: Vec<Want>, room: Option<f64>, gap: f64, stretch: bool, least: bool) -> Vec<f64> {
+    let n: u64 = tracks.len()
+    let base: Vec<f64> = []
+    let limit: Vec<f64> = []
+    let open: Vec<bool> = []
+    let list: Vec<Track> = []
+    for t in tracks {
+        let x: Track = t
+        // A percentage of nothing known counts as `auto`.
+        if x.min is .Len { px: _, pct: _ } && px_of(x.min, room) is .None { x.min = .Auto }
+        if x.max is .Len { px: _, pct: _ } && px_of(x.max, room) is .None { x.max = .Auto }
+        let lo: f64 = px_of(x.min, room) ?? 0.0
+        base.push(lo)
+        limit.push(if by_content(x.max) { -1.0 } else { std.f64.max(lo, px_of(x.max, room) ?? lo) })
+        open.push(by_content(x.max))
+        list.push(x)
+    }
+    if n == 0 { return base }
+    // Items in one track first, then ever wider ones.
+    let order: Vec<u64> = [k for k in 0..wants.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering => (wants[a].to - wants[a].from).cmp(wants[b].to - wants[b].from) }
+    for k in order {
+        let w: Want = wants[k]
+        let span: u64 = w.to - w.from
+        let gaps: f64 = gap * (span - 1).to_f64()
+        let bends: f64 = 0.0
+        let share: f64 = 0.0
+        let have: f64 = gaps
+        for i in w.from..w.to { have += base[i]; if list[i].max is .Fr(x) { bends += x; if by_content(list[i].min) { share += 1.0 } } }
+        let flexes: bool = bends > 0.0
+        if !flexes { for i in w.from..w.to { if by_content(list[i].min) { share += 1.0 } } }
+        let need: f64 = 0.0
+        for i in w.from..w.to { if list[i].min == .MaxContent { need = w.hi } }
+        need = std.f64.max(need, w.lo) - have
+        // Tracks that know their most fill up to it first; what is left goes to those without a most.
+        if need > 0.0 && share > 0.0 {
+            let room: Vec<f64> = [if by_content(list[i].min) && (list[i].max is .Fr(_)) == flexes { if limit[i] < 0.0 || flexes { HUGE } else { std.f64.max(0.0, limit[i] - base[i]) } } else { 0.0 } for i in w.from..w.to]
+            for _ in 0..=span {
+                let takers: f64 = 0.0
+                for x in room { if x > 0.001 { takers += 1.0 } }
+                if need <= 0.001 || takers == 0.0 { break }
+                let part: f64 = need / takers
+                for i in 0..span { if room[i] > 0.001 { let more: f64 = std.f64.min(part, room[i]); base[w.from + i] += more; room[i] -= more; need -= more } }
+            }
+            if need > 0.001 { for i in w.from..w.to { if by_content(list[i].min) && (list[i].max is .Fr(_)) == flexes { base[i] += need / share } } }
+        }
+        if flexes { continue }
+        let reach: f64 = gaps
+        let ends: f64 = 0.0
+        for i in w.from..w.to { reach += std.f64.max(limit[i], base[i]); if open[i] { ends += 1.0 } }
+        let more: f64 = (if span == 1 && list[w.from].max == .MinContent { w.lo } else { w.hi }) - reach
+        for i in w.from..w.to { if open[i] { limit[i] = std.f64.max(base[i], (if limit[i] < 0.0 { base[i] } else { limit[i] }) + std.f64.max(0.0, more) / ends) } }
+    }
+    let used: f64 = gap * (n - 1).to_f64()
+    let bends: f64 = 0.0
+    for i in 0..n { limit[i] = std.f64.max(limit[i], base[i]); if list[i].max is .Fr(x) { bends += x } else if room is .None && !least { base[i] = limit[i] } }
+    if room is .Some(r) {
+        // Let tracks grow to what their items would like, evenly.
+        for _ in 0..n {
+            let free: f64 = r - used
+            let hungry: f64 = 0.0
+            for i in 0..n { free -= base[i]; if base[i] < limit[i] - 0.001 { hungry += 1.0 } }
+            if free <= 0.001 || hungry == 0.0 { break }
+            for i in 0..n { if base[i] < limit[i] - 0.001 { base[i] = std.f64.min(limit[i], base[i] + free / hungry) } }
+        }
+    }
+    if bends > 0.0 {
+        let one: f64 = 0.0
+        if room is .Some(r) {
+            // What a whole `fr` comes to; tracks whose content needs more than their part drop out.
+            let fixed: Vec<bool> = [!(t.max is .Fr(_)) for t in list]
+            for _ in 0..=n {
+                let left: f64 = r - used
+                let sum: f64 = 0.0
+                for i in 0..n { if fixed[i] { left -= base[i] } else if list[i].max is .Fr(x) { sum += x } }
+                one = std.f64.max(0.0, left / std.f64.max(sum, 1.0))
+                let again: bool = false
+                for i in 0..n { if !fixed[i] { if list[i].max is .Fr(x) { if base[i] > one * x + 0.001 { fixed[i] = true; again = true } } } }
+                if !again { break }
+            }
+        } else {
+            for i in 0..n { if list[i].max is .Fr(x) { one = std.f64.max(one, base[i] / std.f64.max(x, 1.0)) } }
+            for w in wants.view_of() {
+                let sum: f64 = 0.0
+                let left: f64 = (if least { w.lo } else { w.hi }) - gap * (w.to - w.from - 1).to_f64()
+                for i in w.from..w.to { if list[i].max is .Fr(x) { sum += x } else { left -= base[i] } }
+                if sum > 0.0 { one = std.f64.max(one, left / std.f64.max(sum, 1.0)) }
+            }
+        }
+        for i in 0..n { if list[i].max is .Fr(x) { base[i] = std.f64.max(base[i], one * x) } }
+    } else if stretch && room is .Some(r) {
+        let free: f64 = r - used
+        let autos: f64 = 0.0
+        for i in 0..n { free -= base[i]; if list[i].max == .Auto { autos += 1.0 } }
+        if free > 0.0 && autos > 0.0 { for i in 0..n { if list[i].max == .Auto { base[i] += free / autos } } }
+    }
+    base
+}
+
+priv fn cycle_tracks(mut list: Vec<Track>, more: Tracks, n: u64) {
+    let from: u64 = list.len()
+    while list.len() < n { list.push(if more.list.len() == 0 { Track { min: .Auto, max: .Auto } } else { more.list[(list.len() - from) % more.list.len()] }) }
+}
+
+/// Items in the flow in their order, and those out of it.
+priv fn grid_kids(f: Flow, id: u32) -> (Vec<u32>, Vec<u32>) {
+    let ins: Vec<(i64, u32)> = []
+    let outs: Vec<u32> = []
+    for k in f.frames[id.to_u64()].kids { if f.frames[k.to_u64()].out { outs.push(k) } else { ins.push((f.look(k).order, k)) } }
+    ins.sort_by { (a: (i64, u32), b: (i64, u32)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    ([k.1 for k in ins.view_of()], outs)
+}
+
+/// Column tracks and where everything goes, for a content box `room` wide.
+priv fn plan_columns(f: Flow, id: u32, ids: Vec<u32>, room: Option<f64>, gap: f64, mut placed: Vec<Placed>) -> (Vec<Track>, u64) {
+    let cols: Vec<Track> = written_tracks(f.look(id).columns, room, gap)
+    let given: u64 = f.frames[id.to_u64()].given_rows.len()
+    let rows: u64 = if given > 0 { given } else { f.look(id).rows.list.len() }
+    let (wide, deep) = place_items(f, id, ids, cols.len(), rows, mut placed)
+    let written: u64 = cols.len()
+    cycle_tracks(mut cols, f.look(id).auto_columns, wide)
+    if f.look(id).columns.auto == "auto-fit" {
+        // Repeated tracks nothing landed in fold away.
+        for i in 0..written {
+            let used: bool = false
+            for p in placed.view_of() { if p.c0 <= i && i < p.c1 { used = true } }
+            if !used { cols[i] = FOLDED }
+        }
+    }
+    (cols, deep)
+}
+
+priv const FOLDED: Track = Track { min: .Len { px: -1.0, pct: 0.0 }, max: .Len { px: -1.0, pct: 0.0 } }
+
+/// Takes folded tracks out. The items never cover them, so only the numbering changes.
+priv fn unfold(mut cols: Vec<Track>, mut placed: Vec<Placed>) {
+    let map: Vec<u64> = []
+    let kept: Vec<Track> = []
+    for t in cols { map.push(kept.len()); if t != FOLDED { kept.push(t) } }
+    map.push(kept.len())
+    for i in 0..placed.len() { let p: Placed = placed[i]; placed[i] = Placed { c0: map[p.c0], c1: map[p.c1], ..p } }
+    cols = kept
+}
+
+priv fn column_wants(d: Dom, mut f: Flow, placed: Vec<Placed>) -> Vec<Want> {
+    let out: Vec<Want> = []
+    for p in placed.view_of() {
+        let at: Placed = p
+        let (lo, hi) = outer_spans(d, mut f, at.id)
+        let s: view Style = f.look(at.id)
+        if !(s.overflow[0] is "visible" | "clip") && s.min_width == .Auto && s.width == .Auto { let e: Edges = edges(s, 0.0); lo = e.l + e.r + e.ml + e.mr }
+        out.push(Want { from: at.c0, to: at.c1, lo, hi })
+    }
+    out
+}
+
+priv fn grid_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
+    let (ids, _) = grid_kids(f, id)
+    let gap: f64 = px_or(f.look(id).gap[1], 0.0, 0.0)
+    let placed: Vec<Placed> = []
+    let (cols, _) = plan_columns(f, id, ids, .None, gap, mut placed)
+    unfold(mut cols, mut placed)
+    let wants: Vec<Want> = column_wants(d, mut f, placed)
+    let out: [f64; 2] = [0.0, 0.0]
+    for k in 0..2 { let sizes: Vec<f64> = size_tracks(cols, wants, .None, gap, false, k == 0); for s in sizes { out[k] += s }; if sizes.len() > 0 { out[k] += gap * (sizes.len() - 1).to_f64() } }
+    (out[0], out[1])
+}
+
+priv fn justify_of(f: Flow, id: u32, k: u32) -> str {
+    let own: str = f.look(k).justify_self.clone()
+    let v: str = if own == "auto" { f.look(id).justify_items.clone() } else { own }
+    match v { "normal" => "stretch", "self-start" | "flex-start" | "left" | "baseline" => "start", "self-end" | "flex-end" | "right" => "end", _ => v }
+}
+
+/// The width of an item in an area `room` wide.
+priv fn item_width(d: Dom, mut f: Flow, id: u32, k: u32, room: f64) -> f64 {
+    let m: Edges = edges(f.look(k), room)
+    let (lo, hi) = width_limits(f, k, room)
+    let open: f64 = room - m.ml - m.mr
+    let fills: bool = justify_of(f, id, k) == "stretch" && f.look(k).margin[1] != .Auto && f.look(k).margin[3] != .Auto
+    if f.frames[k.to_u64()].replaced { return picture_width(d, f, k, room, open) }
+    let asked: Option<f64> = asked_width(d, mut f, k, room)
+    within(asked ?? (if fills { open } else { fit(d, mut f, k, open) }), lo, hi)
+}
+
+priv fn is_subgrid(f: Flow, k: u32) -> bool { is_grid(f.look(k).display) && f.look(k).rows.auto == "subgrid" }
+
+priv fn sum_of(list: Vec<f64>, from: u64, to: u64, gap: f64) -> f64 { let s: f64 = gap * (to - from - 1).to_f64(); for i in from..to { s += list[i] }; s }
+
+/// What the items of a grid want from its rows. The items of a subgrid ask for themselves, with the
+/// subgrid's own edges and the difference between the two gaps added.
+priv fn row_wants(d: Dom, mut f: Flow, id: u32, placed: Vec<Placed>, cols: Vec<f64>, col_gap: f64, row_gap: f64, ch: Option<f64>, mut out: Vec<Want>) {
+    for p in placed.view_of() {
+        let at: Placed = p
+        let room: f64 = sum_of(cols, at.c0, at.c1, col_gap)
+        let w: f64 = item_width(d, mut f, id, at.id, room)
+        let m: Edges = edges(f.look(at.id), room)
+        if is_subgrid(f, at.id) {
+            let e: Edges = edges(f.look(at.id), room)
+            let gap: f64 = px_or(f.look(at.id).gap[1], w, 0.0)
+            let own_gap: f64 = px_or(f.look(at.id).gap[0], 0.0, 0.0)
+            f.frames[at.id.to_u64()].given_rows = [0.0 for _ in at.r0..at.r1]
+            let (ids, _) = grid_kids(f, at.id)
+            let inner: Vec<Placed> = []
+            let cw: f64 = w - e.l - e.r
+            let (tracks, _) = plan_columns(f, at.id, ids, .Some(cw), gap, mut inner)
+            unfold(mut tracks, mut inner)
+            let sizes: Vec<f64> = size_tracks(tracks, column_wants(d, mut f, inner), .Some(cw), gap, true, false)
+            let asks: Vec<Want> = []
+            row_wants(d, mut f, at.id, inner, sizes, gap, own_gap, .None, mut asks)
+            let n: u64 = at.r1 - at.r0
+            let half: f64 = (own_gap - row_gap) / 2.0
+            for a in asks.view_of() {
+                let q: Want = a
+                let from: u64 = std.num.min(q.from, n - 1)
+                let to: u64 = std.num.clamp(q.to, from + 1, n)
+                let more: f64 = (if from == 0 { e.t + e.mt } else { half }) + (if to == n { e.b + e.mb } else { half })
+                out.push(Want { from: at.r0 + from, to: at.r0 + to, lo: q.lo + more, hi: q.hi + more })
+            }
+            continue
+        }
+        let (want, limits) = asked_height(f, at.id, w, room, ch)
+        let told: Flowed = lay(d, mut f, at.id, w, want, limits)
+        out.push(Want { from: at.r0, to: at.r1, lo: told.h + m.mt + m.mb, hi: told.h + m.mt + m.mb })
+    }
+}
+
+priv fn lay_grid(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>) -> Flowed {
+    let col_gap: f64 = px_or(f.look(id).gap[1], cw, 0.0)
+    let row_gap: f64 = px_or(f.look(id).gap[0], ch ?? 0.0, 0.0)
+    let (ids, outs) = grid_kids(f, id)
+    let placed: Vec<Placed> = []
+    let (col_tracks, deep) = plan_columns(f, id, ids, .Some(cw), col_gap, mut placed)
+    unfold(mut col_tracks, mut placed)
+    let across: str = f.look(id).justify_content.clone()
+    let along: str = f.look(id).align_content.clone()
+    let cols: Vec<f64> = size_tracks(col_tracks, column_wants(d, mut f, placed), .Some(cw), col_gap, across is "normal" | "stretch", false)
+    let wants: Vec<Want> = []
+    row_wants(d, mut f, id, placed, cols, col_gap, row_gap, ch, mut wants)
+    let given: Vec<f64> = f.frames[id.to_u64()].given_rows.clone()
+    let rows: Vec<f64> = given
+    if rows.len() == 0 {
+        let row_tracks: Vec<Track> = written_tracks(f.look(id).rows, ch, row_gap)
+        cycle_tracks(mut row_tracks, f.look(id).auto_rows, deep)
+        rows = size_tracks(row_tracks, wants, ch, row_gap, along is "normal" | "stretch", false)
+    } else { while rows.len() < deep { rows.push(0.0) } }
+    let used_w: f64 = if cols.len() > 0 { sum_of(cols, 0, cols.len(), col_gap) } else { 0.0 }
+    let used_h: f64 = if rows.len() > 0 { sum_of(rows, 0, rows.len(), row_gap) } else { 0.0 }
+    let high: f64 = ch ?? used_h
+    let (x0, dx) = spread_out(across.replace("flex-", ""), cw - used_w, cols.len(), false)
+    let (y0, dy) = spread_out(along.replace("flex-", ""), high - used_h, rows.len(), false)
+    let xs: Vec<f64> = track_starts(cols, x0, col_gap + dx)
+    let ys: Vec<f64> = track_starts(rows, y0, row_gap + dy)
+    let out: Flowed = Flowed { h: high }
+    for p in placed.view_of() {
+        let at: Placed = p
+        let i: u64 = at.id.to_u64()
+        let aw: f64 = sum_of(cols, at.c0, at.c1, col_gap + dx)
+        let ah: f64 = sum_of(rows, at.r0, at.r1, row_gap + dy)
+        let m: Edges = edges(f.look(at.id), aw)
+        let w: f64 = item_width(d, mut f, id, at.id, aw)
+        let (want, limits) = asked_height(f, at.id, w, aw, .Some(ah))
+        let how: str = align_of(f, id, at.id)
+        let above: bool = f.look(at.id).margin[0] == .Auto
+        let below: bool = f.look(at.id).margin[2] == .Auto
+        if is_subgrid(f, at.id) {
+            // The outer rows as seen from inside: without this grid's edges, and with its own gap.
+            let gap: f64 = px_or(f.look(at.id).gap[0], 0.0, 0.0)
+            let half: f64 = (gap - row_gap) / 2.0
+            let inner: Vec<f64> = []
+            for r in at.r0..at.r1 { inner.push(std.f64.max(0.0, rows[r] - (if r == at.r0 { m.t + m.mt } else { half }) - (if r + 1 == at.r1 { m.b + m.mb } else { half }))) }
+            f.frames[i].given_rows = move inner
+            f.frames[i].asked_w = -1.0
+        }
+        let h: Option<f64> = if want is .None && how == "stretch" && !above && !below { .Some(within(ah - m.mt - m.mb, limits.lo, limits.hi)) } else { want }
+        let told: Flowed = lay(d, mut f, at.id, w, h, limits)
+        let free_x: f64 = aw - w - m.ml - m.mr
+        let free_y: f64 = ah - told.h - m.mt - m.mb
+        let left: bool = f.look(at.id).margin[3] == .Auto
+        let right: bool = f.look(at.id).margin[1] == .Auto
+        let x: f64 = if left || right { if left && right { std.f64.max(0.0, free_x) / 2.0 } else if left { std.f64.max(0.0, free_x) } else { 0.0 } } else { match justify_of(f, id, at.id) { "center" => free_x / 2.0, "end" => free_x, _ => 0.0 } }
+        let y: f64 = if above || below { if above && below { std.f64.max(0.0, free_y) / 2.0 } else if above { std.f64.max(0.0, free_y) } else { 0.0 } } else { match how { "center" => free_y / 2.0, "end" => free_y, _ => 0.0 } }
+        f.frames[i].x = e.l + xs[at.c0] + m.ml + x
+        f.frames[i].y = e.t + ys[at.r0] + m.mt + y
+        if out.first < 0.0 && told.first >= 0.0 { out.first = f.frames[i].y + told.first; out.last = out.first }
+    }
+    for k in outs { f.frames[k.to_u64()].x = e.l; f.frames[k.to_u64()].y = e.t }
+    out
+}
+
+priv fn track_starts(sizes: Vec<f64>, first: f64, gap: f64) -> Vec<f64> { let out: Vec<f64> = []; let at: f64 = first; for s in sizes { out.push(at); at += s + gap }; out }

@@ -29,10 +29,11 @@ where a choice costs the same, take the one that lets the tree change and be sty
 
 Done:
 - `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF Type 2 outlines, GPOS pair kerning. Checked by eye on
-  Inter (CFF) and DejaVu Sans Mono (glyf). **No tests or fuzzing yet**; nested CFF subroutine calls
+  Inter (CFF) and DejaVu Sans Mono (glyf). `tnum` digits. **No tests or fuzzing of its own yet**; nested CFF subroutine calls
   are limited in depth but not in total work, so a hostile font can still be slow.
 - `html.blood`: tokenizer and tree with source lines. Not the full HTML parsing algorithm (no foster
-  parenting, no adoption agency). `<title>`, `<script>` and `<style>` are left out of the tree.
+  parenting, no adoption agency); tables do get their missing `<tbody>` and `<tr>`. `<title>`, `<script>`
+  and `<style>` are left out of the tree.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
   `@property`, `@container` width ranges. Named containers and `@keyframes` are reported.
 - `value.blood`: lengths, `calc()`, `min()`, `max()`, `clamp()`, every colour notation but relative
@@ -40,34 +41,52 @@ Done:
 - `style.blood`: matching, the cascade, inheritance, custom properties, a browser sheet, and computed
   values as a typed `Style`. Layout asks for one element at a time, parents first, and passes the
   width of the nearest container.
-- `inspect.blood`: computed styles as JSON.
-- `main.blood`: `leech check PAGE`, `leech style PAGE W H`, `leech text FONT TEXT OUT.png`.
+- `layout.blood`: blocks with meeting margins, lines of text, flex, positioned boxes, `@container`
+  answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
+  controls. Boxes hang in one list of `Frame`s; `lay` answers with a height and remembers its last answer.
+- `grid.blood`: placing, track sizes, `auto-fill`, `subgrid` for rows. `table.blood`: column widths, spans,
+  shared borders, captions.
+- `paint.blood`: stacking order, borders, shadows, clipping, transforms, layers, text, list markers, SVG
+  through the `svg` package. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
+- `inspect.blood`: computed styles and boxes as JSON.
+- `main.blood`: `leech check PAGE`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
+  `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
+
+Not there yet, and reported as such: text that runs from right to left or joins its letters, ligatures
+(not reported), floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, pictures (`<img>`
+gets an empty box), dashes, text, masks and clips inside an SVG, inline boxes with a filter, wavy and
+dotted underlines, sliders and date fields.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
-values on native form controls (listed in `bench/styles.py`). `subgrid` on `07-grid` is reported as not
-supported. Longest fuzz runs after the last change: 57,000 damaged pages for the parsers, 41,000 damaged values and
-20,000 damaged pages for the cascade, no failures.
+values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
+All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's.
+Fuzzed: 20,000 damaged pages through layout and paint after the last change, without fonts and at 120 by 90;
+before it 57,000 for the parsers, 41,000 damaged values and 20,000 pages for the cascade. No failures.
 
 Next, in order:
-1. `layout.blood`: block, inline text with wrapping, flex, grid (`repeat(n, minmax(0, 1fr))`),
-   absolute; `@container` answered while laying out. Then tables and form controls.
-2. `paint.blood` over the `svg` package's rasteriser: backgrounds, gradients in oklab, rounded
-   borders, blurred shadows, inline SVG, opacity, clipping. Then `leech render HTML PNG W H`.
-3. `leech inspect` (JSON: boxes, and which rule won), then the C ABI, then a call into it from a program that is not Blood.
-
-Start with `08-container` and `01-social`, the pages where Blitz is furthest off.
+1. `<img>` from bytes the host passes (the `image` package reads PNG), and dashes inside an SVG.
+2. `leech inspect`: which rule won, and the checks for overflow, clipped text and low contrast.
+3. The C ABI, then a call into it from a program that is not Blood.
+4. Text shaping: ligatures, right to left, scripts that join their letters.
 
 ## Measuring
 
 `bench/pages` holds ten self-contained Tailwind 4.3.5 pages and `bench/chromium` how headless Chromium
 drew them with the fonts in `bench/fonts`. `bench/tailwind/gen.py` makes the pages.
 
-    python3 bench/compare.py --time -- ./leech render {html} {png} {w} {h}
-
+    python3 bench/compare.py --time -- ./leech render {html} {png} {w} {h} bench/fonts
     python3 bench/styles.py
+    python3 bench/boxes.py [--page FILE.html 1200 900]
 
-The second one compares every computed style with the Chromium on this machine.
+The first needs numpy and Pillow (`uv run --no-project --with numpy --with pillow python ...`). The other two
+compare every computed style and every box with the Chromium on this machine. Try `boxes.py --page` on a
+page of your own as well: the ten pages no longer find much.
+
+leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.14%, 03 0.11%, 04 0.26%, 05 0.12%, 06 0.40%,
+07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 34 ms for a whole run including the
+PNG, 14 to 23 MB, 1.7 MB binary. What is left on 06 is a Japanese word no bench font has, Arabic, and
+an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,
 05 5.98%, 06 1.28%, 07 4.03%, 08 30.90%, 09 0.50%, 10 2.35%. On a 2-core cloud VM: Blitz 32 ms cold,
@@ -85,6 +104,9 @@ and net, providers supplied by the host, a very fast cold start.
 - A view of a local inside a loop often fails with `view_escapes`. Take an owned copy first:
   `let part: str = s[a..b].clone()`, then pass `part`.
 - Closures only work as direct call arguments. `priv fn Type.method` is private to its file.
+- `f.look(id)` borrows all of `f`. Before a call that takes `mut f`, copy with `.to_owned()`.
+- Two outlines on top of each other leave slivers with the even-odd rule: draw a ring with `ring_of`.
+- Canvases in `Painter.spare` must be empty. Give one back with the area it was used in.
 - Slicing a `str` off a character boundary traps. An unclosed bracket can end the text on one: use
   `inner_end`, never `past_close(..) - 1`.
 - `svg` gradients interpolate in sRGB, so give oklab gradients many stops worked out beforehand.
