@@ -15,6 +15,8 @@ priv struct Step {
     priv font: u32 = 0,
     priv w: f64 = 0.0,
     priv split: bool = false,
+    /// The word may be parted after it.
+    priv part: bool = false,
     priv level: u8 = 0,
     priv mask: u32 = ALWAYS,
     /// Stands for an element that sets a direction, and is not in the line itself.
@@ -29,6 +31,8 @@ priv struct Row {
     priv open: Vec<u64> = [],
     /// Something in it runs from right to left, or could.
     priv both: bool = false,
+    /// Some text in it has `hyphens: auto`.
+    priv auto: bool = false,
 }
 
 priv fn add_ghost(mut row: Row, id: u32, way: u64) { row.steps.push(Step { kind: .Open, frame: id, way, ghost: true }); row.both = true }
@@ -91,6 +95,7 @@ priv fn step_split(mut row: Row) {
 
 priv fn gather_text(f: Flow, id: u32, mut row: Row) {
     let t: view TextStyle = f.look(id).text
+    if t.hyphens == "auto" { row.auto = true }
     let keep: bool = t.space is "preserve" | "break-spaces"
     let lines: bool = keep || t.space == "preserve-breaks"
     let mask: u32 = ALWAYS | (if t.spacing != 0.0 { 0u32 } else { JOINS }) | (if t.numeric.contains("tabular-nums") { DIGITS } else { 0u32 })
@@ -125,6 +130,7 @@ priv fn shape_once(d: Dom, mut f: Flow, id: u32) {
     f.frames[id.to_u64()].both = row.both
     if row.both { f.frames[id.to_u64()].ends_back = set_levels(f, id, mut row.steps) == 1 }
     set_scripts(mut row.steps)
+    if row.auto { part_words(d, mut f, mut row.steps) }
     let cells: Vec<Cell> = shape_steps(d, mut f, row.steps)
     let last: u32 = NO_NODE
     for x in row.steps { if x.kind == .Glyph && x.frame != last { last = x.frame; check_text(mut f, d, last) } }
@@ -182,7 +188,6 @@ priv fn check_text(mut f: Flow, d: Dom, id: u32) {
     let unbroken: bool = false
     let lone: Option<u32> = .None
     let part: Vec<Letter> = []
-    if f.look(id).text.hyphens == "auto" { let line: u32 = line_of(f, d, id); f.css.say(line, "`hyphens: auto` parts words only at soft hyphens: there is no dictionary here") }
     let simple: bool = true
     for c in f.frames[id.to_u64()].text.chars() { if c >= 0x80 { simple = false; break } }
     if simple { return }
@@ -274,6 +279,11 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
     let out: Vec<Cell> = []
     // The character before, to know where a line can end.
     let last: u32 = 0
+    // Where the last word starts. In an inline element it is none, as Chromium has it.
+    let end: u64 = steps.len()
+    while end > 0 && steps[end - 1].kind == .Space { end -= 1 }
+    if end > 0 && steps[end - 1].kind != .Glyph { end = steps.len() }
+    while end > 0 && steps[end - 1].kind == .Glyph { end -= 1 }
     let i: u64 = 0
     while i < steps.len() {
         let x: Step = steps[i]
@@ -302,8 +312,9 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
         }
         if !whole { let line: u32 = line_of(f, d, x.frame); f.css.say(line, "the font takes too much work for this text, so part of it is drawn letter by letter") }
         let next: u64 = from
-        for y in run {
-            while next < y.step.to_u64() { if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
+        for q in 0..run.len() {
+            let y: Letter = run[q]
+            while next < y.step.to_u64() { if steps[next].part && ends_glyph(steps, next, y.step.to_u64()) { add_hyphen(f, steps[next], mut out, if next >= end { 2 } else { 1 }) }; if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
             add_cell(f, steps[y.step.to_u64()], y, mut last, mut out)
         }
         while next < i { if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
@@ -336,16 +347,29 @@ priv fn add_other(x: Step, mut last: u32, mut out: Vec<Cell>) {
     out.push(Cell { kind: x.kind, frame: x.frame, w: x.w, split: x.split, level: x.level })
 }
 
-/// The hyphen that shows where a word is parted: its font, glyph and width.
-priv fn hyphen_of(f: Flow, id: u32) -> (u32, u64, f64) {
+/// Whether nothing more of the text up to `to` has become part of the same glyph.
+priv fn ends_glyph(steps: Vec<Step>, at: u64, to: u64) -> bool { for k in at + 1..to { if is_text(steps[k]) { return false } }; true }
+
+/// A place where a word may be parted, with the hyphen that shows then.
+priv fn add_hyphen(f: Flow, x: Step, mut out: Vec<Cell>, parted: u8) {
+    let sign: Vec<(u32, u64, f64)> = hyphen_of(f, x.frame)
+    let all: f64 = 0.0
+    for (_, _, w) in sign { all += w }
+    let left: u64 = sign.len()
+    for (font, glyph, w) in sign { left -= 1; out.push(Cell { kind: .Hidden, frame: x.frame, font, glyph, split: left == 0, level: x.level, parted, shy: if left == 0 { all } else { -1.0 - std.f64.max(w, 0.001) } }) }
+}
+
+/// The hyphen that shows where a word is parted: the font, glyph and width of its letters.
+priv fn hyphen_of(f: Flow, id: u32) -> Vec<(u32, u64, f64)> {
     let t: view TextStyle = f.look(id).text
-    if f.fonts.len() == 0 { return (0, 0, t.size * 0.5) }
-    let font: u32 = f.faces[f.frames[id.to_u64()].style.to_u64()]
-    let one: view Font = f.fonts[font.to_u64()]
-    let glyph: u64 = 0
-    for c in t.hyphen.chars() { if glyph == 0 { glyph = one.glyph(c) } }
-    if t.hyphen == "auto" { glyph = one.glyph(0x2010); if glyph == 0 { glyph = one.glyph('-') } }
-    (font, glyph, if t.hyphen == "" { 0.0 } else { one.advance(glyph) * cut64(t.size) / one.upem })
+    if t.hyphen == "" { return [(0, 0, 0.0)] }
+    if f.fonts.len() == 0 { return if t.hyphen == "auto" { [(0, 0, t.size * 0.5)] } else { [(0, 0, t.size * 0.5) for _ in t.hyphen.chars()] } }
+    let style: u32 = f.frames[id.to_u64()].style
+    let first: view Font = f.fonts[f.faces[style.to_u64()].to_u64()]
+    let text: str = if t.hyphen != "auto" { t.hyphen.clone() } else if first.glyph(0x2010) != 0 { "\u{2010}" } else { "-" }
+    let out: Vec<(u32, u64, f64)> = []
+    for c in text.chars() { let (font, glyph) = find_glyph(f, style, c); let one: view Font = f.fonts[font.to_u64()]; out.push((font, glyph, one.advance(glyph) * cut64(t.size) / one.upem)) }
+    out
 }
 
 /// A soft hyphen at the end parts nothing. Before a space of the same text it does not either, but it shows where the line ends after that.
@@ -380,10 +404,9 @@ priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>)
     let t: view TextStyle = f.look(x.frame).text
     let k: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: view Font = f.fonts[x.font.to_u64()]; cut64(t.size) / one.upem }
     if y.c == 0xAD && !t.nowrap && t.hyphens != "none" {
-        let (font, glyph, wide) = hyphen_of(f, x.frame)
         // Of two in a row the last one counts.
         if last == 0xAD { shut_hyphen(mut out) }
-        out.push(Cell { kind: .Hidden, frame: x.frame, font, glyph, split: true, level: x.level, shy: wide })
+        add_hyphen(f, x, mut out, 0)
         last = 0xAD
         return
     }
