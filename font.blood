@@ -4,7 +4,9 @@ namespace leech
 
 pub struct Font {
     pub family: str = "",
+    /// The weights it is for: one, or from the first to the second.
     pub weight: u32 = 400,
+    pub top: u32 = 400,
     pub italic: bool = false,
     data: Vec<u8> = [],
     pub upem: f64 = 1000.0,
@@ -37,8 +39,20 @@ pub struct Font {
     /// The old table for kerning, for fonts that have nothing better.
     pairs: u64 = 0,
     plans: Vec<Plan> = [],
-    /// It holds more than one weight or shape, of which only the first is drawn.
-    axes: bool = false,
+    /// What it can be set to, and in an instance where it is set, each from -1 to 1. `stretch`, `size` and `vary` are what that
+    /// instance is for: a width, a size of text or 0 for all, and `font-variation-settings`.
+    pub axes: Vec<Axis> = [],
+    coords: Vec<f64> = [],
+    stretch: [f64; 2] = [100.0, 100.0],
+    size: f64 = 0.0,
+    vary: str = "",
+    avar: u64 = 0,
+    gvar: u64 = 0,
+    hvar: u64 = 0,
+    mvar: u64 = 0,
+    /// From a `@font-face`, and then the only letters it is for; all when there are none.
+    paged: bool = false,
+    ranges: Vec<(u32, u32)> = [],
 }
 
 @derive(Copy)
@@ -49,8 +63,16 @@ priv fn b16(d: [u8], at: u64) -> u64 { (b8(d, at) << 8) | b8(d, at + 1) }
 priv fn b32(d: [u8], at: u64) -> u64 { (b16(d, at) << 16) | b16(d, at + 2) }
 priv fn s16(d: [u8], at: u64) -> f64 { let v: u64 = b16(d, at); if v >= 32768 { v.to_f64() - 65536.0 } else { v.to_f64() } }
 
-/// Reads a font file. `None` when it is not one, or has no outlines this reader knows.
+/// Whether bytes begin as a font file does.
+priv fn is_font(d: [u8]) -> bool { b32(d, 0) is 0x4F54544F | 0x00010000 | 0x74727565 | 0x774F4646 | 0x774F4632 }
+
+/// Reads a font file, also one packed as WOFF or WOFF2. `None` when it is not one, or has no outlines this reader knows.
 pub fn read_font(move data: Vec<u8>) -> Option<Font> {
+    if b32(data, 0) is 0x774F4646 | 0x774F4632 { let .Some(plain) = move unwoff(data) else { return .None }; return read_sfnt(move plain) }
+    read_sfnt(move data)
+}
+
+priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
     let f: Font = Font {}
     let name: u64 = 0
     let os2: u64 = 0
@@ -77,7 +99,11 @@ pub fn read_font(move data: Vec<u8>) -> Option<Font> {
             else if tag == 0x47504F53 { f.gpos = off }
             else if tag == 0x47535542 { f.gsub = off }
             else if tag == 0x47444546 { f.gdef = off }
-            else if tag == 0x66766172 { f.axes = true }
+            else if tag == 0x66766172 { f.axes = read_axes(d, off) }
+            else if tag == 0x61766172 { f.avar = off }
+            else if tag == 0x67766172 { f.gvar = off }
+            else if tag == 0x48564152 { f.hvar = off }
+            else if tag == 0x4D564152 { f.mvar = off }
             else if tag == 0x6B65726E { f.pairs = off }
             else if tag == 0x6E616D65 { name = off }
             else if tag == 0x4F532F32 { os2 = off }
@@ -93,6 +119,7 @@ pub fn read_font(move data: Vec<u8>) -> Option<Font> {
         }
         if os2 > 0 {
             f.weight = b16(d, os2 + 4).to_u32()
+            f.top = f.weight
             f.letter = std.f64.max(0.0, s16(d, os2 + 2))
             let sel: u64 = b16(d, os2 + 62)
             if b16(d, os2) >= 2 { f.x_height = s16(d, os2 + 86); f.cap_height = s16(d, os2 + 88) }
@@ -106,6 +133,8 @@ pub fn read_font(move data: Vec<u8>) -> Option<Font> {
     if f.x_height <= 0.0 { f.x_height = f.upem / 2.0 }
     if f.cap_height <= 0.0 { f.cap_height = f.ascent }
     if f.letter <= 0.0 { f.letter = f.upem / 2.0 }
+    if f.axis(WEIGHT) is .Some(a) { f.weight = a.min.to_u32(); f.top = a.max.to_u32() }
+    if f.axis(WIDTH) is .Some(a) { f.stretch = [a.min, a.max] }
     f.data = move data
     .Some(move f)
 }
@@ -126,7 +155,15 @@ priv fn family_name(d: [u8], t: u64) -> str {
     best
 }
 
+/// Whether it is for this letter at all.
+fn Font.covers(f: Font, c: u32) -> bool {
+    if f.ranges.len() == 0 { return true }
+    for (a, b) in f.ranges { if c >= a && c <= b { return true } }
+    false
+}
+
 pub fn Font.glyph(f: Font, c: u32) -> u64 {
+    if !f.covers(c) { return 0 }
     let d: [u8] = f.data.view_of()
     let ch: u64 = c.to_u64()
     let t: u64 = f.cmap
@@ -158,7 +195,8 @@ pub fn Font.glyph(f: Font, c: u32) -> u64 {
 
 pub fn Font.advance(f: Font, g: u64) -> f64 {
     if f.long_metrics == 0 { return 0.0 }
-    b16(f.data.view_of(), f.hmtx + std.num.min(g, f.long_metrics - 1) * 4).to_f64()
+    let own: f64 = b16(f.data.view_of(), f.hmtx + std.num.min(g, f.long_metrics - 1) * 4).to_f64()
+    if f.coords.len() == 0 { own } else { std.f64.max(0.0, own + wider(f, g)) }
 }
 
 // ── tables that shaping uses ────────────────────────────────────────────────────────────────
@@ -204,15 +242,22 @@ pub fn Font.outline(f: Font, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBu
     if f.cff.on { run_cff(f.data.view_of(), f.cff, g, x, y, s, mut out) } else { glyf_outline(f, g, x, y, s, s, 0, mut out) }
 }
 
+/// Where a glyph starts and ends in `glyf`.
+fn Font.glyph_at(f: Font, g: u64) -> (u64, u64) {
+    let d: [u8] = f.data.view_of()
+    if f.loca_long { (f.glyf + b32(d, f.loca + g * 4), f.glyf + b32(d, f.loca + g * 4 + 4)) } else { (f.glyf + b16(d, f.loca + g * 2) * 2, f.glyf + b16(d, f.loca + g * 2 + 2) * 2) }
+}
+
 priv fn glyf_outline(f: Font, g: u64, x: f64, y: f64, sx: f64, sy: f64, depth: u64, mut out: svg.PathBuf) {
     if g >= f.glyphs || depth > 5 { return }
     let d: [u8] = f.data.view_of()
-    let at: u64 = f.glyf + (if f.loca_long { b32(d, f.loca + g * 4) } else { b16(d, f.loca + g * 2) * 2 })
-    let end: u64 = f.glyf + (if f.loca_long { b32(d, f.loca + g * 4 + 4) } else { b16(d, f.loca + g * 2 + 2) * 2 })
+    let (at, end): (u64, u64) = f.glyph_at(g)
     if end <= at || end > d.len { return }
     let contours: f64 = s16(d, at)
     let p: u64 = at + 10
     if contours < 0.0 {
+        let moves: Vec<(f64, f64)> = if f.coords.len() > 0 { glyph_moves(f, g, [], [], [], points_in(f, g)) } else { [] }
+        let k: u64 = 0
         loop {
             let flags: u64 = b16(d, p)
             let child: u64 = b16(d, p + 2)
@@ -227,6 +272,8 @@ priv fn glyf_outline(f: Font, g: u64, x: f64, y: f64, sx: f64, sy: f64, depth: u
             else if (flags & 0x40) != 0 { kx = s16(d, p) / 16384.0; ky = s16(d, p + 2) / 16384.0; p += 4 }
             else if (flags & 0x80) != 0 { kx = s16(d, p) / 16384.0; ky = s16(d, p + 6) / 16384.0; p += 8 }
             if (flags & 2) == 0 { dx = 0.0; dy = 0.0 }
+            if k < moves.len() { dx += moves[k].0; dy += moves[k].1 }
+            k += 1
             glyf_outline(f, child, x + dx * sx, y - dy * sy, sx * kx, sy * ky, depth + 1, mut out)
             if (flags & 0x20) == 0 || p >= end { return }
         }
@@ -252,14 +299,20 @@ priv fn glyf_outline(f: Font, g: u64, x: f64, y: f64, sx: f64, sy: f64, depth: u
     for i in 0..n {
         if (flags[i] & 2) != 0 { let k: f64 = b8(d, p).to_f64(); p += 1; v += if (flags[i] & 16) != 0 { k } else { -k } }
         else if (flags[i] & 16) == 0 { v += s16(d, p); p += 2 }
-        xs.push(x + v * sx)
+        xs.push(v)
     }
     v = 0.0
     for i in 0..n {
         if (flags[i] & 4) != 0 { let k: f64 = b8(d, p).to_f64(); p += 1; v += if (flags[i] & 32) != 0 { k } else { -k } }
         else if (flags[i] & 32) == 0 { v += s16(d, p); p += 2 }
-        ys.push(y - v * sy)
+        ys.push(v)
     }
+    if f.coords.len() > 0 {
+        let stops: Vec<u64> = [b16(d, ends + c * 2) for c in 0..n_contours]
+        let moves: Vec<(f64, f64)> = glyph_moves(f, g, xs, ys, stops, n)
+        for i in 0..std.num.min(n, moves.len()) { xs[i] += moves[i].0; ys[i] += moves[i].1 }
+    }
+    for i in 0..n { xs[i] = x + xs[i] * sx; ys[i] = y - ys[i] * sy }
     let from: u64 = 0
     for c in 0..n_contours {
         let last: u64 = b16(d, ends + c * 2)

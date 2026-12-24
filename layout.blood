@@ -207,6 +207,8 @@ pub struct Flow {
     pub pictures: Vec<Picture>,
     pub frames: Vec<Frame> = [],
     pub styles: Vec<Style> = [],
+    /// Some font is for part of the letters only, so the first font of a style need not be the first to look in.
+    parted: bool = false,
     /// The first font each style asks for.
     faces: Vec<u32> = [],
     work: u64 = 0,
@@ -247,6 +249,7 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
         if move data_bytes(name) is .Some(data) { if move read_picture(name, move data) is .Some(p) { f.pictures.push(move p) } }
     }
     f.css.meet_fonts(f.fonts)
+    for one in f.fonts { if one.ranges.len() > 0 { f.parted = true } }
     count_page(d, mut f)
     let page: Style = plain_box("flow-root", TextStyle {})
     let root: u32 = add_frame(mut f, 0, .Block, add_style(mut f, move page), NO_NODE)
@@ -754,38 +757,62 @@ priv fn report_missing(mut f: Flow, n: Node, s: Style) {
 
 // ── fonts ───────────────────────────────────────────────────────────────────────────────────
 
-/// The font for a style: the first family the host has, then the closest slant and weight.
+/// The font for a style: the first family the host or the page has, then the closest slant and weight.
 priv fn face_for(fonts: Vec<Font>, t: TextStyle) -> u32 {
     for name in t.family { if best_face(fonts, name, t) is .Some(i) { return i } }
     let first: str = if fonts.len() > 0 { fonts[0].family.clone() } else { "" }
     best_face(fonts, first, t) ?? 0
 }
 
+/// Of the fonts for one family, slant and weight, the first that is for a space.
 priv fn best_face(fonts: Vec<Font>, family: str, t: TextStyle) -> Option<u32> {
-    let best: Option<u32> = .None
+    let all: Vec<u32> = faces_in(fonts, family, t)
+    for i in all { if fonts[i.to_u64()].covers(' ') { return .Some(i) } }
+    .None
+}
+
+/// The fonts of a family that are closest to what a style asks for. A `@font-face` goes before a font of the host that has
+/// the same name, and the last one before others.
+priv fn faces_in(fonts: Vec<Font>, family: str, t: TextStyle) -> Vec<u32> {
+    let out: Vec<u32> = []
     let least: f64 = 1e9
+    let paged: bool = false
+    let want: str = lower(family)
     for i in 0..fonts.len() {
-        let one: view Font = fonts[i]
-        let fits: bool = lower(one.family) == lower(family) || (family == "monospace" && lower(one.family).contains("mono"))
-        if !fits { continue }
-        let have: f64 = one.weight.to_f64()
-        // Light text looks for lighter fonts first, bold text for bolder ones, 400 and 500 for each other.
-        let off: f64 = (have - t.weight).abs()
-        let wrong_way: bool = if t.weight < 400.0 { have > t.weight } else if t.weight > 500.0 { have < t.weight } else { !(have >= t.weight && have <= 500.0) && have > t.weight }
-        if wrong_way { off += 1000.0 }
-        if one.italic != (t.slant != "normal") { off += 10_000.0 }
-        if off < least { least = off; best = .Some(i.to_u32()) }
+        let k: u64 = fonts.len() - 1 - i
+        let one: view Font = fonts[k]
+        // Fonts of the page stand behind those of the host.
+        if paged && !one.paged { break }
+        let own: str = lower(one.family)
+        if !(own == want || (family == "monospace" && !one.paged && own.contains("mono"))) { continue }
+        paged = one.paged
+        let off: f64 = font_gap(one, t)
+        if off > least { continue }
+        if off < least { least = off; out = [] }
+        out.push(k.to_u32())
     }
-    best
+    if !paged { out.reverse() }
+    out
+}
+
+/// How far a font is from what a style asks for: its width first, then its slant, its weight, and last the rest of its axes.
+priv fn font_gap(one: Font, t: TextStyle) -> f64 {
+    let off: f64 = weight_gap(one.weight.to_f64(), one.top.to_f64(), t.weight) + stretch_gap(one.stretch, t.stretch)
+    if one.italic != (t.slant != "normal") { off += 10_000.0 }
+    // A variable font that is not set to anything only stands in for its instances.
+    if one.axes.len() > 0 && one.coords.len() == 0 { off += 0.9 }
+    if one.vary != "" && one.vary != t.vary { off += 0.5 }
+    if one.size > 0.0 { off += std.f64.min((one.size - (if t.optical { t.size } else { 0.0 })).abs() / 1e4, 0.4) }
+    off
 }
 
 /// The fonts for a style in the order they are tried: its own families, then whatever else there is.
 priv fn face_order(f: Flow, style: u32) -> Vec<u32> {
     let t: view TextStyle = f.styles[style.to_u64()].text
-    let out: Vec<u32> = [f.faces[style.to_u64()]]
-    for name in t.family { if best_face(f.fonts, name, t) is .Some(i) { if !out.contains(i) { out.push(i) } } }
-    for one in f.fonts { if best_face(f.fonts, one.family, t) is .Some(i) { if !out.contains(i) { out.push(i) } } }
-    for i in 0..f.fonts.len() { if !out.contains(i.to_u32()) { out.push(i.to_u32()) } }
+    let out: Vec<u32> = if f.parted { [] } else { [f.faces[style.to_u64()]] }
+    for name in t.family { for i in faces_in(f.fonts, name, t) { if !out.contains(i) { out.push(i) } } }
+    for one in f.fonts { if !one.paged { for i in faces_in(f.fonts, one.family, t) { if !out.contains(i) { out.push(i) } } } }
+    for i in 0..f.fonts.len() { if !f.fonts[i].paged && !out.contains(i.to_u32()) { out.push(i.to_u32()) } }
     out
 }
 
@@ -794,7 +821,7 @@ priv fn find_glyph(f: Flow, style: u32, c: u32) -> (u32, u64) {
     if f.fonts.len() == 0 { return (0, 0) }
     let face: u32 = f.faces[style.to_u64()]
     let g: u64 = f.fonts[face.to_u64()].glyph(c)
-    if g != 0 { return (face, g) }
+    if g != 0 && !f.parted { return (face, g) }
     for i in face_order(f, style) { let g: u64 = f.fonts[i.to_u64()].glyph(c); if g != 0 { return (i, g) } }
     (face, 0)
 }

@@ -1,4 +1,4 @@
-/* A host in C: draws a page with fonts and pictures from disk, and checks what leech.h promises.
+/* A host in C: draws a page with its files from disk, and checks what leech.h promises.
 
        ./host PAGE.html WIDTH HEIGHT OUT.ppm FONT... */
 #include "leech.h"
@@ -35,19 +35,28 @@ static char *ask(uint64_t l, uint32_t what) {
 
 static bool load(uint64_t l, const char *html, double w, double h) { return leech_load(l, (const uint8_t *)html, strlen(html), w, h); }
 
-/* Hands over the pictures the page asks for. A real host would read the JSON with a proper parser. */
-static void add_pictures(uint64_t l, const char *page) {
+/* Hands over the files the page asks for, and asks again, as a style sheet can want more. A real host would read the
+   JSON with a proper parser. */
+static void add_files(uint64_t l, const char *page) {
     const char *slash = strrchr(page, '/');
-    char *list = ask(l, LEECH_PICTURES), path[4096];
-    for (char *p = strchr(list, '"'); p; p = strchr(p, '"')) {
-        char *end = strchr(++p, '"');
-        snprintf(path, sizeof path, "%.*s%.*s", slash ? (int)(slash - page + 1) : 0, page, (int)(end - p), p);
-        Bytes b = read_file(path);
-        if (b.at && !leech_add_picture(l, (uint8_t *)p, (size_t)(end - p), b.at, b.len)) fprintf(stderr, "%s is not a picture leech reads\n", path);
-        free(b.at);
-        p = end + 1;
+    for (;;) {
+        char *list = ask(l, LEECH_FILES), path[4096];
+        bool any = false;
+        for (char *p = strchr(list, '"'); p; p = strchr(p, '"')) {
+            char *end = strchr(++p, '"');
+            snprintf(path, sizeof path, "%.*s%.*s", slash ? (int)(slash - page + 1) : 0, page, (int)(end - p), p);
+            Bytes b = read_file(path);
+            any = true;
+            if (!b.at || !leech_add_file(l, (uint8_t *)p, (size_t)(end - p), b.at, b.len)) {
+                fprintf(stderr, "%s is not there, or nothing leech reads\n", path);
+                MUST(leech_add_file(l, (uint8_t *)p, (size_t)(end - p), NULL, 0));
+            }
+            free(b.at);
+            p = end + 1;
+        }
+        free(list);
+        if (!any) return;
     }
-    free(list);
 }
 
 static void check_promises(Bytes font) {
@@ -82,14 +91,23 @@ static void check_promises(Bytes font) {
     MUST(load(l, "<style>body{margin:0}@media(width>50px){p{color:red;zoom:2}}</style><p>x<img src=a.svg style='display:block'>", 40, 40));
     char *a = ask(l, LEECH_REPORT);
     MUST(leech_resize(l, 60, 40));
-    char *b = ask(l, LEECH_REPORT), *p = ask(l, LEECH_PICTURES);
+    char *b = ask(l, LEECH_REPORT), *p = ask(l, LEECH_FILES);
     MUST(!strstr(a, "zoom") && strstr(b, "zoom") && !strcmp(p, "[\"a.svg\"]\n"));
     free(a), free(b), free(p);
     uint32_t low = leech_height(l);
     const char *svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='90'></svg>";
-    MUST(!leech_add_picture(l, (const uint8_t *)"a.svg", 5, (const uint8_t *)"zzz", 3));
-    MUST(leech_add_picture(l, (const uint8_t *)"a.svg", 5, (const uint8_t *)svg, strlen(svg)));
+    MUST(!leech_add_file(l, (const uint8_t *)"a.svg", 5, (const uint8_t *)"zzz", 3));
+    MUST(leech_add_file(l, (const uint8_t *)"a.svg", 5, (const uint8_t *)svg, strlen(svg)));
     MUST(leech_height(l) > low);
+
+    /* A style sheet, what that asks for, and a name there is nothing for. */
+    MUST(load(l, "<link rel=stylesheet href=s/a.css><p>", 40, 40) && (p = ask(l, LEECH_FILES), !strcmp(p, "[\"s/a.css\"]\n")));
+    free(p);
+    const char *css = "@import 'b.css'; p{height:90px;background:url(c.svg)}";
+    MUST(leech_add_file(l, (const uint8_t *)"s/a.css", 7, (const uint8_t *)css, strlen(css)) && (p = ask(l, LEECH_FILES), !strcmp(p, "[\"s/b.css\",\"s/c.svg\"]\n")));
+    free(p);
+    MUST(leech_add_file(l, (const uint8_t *)"s/b.css", 7, NULL, 0) && leech_height(l) > 90 && (p = ask(l, LEECH_FILES), !strcmp(p, "[\"s/c.svg\"]\n")));
+    free(p);
 
     /* Handles that are closed or made up. */
     MUST(leech_close(l) && !leech_close(l) && !leech_height(l) && !load(l, "x", 8, 8));
@@ -128,7 +146,7 @@ int main(int argc, char **argv) {
     uint64_t l = leech_open();
     for (int i = 5; i < argc; i++) { Bytes f = read_file(argv[i]); MUST(leech_add_font(l, f.at, f.len)); free(f.at); }
     MUST(leech_load(l, html.at, html.len, w, h));
-    add_pictures(l, argv[1]);
+    add_files(l, argv[1]);
     MUST(leech_draw(l, 0, (uint32_t)h, px, n));
     FILE *out = fopen(argv[4], "wb");
     MUST(out);

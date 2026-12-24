@@ -13,6 +13,10 @@ pub struct TextStyle {
     unsized: bool = true,
     pub weight: f64 = 400.0,
     pub slant: str = "normal",
+    /// `font-stretch` in percent, `font-variation-settings`, and whether a font may look different by its size.
+    pub stretch: f64 = 100.0,
+    pub vary: str = "normal",
+    pub optical: bool = true,
     /// The parts of `font-variant`, `font-kerning` and `font-feature-settings`.
     pub numeric: str = "normal",
     pub joins: str = "normal",
@@ -51,6 +55,7 @@ pub struct TextStyle {
     /// Lines under text go on where letters cross them, and no font is made to lean.
     pub through: bool = false,
     pub no_lean: bool = false,
+    pub no_bold: bool = false,
     pub quotes: str = "auto",
     /// `color-scheme`, and whether that makes colours of the system dark ones.
     pub scheme: str = "normal",
@@ -398,13 +403,20 @@ priv struct Hit { priv rule: u32, priv layer: u32, priv spec: u32 }
 priv const INLINE: u32 = 0xFFFF_FFFF
 priv const HINTS: u32 = 0xFFFF_FFFE
 
-pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade {
+pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade { Cascade.with(d, [], vw, vh) }
+
+/// The same with the style sheets the host gave.
+pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
     let sheet: Sheet = Sheet {}
     parse_css(mut sheet, BROWSER_CSS, 1, vw, vh)
     let author: u64 = sheet.rules.len()
     for one in d.odd { sheet.problems.push(Problem { kind: "html", node: NO_NODE, line: one.line, text: one.text.clone() }) }
     if d.too_deep > 0 { sheet.problems.push(Problem { kind: "html", node: NO_NODE, line: d.too_deep, text: "elements go more than 512 deep; from here on they are put next to each other" }) }
-    for s in d.css { parse_css(mut sheet, s.text, s.line, vw, vh) }
+    let top: Place = Place { parent: "", layer: "", within: [] }
+    for s in d.css {
+        if s.media != "" && !media_holds(mut sheet, lower(s.media), vw, vh, s.line) { continue }
+        if s.link != "" { take_sheet(mut sheet, given, s.link, s.line, top, vw, vh) } else { read_css(mut sheet, given, s.text, s.line, "", top, vw, vh) }
+    }
     let index: Map<str, Vec<(u32, u32)>> = Map.new()
     let pseudos: Set<str> = Set.new()
     for i in 0..sheet.rules.len() {
@@ -440,7 +452,7 @@ priv fn asks_font(v: str) -> bool {
 /// Tells the cascade about the fonts, for `ch`, `ex` and `lh`.
 fn Cascade.meet_fonts(mut me: Cascade, fonts: Vec<Font>) {
     if !me.by_font { return }
-    me.faces = [Font { family: f.family.clone(), weight: f.weight, italic: f.italic, upem: f.upem, ascent: f.ascent, descent: f.descent, gap: f.gap, x_height: f.x_height } for f in fonts]
+    me.faces = [Font { family: f.family.clone(), weight: f.weight, top: f.top, paged: f.paged, stretch: f.stretch, size: f.size, vary: f.vary.clone(), coords: f.coords.clone(), axes: f.axes.clone(), ranges: f.ranges.clone(), italic: f.italic, upem: f.upem, ascent: f.ascent, descent: f.descent, gap: f.gap, x_height: f.x_height } for f in fonts]
     me.zeros = [f.advance(f.glyph(48)) for f in fonts]
 }
 
@@ -691,7 +703,7 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
     }
     if me.watched {
         me.won.clear()
-        for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, dec.name, dec.name, dec, from, rule) } }
+        for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, dec.name, dec.name, dec, from, rule, me.sheet.place_of(dec.line)) } }
     }
     me.set_custom(own, hints, order, mut out, base, n)
     let around: Around = Around { em: base.text.size, color: base.text.color, ..me.around }
@@ -730,7 +742,7 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
         match apply(mut out, base, c, dec, name, me.scopes, me.sheet, n) {
             .Fine => {
                 if (name.starts_with("border") || name.starts_with("background")) && rule.to_u64() >= me.author { out.dressed = true }
-                if me.watched { let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, name, name, dec, from, rule) } },
+                if me.watched { let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, name, name, dec, from, rule, me.sheet.place_of(dec.line)) } },
             .Value(v) => if !for_others(" $v") && !v.starts_with("-pre-") { bad.push((dec.line, "`${dec.name}: $v` is not a supported value")) },
             .Name => bad.push((dec.line, "`${dec.name}` is not supported")),
         }
@@ -1131,7 +1143,7 @@ priv fn apply(mut out: Style, parent: Style, c: Around, dec: Decl, name: str, sc
 
 /// Whether a property is inherited when nothing sets it.
 priv fn passes_down(name: str) -> bool {
-    name is "color" | "text-box-edge" | "orphans" | "widows" | "font" | "font-family" | "font-size" | "font-weight" | "font-style" | "font-variant" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-caps" | "font-variant-east-asian" | "font-variant-position" | "font-kerning" | "font-feature-settings" | "font-variation-settings" | "line-height" | "letter-spacing" | "word-spacing" | "text-indent" | "text-align" | "direction" | "text-transform" | "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "word-break" | "overflow-wrap" | "tab-size" | "list-style" | "list-style-type" | "list-style-position" | "visibility" | "border-collapse" | "border-spacing" | "fill" | "stroke" | "fill-opacity" | "stroke-opacity" | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "fill-rule" | "paint-order" | "text-anchor" | "dominant-baseline" | "stroke-dasharray" | "stroke-dashoffset" | "text-shadow" | "-webkit-text-fill-color" | "text-decoration-skip-ink" | "font-synthesis" | "font-synthesis-style" | "quotes" | "color-scheme"
+    name is "color" | "text-box-edge" | "orphans" | "widows" | "font" | "font-family" | "font-stretch" | "font-width" | "font-optical-sizing" | "font-size" | "font-weight" | "font-style" | "font-variant" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-caps" | "font-variant-east-asian" | "font-variant-position" | "font-kerning" | "font-feature-settings" | "font-variation-settings" | "line-height" | "letter-spacing" | "word-spacing" | "text-indent" | "text-align" | "direction" | "text-transform" | "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "word-break" | "overflow-wrap" | "tab-size" | "list-style" | "list-style-type" | "list-style-position" | "visibility" | "border-collapse" | "border-spacing" | "fill" | "stroke" | "fill-opacity" | "stroke-opacity" | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "fill-rule" | "paint-order" | "text-anchor" | "dominant-baseline" | "stroke-dasharray" | "stroke-dashoffset" | "text-shadow" | "-webkit-text-fill-color" | "text-decoration-skip-ink" | "font-synthesis" | "font-synthesis-style" | "quotes" | "color-scheme"
 }
 
 /// For `@supports (name: value)`.
@@ -1171,7 +1183,7 @@ priv enum Set1 { Yes, No, Unknown }
 
 /// Properties that change nothing in a still picture.
 priv const LIST_KINDS: str = "none disc circle square decimal decimal-leading-zero lower-alpha upper-alpha lower-latin upper-latin lower-roman upper-roman lower-greek disclosure-open disclosure-closed"
-priv const QUIET: str = "cursor pointer-events user-select touch-action caret-color scroll-behavior scroll-margin scroll-padding scroll-snap-type scroll-snap-align overscroll-behavior transition transition-property transition-duration transition-delay transition-timing-function transition-behavior -webkit-tap-highlight-color text-size-adjust -webkit-font-smoothing text-rendering print-color-adjust -webkit-print-color-adjust speak -webkit-touch-callout -webkit-user-drag -webkit-overflow-scrolling -webkit-text-decoration-skip scrollbar-width scrollbar-color scroll-timeline scroll-timeline-name view-timeline view-timeline-name view-transition-name view-transition-class interactivity caret-animation scroll-snap-stop scroll-initial-target overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block orphan user-modify -webkit-user-modify app-region -webkit-app-region animation-duration animation-timing-function animation-range animation-range-start animation-range-end animation-composition perspective-origin -webkit-box-flex -webkit-box-align -webkit-box-pack -webkit-box-direction -webkit-box-ordinal-group font-optical-sizing page overflow-anchor scrollbar-gutter -webkit-text-decoration-skip-ink"
+priv const QUIET: str = "cursor pointer-events user-select touch-action caret-color scroll-behavior scroll-margin scroll-padding scroll-snap-type scroll-snap-align overscroll-behavior transition transition-property transition-duration transition-delay transition-timing-function transition-behavior -webkit-tap-highlight-color text-size-adjust -webkit-font-smoothing text-rendering print-color-adjust -webkit-print-color-adjust speak -webkit-touch-callout -webkit-user-drag -webkit-overflow-scrolling -webkit-text-decoration-skip scrollbar-width scrollbar-color scroll-timeline scroll-timeline-name view-timeline view-timeline-name view-transition-name view-transition-class interactivity caret-animation scroll-snap-stop scroll-initial-target overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block orphan user-modify -webkit-user-modify app-region -webkit-app-region animation-duration animation-timing-function animation-range animation-range-start animation-range-end animation-composition perspective-origin -webkit-box-flex -webkit-box-align -webkit-box-pack -webkit-box-direction -webkit-box-ordinal-group page overflow-anchor scrollbar-gutter -webkit-text-decoration-skip-ink"
 
 priv fn mark(mut to: u8, from: u8, bit: u8, on: bool, v: str) { to = (to & ~bit) | (if v == "inherit" { from & bit } else if on { bit } else { 0 }) }
 
@@ -1389,7 +1401,15 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             s.text.features = all
             true
         },
-        "font-variation-settings" | "font-stretch" => v is "inherit" | "normal" | "auto" | "100%",
+        "font-variation-settings" => {
+            if v == "inherit" { s.text.vary = o.text.vary.clone(); return .Yes }
+            if v == "normal" { s.text.vary = "normal"; return .Yes }
+            if read_places(v).len() == 0 { return .No }
+            s.text.vary = v.clone()
+            true
+        },
+        "font-stretch" | "font-width" => { if v == "inherit" { s.text.stretch = o.text.stretch; return .Yes }; match stretch_of(lower(v)) { .Some(x) => { s.text.stretch = x; true }, .None => false } },
+        "font-optical-sizing" => { if v == "inherit" { s.text.optical = o.text.optical; return .Yes }; s.text.optical = v != "none"; v is "auto" | "none" },
         "font" => return font(mut s, o, c, v),
         "line-height" => {
             if v == "inherit" { s.text.line = o.text.line; return .Yes }
@@ -1523,9 +1543,11 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "text-shadow" => { let ok: bool = shadows(mut s.text.shadows, o.text.shadows, v, c); for x in s.text.shadows { if x.inset || x.spread != 0.0 { return .No } }; ok },
         "-webkit-text-fill-color" => ink(mut s.text.letters, o.text.letters, v, c, "currentcolor"),
         "text-decoration-skip-ink" => { s.text.through = if v == "inherit" { o.text.through } else { v == "none" }; v is "none" | "auto" | "all" | "inherit" },
-        "font-synthesis" | "font-synthesis-style" => {
-            if v == "inherit" { s.text.no_lean = o.text.no_lean; return .Yes }
-            s.text.no_lean = if name == "font-synthesis" { !has_word(v, "style") } else { v == "none" }
+        "font-synthesis" | "font-synthesis-style" | "font-synthesis-weight" => {
+            let (style, weight): (bool, bool) = (name != "font-synthesis-weight", name != "font-synthesis-style")
+            if v == "inherit" { if style { s.text.no_lean = o.text.no_lean }; if weight { s.text.no_bold = o.text.no_bold }; return .Yes }
+            if style { s.text.no_lean = if weight { !has_word(v, "style") } else { v == "none" } }
+            if weight { s.text.no_bold = if style { !has_word(v, "weight") } else { v == "none" } }
             for t in split_top(v, ' ') { if !(t is "none" | "auto" | "weight" | "style" | "small-caps" | "position") { return .No } }
             true
         },
@@ -1866,7 +1888,7 @@ priv fn edge(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
 }
 
 priv fn font(mut s: Style, o: Style, c: Around, v: str) -> Set1 {
-    for p in ["font-style", "font-variant", "font-kerning", "font-feature-settings", "font-variation-settings", "font-weight", "line-height"] { let _ = set(mut s, o, c, p, if v == "inherit" { v } else if p == "font-kerning" { "auto" } else { "normal" }) }
+    for p in ["font-style", "font-variant", "font-kerning", "font-feature-settings", "font-variation-settings", "font-stretch", "font-optical-sizing", "font-weight", "line-height"] { let _ = set(mut s, o, c, p, if v == "inherit" { v } else if p is "font-kerning" | "font-optical-sizing" { "auto" } else { "normal" }) }
     if v == "inherit" { return both(set(mut s, o, c, "font-size", v), set(mut s, o, c, "font-family", v)) }
     // There may be spaces around the slash between the size and the height of a line.
     let t: Vec<str> = []
@@ -1876,7 +1898,7 @@ priv fn font(mut s: Style, o: Style, c: Around, v: str) -> Set1 {
     }
     let k: u64 = 0
     while k < t.len() {
-        if set(mut s, o, c, "font-style", t[k]) == .Yes || set(mut s, o, c, "font-weight", t[k]) == .Yes || (lower(t[k]) == "small-caps" && set(mut s, o, c, "font-variant-caps", t[k]) == .Yes) { k += 1; continue }
+        if set(mut s, o, c, "font-style", t[k]) == .Yes || set(mut s, o, c, "font-weight", t[k]) == .Yes || (lower(t[k]) == "small-caps" && set(mut s, o, c, "font-variant-caps", t[k]) == .Yes) || (!t[k].contains("%") && set(mut s, o, c, "font-stretch", t[k]) == .Yes) { k += 1; continue }
         let parts: Vec<str> = split_top(t[k], '/')
         if k + 1 >= t.len() || parts.len() > 2 || set(mut s, o, c, "font-size", parts[0]) != .Yes { return .No }
         let family: str = std.text.join(t.slice(k + 1, t.len()), " ")

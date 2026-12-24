@@ -1,0 +1,345 @@
+/// Variable fonts: one file for all weights, widths and sizes. An instance is a copy of the font set to one place on its axes;
+/// outlines, widths and kerning are moved there when they are read.
+namespace leech
+
+/// An axis of a font, as `fvar` has it.
+@derive(Copy)
+pub struct Axis { pub tag: u32, pub min: f64, pub usual: f64, pub max: f64 }
+
+priv const WEIGHT: u32 = 0x77676874
+priv const WIDTH: u32 = 0x77647468
+priv const OPTICAL: u32 = 0x6F70737A
+priv const SLANT: u32 = 0x736C6E74
+priv const ITALIC: u32 = 0x6974616C
+
+priv fn long_of(d: [u8], at: u64) -> f64 { let v: u64 = b32(d, at); (if v >= 0x8000_0000 { v.to_f64() - 4294967296.0 } else { v.to_f64() }) / 65536.0 }
+priv fn short_of(d: [u8], at: u64) -> f64 { s16(d, at) / 16384.0 }
+
+priv fn read_axes(d: [u8], t: u64) -> Vec<Axis> {
+    let out: Vec<Axis> = []
+    let at: u64 = t + b16(d, t + 4)
+    let step: u64 = std.num.max(b16(d, t + 10), 20)
+    for i in 0..std.num.min(b16(d, t + 8), 64) {
+        let r: u64 = at + i * step
+        let one: Axis = Axis { tag: b32(d, r).to_u32(), min: long_of(d, r + 4), usual: long_of(d, r + 8), max: long_of(d, r + 12) }
+        if one.min > one.usual || one.usual > one.max { return [] }
+        out.push(one)
+    }
+    out
+}
+
+fn Font.axis(f: Font, tag: u32) -> Option<Axis> { for a in f.axes { if a.tag == tag { return .Some(a) } }; .None }
+
+/// The font with its axes set; those that are not named stay where the font has them.
+fn Font.set_to(f: Font, places: Vec<(u32, f64)>) -> Font {
+    let out: Font = f.clone()
+    let d: [u8] = f.data.view_of()
+    out.plans = []
+    out.coords = []
+    for i in 0..f.axes.len() {
+        let a: Axis = f.axes[i]
+        let v: f64 = a.usual
+        for (tag, x) in places { if tag == a.tag { v = std.f64.clamp(x, a.min, a.max) } }
+        let c: f64 = if v < a.usual { (v - a.usual) / (a.usual - a.min) } else if v > a.usual { (v - a.usual) / (a.max - a.usual) } else { 0.0 }
+        out.coords.push(std.f64.round(bent(d, f.avar, i, f.axes.len(), c) * 16384.0) / 16384.0)
+    }
+    if f.mvar > 0 && b16(d, f.mvar + 10) > 0 {
+        let store: u64 = f.mvar + b16(d, f.mvar + 10)
+        for i in 0..std.num.min(b16(d, f.mvar + 8), 200) {
+            let r: u64 = f.mvar + 12 + i * std.num.max(b16(d, f.mvar + 6), 8)
+            let more: f64 = store_delta(d, store, b16(d, r + 4), b16(d, r + 6), out.coords)
+            match b32(d, r) { 0x68617363 => { out.ascent += more }, 0x68647363 => { out.descent -= more }, 0x686C6770 => { out.gap += more }, 0x78686774 => { out.x_height += more }, 0x63706874 => { out.cap_height += more }, _ => {} }
+        }
+    }
+    out
+}
+
+/// What `avar` makes of a place on axis `k`.
+priv fn bent(d: [u8], t: u64, k: u64, axes: u64, c: f64) -> f64 {
+    if t == 0 || b16(d, t) != 1 || b16(d, t + 6) != axes { return c }
+    let at: u64 = t + 8
+    for _ in 0..k { at += 2 + b16(d, at) * 4 }
+    let n: u64 = b16(d, at)
+    if n < 2 { return c }
+    at += 2
+    for i in 1..n {
+        let (x0, y0): (f64, f64) = (short_of(d, at + i * 4 - 4), short_of(d, at + i * 4 - 2))
+        let (x1, y1): (f64, f64) = (short_of(d, at + i * 4), short_of(d, at + i * 4 + 2))
+        if c >= x0 && c <= x1 { return if x1 > x0 { y0 + (y1 - y0) * (c - x0) / (x1 - x0) } else { y1 } }
+    }
+    c
+}
+
+/// How much counts of a change that starts at `from`, is whole at `peak` and is over at `to`.
+priv fn share_of(c: f64, from: f64, peak: f64, to: f64) -> f64 {
+    if peak == 0.0 || from > peak || peak > to || (from < 0.0 && to > 0.0) || c == peak { return 1.0 }
+    if c <= from || c >= to { return 0.0 }
+    if c < peak { (c - from) / (peak - from) } else { (to - c) / (to - peak) }
+}
+
+/// A number out of an ItemVariationStore, for these places on the axes.
+priv fn store_delta(d: [u8], t: u64, outer: u64, inner: u64, coords: Vec<f64>) -> f64 {
+    if t == 0 || b16(d, t) != 1 || outer >= b16(d, t + 6) || outer == 0xFFFF { return 0.0 }
+    let list: u64 = t + b32(d, t + 2)
+    let part: u64 = t + b32(d, t + 8 + outer * 4)
+    let n: u64 = b16(d, part + 4)
+    if inner >= b16(d, part) || b16(d, list) != coords.len() { return 0.0 }
+    let word: u64 = b16(d, part + 2)
+    let long: bool = word >= 0x8000
+    let wide: u64 = std.num.min(word & 0x7FFF, n)
+    let (big, small): (u64, u64) = if long { (4, 2) } else { (2, 1) }
+    let at: u64 = part + 6 + n * 2 + inner * (wide * big + (n - wide) * small)
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let span: u64 = list + 4 + b16(d, part + 6 + i * 2) * coords.len() * 6
+        let k: f64 = 1.0
+        for a in 0..coords.len() { let r: u64 = span + a * 6; k *= share_of(coords[a], short_of(d, r), short_of(d, r + 2), short_of(d, r + 4)); if k == 0.0 { break } }
+        if k == 0.0 { continue }
+        let p: u64 = at + (if i < wide { i * big } else { wide * big + (i - wide) * small })
+        sum += k * (if i < wide { if long { long_of(d, p) * 65536.0 } else { s16(d, p) } } else if long { s16(d, p) } else { signed8(b8(d, p)) })
+    }
+    sum
+}
+
+/// How much wider than in the file a glyph is.
+priv fn wider(f: Font, g: u64) -> f64 {
+    let d: [u8] = f.data.view_of()
+    if f.hvar == 0 {
+        if f.gvar == 0 { return 0.0 }
+        // Without a table for it, the outline says how wide it is.
+        let moves: Vec<(f64, f64)> = glyph_moves(f, g, [], [], [], points_in(f, g))
+        return if moves.len() >= 4 { std.f64.round(moves[moves.len() - 3].0 - moves[moves.len() - 4].0) } else { 0.0 }
+    }
+    let map: u64 = b32(d, f.hvar + 8)
+    let (outer, inner): (u64, u64) = (0, g)
+    if map > 0 {
+        let m: u64 = f.hvar + map
+        let long: bool = b8(d, m) == 1
+        let how: u64 = b8(d, m + 1)
+        let n: u64 = if long { b32(d, m + 2) } else { b16(d, m + 2) }
+        if n == 0 { return 0.0 }
+        let size: u64 = ((how >> 4) & 3) + 1
+        let v: u64 = sized(d, m + (if long { 6 } else { 4 }) + std.num.min(g, n - 1) * size, size)
+        let bits: u64 = (how & 15) + 1
+        outer = v >> bits
+        inner = v & ((1u64 << bits) - 1)
+    }
+    std.f64.round(store_delta(d, f.hvar + b32(d, f.hvar + 4), outer, inner, f.coords))
+}
+
+/// What a value in GPOS changes by, from the table for it at `at`; 0 where there is none.
+priv fn device_delta(f: Font, at: u64) -> f64 {
+    let d: [u8] = f.data.view_of()
+    if f.coords.len() == 0 || f.gdef == 0 || b16(d, at + 4) != 0x8000 || b16(d, f.gdef + 2) < 3 || b32(d, f.gdef + 14) == 0 { return 0.0 }
+    store_delta(d, f.gdef + b32(d, f.gdef + 14), b16(d, at), b16(d, at + 2), f.coords)
+}
+
+/// How many points `gvar` counts in a glyph, without the four that say how wide and high it is.
+priv fn points_in(f: Font, g: u64) -> u64 {
+    let d: [u8] = f.data.view_of()
+    let (at, end): (u64, u64) = f.glyph_at(g)
+    if end <= at { return 0 }
+    let n: f64 = s16(d, at)
+    if n >= 0.0 { return if n == 0.0 { 0 } else { b16(d, at + 8 + n.to_u64() * 2) + 1 } }
+    let p: u64 = at + 10
+    let count: u64 = 0
+    while p + 4 <= end {
+        let flags: u64 = b16(d, p)
+        count += 1
+        p += 4 + (if flags & 1 != 0 { 4 } else { 2 }) + (if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 })
+        if flags & 0x20 == 0 { break }
+    }
+    count
+}
+
+/// The numbers of the points that follow, or `.None` for all of them.
+priv fn packed_points(d: [u8], mut at: u64) -> Option<Vec<u64>> {
+    let n: u64 = b8(d, at)
+    at += 1
+    if n == 0 { return .None }
+    if n >= 128 { n = ((n & 127) << 8) | b8(d, at); at += 1 }
+    let out: Vec<u64> = []
+    let v: u64 = 0
+    while out.len() < n && at < d.len {
+        let c: u64 = b8(d, at)
+        at += 1
+        for _ in 0..(c & 127) + 1 {
+            if c >= 128 { v += b16(d, at); at += 2 } else { v += b8(d, at); at += 1 }
+            out.push(v)
+        }
+    }
+    out.truncate(n)
+    .Some(out)
+}
+
+priv fn packed_moves(d: [u8], mut at: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    while out.len() < n && at < d.len {
+        let c: u64 = b8(d, at)
+        at += 1
+        for _ in 0..(c & 63) + 1 {
+            if c & 128 != 0 { out.push(0.0) } else if c & 64 != 0 { out.push(s16(d, at)); at += 2 } else { out.push(signed8(b8(d, at))); at += 1 }
+        }
+    }
+    while out.len() < n { out.push(0.0) }
+    out
+}
+
+/// How far each of the `n` points of a glyph moves, and the four behind them. `xs`, `ys` and `ends` are its outlines, to move along the
+/// points nothing is said of; they are empty for a glyph made of others.
+priv fn glyph_moves(f: Font, g: u64, xs: Vec<f64>, ys: Vec<f64>, ends: Vec<u64>, n: u64) -> Vec<(f64, f64)> {
+    let d: [u8] = f.data.view_of()
+    let t: u64 = f.gvar
+    let axes: u64 = f.coords.len()
+    if t == 0 || g >= b16(d, t + 12) || b16(d, t + 4) != axes || n > 10_000 { return [] }
+    let long: bool = b16(d, t + 14) & 1 == 1
+    let base: u64 = t + b32(d, t + 16)
+    let at: u64 = base + (if long { b32(d, t + 20 + g * 4) } else { b16(d, t + 20 + g * 2) * 2 })
+    let end: u64 = base + (if long { b32(d, t + 24 + g * 4) } else { b16(d, t + 22 + g * 2) * 2 })
+    if end <= at || end > d.len { return [] }
+    let many: u64 = b16(d, at)
+    let head: u64 = at + 4
+    let data: u64 = at + b16(d, at + 2)
+    let shared: Option<Vec<u64>> = if many >= 0x8000 { packed_points(d, mut data) } else { .None }
+    let peaks: u64 = t + b32(d, t + 8)
+    let out: Vec<(f64, f64)> = Vec.filled<(f64, f64)>(n + 4, (0.0, 0.0))
+    let work: u64 = 0
+    for _ in 0..many & 0xFFF {
+        let (size, how): (u64, u64) = (b16(d, head), b16(d, head + 2))
+        head += 4
+        let peak: u64 = peaks + (how & 0xFFF) * axes * 2
+        if how & 0x8000 != 0 { peak = head; head += axes * 2 }
+        let k: f64 = 1.0
+        for a in 0..axes {
+            let p: f64 = short_of(d, peak + a * 2)
+            let (from, to): (f64, f64) = if how & 0x4000 != 0 { (short_of(d, head + a * 2), short_of(d, head + (axes + a) * 2)) } else { (std.f64.min(p, 0.0), std.f64.max(p, 0.0)) }
+            k *= share_of(f.coords[a], from, p, to)
+        }
+        if how & 0x4000 != 0 { head += axes * 4 }
+        let p: u64 = data
+        data += size
+        work += n + 4
+        if k == 0.0 { continue }
+        if work > 2_000_000 { return out }
+        let some: Option<Vec<u64>> = if how & 0x2000 != 0 { packed_points(d, mut p) } else { shared.clone() }
+        let .Some(points) = move some else {
+            let dx: Vec<f64> = packed_moves(d, mut p, n + 4)
+            let dy: Vec<f64> = packed_moves(d, mut p, n + 4)
+            for i in 0..n + 4 { out[i] = (out[i].0 + dx[i] * k, out[i].1 + dy[i] * k) }
+            continue
+        }
+        let dx: Vec<f64> = packed_moves(d, mut p, points.len())
+        let dy: Vec<f64> = packed_moves(d, mut p, points.len())
+        let mine: Vec<(f64, f64)> = Vec.filled<(f64, f64)>(n + 4, (0.0, 0.0))
+        let told: Vec<bool> = Vec.filled<bool>(n + 4, false)
+        for i in 0..points.len() { if points[i] < n + 4 { mine[points[i]] = (dx[i], dy[i]); told[points[i]] = true } }
+        if xs.len() == n { let from: u64 = 0; for e in ends { if e >= from && e < n { fill_between(xs, ys, told, mut mine, from, e); from = e + 1 } } }
+        for i in 0..n + 4 { out[i] = (out[i].0 + mine[i].0 * k, out[i].1 + mine[i].1 * k) }
+    }
+    out
+}
+
+/// Moves the points of one outline that nothing is said of along with those before and after them.
+priv fn fill_between(xs: Vec<f64>, ys: Vec<f64>, told: Vec<bool>, mut moves: Vec<(f64, f64)>, from: u64, to: u64) {
+    let n: u64 = to - from + 1
+    let first: u64 = from
+    while first <= to && !told[first] { first += 1 }
+    if first > to { return }
+    let a: u64 = first
+    loop {
+        // The next one that is told, around the outline; that can be the same.
+        let b: u64 = if a == to { from } else { a + 1 }
+        let steps: u64 = 0
+        while !told[b] && steps < n { b = if b == to { from } else { b + 1 }; steps += 1 }
+        let i: u64 = if a == to { from } else { a + 1 }
+        while i != b {
+            moves[i] = (dragged(xs[i], xs[a], xs[b], moves[a].0, moves[b].0), dragged(ys[i], ys[a], ys[b], moves[a].1, moves[b].1))
+            i = if i == to { from } else { i + 1 }
+        }
+        a = b
+        if a == first { return }
+    }
+}
+
+priv fn dragged(v: f64, a: f64, b: f64, da: f64, db: f64) -> f64 {
+    let (lo, hi, dl, dh): (f64, f64, f64, f64) = if a <= b { (a, b, da, db) } else { (b, a, db, da) }
+    if lo == hi { return if dl == dh { dl } else { 0.0 } }
+    if v <= lo { dl } else if v >= hi { dh } else { dl + (dh - dl) * (v - lo) / (hi - lo) }
+}
+
+// ── heavier letters out of a light font ─────────────────────────────────────────────────────
+
+/// How much heavier a font without bold letters is drawn, in pixels, as Skia does it: less so when text is large.
+priv fn extra_weight(f: Flow, c: Cell, s: Style) -> f64 {
+    if s.text.weight < 600.0 || s.text.no_bold || f.fonts.len() == 0 || f.fonts[c.font.to_u64()].top >= 600 { return 0.0 }
+    let size: f64 = s.text.size
+    size * (if size <= 9.0 { 1.0 / 24.0 } else if size >= 36.0 { 1.0 / 32.0 } else { 1.0 / 24.0 - (size - 9.0) / 27.0 / 96.0 })
+}
+
+/// Adds the outline of a letter, `k` pixels for each unit of the font, and `extra` pixels heavier.
+priv fn put_outline(one: Font, glyph: u64, x: f64, y: f64, k: f64, extra: f64, mut path: svg.PathBuf) {
+    let from: u64 = path.cmds.len()
+    one.outline(glyph, x, y, k, mut path)
+    if extra > 0.0 { thicken(mut path, from, extra / 2.0) }
+}
+
+/// Moves every point of the outlines from `from` on outwards by `by`, along the middle of the corner it stands in.
+priv fn thicken(mut path: svg.PathBuf, from: u64, by: f64) {
+    let points: Vec<(f64, f64)> = []
+    let ends: Vec<u64> = []
+    for i in from..path.cmds.len() {
+        match path.cmds[i] {
+            .Move { x, y } => { if points.len() > 0 { ends.push(points.len()) }; points.push((x, y)) },
+            .Line { x, y } => points.push((x, y)),
+            .Quad { cx, cy, x, y } => { points.push((cx, cy)); points.push((x, y)) },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { points.push((c1x, c1y)); points.push((c2x, c2y)); points.push((x, y)) },
+            .Close => {},
+        }
+    }
+    if points.len() == 0 { return }
+    ends.push(points.len())
+    // Which way the outlines run around says where outside is.
+    let area: f64 = 0.0
+    let first: u64 = 0
+    for e in ends { for i in first..e { let (a, b): ((f64, f64), (f64, f64)) = (points[i], points[if i + 1 == e { first } else { i + 1 }]); area += a.0 * b.1 - b.0 * a.1 }; first = e }
+    let side: f64 = if area < 0.0 { -by } else { by }
+    let moved: Vec<(f64, f64)> = points.clone()
+    first = 0
+    for e in ends {
+        let n: u64 = e - first
+        for i in 0..n {
+            let here: (f64, f64) = points[first + i]
+            // The nearest points before and after that are not in the same place.
+            let (a, b): (f64, f64) = (0.0, 0.0)
+            let (c, d): (f64, f64) = (0.0, 0.0)
+            let (la, lb): (f64, f64) = (0.0, 0.0)
+            for k in 1..n { let p: (f64, f64) = points[first + (i + n - k) % n]; a = here.0 - p.0; b = here.1 - p.1; la = std.f64.hypot(a, b); if la > 1e-9 { break } }
+            for k in 1..n { let p: (f64, f64) = points[first + (i + k) % n]; c = p.0 - here.0; d = p.1 - here.1; lb = std.f64.hypot(c, d); if lb > 1e-9 { break } }
+            if la <= 1e-9 || lb <= 1e-9 { continue }
+            a /= la
+            b /= la
+            c /= lb
+            d /= lb
+            let turn: f64 = 1.0 + a * c + b * d
+            // A point that turns back on itself stays.
+            if turn < 0.0625 { continue }
+            let step: f64 = side / turn
+            // In a corner that goes inwards no further than its sides are long.
+            let inwards: f64 = (c * b - d * a) * (if side < 0.0 { -1.0 } else { 1.0 })
+            let short: f64 = std.f64.min(la, lb)
+            if by * inwards > short * turn { step = (if side < 0.0 { -short } else { short }) / inwards }
+            moved[first + i] = (here.0 + (b + d) * step, here.1 - (a + c) * step)
+        }
+        first = e
+    }
+    let k: u64 = 0
+    for i in from..path.cmds.len() {
+        path.cmds[i] = match path.cmds[i] {
+            .Move { .. } => { k += 1; .Move { x: moved[k - 1].0, y: moved[k - 1].1 } },
+            .Line { .. } => { k += 1; .Line { x: moved[k - 1].0, y: moved[k - 1].1 } },
+            .Quad { .. } => { k += 2; .Quad { cx: moved[k - 2].0, cy: moved[k - 2].1, x: moved[k - 1].0, y: moved[k - 1].1 } },
+            .Cubic { .. } => { k += 3; .Cubic { c1x: moved[k - 3].0, c1y: moved[k - 3].1, c2x: moved[k - 2].0, c2y: moved[k - 2].1, x: moved[k - 1].0, y: moved[k - 1].1 } },
+            .Close => .Close,
+        }
+    }
+}

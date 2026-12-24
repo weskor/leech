@@ -69,11 +69,30 @@ priv fn kern_pairs(f: Font, mut w: Work) {
 }
 
 /// Where a point to hang something from is, in font units.
-priv fn anchor(d: [u8], at: u64) -> (f64, f64) { (s16(d, at + 2), s16(d, at + 4)) }
+priv fn anchor(f: Font, at: u64) -> (f64, f64) {
+    let d: [u8] = f.data.view_of()
+    let (x, y): (f64, f64) = (s16(d, at + 2), s16(d, at + 4))
+    if f.coords.len() == 0 || b16(d, at) != 3 { return (x, y) }
+    let (a, b): (u64, u64) = (b16(d, at + 6), b16(d, at + 8))
+    (if a > 0 { x + device_delta(f, at + a) } else { x }, if b > 0 { y + device_delta(f, at + b) } else { y })
+}
 
-/// Moves a glyph by the values at `at`. `format` has a bit for each value that is there.
-priv fn nudge(d: [u8], at: u64, format: u64, mut x: Letter) {
+/// Moves a glyph by the values at `at`, in the table `from`. `format` has a bit for each value that is there.
+priv fn nudge(f: Font, from: u64, at: u64, format: u64, mut x: Letter) {
+    let d: [u8] = f.data.view_of()
     let k: u64 = at
+    if f.coords.len() > 0 && format & 0x70 != 0 {
+        // Behind the values are the places of what they change by in an instance.
+        let more: u64 = at + (format & 15).popcount() * 2
+        for i in 0..3 {
+            if format & (0x10u64 << i) == 0 { continue }
+            let off: u64 = b16(d, more)
+            more += 2
+            if off == 0 { continue }
+            let v: f64 = device_delta(f, from + off)
+            if i == 0 { x.dx += v } else if i == 1 { x.dy += v } else { x.w += v }
+        }
+    }
     if (format & 1) != 0 { x.dx += s16(d, k); k += 2 }
     if (format & 2) != 0 { x.dy += s16(d, k); k += 2 }
     if (format & 4) != 0 { x.w += s16(d, k) }
@@ -96,7 +115,7 @@ priv fn place_at(f: Font, look: Lookup, mut w: Work, i: u64, depth: u64) -> Opti
         if kind == 1 {
             let v: u64 = b16(d, sub + 4)
             if format == 2 && ix >= b16(d, sub + 6) { continue }
-            nudge(d, if format == 1 { sub + 6 } else { sub + 8 + ix * v.popcount() * 2 }, v, mut w.run[i])
+            nudge(f, sub, if format == 1 { sub + 6 } else { sub + 8 + ix * v.popcount() * 2 }, v, mut w.run[i])
             return .Some(i + 1)
         }
         let to: Option<u64> = match kind { 2 => place_pair(f, look, sub, ix, mut w, i), 3 => place_stroke(f, look, sub, ix, mut w, i), 4 | 5 | 6 => place_mark(f, look, kind, sub, ix, mut w, i), _ => .None }
@@ -111,9 +130,11 @@ priv fn place_pair(f: Font, look: Lookup, sub: u64, ix: u64, mut w: Work, i: u64
     let (v1, v2): (u64, u64) = (b16(d, sub + 4), b16(d, sub + 6))
     let size: u64 = v1.popcount() * 2 + v2.popcount() * 2
     let at: u64 = 0
+    let from: u64 = sub
     if b16(d, sub) == 1 {
         if ix >= b16(d, sub + 8) { return .None }
         let set: u64 = sub + b16(d, sub + 10 + ix * 2)
+        from = set
         let lo: u64 = 0
         let hi: u64 = b16(d, set)
         while lo < hi {
@@ -130,8 +151,8 @@ priv fn place_pair(f: Font, look: Lookup, sub: u64, ix: u64, mut w: Work, i: u64
         if c1 >= b16(d, sub + 12) || c2 >= b16(d, sub + 14) { return .None }
         at = sub + 16 + (c1 * b16(d, sub + 14) + c2) * size
     }
-    nudge(d, at, v1, mut w.run[i])
-    nudge(d, at + v1.popcount() * 2, v2, mut w.run[j])
+    nudge(f, from, at, v1, mut w.run[i])
+    nudge(f, from, at + v1.popcount() * 2, v2, mut w.run[j])
     // The second glyph can start a pair of its own, unless this one moved it.
     .Some(if v2 != 0 { j + 1 } else { j })
 }
@@ -143,8 +164,8 @@ priv fn place_stroke(f: Font, look: Lookup, sub: u64, ix: u64, mut w: Work, j: u
     let .Some(i) = seek(f, look, mut w, j, 2, 0, 0, 0) else { return .None }
     let .Some(before) = coverage_of(d, sub + b16(d, sub + 2), w.run[i].glyph) else { return .None }
     if before >= b16(d, sub + 4) || b16(d, sub + 8 + before * 4) == 0 { return .None }
-    let (ax, ay): (f64, f64) = anchor(d, sub + b16(d, sub + 8 + before * 4))
-    let (bx, by): (f64, f64) = anchor(d, sub + b16(d, sub + 6 + ix * 4))
+    let (ax, ay): (f64, f64) = anchor(f, sub + b16(d, sub + 8 + before * 4))
+    let (bx, by): (f64, f64) = anchor(f, sub + b16(d, sub + 6 + ix * 4))
     if w.backward {
         let by_x: f64 = ax + w.run[i].dx
         w.run[i].w -= by_x
@@ -213,7 +234,7 @@ priv fn place_mark(f: Font, look: Lookup, kind: u64, sub: u64, ix: u64, mut w: W
     if ix >= b16(d, marks) || at >= b16(d, bases) { return .None }
     let class: u64 = b16(d, marks + 2 + ix * 4)
     if class >= classes { return .None }
-    let own: (f64, f64) = anchor(d, marks + b16(d, marks + 4 + ix * 4))
+    let own: (f64, f64) = anchor(f, marks + b16(d, marks + 4 + ix * 4))
     let list: u64 = bases
     let row: u64 = at
     if kind == 5 {
@@ -224,7 +245,7 @@ priv fn place_mark(f: Font, look: Lookup, kind: u64, sub: u64, ix: u64, mut w: W
     }
     let off: u64 = b16(d, list + 2 + (row * classes + class) * 2)
     if off == 0 { return .None }
-    let on: (f64, f64) = anchor(d, list + off)
+    let on: (f64, f64) = anchor(f, list + off)
     w.run[i].dx = on.0 - own.0
     w.run[i].dy = on.1 - own.1
     w.run[i].to = j.to_i64() - i.to_i64()

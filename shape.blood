@@ -113,9 +113,26 @@ priv fn beyond_us(script: u64) -> bool {
 
 priv fn four(a: u8, b: u8, c: u8, e: u8) -> u64 { (a.to_u64() << 24) | (b.to_u64() << 16) | (c.to_u64() << 8) | e.to_u64() }
 
+/// The table of features that stand in for others at these places on the axes of a variable font; 0 when none do.
+priv fn other_features(d: [u8], t: u64, coords: Vec<f64>) -> u64 {
+    if b16(d, t + 2) < 1 || b32(d, t + 10) == 0 { return 0 }
+    let list: u64 = t + b32(d, t + 10)
+    for i in 0..std.num.min(b32(d, list + 4), 1000) {
+        let when: u64 = list + b32(d, list + 8 + i * 8)
+        let holds: bool = true
+        for k in 0..std.num.min(b16(d, when), 64) {
+            let c: u64 = when + b32(d, when + 2 + k * 4)
+            let axis: u64 = b16(d, c + 2)
+            if b16(d, c) != 1 || axis >= coords.len() || coords[axis] < s16(d, c + 4) / 16384.0 || coords[axis] > s16(d, c + 6) / 16384.0 { holds = false; break }
+        }
+        if holds { return list + b32(d, list + 12 + i * 8) }
+    }
+    0
+}
+
 /// Every lookup of a script and the feature it is there for. Counts come from the file, and lists may
 /// overlap, so reading has a limit.
-priv fn features_of(d: [u8], t: u64, script: u32, mut left: u64) -> Vec<(u64, u32)> {
+priv fn features_of(d: [u8], t: u64, script: u32, coords: Vec<f64>, mut left: u64) -> Vec<(u64, u32)> {
     let out: Vec<(u64, u32)> = []
     if t == 0 { return out }
     let scripts: u64 = t + b16(d, t + 4)
@@ -134,12 +151,14 @@ priv fn features_of(d: [u8], t: u64, script: u32, mut left: u64) -> Vec<(u64, u3
     }
     if system == 0 { return out }
     let feats: u64 = t + b16(d, t + 6)
+    let other: u64 = if coords.len() > 0 { other_features(d, t, coords) } else { 0 }
     // The first is one the font insists on, if there is one.
     for i in 0..b16(d, system + 4) + 1 {
         let ix: u64 = if i == 0 { b16(d, system + 2) } else { b16(d, system + 4 + i * 2) }
         if ix >= b16(d, feats) { continue }
         let r: u64 = feats + 2 + ix * 6
         let feat: u64 = feats + b16(d, r + 4)
+        if other > 0 { for k in 0..b16(d, other + 4) { if b16(d, other + 6 + k * 6) == ix { feat = other + b32(d, other + 8 + k * 6); break } } }
         let tag: u64 = b32(d, r)
         for k in 0..b16(d, feat + 2) {
             if left == 0 { return out }
@@ -156,6 +175,7 @@ priv fn features_of(d: [u8], t: u64, script: u32, mut left: u64) -> Vec<(u64, u3
 priv fn stage_of(tag: u64, joining: bool, backward: bool) -> Option<(u64, u32)> {
     let last: u64 = if joining { 10 } else { 0 }
     if tag == 0 { return .Some((last, ALWAYS)) }
+    if tag == four('r', 'v', 'r', 'n') { return .Some((11, ALWAYS)) }
     if tag == four('c', 'c', 'm', 'p') || tag == four('l', 'o', 'c', 'l') { return .Some((0, ALWAYS)) }
     if tag == four('r', 'l', 'i', 'g') { return .Some((if joining { 8 } else { 0 }, ALWAYS)) }
     if tag == four('r', 'c', 'l', 't') { return .Some((if joining { 9 } else { 0 }, ALWAYS)) }
@@ -184,8 +204,8 @@ priv fn make_plan(f: Font, script: u64, backward: bool, wish: str) -> Plan {
     let out: Plan = Plan { script, backward, wish: wish.clone(), loose_pairs: !kerned }
     let left: u64 = 200_000
     let joining: bool = joins_letters(script)
-    let wanted: Vec<Vec<Wanted>> = [[] for _ in 0..11]
-    for one in features_of(d, f.gsub, SCRIPTS[script], mut left).view_of() {
+    let wanted: Vec<Vec<Wanted>> = [[] for _ in 0..12]
+    for one in features_of(d, f.gsub, SCRIPTS[script], f.coords, mut left).view_of() {
         let (tag, x): (u64, u32) = one
         let own: Option<(u64, u32)> = stage_of(tag, joining, backward)
         let pick: u32 = 1
@@ -202,15 +222,16 @@ priv fn make_plan(f: Font, script: u64, backward: bool, wish: str) -> Plan {
         let loose: bool = !joining || tag == four('l', 'i', 'g', 'a') || tag == four('c', 'l', 'i', 'g')
         wanted[stage].push(Wanted { x, mask, loose, pick })
     }
-    for stage in wanted {
-        let looks: Vec<Lookup> = plan_lookups(f, f.gsub, false, stage, mut left)
+    // What goes by the axes of the font comes before all else.
+    for k in 0..12 {
+        let looks: Vec<Lookup> = plan_lookups(f, f.gsub, false, wanted[(k + 11) % 12], mut left)
         if looks.len() > 0 { out.stages.push(move looks) }
     }
     let placed: Vec<Wanted> = []
     // Hebrew is only placed by rules made for it, as in HarfBuzz.
     out.places_all = f.gpos > 0 && (SCRIPTS[script] != 0x68656272 || has_script(d, f.gpos, SCRIPTS[script]))
     if !out.places_all { return out }
-    for one in features_of(d, f.gpos, SCRIPTS[script], mut left).view_of() {
+    for one in features_of(d, f.gpos, SCRIPTS[script], f.coords, mut left).view_of() {
         let (tag, x): (u64, u32) = one
         if tag == four('k', 'e', 'r', 'n') { out.kerns = true }
         let own: bool = tag == 0 || tag == four('k', 'e', 'r', 'n') || tag == four('m', 'a', 'r', 'k') || tag == four('m', 'k', 'm', 'k') || tag == four('c', 'u', 'r', 's') || tag == four('d', 'i', 's', 't') || tag == four('a', 'b', 'v', 'm') || tag == four('b', 'l', 'w', 'm')

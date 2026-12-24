@@ -16,7 +16,7 @@ where a choice costs the same, take the one that lets the tree change and be sty
 ## What it has to be
 
 - **A library first.** The core has no global state, does no I/O and has no native dependencies. The
-  host passes HTML, fonts and images as bytes. C ABI (cdylib, staticlib, header) and WASM on top, and
+  host passes HTML, style sheets, fonts and images as bytes. C ABI (cdylib, staticlib, header) and WASM on top, and
   a thin command line. Same input, same pixels, on every machine.
 - **Never silent.** Anything a page asks for that is not supported or not valid becomes a `Problem`
   with its source line. This is the main thing Blitz gets wrong.
@@ -31,6 +31,14 @@ Done:
 - `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF Type 2 outlines. Checked by eye on
   Inter (CFF) and DejaVu Sans Mono (glyf). **No tests of its own yet**; nested CFF subroutine calls
   are limited in depth but not in total work, so a hostile font can still be slow.
+- `files.blood`: what a page asks for next to pictures: sheets by `<link>` and `@import`, and fonts by `@font-face` (`unicode-range`, `local()`, the
+  `-override`s, `size-adjust`). The host asks `wanted` for names and answers with `add_file`, until nothing is left. Names in a sheet are as seen from the page
+  (`resolved`). Lines of a sheet are counted from `FILE_LINES` times its number, so a line says which file it is in: `place_of`.
+  What is on the page before layout says which fonts and instances are needed (`wishes_of`). `<base>` is not followed.
+- `woff.blood`, `brotli.blood`, `brotli_data.blood`: WOFF and WOFF2. No collections. Checked: 66 fonts packed with `woff2_compress` came back with the same
+  127,590 glyphs, and 96 texts packed with `brotli` byte for byte.
+- `vary.blood`: variable fonts with `glyf` outlines (`gvar`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a copy of the font, at most 100
+  or 60 MB a page. `opsz` follows the size of text. Not `CFF2`. Bold letters for a font without them are made here too, as Skia does.
 - `shape.blood`: which glyphs a text takes, from GSUB, as HarfBuzz does it: accents joined or parted, the forms of
   letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
   the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
@@ -77,8 +85,8 @@ Done:
   a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
 - `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead. `perspective` is reported.
-- `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host calls
-  `wanted_pictures`, reads the bytes and passes a `read_picture` for each; `data:` URLs need no host.
+- `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host hands them over as
+  it does sheets; `data:` URLs need no host.
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF. `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
@@ -111,7 +119,7 @@ Done:
   bars, meters, file and colour fields. Fields for dates are plain text, with a report. A `<legend>` is placed by `place_legend` in `layout.blood`.
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
   transform moves it.
-- `page.blood`: `Page`, what a host works with: fonts, HTML, window and pictures in; `report`, `inspect`, `styles`,
+- `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
   `height` and `draw` (any rows) out, `scroll` for fixed and sticky boxes. It lays out when an answer needs it and forgets that on a change.
 - `cabi/`: the C interface over `Page`, a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
   holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
@@ -129,7 +137,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -209,8 +217,11 @@ the contrast of icons are not looked at. Against Chromium on the ten pages and a
 on plain colours gave the same verdict, and the same contrast where it was too low, apart from a disabled button, which is skipped on
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
 
-Of the C interface, on this desktop: the shared library is 2.8 MB and needs only libc and libm. A page drawn from C came out
-byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (3.2 MB, 1.1 MB
+Of fonts: 17 variable ones from Google (Inter, Roboto Flex, Fraunces, Source Code Pro, Playfair Display, Noto Sans Arabic) as WOFF2 on one page: every box within half a pixel
+of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failures. The font for the tests is made by `bench/testfont.py`.
+
+Of the C interface, on this desktop: the shared library is 3.7 MB and needs only libc and libm. A page drawn from C came out
+byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (4.2 MB, 1.6 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
 600 random mixes of nested elements took at most 2.1 MB of stack, and nested grids with an `aspect-ratio` 2.3 MB. **WebAssembly has
@@ -233,7 +244,7 @@ page of your own as well: the ten pages no longer find much.
 
 leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.08%, 06 0.40%,
 07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 27 ms for a whole run including the
-PNG, 13 to 24 MB (measured before the binary grew to its 3.8 MB), 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
+PNG, 13 to 24 MB (measured before the binary grew to its 4.1 MB), 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,

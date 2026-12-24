@@ -1,7 +1,7 @@
 /* Leech, an HTML and CSS renderer, for C and everything that can call C.
 
    One handle holds one page at a time and the fonts for it. Leech reads no files and makes no network calls:
-   the host hands over HTML, fonts and pictures as bytes, and leech copies what it keeps.
+   the host hands over HTML, fonts, style sheets and pictures as bytes, and leech copies what it keeps.
 
        uint64_t l = leech_open();
        leech_add_font(l, font, font_len);
@@ -35,22 +35,25 @@ uint32_t leech_version(void);
 uint64_t leech_open(void);
 bool leech_close(uint64_t handle);
 
-/* An OpenType or TrueType file (.otf, .ttf). Fonts stay when another page is loaded. Without any, letters are
-   left out and take half their size. */
+/* An OpenType or TrueType file (.otf, .ttf) for every page. Fonts stay when another page is loaded. Without any,
+   letters are left out and take half their size. */
 bool leech_add_font(uint64_t handle, const uint8_t *data, size_t len);
 
 /* Takes a page, in UTF-8, and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
-   and its pictures. */
+   and its files. */
 bool leech_load(uint64_t handle, const uint8_t *html, size_t len, double width, double height);
 bool leech_resize(uint64_t handle, double width, double height);
 
-/* The bytes of a picture (PNG, JPEG, GIF, WebP, BMP, QOI, SVG) by the name the page uses: see LEECH_PICTURES. */
-bool leech_add_picture(uint64_t handle, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
+/* The bytes of a file by the name the page uses, see LEECH_FILES: a style sheet, a font of the page, or a picture (PNG,
+   JPEG, GIF, WebP, BMP, QOI, SVG). With no bytes at all it says that there is no such file. False when they are nothing
+   leech reads. */
+bool leech_add_file(uint64_t handle, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
 
 enum {
-    /* ["a.png","https://..."]: the pictures the page asks for. `srcset` makes them depend on the window: ask again after
-       leech_resize. */
-    LEECH_PICTURES = 1,
+    /* ["site.css","https://..."]: the files the page asks for and was not given yet. A style sheet can ask for more, so
+       ask again after handing over what is in the list, until it is empty. The window counts too, by `srcset` and
+       `@media`: ask again after leech_resize. */
+    LEECH_FILES = 1,
     /* {"problems":[...],"findings":[...]}: what the page asks for that will not work, and text that is cut
        off, sticks out or is hard to read, with source lines and the declarations behind it. */
     LEECH_REPORT = 2,
@@ -67,7 +70,7 @@ uint64_t leech_ask(uint64_t handle, uint32_t what, uint8_t *out, size_t len);
 /* Scrolls to `y` pixels down: boxes with `position: fixed` or `sticky` move along, everything else keeps its place on
    the page. It goes no further than the page does and answers how far it went, so to draw what is in the window:
    leech_draw(l, (uint32_t)leech_scroll(l, y), height, ...). Loading a page, changing the window and adding fonts or
-   pictures start at the top again. */
+   files start at the top again. */
 double leech_scroll(uint64_t handle, double y);
 
 /* How far down the page goes in pixels, and no less than the window. */

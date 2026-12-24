@@ -1,0 +1,478 @@
+/// Files a page asks for next to its pictures: style sheets, by `<link>` and `@import`, and the fonts of `@font-face`.
+/// The host is told their names and hands over the bytes; what it does not have is reported. Names are what the page
+/// writes, or, in a sheet, what that means seen from where the page is.
+namespace leech
+
+/// A style sheet the host handed over, by its name.
+pub struct Given { pub name: str, pub text: str }
+
+/// Lines of sheets with a file of their own are counted from this many times the number of the file.
+priv const FILE_LINES: u32 = 1_048_576
+priv const MOST_SHEETS: u64 = 200
+
+/// A `@font-face`: the files for it, the best first, and which letters, weights and slants it is for.
+pub struct FaceRule {
+    pub family: str = "",
+    /// `local:` stands before the name of a font the host has.
+    pub files: Vec<str> = [],
+    pub weight: f64 = 400.0,
+    pub top: f64 = 400.0,
+    /// No weight or width was named, so a variable font may be set to all it has.
+    pub any_weight: bool = true,
+    pub any_stretch: bool = true,
+    pub italic: bool = false,
+    /// In percent, from the first to the second.
+    pub stretch: [f64; 2] = [100.0, 100.0],
+    pub ranges: Vec<(u32, u32)> = [],
+    /// `size-adjust` and the `-override`s.
+    pub scale: f64 = 1.0,
+    pub up: Option<f64> = .None,
+    pub down: Option<f64> = .None,
+    pub gap: Option<f64> = .None,
+    pub line: u32 = 0,
+}
+
+/// The file a line is in, empty for the page itself, and the line there.
+fn Sheet.place_of(sh: Sheet, line: u32) -> (str, u32) {
+    if line < FILE_LINES { return ("", line) }
+    let k: u64 = (line / FILE_LINES).to_u64() - 1
+    (if k < sh.files.len() { sh.files[k].clone() } else { "" }, line % FILE_LINES)
+}
+
+/// The problems with the file and the line in it apart.
+pub fn Sheet.told(sh: Sheet) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    for p in sh.problems { let (file, line): (str, u32) = sh.place_of(p.line); out.push(Problem { kind: p.kind.clone(), node: p.node, line, text: p.text.clone(), file }) }
+    out
+}
+
+/// Reads the sheet a page or another sheet asks for in line `line`, as far as the host gave it.
+priv fn take_sheet(mut sh: Sheet, given: Vec<Given>, name: str, line: u32, at: Place, vw: f64, vh: f64) {
+    // One that brings in itself is left out there, as in browsers.
+    if sh.trail.contains(name) || name == "" { return }
+    if sh.taken >= MOST_SHEETS || sh.trail.len() >= 32 { note(mut sh, line, "more than $MOST_SHEETS style sheets, or 32 that ask for each other: `$name` is left out"); return }
+    let text: str = ""
+    if is_data(name) {
+        let got: Option<str> = match move data_bytes(name) { .Some(b) => try std.text.from_utf8(b), .None => .None }
+        let .Some(t) = move got else { note(mut sh, line, "a style sheet in a `data:` URL cannot be read"); return }
+        text = t
+    } else {
+        let at: u64 = 0
+        while at < given.len() && given[at].name != name { at += 1 }
+        if at == given.len() {
+            if !sh.wants.contains(name) { sh.wants.push(name.clone()) }
+            note(mut sh, line, "the style sheet `$name` was not given, so its rules are missing")
+            return
+        }
+        text = given[at].text.clone()
+    }
+    if text.starts_with("\u{FEFF}") { text = text[3..].clone() }
+    let called: str = if is_data(name) { "data:" } else { name.clone() }
+    let k: u64 = 0
+    while k < sh.files.len() && sh.files[k] != called { k += 1 }
+    if k == sh.files.len() { sh.files.push(called.clone()) }
+    sh.taken += 1
+    sh.trail.push(name.clone())
+    read_css(mut sh, given, text, (k.to_u32() + 1) * FILE_LINES + 1, if is_data(name) { "" } else { name }, at, vw, vh)
+    sh.trail.truncate(sh.trail.len() - 1)
+}
+
+/// `@import`, of which `rest` is what comes after the word.
+priv fn import_sheet(mut sh: Sheet, given: Vec<Given>, rest: str, base: str, line: u32, at: Place, vw: f64, vh: f64) {
+    let words: Vec<str> = words_of(rest.trim())
+    let name: str = if words.len() > 0 { url_or_text(words[0]) } else { "" }
+    if name == "" { note(mut sh, line, "`@import` without a file: `$rest`"); return }
+    let to: Place = Place { parent: "", layer: at.layer.clone(), within: at.within.clone() }
+    let i: u64 = 1
+    if i < words.len() && (lower(words[i]) == "layer" || lower(words[i]).starts_with("layer(")) {
+        let own: str = if words[i].len() > 6 { words[i][6..words[i].len() - 1].trim().clone() } else { "(${sh.layers.len()})" }
+        to.layer = joined(at.layer, own)
+        let _ = layer_index(mut sh, to.layer)
+        i += 1
+    }
+    if i < words.len() && lower(words[i]).starts_with("supports(") {
+        let cond: str = words[i][8..].clone()
+        // A declaration may stand in here without brackets of its own.
+        let bare: str = cond[1..cond.len() - 1].trim().clone()
+        match supports_holds(if bare.starts_with("(") || bare.starts_with("not ") || bare.starts_with("selector(") { bare } else { cond }, 0) {
+            .Some(yes) => { if !yes { return } },
+            .None => { note(mut sh, line, "unsupported condition `${words[i]}`"); return },
+        }
+        i += 1
+    }
+    if i < words.len() {
+        let query: str = lower(std.text.join(words.slice(i, words.len()), " "))
+        if !media_holds(mut sh, query, vw, vh, line) { return }
+    }
+    take_sheet(mut sh, given, resolved(base, name), line, to, vw, vh)
+}
+
+/// What stands in `url(..)` or in quotation marks.
+priv fn url_or_text(s: str) -> str {
+    let t: str = s.trim().clone()
+    if t.len() >= 5 && lower(t[0..4].clone()) == "url(" && t.ends_with(")") { return bare(t[4..t.len() - 1].trim()) }
+    if t.starts_with("\"") || t.starts_with("'") { bare(t) } else { "" }
+}
+
+/// `https:` and the like, up to and with the colon; empty for a name without one.
+priv fn scheme_of(name: str) -> str {
+    let b: [u8] = name
+    for i in 0..b.len {
+        if b[i] == ':' { return if i > 1 { name[0..i + 1].clone() } else { "" } }
+        if !(is_word(b[i]) || b[i] == '+' || b[i] == '.') || b[i] >= 0x80 { return "" }
+    }
+    ""
+}
+
+/// What `name` in the file `base` means seen from the page.
+priv fn resolved(base: str, name: str) -> str {
+    if base == "" || name == "" || name.starts_with("#") || scheme_of(name) != "" { return name.clone() }
+    let scheme: str = scheme_of(base)
+    let far: bool = base[scheme.len()..].starts_with("//")
+    if name.starts_with("//") { return if far { "$scheme$name" } else { name.clone() } }
+    let end: u64 = std.num.min(std.bytes.find_byte(base, 0, base.len(), '?'), std.bytes.find_byte(base, 0, base.len(), '#'))
+    // Where the path starts, behind the name of the server.
+    let from: u64 = if far { std.num.min(std.bytes.find_byte(base, scheme.len() + 2, end, '/'), end) } else { scheme.len() }
+    let head: str = base[0..from].clone()
+    if name.starts_with("/") { return "$head$name" }
+    let cut: u64 = from
+    for i in from..end { if base.byte(i) == '/' { cut = i + 1 } }
+    let tail: u64 = std.num.min(std.bytes.find_byte(name, 0, name.len(), '?'), std.bytes.find_byte(name, 0, name.len(), '#'))
+    let parts: Vec<str> = []
+    let whole: str = "${base[from..cut]}${name[0..tail]}"
+    let rooted: bool = whole.starts_with("/") || far
+    for p in split_plain(whole, '/') {
+        if p == "." { continue }
+        if p == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." && parts[parts.len() - 1] != "" { parts.truncate(parts.len() - 1); continue }
+        if p == ".." && rooted { continue }
+        parts.push(p.clone())
+    }
+    let path: str = std.text.join(parts, "/")
+    "$head${if far && !path.starts_with("/") { "/" } else { "" }}$path${name[tail..]}"
+}
+
+priv fn split_plain(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == sep { out.push(s[from..i].clone()); from = i + 1 } }
+    out.push(s[from..].clone())
+    out
+}
+
+/// A value from the file `base` with every `url(..)` in it seen from the page.
+priv fn rebased(s: str, base: str) -> str {
+    if base == "" || !s.contains("url(") { return s.clone() }
+    let b: [u8] = s
+    let out: str = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i + 4 < b.len {
+        if !(b[i] == 'u' && b[i + 1] == 'r' && b[i + 2] == 'l' && b[i + 3] == '(') { i += 1; continue }
+        let end: u64 = past_close(b, i + 3)
+        let stop: u64 = inner_end(b, i + 3, end)
+        let name: str = bare(s[i + 4..stop].trim())
+        if name != "" && !name.contains("\"") && !name.contains("\\") {
+            out.push(s[done..i + 4])
+            let whole: str = resolved(base, name)
+            out.push("\"$whole\"")
+            done = stop
+        }
+        i = std.num.max(end, i + 4)
+    }
+    out.push(s[done..])
+    out
+}
+
+/// Reads the inside of a `@font-face`.
+priv fn read_face(mut sh: Sheet, src: str, base: str, line: u32) {
+    let inside: Vec<Decl> = []
+    for d in split_top(src, ';') { let _ = read_decl(mut inside, d, line) }
+    let face: FaceRule = FaceRule { line }
+    for d in inside {
+        let v: str = lower(d.value)
+        let ok: bool = true
+        match d.name {
+            "font-family" => { face.family = bare(d.value.trim()) },
+            "src" => { let list: Vec<str> = sources_of(d.value, base); if list.len() > 0 { face.files = move list } },
+            "font-weight" => { ok = false; let w: Vec<f64> = [weight_of(t) for t in words_of(v)]; if (w.len() == 1 || w.len() == 2) && w[0] > 0.0 && w[w.len() - 1] > 0.0 { face.weight = std.f64.min(w[0], w[w.len() - 1]); face.top = std.f64.max(w[0], w[w.len() - 1]); face.any_weight = false; ok = true } else if v == "auto" { ok = true } },
+            "font-style" => { face.italic = v.starts_with("italic") || v.starts_with("oblique"); ok = face.italic || v is "normal" | "auto" },
+            "unicode-range" => { match ranges_in(v) { .Some(r) => { face.ranges = r }, .None => { ok = false } } },
+            "size-adjust" => { ok = false; if percent_in(v) is .Some(x) { face.scale = std.f64.max(x, 0.001); ok = true } },
+            "ascent-override" => { ok = v == "normal"; if percent_in(v) is .Some(x) { face.up = .Some(x); ok = true } },
+            "descent-override" => { ok = v == "normal"; if percent_in(v) is .Some(x) { face.down = .Some(x); ok = true } },
+            "line-gap-override" => { ok = v == "normal"; if percent_in(v) is .Some(x) { face.gap = .Some(x); ok = true } },
+            "font-stretch" | "font-width" => {
+                let w: Vec<f64> = [stretch_of(t) ?? -1.0 for t in words_of(v)]
+                ok = v == "auto" || ((w.len() == 1 || w.len() == 2) && w[0] >= 0.0 && w[w.len() - 1] >= 0.0)
+                if ok && v != "auto" { face.any_stretch = false; face.stretch = [std.f64.min(w[0], w[w.len() - 1]), std.f64.max(w[0], w[w.len() - 1])] }
+            },
+            "font-variant" | "font-feature-settings" | "font-variation-settings" | "font-language-override" => { ok = v == "normal" },
+            // When a letter shows is no matter for a page that has all its files.
+            "font-display" => {},
+            _ => { ok = for_others(d.name) },
+        }
+        if !ok { note(mut sh, line, "`${d.name}: ${d.value}` in a `@font-face` is not supported") }
+    }
+    if face.family == "" || face.files.len() == 0 { note(mut sh, line, "a `@font-face` without a `font-family` or a `src` that can be read"); return }
+    if sh.faces.len() < 5000 { sh.faces.push(move face) }
+}
+
+priv fn weight_of(s: str) -> f64 { match s { "normal" => 400.0, "bold" => 700.0, _ => std.f64.clamp(plain(s, Around {}) ?? 0.0, 0.0, 1000.0) } }
+
+priv fn stretch_of(s: str) -> Option<f64> {
+    let at: u64 = 0
+    for name in ["ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"] {
+        if s == name { let all: [f64; 9] = [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0]; return .Some(all[at]) }
+        at += 1
+    }
+    match percent_in(s) { .Some(v) => .Some(v * 100.0), .None => .None }
+}
+
+/// `"wght" 650, "GRAD" 20`; empty when that is not what it says.
+priv fn read_places(v: str) -> Vec<(u32, f64)> {
+    let out: Vec<(u32, f64)> = []
+    for one in split_top(v, ',') {
+        let w: Vec<str> = words_of(one.trim())
+        if w.len() != 2 { return [] }
+        let tag: str = bare(w[0])
+        let .Some(n) = plain(w[1], Around {}) else { return [] }
+        if tag.len() != 4 || tag == w[0] { return [] }
+        let b: [u8] = tag
+        out.push((b32(b, 0).to_u32(), n))
+    }
+    out
+}
+
+priv fn percent_in(s: str) -> Option<f64> { match length(s, Around {}) { .Some(.Len { px, pct }) if px == 0.0 && pct >= 0.0 => .Some(pct / 100.0), _ => .None } }
+
+/// The files in a `src` that are of a kind this reads, by what the page says of them.
+priv fn sources_of(v: str, base: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in split_top(v, ',') {
+        let words: Vec<str> = words_of(one.trim())
+        if words.len() == 0 { continue }
+        let good: bool = true
+        for w in words {
+            let low: str = lower(w)
+            if low.starts_with("format(") && low.ends_with(")") { good = good && bare(low[7..low.len() - 1].trim()) is "woff2" | "woff" | "truetype" | "opentype" | "woff2-variations" | "woff-variations" | "truetype-variations" | "opentype-variations" }
+            if low.starts_with("tech(") { good = good && low is "tech(variations)" | "tech(features-opentype)" }
+        }
+        if !good { continue }
+        if lower(words[0]).starts_with("local(") && words[0].ends_with(")") { out.push("local:${bare(words[0][6..words[0].len() - 1].trim())}"); continue }
+        let name: str = url_or_text(words[0])
+        // The last without a word about its kind is for very old browsers.
+        let end: str = lower(name[0..std.num.min(std.bytes.find_byte(name, 0, name.len(), '?'), std.bytes.find_byte(name, 0, name.len(), '#'))].clone())
+        if name != "" && !(words.len() == 1 && (end.ends_with(".eot") || end.ends_with(".svg"))) { out.push(resolved(base, name)) }
+    }
+    out
+}
+
+/// `U+0-7F, U+4??, U+26`.
+priv fn ranges_in(v: str) -> Option<Vec<(u32, u32)>> {
+    let out: Vec<(u32, u32)> = []
+    for one in split_top(v, ',') {
+        let t: str = one.trim().clone()
+        if t.len() < 3 || !t.starts_with("u+") { return .None }
+        let (a, b): (u32, u32) = (0, 0)
+        let second: bool = false
+        let n: u64 = 0
+        for i in 2..t.len() {
+            let c: u8 = t.byte(i)
+            if c == '-' && !second && n > 0 { second = true; b = 0; n = 0; continue }
+            n += 1
+            if n > 6 { return .None }
+            let x: u32 = if c == '?' { 0 } else { hex_digit(c).to_u32() }
+            if x > 15 { return .None }
+            if !second { a = a * 16 + x }
+            b = b * 16 + (if c == '?' { 15 } else { x })
+        }
+        if n == 0 || a > b { return .None }
+        out.push((a, b))
+    }
+    .Some(out)
+}
+
+/// How far a font for weights `lo` to `hi` is from what text asks for; 0 is best. Light text looks for lighter fonts first,
+/// bold text for bolder ones, 400 to 500 up to 500, then lighter, then bolder.
+priv fn weight_gap(lo: f64, hi: f64, want: f64) -> f64 {
+    if want >= lo && want <= hi { return 0.0 }
+    let have: f64 = if want < lo { lo } else { hi }
+    let off: f64 = (have - want).abs()
+    if want < 400.0 { return if have > want { off + 1000.0 } else { off } }
+    if want > 500.0 { return if have < want { off + 1000.0 } else { off } }
+    if have > want { if have <= 500.0 { off / 1000.0 } else { off + 1000.0 } } else { off + 1.0 }
+}
+
+priv fn stretch_gap(have: [f64; 2], want: f64) -> f64 {
+    if want >= have[0] && want <= have[1] { return 0.0 }
+    let off: f64 = if want < have[0] { have[0] - want } else { want - have[1] }
+    // Up to 100% narrower fonts go first, above that wider ones.
+    (if (want <= 100.0) == (want < have[0]) { off + 1000.0 } else { off }) * 100_000.0
+}
+
+/// What text on the page asks for, one of its families at a time.
+priv struct Wished { priv family: str, priv text: TextStyle }
+
+/// Goes over the text styles of a page, those of pseudo-elements too where rules give them a font of their own.
+priv fn wishes_of(d: Dom, mut css: Cascade) -> Vec<Wished> {
+    let parts: Vec<str> = []
+    for r in css.sheet.rules { for one in r.sels { if one.pseudo != "" && !parts.contains(one.pseudo) { for x in r.decls { if x.name.starts_with("font") && !parts.contains(one.pseudo) { parts.push(one.pseudo.clone()) } } } } }
+    let done: Vec<Option<Style>> = []
+    let asked: Set<str> = Set.new()
+    let out: Vec<Wished> = []
+    for i in 0..d.nodes.len() {
+        if d.nodes[i].tag == "" || d.nodes[i].parent == NO_NODE { done.push(.None); continue }
+        let s: Style = match done[d.nodes[i].parent.to_u64()] { .Some(p) => css.style(d, i.to_u32(), "", .Some(p), .None), .None => css.style(d, i.to_u32(), "", .None, .None) }
+        note_wish(s.text, mut asked, mut out)
+        for p in parts { let inner: Style = css.style(d, i.to_u32(), p, .Some(s), .None); note_wish(inner.text, mut asked, mut out) }
+        done.push(.Some(move s))
+    }
+    out
+}
+
+priv fn note_wish(t: TextStyle, mut asked: Set<str>, mut out: Vec<Wished>) {
+    let rest: str = "${t.weight} ${t.slant != "normal"} ${t.stretch} ${t.size} ${t.optical} ${t.vary}"
+    for name in t.family { let family: str = lower(name); if asked.insert("$family $rest") { out.push(Wished { family, text: t.clone() }) } }
+}
+
+/// All letters on the page, which say together what files are needed.
+priv fn letters_on(d: Dom, css: Cascade) -> Vec<u32> {
+    let letters: Set<u32> = Set.new()
+    for c in 0x20u32..0x7F { let _ = letters.insert(c) }
+    for node in d.nodes { for c in node.text.chars() { let one: u32 = c; if one > 0x7E { let _ = letters.insert(one) } }; for a in node.attrs { if a.name is "value" | "placeholder" | "alt" | "label" { for c in a.value.chars() { let one: u32 = c; let _ = letters.insert(one) } } } }
+    for r in css.sheet.rules { for x in r.decls { if x.name == "content" { for c in x.value.chars() { let one: u32 = c; let _ = letters.insert(one) } } } }
+    [c for c in letters.items_view()]
+}
+
+/// The rules for the letters of the page that fit a wish best.
+priv fn rules_for(css: Cascade, w: Wished, letters: Vec<u32>) -> Vec<u64> {
+    let gaps: Vec<f64> = [if lower(f.family) != w.family { 1e18 } else { weight_gap(f.weight, f.top, w.text.weight) + stretch_gap(f.stretch, w.text.stretch) + (if f.italic != (w.text.slant != "normal") { 10_000.0 } else { 0.0 }) } for f in css.sheet.faces]
+    let least: f64 = 1e18
+    for g in gaps { least = std.f64.min(least, g) }
+    let out: Vec<u64> = []
+    if least >= 1e18 { return out }
+    for k in 0..gaps.len() {
+        if gaps[k] != least { continue }
+        let f: view FaceRule = css.sheet.faces[k]
+        let hit: bool = f.ranges.len() == 0
+        for c in letters { if hit { break }; for (a, b) in f.ranges { if c >= a && c <= b { hit = true; break } } }
+        if hit { out.push(k) }
+    }
+    out
+}
+
+/// Which of the page's fonts its text needs.
+priv fn faces_wanted(d: Dom, mut css: Cascade) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
+    if out.len() == 0 { return out }
+    let letters: Vec<u32> = letters_on(d, css)
+    for w in wishes_of(d, mut css) { for k in rules_for(css, w, letters) { out[k] = true } }
+    out
+}
+
+/// The most instances of variable fonts a page gets, and the most bytes they take together.
+priv const MOST_INSTANCES: u64 = 100
+priv const MOST_COPIES: u64 = 60_000_000
+
+/// Adds the fonts of the page behind those of the host, each under the name and for the weights and letters its rule says, and
+/// the instances of variable fonts that the page needs.
+priv fn add_faces(d: Dom, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(str, Font)>) {
+    let own: u64 = fonts.len()
+    let varied: bool = false
+    for f in fonts { if f.axes.len() > 0 { varied = true } }
+    if css.sheet.faces.len() == 0 && !varied { return }
+    let letters: Vec<u32> = letters_on(d, css)
+    let wishes: Vec<Wished> = wishes_of(d, mut css)
+    // The font behind each rule, read when it is needed: not yet, not there, or there.
+    let read: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
+    let bases: Vec<Option<Font>> = [.None for _ in 0..css.sheet.faces.len()]
+    let made: Set<str> = Set.new()
+    let bytes: u64 = 0
+    // Variable fonts first, as their instances have to stand with the host's own.
+    for w in wishes {
+        let mine: Option<u64> = .None
+        let least: f64 = 1e9
+        for i in 0..own { if lower(fonts[i].family) == w.family || (w.family == "monospace" && lower(fonts[i].family).contains("mono")) { let gap: f64 = font_gap(fonts[i], w.text); if gap < least { least = gap; mine = .Some(i) } } }
+        let .Some(i) = mine else { continue }
+        if fonts[i].axes.len() == 0 { continue }
+        let key: str = "$i ${instance_key(fonts[i], w.text)}"
+        if made.contains(key) { continue }
+        if made.len() >= MOST_INSTANCES || bytes > MOST_COPIES { too_varied(mut css, fonts[i].family); continue }
+        let _ = made.insert(key)
+        bytes += fonts[i].data.len()
+        let one: Font = instance_for(fonts[i], w.text, fonts[i].weight.to_f64(), fonts[i].top.to_f64(), fonts[i].stretch)
+        fonts.push(move one)
+    }
+    for w in wishes {
+        for k in rules_for(css, w, letters) {
+            let rule: FaceRule = css.sheet.faces[k].clone()
+            if !read[k] { read[k] = true; bases[k] = move font_behind(rule, fonts, own, given, mut css) }
+            let base: view Option<Font> = bases[k]
+            if base is .Some(f) {
+                let key: str = "@$k ${if f.axes.len() > 0 { instance_key(f, w.text) } else { "" }}"
+                if made.contains(key) { continue }
+                let name: str = rule.family.clone()
+                if f.axes.len() > 0 && (made.len() >= MOST_INSTANCES || bytes > MOST_COPIES) { too_varied(mut css, name); continue }
+                let _ = made.insert(key)
+                let one: Font = f.clone()
+                if f.axes.len() > 0 { bytes += f.data.len(); one = instance_for(f, w.text, if rule.any_weight { f.weight.to_f64() } else { rule.weight }, if rule.any_weight { f.top.to_f64() } else { rule.top }, if rule.any_stretch { f.stretch } else { rule.stretch }) }
+                fit_to(mut one, rule)
+                fonts.push(move one)
+            }
+        }
+    }
+}
+
+priv fn too_varied(mut css: Cascade, name: str) { css.say(0, "the variable font `$name` is asked for in too many weights and sizes, so some look like others") }
+
+/// The font a rule stands for, from the first of its files that is there.
+priv fn font_behind(rule: FaceRule, fonts: Vec<Font>, own: u64, given: Vec<(str, Font)>, mut css: Cascade) -> Option<Font> {
+    for name in rule.files {
+        if name.starts_with("local:") { let who: str = lower(name[6..].clone()); for i in 0..own { if lower(fonts[i].family) == who && fonts[i].weight <= 400 && fonts[i].top >= 400 && !fonts[i].italic { return .Some(fonts[i].clone()) } } }
+        else if is_data(name) { if move data_bytes(name) is .Some(b) { if move read_font(move b) is .Some(f) { return .Some(move f) } } }
+        else { for (called, f) in given { if called == name { return .Some(f.clone()) } } }
+    }
+    let name: str = ""
+    for x in rule.files { if name == "" && !x.starts_with("local:") { name = if is_data(x) { "data:" } else { x.clone() } } }
+    let mine: bool = false
+    for i in 0..own { if lower(fonts[i].family) == lower(rule.family) { mine = true } }
+    // A page often names a font of the system to fall back on, and goes on without it.
+    if name != "" { css.say(rule.line, "the font file `$name` was not given or cannot be read, so ${if mine { "the host's own `${rule.family}`" } else { "another font" }} stands in for `${rule.family}`") }
+    .None
+}
+
+/// Makes a font answer to what its rule says.
+priv fn fit_to(mut f: Font, rule: FaceRule) {
+    f.family = rule.family.clone()
+    if f.axes.len() == 0 { f.weight = rule.weight.to_u32(); f.top = rule.top.to_u32(); f.stretch = rule.stretch }
+    f.italic = rule.italic
+    f.ranges = rule.ranges.clone()
+    f.paged = true
+    // These go by the size of the font before `size-adjust`, and are scaled along with it.
+    if rule.up is .Some(v) { f.ascent = v * f.upem }
+    if rule.down is .Some(v) { f.descent = v * f.upem }
+    if rule.gap is .Some(v) { f.gap = v * f.upem }
+    f.upem = f.upem / rule.scale
+}
+
+/// What of a style makes a difference for a variable font.
+priv fn instance_key(f: Font, t: TextStyle) -> str { "${t.weight} ${t.stretch} ${t.slant != "normal"} ${t.vary} ${if f.axis(OPTICAL) is .Some(_) && t.optical { t.size } else { 0.0 }}" }
+
+/// The font as a style wants it, within the weights and widths it is for.
+priv fn instance_for(f: Font, t: TextStyle, lo: f64, hi: f64, stretch: [f64; 2]) -> Font {
+    let weight: f64 = std.f64.clamp(t.weight, lo, hi)
+    let wide: f64 = std.f64.clamp(t.stretch, stretch[0], stretch[1])
+    let places: Vec<(u32, f64)> = [(WEIGHT, weight), (WIDTH, wide)]
+    if t.optical { places.push((OPTICAL, t.size)) }
+    if t.slant != "normal" { places.push((SLANT, -14.0)); places.push((ITALIC, 1.0)) }
+    if t.vary != "normal" { for x in read_places(t.vary) { places.push(x) } }
+    let out: Font = f.set_to(places)
+    out.weight = std.f64.round(weight).to_u32()
+    out.top = out.weight
+    if f.axis(WEIGHT) is .None { out.weight = lo.to_u32(); out.top = hi.to_u32() }
+    out.stretch = [wide, wide]
+    if f.axis(WIDTH) is .None { out.stretch = stretch }
+    if f.axis(OPTICAL) is .Some(_) { out.size = if t.optical { t.size } else { 0.0 } }
+    out.vary = t.vary.clone()
+    out
+}

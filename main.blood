@@ -10,15 +10,16 @@ priv fn read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
 
 /// Styles every element at a common window size, so that what no rule can deliver shows up too.
 priv fn check_page(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let got: Option<str> = try std.sys.Fs.read_text(path)
-    let .Some(src) = move got else { std.sys.Stdio.eprintln("leech: cannot read $path"); return 2 }
-    let d: Dom = parse_html(src)
-    let css: Cascade = Cascade.new(d, 1200.0, 900.0)
-    let _ = styles_json(d, mut css)
-    say("$path: ${d.nodes.len()} nodes, ${css.sheet.rules.len() - css.author} rules, ${css.sheet.problems.len()} problems")
-    for p in css.sheet.problems { say("$path:${p.line}: ${p.text}") }
-    if css.sheet.problems.len() > 0 { 1 } else { 0 }
+    let .Some(page) = move open_page(path, "1200", "900", "") else { return 2 }
+    let css: Cascade = page.cascade()
+    let _ = styles_json(page.dom, mut css)
+    let problems: Vec<Problem> = css.sheet.told()
+    say("$path: ${page.dom.nodes.len()} nodes, ${css.sheet.rules.len() - css.author} rules, ${problems.len()} problems")
+    for p in problems { say(problem_line(path, p)) }
+    if problems.len() > 0 { 1 } else { 0 }
 }
+
+priv fn problem_line(path: str, p: Problem) -> str { "${if p.file == "" { path } else { p.file }}:${p.line}: ${p.text}" }
 
 /// Lays the page out as well, and looks for text that is cut off, sticks out or is hard to read.
 priv fn check_drawn(path: str, w: str, h: str, fonts: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -26,7 +27,7 @@ priv fn check_drawn(path: str, w: str, h: str, fonts: str) -> u8 needs { std.sys
     let faults: Vec<Fault> = page.findings()
     let problems: Vec<Problem> = page.problems()
     say("$path: ${problems.len()} problems, ${faults.len()} findings")
-    for p in problems { say("$path:${p.line}: ${p.text}") }
+    for p in problems { say(problem_line(path, p)) }
     for x in faults {
         say("$path:${x.line}: ${x.kind}: ${if x.node == NO_NODE { "" } else { "`<${page.dom.nodes[x.node.to_u64()].tag}>` ${if x.words == "" { "" } else { "\"${x.words}\": " }}" }}${x.text}")
         for c in x.from { say("    ${cause_text(c)}") }
@@ -46,19 +47,25 @@ priv fn open_page(path: str, w: str, h: str, fonts: str) -> Option<Page> needs {
     let page: Page = Page.new()
     if !page.load(src, vw ?? 0.0, vh ?? 0.0) { std.sys.Stdio.eprintln("leech: `$w` by `$h` is not a window size"); return .None }
     let .Some(down) = far else { std.sys.Stdio.eprintln("leech: `$h` is not a height, or a height and how far to scroll, as in 900+300"); return .None }
-    if fonts == "" { return .Some(move page) }
-    let names: Vec<str> = []
-    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(fonts)
-    for e in found ?? [] { let low: str = lower(e.name); if low.ends_with(".ttf") || low.ends_with(".otf") { names.push(e.name.clone()) } }
-    names.sort()
-    let n: u64 = 0
-    for name in names { if move read_bytes("$fonts/$name") is .Some(data) { if page.add_font(move data) { n += 1 } else { std.sys.Stdio.eprintln("leech: $fonts/$name is not a font this reads") } } }
-    if n == 0 { std.sys.Stdio.eprintln("leech: no fonts in $fonts"); return .None }
-    // Only files on this machine: nothing here goes to the network.
-    for name in page.wanted() {
-        let at: str = local_path(path, name)
-        if at == "" { continue }
-        if move read_bytes(at) is .Some(data) { if !page.add_picture(name, move data) { std.sys.Stdio.eprintln("leech: $at is not a picture this reads") } }
+    if fonts != "" {
+        let names: Vec<str> = []
+        let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(fonts)
+        for e in found ?? [] { let low: str = lower(e.name); if low.ends_with(".ttf") || low.ends_with(".otf") || low.ends_with(".woff") || low.ends_with(".woff2") { names.push(e.name.clone()) } }
+        names.sort()
+        let n: u64 = 0
+        for name in names { if move read_bytes("$fonts/$name") is .Some(data) { if page.add_font(move data) { n += 1 } else { std.sys.Stdio.eprintln("leech: $fonts/$name is not a font this reads") } } }
+        if n == 0 { std.sys.Stdio.eprintln("leech: no fonts in $fonts"); return .None }
+    }
+    // Only files on this machine: nothing here goes to the network. Style sheets can ask for more.
+    loop {
+        let asked: Vec<str> = page.wanted()
+        if asked.len() == 0 { break }
+        for name in asked {
+            let at: str = local_path(path, name)
+            let got: Option<Vec<u8>> = if at == "" { .None } else { read_bytes(at) }
+            let ok: bool = match move got { .Some(data) => page.add_file(name, move data), .None => false }
+            if !ok { if at != "" { std.sys.Stdio.eprintln("leech: $at is not there, or nothing this reads") }; let _ = page.add_file(name, []) }
+        }
     }
     if down != 0.0 { let _ = page.scroll(down) }
     .Some(move page)
@@ -93,7 +100,7 @@ priv fn render_page(path: str, to: str, w: str, h: str, fonts: str) -> u8 needs 
     let .Some(page) = move open_page(path, w, h, fonts) else { return 2 }
     let .Some(cv) = move page.draw(page.top(), page.h.to_u64()) else { std.sys.Stdio.eprintln("leech: $w by $h is too large"); return 2 }
     let problems: Vec<Problem> = page.problems()
-    for p in problems { std.sys.Stdio.eprintln("$path:${p.line}: ${p.text}") }
+    for p in problems { std.sys.Stdio.eprintln(problem_line(path, p)) }
     let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: cv.width.to_u32(), h: cv.height.to_u32(), pixels: move cv.pixels })
     let .Some(data) = move png else { return 2 }
     let ok: Option<()> = try std.sys.Fs.write(to, data)
