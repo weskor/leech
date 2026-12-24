@@ -97,6 +97,8 @@ Done:
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, no gradients), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
+- `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
+  the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
 - `counting.blood`: `@counter-style` with every system, and the ready-made styles of the standard but for the longhand ones of Chinese, Japanese, Korean and Ethiopic. A name that is
   nowhere is reported and counts in plain numbers. Of 25 styles on a page of lists all numbers were as wide as Chromium's, but for those in letters no font had.
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
@@ -182,7 +184,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 41 on `bench/more/zoom.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -317,8 +319,8 @@ of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failu
 Of CFF and CFF2: 9,000 letters of Source Serif 4, Source Sans 3 and Source Han Sans (plain and variable) at seven places on their axes against the outlines fontTools gives, both drawn here: 2 differ, by a tenth of the
 scale. Chromium levels the strokes of two of these fonts to whole pixels even with hinting off, and this does not. After that 60,000 more damaged fonts: no failures.
 
-Of the C interface, on this desktop: the shared library is 3.7 MB and needs only libc and libm. A page drawn from C came out
-byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (4.2 MB, 1.6 MB
+Of the C interface, on this desktop: the shared library is 4.6 MB and needs only libc and libm. A page drawn from C came out
+byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (5.2 MB, 1.9 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
 600 random mixes of nested elements took at most 2.1 MB of stack, and nested grids with an `aspect-ratio` 2.3 MB. **WebAssembly has
@@ -340,8 +342,8 @@ compare every computed style and every box with the Chromium on this machine. Tr
 page of your own as well: the ten pages no longer find much.
 
 leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.08%, 06 0.40%,
-07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 27 ms for a whole run including the
-PNG, 13 to 24 MB (measured before the binary grew to its 4.1 MB), 1 MB of which came with the picture readers. What is left on 06 is a Japanese word no bench font has, and
+07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 33 ms for a whole run including the
+PNG, 15 to 24 MB, but 31 MB for 10, which is over the target: it holds several canvases of the size of the window. The binary is 4.9 MB. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,

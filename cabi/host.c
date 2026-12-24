@@ -88,11 +88,11 @@ static void check_promises(Bytes font) {
     MUST(!leech_ask(l, 99, NULL, 0));
 
     /* A window of another size, another page, and pictures. */
-    MUST(load(l, "<style>body{margin:0}@media(width>50px){p{color:red;zoom:2}}</style><p>x<img src=a.svg style='display:block'>", 40, 40));
+    MUST(load(l, "<style>body{margin:0}@media(width>50px){p{color:red;frobnicate:2}}</style><p>x<img src=a.svg style='display:block'>", 40, 40));
     char *a = ask(l, LEECH_REPORT);
     MUST(leech_resize(l, 60, 40));
     char *b = ask(l, LEECH_REPORT), *p = ask(l, LEECH_FILES);
-    MUST(!strstr(a, "zoom") && strstr(b, "zoom") && !strcmp(p, "[\"a.svg\"]\n"));
+    MUST(!strstr(a, "frobnicate") && strstr(b, "frobnicate") && !strcmp(p, "[\"a.svg\"]\n"));
     free(a), free(b), free(p);
     uint32_t low = leech_height(l);
     const char *svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='90'></svg>";
