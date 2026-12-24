@@ -87,13 +87,16 @@ Done:
 - `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` both ways. `named.blood`: named lines and areas,
   `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths by Chromium's steps (`Wish`), `<col>`, `table-layout: fixed`, spans,
   shared borders, captions, and rows and cells for what stands loose in a table.
-- `marker.blood`: markers inside and outside, numbers, letters and strings, `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
+- `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, no gradients), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
+- `counting.blood`: `@counter-style` with every system, and the ready-made styles of the standard but for the longhand ones of Chinese, Japanese, Korean and Ethiopic. A name that is
+  nowhere is reported and counts in plain numbers. Of 25 styles on a page of lists all numbers were as wide as Chromium's, but for those in letters no font had.
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
   a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
   `content` with one picture puts it in the place of an ordinary element (`put_by_rule`); words there do nothing, as the standard has it.
   The marks per language were asked of Chromium for every code of two or three letters, and for all regions of those of two.
 - `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
+- `stretch` as a size is worked out in `fill_room` as `100%` less margins, borders and padding. `sibling-index()` and `sibling-count()` are numbers like any other (`Around.nth`), looked up only when the page uses them.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
 - `travel.blood`: `offset` in all its parts: `path()`, `ray()`, shapes, boxes and `url()`, on boxes of the page and in drawings. The place is found once all boxes are placed (`lead_all`) and is
   one more step between `scale` and `transform`.
@@ -110,7 +113,7 @@ Done:
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
   window. Boxes with `overflow: auto` always show their beginning.
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
-  a box out of the flow goes free of what it does not go by. `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
+  a box out of the flow goes free of what it does not go by. Dashes and dots go around round corners as in Chromium, by the middle of the border (`bent_dashes`). `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
 - `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
   `image-set()` is settled by `from_set` in `style.blood`, for one pixel of the screen per pixel of the page.
@@ -170,7 +173,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
