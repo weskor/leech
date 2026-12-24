@@ -1,0 +1,162 @@
+/// `<video>`, `<audio>`, `<iframe>`, `<object>`, `<embed>` and `<canvas>`: boxes for what is played, loaded or drawn by a
+/// script. Of these only a poster and a picture in an `<object>` or `<embed>` are drawn. What stays empty is reported.
+namespace leech
+
+/// Whether an element is a box of its own whatever is in it. An `<object>` can be, when it has nothing else to show.
+priv fn is_medium(tag: str) -> bool { tag is "video" | "audio" | "canvas" | "iframe" | "embed" }
+
+/// The picture an element shows by an attribute other than `src` of `<img>`; empty when it asks for none.
+priv fn picture_name(n: Node) -> str {
+    let name: str = match n.tag { "video" => n.attr("poster") ?? "", "object" => n.attr("data") ?? "", "embed" => n.attr("src") ?? "", _ => return "" }
+    let kind: str = lower(n.attr("type") ?? "")
+    if n.tag != "video" && kind != "" && !kind.starts_with("image/") { return "" }
+    // Pages, films and documents are no pictures, so the host is not asked for them.
+    let part: str = lower(name[0..std.num.min(std.bytes.find_byte(name, 0, name.len(), '?'), std.bytes.find_byte(name, 0, name.len(), '#'))].trim())
+    if n.tag != "video" && kind == "" { for end in ["/", ".html", ".htm", ".php", ".pdf", ".swf", ".mp4", ".webm", ".mp3", ".ogg", ".txt", ".xml"] { if part.ends_with(end) { return "" } } }
+    name.trim().clone()
+}
+
+/// Whether there is something in an `<object>` for when it cannot be shown.
+priv fn has_fallback(d: Dom, n: Node) -> bool {
+    for k in n.kids { let x: view Node = d.nodes[k.to_u64()]; if x.tag == "param" { continue }; if x.tag != "" || x.text.trim() != "" { return true } }
+    false
+}
+
+priv fn has_sources(d: Dom, n: Node) -> bool {
+    if (n.attr("src") ?? "").trim() != "" { return true }
+    for k in n.kids { let x: view Node = d.nodes[k.to_u64()]; if x.tag == "source" && (x.attr("src") ?? "").trim() != "" { return true } }
+    false
+}
+
+/// What such an element shows, and whether it is a box of its own. Says what is missing.
+@inline(never)
+priv fn medium_of(d: Dom, mut f: Flow, node: u32) -> (u32, bool) {
+    let n: view Node = d.nodes[node.to_u64()]
+    if !is_medium(n.tag) && n.tag != "object" { return (NO_NODE, false) }
+    let name: str = picture_name(n)
+    let shows: u32 = if name == "" { NO_NODE } else { find_picture(mut f, resolved(d.base, name), n.line) }
+    let odd: str = ""
+    if n.tag == "object" {
+        let empty: bool = !has_fallback(d, n)
+        if shows == NO_NODE && name == "" && (n.attr("data") ?? "") != "" { odd = "what `<object>` points at is not drawn, ${if empty { "so its box stays empty" } else { "what is in it is shown instead" }}" }
+        if odd != "" { f.css.say(n.line, odd) }
+        return (shows, shows != NO_NODE || empty)
+    }
+    let played: bool = has_sources(d, n)
+    match n.tag {
+        "video" => {
+            if played && shows == NO_NODE { odd = "films are not played, so a `<video>` without a poster stays empty" }
+            else if played && n.attr("autoplay") is .Some(_) { odd = "films are not played: of this `<video>` the poster is drawn, where a browser starts it by itself" }
+        },
+        "iframe" => if (n.attr("srcdoc") ?? "") != "" || !(lower(n.attr("src") ?? "").trim() is "" | "about:blank") { odd = "the page in an `<iframe>` is not drawn, so its box stays empty" },
+        "canvas" => { odd = "what a script draws on a `<canvas>` is not there, so its box stays empty" },
+        "embed" => if shows == NO_NODE && name == "" { odd = "what `<embed>` points at is not drawn, so its box stays empty" },
+        _ => {},
+    }
+    if odd != "" { f.css.say(n.line, odd) }
+    (shows, true)
+}
+
+/// A side of a `<canvas>` in pixels: digits at the start of the attribute, or what it has without.
+priv fn canvas_side(n: Node, name: str, usual: f64) -> f64 {
+    let v: str = (n.attr(name) ?? "").trim().clone()
+    let i: u64 = if v.starts_with("+") { 1 } else { 0 }
+    let out: f64 = 0.0
+    let from: u64 = i
+    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' { out = std.f64.min(out * 10.0 + (v.byte(i) - '0').to_f64(), MAX_PX); i += 1 }
+    if i == from { usual } else { out }
+}
+
+/// The size such a box has by itself, and its shape.
+priv fn medium_size(d: Dom, node: u32) -> (f64, f64, f64) {
+    let n: view Node = d.nodes[node.to_u64()]
+    match n.tag {
+        "canvas" => { let (w, h): (f64, f64) = (canvas_side(n, "width", 300.0), canvas_side(n, "height", 150.0)); (w, h, if w > 0.0 && h > 0.0 { w / h } else { 0.0 }) },
+        "audio" => (300.0, 54.0, 0.0),
+        "video" => { let ratio: f64 = told_ratio(d, node, NO_NODE); if ratio > 0.0 { (0.0, 0.0, ratio) } else { (300.0, 150.0, 0.0) } },
+        _ => (300.0, 150.0, 0.0),
+    }
+}
+
+// ── the look of controls ────────────────────────────────────────────────────────────────────
+
+/// How much of the dark at the bottom of a film there is, every 6 pixels from the bottom, as in Chromium.
+priv const DUSK: str = "1 .99 .97 .94 .9 .86 .78 .7 .63 .53 .45 .35 .27 .2 .14 .08 .04 .02 0"
+
+priv const PLAY: str = "M8 5v14l11-7z"
+priv const SOUND: str = "M3 9v6h4l5 5V4L7 9H3zM16.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"
+priv const WHOLE: str = "M7 14H5v5h5v-2H7zM5 10h2V7h3V5H5zM17 17h-3v2h5v-5h-2zM14 5v2h3v3h2V5z"
+priv const MORE: str = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM12 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zM12 16c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
+
+/// Draws one of these, 20 pixels large, with its middle at `x`, `y`.
+priv fn draw_sign(mut p: Painter, sign: str, x: f64, y: f64, z: f64, c: Color) {
+    let raw: svg.PathBuf = svg.path_buf_new(32)
+    svg.parse_path_d(sign, svg.Span { start: 0, end: sign.len() }, mut raw)
+    let k: f64 = z * 20.0 / 24.0
+    svg.raster_fill_solid(mut p.cv, raw, svg.tf_mul(p.tf, svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: x - 12.0 * k, f: y - 12.0 * k }), .NonZero, packed(c), mut p.sc)
+}
+
+/// Writes a time, 14 pixels large, and answers how wide it is.
+priv fn draw_time(mut p: Painter, f: Flow, id: u32, text: str, x: f64, base: f64, z: f64, c: Color, dry: bool) -> f64 {
+    let path: svg.PathBuf = svg.path_buf_new(64)
+    let size: f64 = 14.0 * z
+    let at: f64 = x
+    for q in text.chars() {
+        let (font, glyph): (u32, u64) = find_glyph(f, f.frames[id.to_u64()].style, q)
+        if f.fonts.len() == 0 { at += size / 2.0; continue }
+        let face: view Font = f.fonts[font.to_u64()]
+        if !dry { face.outline(glyph, at, base, size / face.upem, mut path) }
+        at += face.advance(glyph) * size / face.upem
+    }
+    if !dry { fill(mut p, path, c) }
+    at - x
+}
+
+/// The controls of a `<video>` or `<audio>`: as Chromium draws them, dim when there is nothing to play.
+@inline(never)
+priv fn paint_medium(mut p: Painter, d: Dom, f: Flow, id: u32) {
+    let n: view Node = d.nodes[f.frames[id.to_u64()].node.to_u64()]
+    if !(n.tag is "video" | "audio") || n.attr("controls") is .None { return }
+    let s: Style = f.look(id).to_owned()
+    let e: Edges = edges(s, 0.0)
+    let r: Rect = inset(frame_rect(f, id), [e.t, e.r, e.b, e.l])
+    let z: f64 = s.text.zoom
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let see: f64 = if has_sources(d, n) { 1.0 } else { 0.3 }
+    let bar: Corners = Corners { x: [2.0 * z, 2.0 * z, 2.0 * z, 2.0 * z], y: [2.0 * z, 2.0 * z, 2.0 * z, 2.0 * z] }
+    if n.tag == "audio" {
+        let black: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        let h: f64 = std.f64.min(r.h, r.w) / 2.0
+        fill(mut p, box_path(r, Corners { x: [h, h, h, h], y: [h, h, h, h] }), Color { r: 0.9451, g: 0.9529, b: 0.9569, a: 1.0 })
+        let y: f64 = r.y + r.h / 2.0
+        if r.w < 52.0 * z || r.h < 20.0 * z { return }
+        draw_sign(mut p, PLAY, r.x + 26.0 * z, y, z, Color { a: see, ..black })
+        if r.w < 116.0 * z { return }
+        draw_sign(mut p, SOUND, r.x + r.w - 58.0 * z, y, z, Color { a: see, ..black })
+        draw_sign(mut p, MORE, r.x + r.w - 26.0 * z, y, z, black)
+        let from: f64 = 46.0 * z
+        let wide: f64 = draw_time(mut p, f, id, "0:00 / 0:00", 0.0, 0.0, z, black, true)
+        let to: f64 = r.w - 90.0 * z
+        if from + wide + 16.0 * z < to { let _ = draw_time(mut p, f, id, "0:00 / 0:00", r.x + from, y + 5.0 * z, z, Color { a: 0.87, ..black }, false); from += wide }
+        from += 12.0 * z
+        if to > from { fill(mut p, box_path(Rect { x: r.x + from, y: y - 2.0 * z, w: to - from, h: 4.0 * z }, bar), Color { a: 0.2, ..black }) }
+        return
+    }
+    let white: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    if f.frames[id.to_u64()].shows == NO_NODE { fill(mut p, box_path(r, Corners {}), Color { r: 0.2, g: 0.2, b: 0.2, a: 1.0 }) }
+    let stops: str = "linear-gradient(to top"
+    let at: f64 = 0.0
+    for a in split_top(DUSK, ' ') { stops.push(", rgb(0 0 0 / $a) ${at * z}px"); at += 6.0 }
+    stops.push(")")
+    let dark: Rect = Rect { y: std.f64.max(r.y, r.y + r.h - at * z), h: std.f64.min(r.h, at * z), ..r }
+    if gradient(stops, Around {}) is .Some(g) { pour_in(mut p, box_path(dark, Corners {}), dark, g, dark, [0.0, 0.0]) }
+    if r.h < 60.0 * z || r.w < 96.0 * z { return }
+    let y: f64 = r.y + r.h - 48.0 * z
+    let c: Color = Color { a: see, ..white }
+    draw_sign(mut p, PLAY, r.x + 24.0 * z, y, z, c)
+    draw_sign(mut p, MORE, r.x + r.w - 24.0 * z, y, z, c)
+    if r.w >= 144.0 * z { draw_sign(mut p, WHOLE, r.x + r.w - 72.0 * z, y, z, c) }
+    if r.w >= 192.0 * z { draw_sign(mut p, SOUND, r.x + r.w - 120.0 * z, y, z, c) }
+    if r.w >= 240.0 * z { let _ = draw_time(mut p, f, id, "0:00", r.x + 48.0 * z, y + 5.0 * z, z, white, false) }
+    fill(mut p, box_path(Rect { x: r.x + 16.0 * z, y: r.y + r.h - 24.0 * z, w: r.w - 32.0 * z, h: 4.0 * z }, bar), Color { a: 0.3, ..white })
+}
