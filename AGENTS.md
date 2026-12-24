@@ -67,6 +67,8 @@ Done:
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF. `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
+- `source.blood`: which file an `<img>` shows, from `srcset`, `sizes` and `<picture>`, as Chromium chooses with nothing in its cache and one
+  pixel of the screen for each of the page. `wanted_pictures` names only that one, so it depends on the window.
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
   window. Boxes with `overflow: auto` always show their beginning.
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
@@ -96,15 +98,16 @@ Done:
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
-lines that break between words, soft hyphens, `text-wrap: pretty`, `srcset` and
-`<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
-dotted underlines, sliders and date fields. Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
+lines that break between words, soft hyphens, `text-wrap: pretty`,
+colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
+dotted underlines, sliders and date fields. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+what follows `auto`). Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
 All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
-so are the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
+so are the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -134,11 +137,14 @@ left, most of them by the place of a box with nothing in it. Known differences: 
 is empty itself beside a float without a height, a `<br clear>` at the end of an inline box (it clears here, not in Chromium), and an empty box with
 only padding at the end of a full line.
 
+Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
+size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.
+
 Of what lies over what: 1,200 random stacks of coloured boxes of 120 by 120 with every `position`, `z-index`, `overflow`, floats, opacity and some
 transforms, scrolled 0 to 90, against Chromium's pixels: 5 have more than 30 pixels off by over 40 of 255. Boxes in the flow inside a sticky box
 that is moved count for the height of the page as if it were not, as in Chromium. `contain` is reported and not done.
 
-After that, 7,500 damaged layouts with a wider list of properties, and 12,000 more with floats, fixed and sticky boxes, scrolled: no failures.
+After that, 7,500 damaged layouts with a wider list of properties, and 24,000 more with floats, fixed and sticky boxes, scrolled: no failures.
 
 Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<svg>`, linear gradients and inheritance, against Chromium's
 pixels: 19 have more than 20 pixels off by over a quarter of the scale. Of 1,200 more with radial gradients, boxes that cut off, `fill-rule` and

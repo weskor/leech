@@ -183,6 +183,18 @@ pub struct Flow {
     /// How many boxes are out of the flow.
     outs: u64 = 0,
     stuck: Vec<Stuck> = [],
+    /// The `<img>`s that do not simply take the size of their file.
+    scaled: Map<u32, Scaled> = Map.new(),
+}
+
+/// How the size of an `<img>` follows from its file.
+@derive(Copy)
+priv struct Scaled {
+    /// How many pixels of the file go in one of the page.
+    priv dense: f64 = 1.0,
+    /// With `sizes: auto` it does not: it is 300 by 150, or has the shape its attributes give.
+    priv auto: bool = false,
+    priv ratio: f64 = 0.0,
 }
 
 /// Lays out the whole page in a window of the given size.
@@ -349,7 +361,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     let waits: bool = s.container != "normal"
     let what: What = if n.tag == "br" { .Break } else { match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block } }
     let kind: str = control_kind(n)
-    let shows: u32 = if n.tag == "img" { shown_by(d, mut f, n) } else { NO_NODE }
+    let (shows, scaled): (u32, Scaled) = if n.tag == "img" { shown_by(d, mut f, k) } else { (NO_NODE, Scaled {}) }
     let replaced: bool = n.tag is "svg" | "video" | "canvas" | "iframe" || kind != "" || shows != NO_NODE
     // Without its picture an image is the text that stands in for it, in a box if it asks for a size.
     let lost: bool = n.tag == "img" && !replaced
@@ -371,6 +383,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     if out { f.outs += 1 }
     f.frames[kid.to_u64()].replaced = replaced
     f.frames[kid.to_u64()].shows = shows
+    if shows != NO_NODE && (scaled.auto || scaled.dense != 1.0) { let _ = f.scaled.insert(kid, scaled) }
     if lost {
         let words: u32 = add_frame(mut f, NO_NODE, .Text, own, kid)
         f.frames[words.to_u64()].text = n.attr("alt") ?? ""
@@ -468,15 +481,16 @@ priv fn mark_item(d: Dom, mut f: Flow, id: u32, container: Option<f64>) {
     f.frames[id.to_u64()].nth = nth
 }
 
-/// The picture an `<img>` shows, if the host gave it.
-priv fn shown_by(d: Dom, mut f: Flow, n: Node) -> u32 {
-    let name: str = (n.attr("src") ?? "").trim().clone()
-    if n.attr("srcset") is .Some(_) || beside_source(d, n) { f.css.say(n.line, "`srcset` is not looked at, only the `src` of the `<img>`") }
-    if name == "" { f.css.say(n.line, "`<img>` has no `src`"); return NO_NODE }
-    find_picture(mut f, name, n.line)
+/// The picture an `<img>` shows, if the host gave it, and how many of its pixels go in one of the page.
+priv fn shown_by(d: Dom, mut f: Flow, node: u32) -> (u32, Scaled) {
+    let odd: Vec<(u32, str)> = []
+    let got: Choice = choose_file(d, node, f.css.around, mut odd)
+    for t in odd.view_of() { let (line, text): (u32, str) = t; f.css.say(line, text) }
+    let n: view Node = d.nodes[node.to_u64()]
+    if got.name == "" { f.css.say(n.line, "`<img>` has no `src`"); return (NO_NODE, Scaled {}) }
+    let auto: bool = sized_auto(n)
+    (find_picture(mut f, got.name, n.line), Scaled { dense: got.dense, auto, ratio: if auto { told_ratio(d, node, got.source) } else { 0.0 } })
 }
-
-priv fn beside_source(d: Dom, n: Node) -> bool { let up: view Node = d.nodes[n.parent.to_u64()]; if up.tag != "picture" { return false }; for k in up.kids { if d.nodes[k.to_u64()].tag == "source" { return true } }; false }
 
 /// Looks a picture up by name, and says so when it is not there.
 priv fn find_picture(mut f: Flow, name: str, line: u32) -> u32 {
@@ -705,11 +719,22 @@ priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Opt
 /// The size a picture has by itself, and its width through its height; each 0 if it has none.
 priv fn natural(d: Dom, f: Flow, id: u32) -> (f64, f64, f64) {
     let one: view Frame = f.frames[id.to_u64()]
-    if one.shows != NO_NODE { let p: view Picture = f.pictures[one.shows.to_u64()]; return (p.w, p.h, p.ratio) }
+    if one.shows != NO_NODE {
+        let k: Scaled = f.scaled.get(id) ?? Scaled {}
+        if k.auto { return if k.ratio > 0.0 { (300.0, 300.0 / k.ratio, k.ratio) } else { (300.0, 150.0, 0.0) } }
+        return file_size(f, id)
+    }
     if one.control != "" { return (0.0, 0.0, 0.0) }
     let n: view Node = d.nodes[one.node.to_u64()]
     // With a shape but no size it takes the room it gets.
     if n.tag == "svg" && (view_ratio(n) > 0.0 || f.look(id).ratio > 0.0) { (0.0, 0.0, view_ratio(n)) } else { (300.0, 150.0, 0.0) }
+}
+
+/// The width, height and shape of the file an `<img>` shows, in pixels of the page.
+priv fn file_size(f: Flow, id: u32) -> (f64, f64, f64) {
+    let p: view Picture = f.pictures[f.frames[id.to_u64()].shows.to_u64()]
+    let k: f64 = (f.scaled.get(id) ?? Scaled {}).dense
+    (std.f64.min(p.w / k, MAX_PX), std.f64.min(p.h / k, MAX_PX), p.ratio)
 }
 
 /// The width of a picture or control as a border box; `fill` is what an open width comes to.

@@ -48,7 +48,8 @@ bool leech_resize(uint64_t handle, double width, double height);
 bool leech_add_picture(uint64_t handle, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
 
 enum {
-    /* ["a.png","https://..."]: the pictures the page asks for. */
+    /* ["a.png","https://..."]: the pictures the page asks for. `srcset` makes them depend on the window: ask again after
+       leech_resize. */
     LEECH_PICTURES = 1,
     /* {"problems":[...],"findings":[...]}: what the page asks for that will not work, and text that is cut
        off, sticks out or is hard to read, with source lines and the declarations behind it. */

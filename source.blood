@@ -1,0 +1,144 @@
+/// Which file an `<img>` shows: its `src`, a candidate of its `srcset` with `sizes`, or one of the `<source>`s
+/// before it in a `<picture>`. A pixel of the page is a pixel of the screen here, as in a Chromium that is not zoomed.
+namespace leech
+
+priv struct Choice {
+    priv name: str = "",
+    /// How many pixels of the file go in one of the page.
+    priv dense: f64 = 1.0,
+    /// The `<source>` it came from, if any.
+    priv source: u32 = NO_NODE,
+}
+
+/// An `<img>` whose `sizes` begin with `auto` does not take its size from the file, as in Chromium.
+priv fn sized_auto(n: Node) -> bool { let s: str = lower(n.attr("sizes") ?? ""); s == "auto" || s.starts_with("auto,") }
+
+/// Width through height by the attributes of an `<img>` or of the `<source>` it shows; 0 without both.
+priv fn told_ratio(d: Dom, node: u32, source: u32) -> f64 {
+    let from: u32 = if source != NO_NODE && (d.nodes[source.to_u64()].attr("width") is .Some(_) || d.nodes[source.to_u64()].attr("height") is .Some(_)) { source } else { node }
+    let n: view Node = d.nodes[from.to_u64()]
+    let w: Option<f64> = try std.num.parse_f64(n.attr("width") ?? "")
+    let h: Option<f64> = try std.num.parse_f64(n.attr("height") ?? "")
+    if (w ?? 0.0) > 0.0 && (h ?? 0.0) > 0.0 { (w ?? 0.0) / (h ?? 1.0) } else { 0.0 }
+}
+
+/// The file for an `<img>`. What is wrong with its attributes goes in `odd`, with the line.
+priv fn choose_file(d: Dom, node: u32, around: Around, mut odd: Vec<(u32, str)>) -> Choice {
+    let n: view Node = d.nodes[node.to_u64()]
+    if n.parent != NO_NODE && d.nodes[n.parent.to_u64()].tag == "picture" {
+        for k in d.nodes[n.parent.to_u64()].kids {
+            if k == node { break }
+            let s: view Node = d.nodes[k.to_u64()]
+            if s.tag != "source" { continue }
+            let set: str = s.attr("srcset") ?? ""
+            if set.trim() == "" { odd.push((s.line, "`<source>` in a `<picture>` has no `srcset`")); continue }
+            if !reads_type(s.attr("type") ?? "") { continue }
+            if s.attr("media") is .Some(m) {
+                let wrong: Vec<str> = []
+                let holds: bool = m.trim() == "" || media_test(lower(m), around.vw, around.vh, mut wrong)
+                for q in wrong { odd.push((s.line, "unsupported media condition `$q`")) }
+                if !holds { continue }
+            }
+            let got: Choice = best_of(s, "", around, mut odd)
+            if got.name != "" { got.source = k; return got }
+        }
+    }
+    best_of(n, (n.attr("src") ?? "").trim(), around, mut odd)
+}
+
+/// Whether a file of this type can be read. A page offers others beside it, so passing one by is no problem to report.
+priv fn reads_type(kind: str) -> bool {
+    let t: str = lower(kind[0..std.bytes.find_byte(kind, 0, kind.len(), ';')].trim())
+    t is "" | "image/png" | "image/apng" | "image/jpeg" | "image/jpg" | "image/pjpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/svg+xml"
+}
+
+/// The candidate with the fewest pixels that still has one for each of the page, or else the one with the most.
+priv fn best_of(n: Node, src: str, around: Around, mut odd: Vec<(u32, str)>) -> Choice {
+    let plain: Choice = Choice { name: src.clone() }
+    let .Some(set) = n.attr("srcset") else { return plain }
+    let all: Vec<Candidate> = candidates(set, n.line, mut odd)
+    let wide: bool = false
+    for c in all { if c.wide { wide = true } }
+    // Beside widths `src` is only there for browsers that do not know them.
+    if src != "" && !wide { all.push(Candidate { name: src.clone(), size: 1.0, wide: false }) }
+    let room: f64 = if wide { slot_width(n, around, mut odd) } else { 0.0 }
+    let best: Choice = move plain
+    let found: bool = false
+    for c in all {
+        let dense: f64 = if !c.wide { c.size } else if room > 0.0 { c.size / room } else { 1e12 }
+        let better: bool = !found || (if best.dense >= 1.0 { dense >= 1.0 && dense < best.dense } else { dense > best.dense })
+        if better { best = Choice { name: c.name.clone(), dense }; found = true }
+    }
+    best
+}
+
+priv struct Candidate { priv name: str, priv size: f64, priv wide: bool }
+
+/// The files in a `srcset`. A name ends at a space, so a comma may stand in it but not at its end.
+priv fn candidates(set: str, line: u32, mut odd: Vec<(u32, str)>) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    let b: [u8] = set
+    let i: u64 = 0
+    loop {
+        while i < b.len && (is_space(b[i]) || b[i] == ',') { i += 1 }
+        if i >= b.len { break }
+        let from: u64 = i
+        while i < b.len && !is_space(b[i]) { i += 1 }
+        let end: u64 = i
+        while end > from && b[end - 1] == ',' { end -= 1 }
+        let name: str = set[from..end].clone()
+        if end < i { out.push(Candidate { name: move name, size: 1.0, wide: false }); continue }
+        let start: u64 = i
+        let deep: bool = false
+        while i < b.len && (deep || b[i] != ',') { if b[i] == '(' { deep = true } else if b[i] == ')' { deep = false }; i += 1 }
+        let rest: str = set[start..i].trim().clone()
+        match descriptor(rest) {
+            .Some(t) => { let (size, wide): (f64, bool) = t; out.push(Candidate { name: move name, size, wide }) },
+            .None => { odd.push((line, "`$rest` in `srcset` is not a width like `400w` or a density like `2x`")) },
+        }
+    }
+    out
+}
+
+/// `400w`, `2x`, or nothing for `1x`; a height counts only beside a width and does nothing.
+priv fn descriptor(s: str) -> Option<(f64, bool)> {
+    let w: f64 = 0.0
+    let h: f64 = 0.0
+    let x: Option<f64> = .None
+    for t in split_top(s, ' ') {
+        let b: [u8] = t
+        let n: u64 = t.len() - 1
+        if !(t.ends_with("w") || t.ends_with("h") || t.ends_with("x")) || n == 0 { return .None }
+        for k in 0..n { let c: u8 = b[k]; if !(c >= '0' && c <= '9') && !(b[n] == 'x' && (c == '.' || c == 'e' || c == 'E' || c == '-' || c == '+')) { return .None } }
+        let got: Option<f64> = try std.num.parse_f64(t[0..n])
+        let .Some(v) = got else { return .None }
+        if b[n] == 'x' {
+            if x is .Some(_) || w > 0.0 || h > 0.0 || v < 0.0 || b[0] == '+' || b[n - 1] == '.' { return .None }
+            x = .Some(v)
+        } else {
+            if v <= 0.0 || x is .Some(_) || (if b[n] == 'w' { w } else { h }) > 0.0 { return .None }
+            if b[n] == 'w' { w = v } else { h = v }
+        }
+    }
+    if w > 0.0 { .Some((w, true)) } else if h > 0.0 { .None } else { .Some((x ?? 1.0, false)) }
+}
+
+/// How wide the picture will be by `sizes`: the first length whose condition holds, or the window.
+priv fn slot_width(n: Node, around: Around, mut odd: Vec<(u32, str)>) -> f64 {
+    let .Some(sizes) = n.attr("sizes") else { return around.vw }
+    let lazy: bool = lower(n.attr("loading") ?? "") == "lazy"
+    for one in split_top(lower(sizes), ',') {
+        let parts: Vec<str> = split_top(one, ' ')
+        if parts.len() == 0 { continue }
+        let last: str = parts[parts.len() - 1].clone()
+        if last == "auto" && parts.len() == 1 { if lazy { odd.push((n.line, "`sizes: auto` chooses a file by what follows it or the width of the window, not by the width the picture gets")) }; continue }
+        let v: f64 = match length(last, around) { .Some(.Len { px, pct }) if pct == 0.0 && px >= 0.0 && !last.contains("%") => px, _ => { odd.push((n.line, "`$one` in `sizes` does not end in a length")); continue } }
+        if parts.len() == 1 { return v }
+        parts.truncate(parts.len() - 1)
+        let wrong: Vec<str> = []
+        let holds: Option<bool> = condition(parts, around.vw, around.vh, 0, mut wrong)
+        for q in wrong { odd.push((n.line, "unsupported media condition `$q`")) }
+        if holds == .Some(true) { return v }
+    }
+    around.vw
+}

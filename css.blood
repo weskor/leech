@@ -516,23 +516,63 @@ priv fn container_range(head: str) -> Option<Within> {
     if seen { .Some(out) } else { .None }
 }
 
-/// A still, light, colour screen with a mouse. Conditions this does not know are reported and false.
+/// Conditions this does not know are reported and false.
 priv fn media_holds(mut sh: Sheet, query: str, vw: f64, vh: f64, line: u32) -> bool {
+    let odd: Vec<str> = []
+    let any: bool = media_test(query, vw, vh, mut odd)
+    for q in odd { note(mut sh, line, "unsupported media condition `$q`") }
+    any
+}
+
+/// A still, light, colour screen with a mouse. What this does not know goes in `odd`.
+priv fn media_test(query: str, vw: f64, vh: f64, mut odd: Vec<str>) -> bool {
     let any: bool = false
     for q in split_top(query, ',') {
-        let ok: bool = true
+        let parts: Vec<str> = split_top(q, ' ')
         let flip: bool = false
-        let known: bool = true
-        for t in split_top(q, ' ') {
-            if t == "and" || t == "only" || t == "screen" || t == "all" { continue }
-            if t == "not" { flip = true; continue }
-            if t == "print" { ok = false; continue }
-            let holds: Option<bool> = if t.starts_with("(") && t.ends_with(")") { media_feature(t[1..t.len() - 1].trim(), vw, vh) } else { .None }
-            match holds { .Some(h) => { ok = ok && h }, .None => { known = false } }
+        let kind: bool = true
+        let i: u64 = 0
+        if parts.len() > 1 && (parts[0] == "not" || parts[0] == "only") && !parts[1].starts_with("(") { flip = parts[0] == "not"; i = 1 }
+        // The kind of screen comes first, and `and` after it.
+        if i < parts.len() && !parts[i].starts_with("(") && parts[i] != "not" {
+            kind = parts[i] is "screen" | "all"
+            let known: bool = parts[i] is "screen" | "all" | "print" | "speech" | "tty" | "tv" | "projection" | "handheld" | "braille" | "embossed" | "aural"
+            i += 1
+            if !known || (i < parts.len() && parts[i] != "and") || i + 1 == parts.len() { odd.push(q.clone()); continue }
+            i += 1
         }
-        if !known { note(mut sh, line, "unsupported media condition `$q`") } else if ok != flip { any = true }
+        let rest: Vec<str> = if i < parts.len() { parts[i..parts.len()].to_vec() } else { [] }
+        // After a kind of screen there is no `or` without brackets around it.
+        let holds: Option<bool> = if rest.len() == 0 { .Some(true) } else if i > 0 && rest.len() > 1 && rest[1] == "or" { odd.push(q.clone()); .None } else { condition(rest, vw, vh, 0, mut odd) }
+        if holds is .Some(h) { if (kind && h) != flip { any = true } } else if !kind && flip { any = true }
     }
     any
+}
+
+/// Conditions in brackets with `and`, `or` or a `not` before them. What is not known counts as neither true nor false, and
+/// goes in `odd`.
+priv fn condition(parts: Vec<str>, vw: f64, vh: f64, depth: u64, mut odd: Vec<str>) -> Option<bool> {
+    if depth > MAX_DEPTH || parts.len() == 0 { return .None }
+    if parts[0] == "not" && parts.len() == 2 { return match in_brackets(parts[1], vw, vh, depth, mut odd) { .Some(h) => .Some(!h), .None => .None } }
+    let even: bool = parts.len() % 2 == 0
+    for k in 0..parts.len() / 2 { if !(parts[k * 2 + 1] is "and" | "or") || parts[k * 2 + 1] != parts[1] { even = true } }
+    if even { odd.push(std.text.join(parts, " ")); return .None }
+    let out: Option<bool> = in_brackets(parts[0], vw, vh, depth, mut odd)
+    for k in 0..parts.len() / 2 {
+        let h: Option<bool> = in_brackets(parts[k * 2 + 2], vw, vh, depth, mut odd)
+        // One that settles it: false for `and`, true for `or`.
+        let end: Option<bool> = .Some(parts[1] == "or")
+        out = if out == end || h == end { end } else if out is .None || h is .None { .None } else { h }
+    }
+    out
+}
+
+priv fn in_brackets(t: str, vw: f64, vh: f64, depth: u64, mut odd: Vec<str>) -> Option<bool> {
+    let inner: str = if t.len() >= 2 && t.starts_with("(") && t.ends_with(")") { t[1..t.len() - 1].trim().clone() } else { "" }
+    if inner.starts_with("(") || inner.starts_with("not ") { return condition(split_top(inner, ' '), vw, vh, depth + 1, mut odd) }
+    let out: Option<bool> = if inner == "" { .None } else { media_feature(inner, vw, vh) }
+    if out is .None { odd.push(t.clone()) }
+    out
 }
 
 priv fn media_feature(c: str, vw: f64, vh: f64) -> Option<bool> {
@@ -541,6 +581,15 @@ priv fn media_feature(c: str, vw: f64, vh: f64) -> Option<bool> {
     let at: u64 = std.bytes.find_byte(c, 0, c.len(), ':')
     let name: str = c[0..at].trim().clone()
     let want: str = if at < c.len() { c[at + 1..c.len()].trim().clone() } else { "" }
+    // One pixel of the screen for each of the page.
+    if name is "min-resolution" | "max-resolution" | "resolution" | "-webkit-min-device-pixel-ratio" | "-webkit-max-device-pixel-ratio" | "-webkit-device-pixel-ratio" {
+        let k: f64 = 1.0
+        let n: u64 = want.len()
+        if name.starts_with("-") { k = 1.0 } else if want.ends_with("dppx") { n -= 4 } else if want.ends_with("dpi") { n -= 3; k = 1.0 / 96.0 } else if want.ends_with("dpcm") { n -= 4; k = 2.54 / 96.0 } else if want.ends_with("x") { n -= 1 } else { return .None }
+        let got: Option<f64> = try std.num.parse_f64(want[0..n].trim())
+        let .Some(v) = got else { return .None }
+        return .Some(if name.contains("min-") { v * k <= 1.0001 } else if name.contains("max-") { v * k >= 0.9999 } else { (v * k - 1.0).abs() < 0.0001 })
+    }
     let have: str = match name {
         "prefers-color-scheme" => "light",
         "prefers-reduced-motion" => "reduce",
