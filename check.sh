@@ -19,6 +19,8 @@ blood test --seeds 5000 --engine native -k "damaged fonts" & fonts=$!
 blood test --seeds 5000 --engine native -k "damaged Brotli" & brotli=$!
 blood test --seeds 5000 --engine native -k "damaged markup" & markup=$!
 blood test --seeds 1000 --engine native -k "damaged shadows" & shadows=$!
+moved=
+for name in films animations profiles; do blood test --seeds 2000 --engine native -k "damaged $name" & moved="$moved $!"; done
 blood build -o leech
 # The library, called from C: the header has to say what the library has, and host.c checks what it promises.
 blood build cabi --emit cdylib --rt-prefix leech --emit-header bench/out/generated.h -o bench/out/libleech.so
@@ -36,4 +38,4 @@ pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
 # Text in both directions has nothing to report.
 ./leech check bench/more/directions.html 1200 900 bench/fonts
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows; do wait "$job"; done
+for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved; do wait "$job"; done

@@ -139,6 +139,13 @@ Done:
   put in place by Chromium's rules: lists in `x`, `y`, `dx`, `dy` and `rotate`, `text-anchor`, `dominant-baseline`, `baseline-shift`,
   `textLength`, `paint-order`, gradients, both directions, and `<textPath>` with `path`, `side`, `startOffset` and `pathLength`: letters are placed as on one line and then brought to
   the path by their middle (`set_on_roads`). What follows starts at the end of the path, as in Chromium. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
+- `media.blood`: `<video>`, `<audio>`, `<iframe>`, `<object>`, `<embed>` and `<canvas>` as boxes of their own (`medium_of`), with posters, pictures in an `<object>` or `<embed>`, fallback, and controls as
+  Chromium draws them: dim without a source. Pages in frames, films and what scripts draw are reported.
+- `smil.blood`: animations in drawings, put in the tree at the end of `read_markup`, before styling: `fill="freeze"` leaves the value at the end, the rest goes back, what never ends is left out with a report. Times that
+  hang on another animation are settled in rounds; those that wait for each other in a circle never end. At most 10,000 a page. On purpose different: `rotate` also works with `values` and as a number, and `none` is a
+  value of `fill` and `stroke`. Of 1,500 random drawings, some of which were used to fix things, 6 have more than 8 pixels off by over 60 of 255.
+- `tint.blood`: colours of pictures turned into sRGB while unpacking: ICC profiles with curves and a matrix, and `cICP`, `gAMA` and `cHRM` of a PNG, in that order. `Picture.odd` holds what `find_picture` reports about a
+  file, such as a second frame. 48 colours in eight RGB profiles are within 1 of 255 of Chromium's. Profiles with tables only and those for ink are reported.
 - `stencil.blood`: `<clipPath>`, `<mask>` and `<pattern>`, on parts of a drawing and (the first two) on boxes of the page, and what CSS does to a part of a drawing as a whole:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
@@ -177,14 +184,14 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, `hyphens: auto` (parts words at soft hyphens only, as there is no dictionary), a `hyphenate-character` of more than one character,
-colour profiles (reported for JPEG and PNG only), `<video>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
-what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
+vertical or underlined text inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 41 on `bench/more/zoom.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 123 on `bench/more/media.html`, the 41 on `bench/more/zoom.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
