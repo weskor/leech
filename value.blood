@@ -338,6 +338,8 @@ priv fn color_in(s: str, c: Around, depth: u64) -> Option<Color> {
     let inner: str = s[open + 1..s.len() - 1].trim().clone()
     if name == "color-mix" { return color_mix(inner, c, depth) }
     if name == "light-dark" { let two: Vec<str> = split_top(inner, ','); return if two.len() == 2 { color_in(if c.dark { two[1] } else { two[0] }, c, depth + 1) } else { .None } }
+    let from: bool = inner.len() > 5 && same_word(inner, 0, "from") && is_space(inner.byte(4))
+    if from { let .Some(plain) = from_other(name, inner[5..inner.len()].trim(), c, depth) else { return .None }; inner = plain }
     let parts: Vec<str> = split_top(inner, ',')
     let alpha: f64 = 1.0
     if parts.len() == 1 {
@@ -366,7 +368,11 @@ priv fn color_in(s: str, c: Around, depth: u64) -> Option<Color> {
     let .Some(y) = channel(parts[1], c, w1) else { return .None }
     let .Some(z) = channel(parts[2], c, w2) else { return .None }
     let full: f64 = 255.0
+    if space is "lch" | "oklch" { y = std.f64.max(y, 0.0) }
+    // More colour than there is only comes from working with that of another.
+    if space is "hsl" | "hsla" && !from { y = std.f64.min(y, 100.0) }
     .Some(match space {
+        "rgb" | "rgba" if from => Color { r: x / full, g: y / full, b: z / full, a: alpha },
         "rgb" | "rgba" => Color { r: std.f64.clamp(x, 0.0, full) / full, g: std.f64.clamp(y, 0.0, full) / full, b: std.f64.clamp(z, 0.0, full) / full, a: alpha },
         "oklab" | "oklch" | "lab" | "lch" => from_space(space, std.f64.clamp(x, 0.0, w0), y, z, alpha),
         "hsla" => from_space("hsl", x, y, z, alpha),
@@ -395,6 +401,40 @@ priv fn hex_color(s: str) -> Option<Color> {
     .Some(Color { r: v[0] / 255.0, g: v[1] / 255.0, b: v[2] / 255.0, a: v[3] / 255.0 })
 }
 
+/// The values of a colour that goes out from another one, as in `oklch(from red l c h)`, with numbers in place of its channels.
+priv fn from_other(name: str, rest: str, c: Around, depth: u64) -> Option<str> {
+    let words: Vec<str> = split_top(rest.replace("/", " / "), ' ')
+    if words.len() < 4 { return .None }
+    let .Some(old) = color_in(words[0], c, depth + 1) else { return .None }
+    let space: str = match name { "rgb" | "rgba" => "srgb", "hsla" => "hsl", "color" => lower(words[1]), _ => name.clone() }
+    let names: str = match name { "rgb" | "rgba" | "color" => "rgb", "hsl" | "hsla" => "hsl", "hwb" => "hwb", "lab" | "oklab" => "lab", "lch" | "oklch" => "lch", _ => return .None }
+    if name == "color" && !(space is "srgb" | "srgb-linear" | "display-p3") { return .None }
+    let (x, y, z) = to_space(space, old)
+    let whole: f64 = if name is "rgb" | "rgba" { 255.0 } else { 1.0 }
+    let has: [f64; 3] = [x * whole, y * whole, z * whole]
+    let out: str = ""
+    let slash: bool = false
+    for k in 1..words.len() {
+        let s: str = words[k].clone()
+        if s == "/" { slash = true }
+        if k > 1 { out.push(" ") }
+        // Whole words only: the `c` in `calc` is none.
+        let i: u64 = 0
+        while i < s.len() {
+            if !is_word(s.byte(i)) { let n: u64 = i + std.text.scalar_len(s.byte(i)); out.push(s[i..n]); i = n; continue }
+            let end: u64 = i
+            while end < s.len() && is_word(s.byte(end)) { end += 1 }
+            let word: str = lower(s[i..end])
+            if word == "alpha" { out.push("${old.a}") }
+            else if word.len() == 1 && names.contains(word) && !(name == "color" && k == 1) { for q in 0..3 { if names.byte(q) == word.byte(0) { out.push("${has[q]}") } } }
+            else { out.push(s[i..end]) }
+            i = end
+        }
+    }
+    if !slash { out.push(" / ${old.a}") }
+    .Some(out)
+}
+
 priv fn color_mix(inner: str, c: Around, depth: u64) -> Option<Color> {
     let args: Vec<str> = split_top(inner, ',')
     if args.len() != 3 || !args[0].starts_with("in ") { return .None }
@@ -406,7 +446,10 @@ priv fn color_mix(inner: str, c: Around, depth: u64) -> Option<Color> {
     let x: f64 = if pa >= 0.0 { pa } else if pb >= 0.0 { 1.0 - pb } else { 0.5 }
     let y: f64 = if pb >= 0.0 { pb } else { 1.0 - x }
     if x + y <= 0.0 { return .None }
-    let out: Color = blend(space, a, b, y / (x + y))
+    // As in Chromium, a nearly grey colour has no hue of its own in `oklch`, unless it was written that way.
+    let dull: [bool; 2] = [false, false]
+    if space == "oklch" { for k in 0..2 { let one: Color = if k == 0 { a } else { b }; let (_, chroma, _) = to_space(space, one); dull[k] = chroma < 0.02 && !lower(args[k + 1]).contains("oklch(") } }
+    let out: Color = blended(space, a, b, y / (x + y), dull)
     if x + y < 1.0 { out.a = out.a * (x + y) }
     .Some(out)
 }
@@ -425,7 +468,10 @@ priv fn mix_part(s: str, c: Around, depth: u64) -> Option<(Color, f64)> {
 }
 
 /// The colour `t` of the way from `a` to `b`, worked out in `space` with alpha taken into account.
-pub fn blend(space: str, a: Color, b: Color, t: f64) -> Color {
+pub fn blend(space: str, a: Color, b: Color, t: f64) -> Color { blended(space, a, b, t, [false, false]) }
+
+/// `dull` says which of the two has no hue of its own, next to the grey ones.
+priv fn blended(space: str, a: Color, b: Color, t: f64, dull: [bool; 2]) -> Color {
     let alpha: f64 = a.a + (b.a - a.a) * t
     if alpha <= 0.0 { return Color { a: 0.0 } }
     let (x, y, z) = to_space(space, a)
@@ -437,8 +483,8 @@ pub fn blend(space: str, a: Color, b: Color, t: f64) -> Color {
     let q: [f64; 3] = [u, v, w]
     let out: [f64; 3] = [0.0, 0.0, 0.0]
     // A colour without chroma, or without alpha, has no hue of its own and takes the other's.
-    let plain_a: bool = a.a == 0.0 || is_grey(a)
-    let plain_b: bool = b.a == 0.0 || is_grey(b)
+    let plain_a: bool = dull[0] || a.a == 0.0 || is_grey(a)
+    let plain_b: bool = dull[1] || b.a == 0.0 || is_grey(b)
     for k in 0..3 {
         if k != hue_at { out[k] = p[k] * ka + q[k] * kb; continue }
         let from: f64 = if plain_a { q[k] } else { p[k] }
@@ -477,6 +523,7 @@ priv fn to_space(space: str, c: Color) -> (f64, f64, f64) {
     let g: f64 = to_linear(c.g)
     let b: f64 = to_linear(c.b)
     if space == "srgb-linear" { return (r, g, b) }
+    if space == "display-p3" { return (to_gamma(0.8224619688 * r + 0.1775380312 * g), to_gamma(0.0331941989 * r + 0.9668058011 * g), to_gamma(0.0170826307 * r + 0.0723974407 * g + 0.9105199286 * b)) }
     if space == "lab" || space == "lch" {
         // Linear sRGB to XYZ under D50, then CIE Lab.
         let x: f64 = lab_f((0.4360657468742 * r + 0.3851515095901 * g + 0.1430784196051 * b) / 0.9642956764295677)
@@ -509,7 +556,7 @@ priv fn from_space(space: str, x: f64, y: f64, z: f64, a: f64) -> Color {
         },
         "hsl" => {
             let l: f64 = z / 100.0
-            let k: f64 = std.f64.clamp(y, 0.0, 100.0) / 100.0 * std.f64.min(l, 1.0 - l)
+            let k: f64 = std.f64.max(y, 0.0) / 100.0 * std.f64.min(l, 1.0 - l)
             Color { r: hue_part(x, 0.0, l, k), g: hue_part(x, 8.0, l, k), b: hue_part(x, 4.0, l, k), a }
         },
         "hwb" => {

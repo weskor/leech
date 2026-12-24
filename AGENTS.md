@@ -62,7 +62,7 @@ Done:
   `@property`, `@container`, `:nth-child(.. of ..)`. What is written for other browsers (`-moz-`, `-ms-`, `-o-`) goes without a report. `:has()` is worked out for the whole page before anything is styled.
 - `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
   true nor false. The page is one without motion (`prefers-reduced-motion: reduce`), as a still picture is. Style and scroll queries of containers are reported.
-- `value.blood`: lengths, `calc()` and most of its functions, every colour notation but relative colours, `color-mix()`. `min()`, `max()`
+- `value.blood`: lengths, `calc()` and most of its functions, every colour notation, `color-mix()`, colours made from others (400 random ones as in Chromium). `min()`, `max()`
   and `clamp()` of percentages and pixels stay open as `Size.Bound` until the base is known: one limit on each side, more is refused.
 - `style.blood`: matching, the cascade, inheritance, custom properties, a browser sheet, and computed
   values as a typed `Style`. Layout asks for one element at a time, parents first, and passes the
@@ -99,6 +99,8 @@ Done:
   a box out of the flow goes free of what it does not go by. `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
 - `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
+  `edge.blood`: `border-image`. Of 480 random ones about 110 have more than 40 pixels off by a quarter of the scale; those looked at were cuts between
+  two pixels, where Chromium lets the next piece shine through.
   `shapes.blood`: `clip-path` with every shape but `shape()`, and `clip`, which makes a stacking context here and does not in a browser.
 - An inline element with a block in it is taken apart by `take_out` in `layout.blood`: pieces before and after, the block between them. `Frame.via` leads
   from such a block to the inline element, and `above` is the way up through it. `join_torn` gives the element the box around all of them.
