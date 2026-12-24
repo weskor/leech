@@ -113,20 +113,59 @@ priv fn paint_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
 /// Whether a transform only moves things, without turning them or making them larger.
 priv fn slides(t: svg.Transform) -> bool { t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 }
 
-/// Whether a box starts on a whole pixel with all that is in it, whatever moves it: `contain: paint` and `will-change: transform`.
-priv fn stands_whole(s: Style) -> bool { (s.holds & 8) != 0 || (s.marks & 32) != 0 }
+/// Whether a box starts on a whole pixel with all that is in it, whatever moves it: `contain: paint`, `contain: layout style` and `will-change: transform`.
+priv fn stands_whole(s: Style) -> bool { (s.holds & 8) != 0 || (s.holds & 20) == 20 || (s.marks & 32) != 0 }
 
 @inline(never)
 priv fn turned_away(f: Flow, id: u32) -> bool { shows_back(whole_move(f.look(id), frame_rect(f, id))) }
 
 /// Draws a box with what works on it as a whole, where `p.tf` already takes it.
 priv fn paint_group(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
+    if hangs_over(p, f, id) is .Some((on, more)) { paint_wide(mut p, d, mut f, id, own, on, more); return }
     match enter_whole(mut p, d, mut f, id) {
         .Nothing => {},
         .Plain => paint_box(mut p, d, mut f, id, own),
         // Drawn on a canvas of its own first; the one before it waits in `under`.
         .Apart(a) => { paint_box(mut p, d, mut f, id, own); leave_whole(mut p, d, mut f, id, a) },
     }
+}
+
+/// Where a blurred box goes on past the canvas: the part of the canvas it is in, and how much around that shows in it.
+@inline(never)
+priv fn hangs_over(p: Painter, f: Flow, id: u32) -> Option<(Area, u64)> {
+    let s: view Style = f.look(id)
+    if s.filters.len() == 0 || s.backdrop.len() > 0 || p.level >= 4 || !p.tf.is_finite() { return .None }
+    let spread: f64 = spread_of(s.filters) * p.tf.max_scale()
+    if spread <= 0.0 || spread > 2000.0 { return .None }
+    let ink: Rect = ink_of(f, id, p.tf, false, false)
+    if ink.x >= 0.0 && ink.y >= 0.0 && ink.x + ink.w <= p.w.to_f64() && ink.y + ink.h <= p.h.to_f64() { return .None }
+    let a: Area = area_of(ink.x - spread - 1.0, ink.y - spread - 1.0, ink.x + ink.w + spread + 1.0, ink.y + ink.h + spread + 1.0, p.w, p.h)
+    if no_area(a) { .None } else { .Some((a, std.f64.ceil(spread).to_u64() + 1)) }
+}
+
+/// Draws a box on a canvas that has `more` pixels around part `on` of this one, and puts that part here.
+@inline(never)
+priv fn paint_wide(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool, on: Area, more: u64) {
+    let (w, h): (u64, u64) = (on.x1 - on.x0 + 2 * more, on.y1 - on.y0 + 2 * more)
+    let made: Option<svg.Canvas> = try svg.canvas_try_new(w, h)
+    let .Some(cv) = move made else { return }
+    let (x, y): (f64, f64) = (more.to_f64() - on.x0.to_f64(), more.to_f64() - on.y0.to_f64())
+    let q: Painter = Painter {
+        cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: new_art(w, h), kept: std.mem.take(mut p.kept), base: p.base, wait: std.mem.take(mut p.wait), solo: p.solo, level: p.level + 1,
+        words: p.words, marks: [], cut: Rect { x: p.cut.x + x, y: p.cut.y + y, ..p.cut }, tf: svg.tf_mul(svg.tf_translate(x, y), p.tf), w, h,
+    }
+    match enter_whole(mut q, d, mut f, id) { .Apart(a) => { paint_box(mut q, d, mut f, id, own); leave_whole(mut q, d, mut f, id, a) }, _ => {} }
+    let Painter { cv: out, kept, marks, .. } = move q
+    p.kept = move kept
+    for m in marks { p.marks.push(Mark { frame: m.frame, x: m.x - x, y: m.y - y }) }
+    let mode: str = f.look(id).blend.clone()
+    let plain: bool = !is_blend(mode)
+    for j in on.y0..on.y1 { for i in on.x0..on.x1 {
+        let c: u32 = px_at(out, i - on.x0 + more, j - on.y0 + more)
+        if c == 0 { continue }
+        let under: u32 = px_at(p.cv, i, j)
+        px_put(mut p.cv, i, j, if plain { over(under, c) } else { blended_px(under, c, mode) })
+    } }
 }
 
 priv const DEEP_EFFECTS: str = "too many clips and effects inside each other: this one is left out"
@@ -1465,16 +1504,20 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let node: u32 = f.frames[id.to_u64()].node
     let s: Style = f.look(id).to_owned()
     let e: Edges = edges(s, 0.0)
-    let one: Rect = inset(frame_rect(f, id), [e.t, e.r, e.b, e.l])
+    // The box starts on a whole pixel, and keeps its size.
+    let whole: Rect = frame_rect(f, id)
+    whole.x = std.f64.round(whole.x)
+    whole.y = std.f64.round(whole.y)
+    let one: Rect = inset(whole, [e.t, e.r, e.b, e.l])
     if one.w <= 0.0 || one.h <= 0.0 { return }
     let line: u32 = line_of(f, d, id)
     let tf: svg.Transform = svg.tf_mul(p.tf, svg.tf_translate(one.x, one.y))
     p.art.words = p.words
     if !clips(s) { draw_svg(mut p.cv, mut p.art, d, mut f, node, s, tf, one.w, one.h, [one.w, one.h], line); take_marks(mut p, 0.0, 0.0); return }
-    let round: Corners = shrunk(corners(s, frame_rect(f, id)), [e.t, e.r, e.b, e.l])
+    let round: Corners = shrunk(corners(s, whole), [e.t, e.r, e.b, e.l])
     let seen: Rect = shared_part(p.cut, bounds(p.tf, one))
     let out: Rect = Rect { x: std.f64.round(seen.x), y: std.f64.round(seen.y), w: std.f64.round(seen.x + seen.w) - std.f64.round(seen.x), h: std.f64.round(seen.y + seen.h) - std.f64.round(seen.y) }
-    let whole: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+    let canvas: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
     if p.tf.b == 0.0 && p.tf.c == 0.0 && round.x == [0.0, 0.0, 0.0, 0.0] {
         // Most of them are upright: then a piece of the canvas of that size does the clipping.
         let a: Area = area_of(out.x, out.y, out.x + out.w, out.y + out.h, p.w, p.h)
@@ -1493,11 +1536,11 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return }
     let mask: svg.Canvas = mask_of(mut p, box_path(one, round))
     let old: svg.Canvas = fresh(mut p)
-    copy_area(mut old, p.cv, whole)
+    copy_area(mut old, p.cv, canvas)
     draw_svg(mut p.cv, mut p.art, d, mut f, node, s, tf, one.w, one.h, [one.w, one.h], line)
     take_marks(mut p, 0.0, 0.0)
-    restore_outside(mut p.cv, old, mask, whole)
-    hand_back(mut p, move old, whole)
-    hand_back(mut p, move mask, whole)
+    restore_outside(mut p.cv, old, mask, canvas)
+    hand_back(mut p, move old, canvas)
+    hand_back(mut p, move mask, canvas)
 }
 

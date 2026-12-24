@@ -94,6 +94,8 @@ pub struct Frame {
     /// Its height was settled by what is inside and its limits, which leaves nothing for percentages to refer to.
     vague: bool = false,
     settled: bool = false,
+    /// The height percentages inside refer to; -1 where there is none.
+    known: f64 = -1.0,
     /// How high the row of its grid makes a box with a ratio; -1 where that is not so.
     tall: f64 = -1.0,
     /// The rows and columns of the grid around it, for a subgrid.
@@ -460,7 +462,7 @@ priv fn join_torn(mut f: Flow) {
             // A block counts as a line of its own, as wide as there is room.
             let home: u32 = f.frames[k.to_u64()].up
             let e: Edges = edges(f.look(home), 0.0)
-            let (x, _) = shift_of(f, i.to_u32(), Part { frame: home, x: 0.0, y: 0.0, w: 0.0, h: 0.0, first: true, last: true })
+            let (x, _) = shift_of(f, i.to_u32())
             // A block without a height does not count, unless there is nothing else.
             if one.h <= 0.0 { if r.w == 0.0 && r.h == 0.0 && lone { r.x = f.frames[home.to_u64()].x + e.l; r.y = one.y }; lone = false; continue }
             lone = false
@@ -1567,6 +1569,7 @@ priv fn inner_of(d: Dom, mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Roo
     if starts_right(f, id) && !f.frames[i].replaced && !holds_text(f, id) { let l: f64 = e.l; e.l = e.r; e.r = l }
     // A height that only follows from what is inside is nothing for a percentage to refer to.
     let known: Option<f64> = if room.vague { .None } else if ch is .None { room.base } else { ch }
+    f.frames[i].known = known ?? -1.0
     Inner { e, cw, ch, known, top: !shut && e.t == 0.0, bottom: !shut && e.b == 0.0 && (h ?? 0.0) == 0.0 }
 }
 
@@ -2448,27 +2451,26 @@ priv fn shift_inlines(mut f: Flow, home: u32, cw: f64, mut cells: Vec<Cell>, mut
     let any: bool = false
     for p in parts { if f.look(p.frame).position == "relative" { any = true } }
     if !any { return }
-    let room: Part = Part { frame: home, x: 0.0, y: 0.0, w: cw, h: 0.0, first: true, last: true }
     let known: Map<u32, (f64, f64)> = Map.new()
     let moved: Map<u32, bool> = Map.new()
     for i in 0..cells.len() {
         let k: u32 = cells[i].frame
-        let (x, y): (f64, f64) = far_moved(f, k, home, room, mut known)
+        let (x, y): (f64, f64) = far_moved(f, k, home, cw, mut known)
         if x == 0.0 && y == 0.0 { continue }
         cells[i].x += x
         cells[i].y += y
         if f.frames[k.to_u64()].what is .Atom | .Break | .Block && !moved.contains(k) { moved.insert(k, true); f.frames[k.to_u64()].x += x; f.frames[k.to_u64()].y += y }
     }
-    for i in 0..parts.len() { let (x, y): (f64, f64) = far_moved(f, parts[i].frame, home, room, mut known); parts[i].x += x; parts[i].y += y }
+    for i in 0..parts.len() { let (x, y): (f64, f64) = far_moved(f, parts[i].frame, home, cw, mut known); parts[i].x += x; parts[i].y += y }
 }
 
 /// How far the inline boxes around `id`, itself included, are moved together.
-priv fn far_moved(f: Flow, id: u32, home: u32, room: Part, mut known: Map<u32, (f64, f64)>) -> (f64, f64) {
+priv fn far_moved(f: Flow, id: u32, home: u32, cw: f64, mut known: Map<u32, (f64, f64)>) -> (f64, f64) {
     if known.get_cloned(id) is .Some(got) { return got }
     let out: [f64; 2] = [0.0, 0.0]
     let k: u32 = id
     while k != home && k != NO_NODE {
-        if f.frames[k.to_u64()].what == .Inline && f.look(k).position == "relative" { let (x, y) = shift_of(f, k, room); out[0] += x; out[1] += y }
+        if f.frames[k.to_u64()].what == .Inline && f.look(k).position == "relative" { let (x, y) = moved_by(f, k, cw, f.frames[home.to_u64()].known); out[0] += x; out[1] += y }
         k = f.frames[k.to_u64()].up
     }
     known.insert(id, (out[0], out[1]))
@@ -2764,6 +2766,12 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
         }
         out.lo = if f.look(k).min_width == .Auto { if shows { std.f64.min(std.f64.min(least, own ?? HUGE), hi_w) } else { extra } } else { lo_w }
         out.hi = hi_w
+        // `max-height` holds back what an item with a shape asks for, but not how far it grows.
+        if !replaced && hi_w < HUGE && keeps_shape(f, k) && (f.look(k).max_width == .Auto || !by_content(f.look(k).max_width)) {
+            if !(basis is .Len { px: _, pct: _ } | .Bound { px: _, pct: _, lo: _, hi: _ }) { out.base = std.f64.min(out.base, hi_w) }
+            let (_, far) = width_limits(f, k, cw)
+            out.hi = far
+        }
         out.lo = std.f64.max(out.lo, if is_table(f, k) { lo_w } else { extra })
         out.inner = std.f64.max(0.0, out.base - extra)
         return out
@@ -2864,7 +2872,7 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, vw:
     let found: bool = false
     while v != NO_NODE && f.frames[v.to_u64()].what == .Inline {
         if holds_out(f.look(v)) && !found && f.frames[v.to_u64()].hold is .Some(p) { block = p; found = true }
-        if f.look(v).position == "relative" { let (x, y) = shift_of(f, v, around); f.frames[i].x += x; f.frames[i].y += y }
+        if f.look(v).position == "relative" { let (x, y) = shift_of(f, v); f.frames[i].x += x; f.frames[i].y += y }
         v = f.frames[v.to_u64()].up
     }
     if f.frames[i].out {
@@ -2881,7 +2889,7 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, vw:
         f.frames[i].x += ox
         f.frames[i].y += oy
         if f.look(id).position == "relative" && f.frames[i].what != .Inline {
-            let (x, y) = shift_of(f, id, block)
+            let (x, y) = shift_of(f, id)
             f.frames[i].x += x
             f.frames[i].y += y
         }
@@ -2900,14 +2908,27 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, vw:
     for k in kids { settle(d, mut f, k, if inline { ox } else { x }, if inline { oy } else { y }, mine, vw, vh) }
 }
 
-/// How far `position: relative` moves a box.
+/// How far `position: relative` moves a box that has its place in the block around it, or in its part of a grid.
 @inline(never)
-priv fn shift_of(f: Flow, id: u32, block: Part) -> (f64, f64) {
+priv fn shift_of(f: Flow, id: u32) -> (f64, f64) {
+    let k: u32 = f.frames[id.to_u64()].up
+    while k != NO_NODE && f.frames[k.to_u64()].what == .Inline { k = f.frames[k.to_u64()].up }
+    if k == NO_NODE { return moved_by(f, id, 0.0, -1.0) }
+    if is_grid(f.look(k).display) && f.frames[id.to_u64()].area is .Some(a) { return moved_by(f, id, a[2], a[3]) }
+    let one: view Frame = f.frames[k.to_u64()]
+    let e: Edges = edges(f.look(k), one.asked_for[3])
+    moved_by(f, id, std.f64.max(0.0, one.w - e.l - e.r), one.known)
+}
+
+/// The same for a block `w` wide and `h` high; below zero when that hangs on what is inside, and then percentages do nothing.
+@inline(never)
+priv fn moved_by(f: Flow, id: u32, w: f64, h: f64) -> (f64, f64) {
     let s: view Style = f.look(id)
     let up: u32 = f.frames[id.to_u64()].up
     let back: bool = up != NO_NODE && starts_right(f, up)
-    (match (px_of(s.inset[3], .Some(block.w)), px_of(s.inset[1], .Some(block.w))) { (.Some(l), .Some(r)) => if back { -r } else { l }, (.Some(l), _) => l, (_, .Some(r)) => -r, _ => 0.0 },
-     match (px_of(s.inset[0], .Some(block.h)), px_of(s.inset[2], .Some(block.h))) { (.Some(t), _) => t, (_, .Some(b)) => -b, _ => 0.0 })
+    let high: Option<f64> = if h < 0.0 { .None } else { .Some(h) }
+    (match (px_of(s.inset[3], .Some(w)), px_of(s.inset[1], .Some(w))) { (.Some(l), .Some(r)) => if back { -r } else { l }, (.Some(l), _) => l, (_, .Some(r)) => -r, _ => 0.0 },
+     match (px_of(s.inset[0], high), px_of(s.inset[2], high)) { (.Some(t), _) => t, (_, .Some(b)) => -b, _ => 0.0 })
 }
 
 /// What a fixed box goes by.
