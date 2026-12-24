@@ -106,6 +106,12 @@ Done:
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
+- `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used. `scroll()` animations stand at their beginning, with a report; `view()` is left out.
+- Whole pixels as in Chromium: a baseline is rounded in two steps (`settled`, `has_box`), a solid or double line under text by itself. Transforms that only move keep the fraction (`only_moves`); other ones, `contain: paint`,
+  `contain: layout style`, `content-visibility: auto` and `will-change: transform` put the box on a whole pixel first (`stands_whole`). An inline SVG starts on a whole pixel.
+- `position: relative` takes percentages from the block around it (`shift_of`), or its part of the grid (`Frame.area`). `Frame.known` is the height percentages refer to, -1 when open.
+- A blurred box that goes past the canvas is drawn on a larger one (`paint_wide`), so strips come out as the whole does. Not with a `backdrop-filter`, a spread over 2,000 pixels, or more than four deep.
+- `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
 - `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
 - `counting.blood`: `@counter-style` with every system, and the ready-made styles of the standard but for the longhand ones of Chinese, Japanese, Korean and Ethiopic. A name that is
@@ -275,9 +281,10 @@ Of boxes tied to another: 1,200 random ones with areas, sides, sizes, alignment 
 `anchor-center` next to a side of its own. 4,000 damaged layouts and 500 pages: no failures.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
-that save and compare them are not kept here. Of all 21,083 boxes 93.8% are within a pixel of Chromium's place for them, and on 17 of the 19 that were compared
-more than 98%. What is left: Hacker News, which is written for quirks mode and cannot come out right, letters of other scripts on Wikipedia, the BBC and Tailwind, for which Chromium takes fonts of the machine, and what those
-sites ask by obsolete attributes or hide without scripts. In the saved copies `content-visibility: auto`
+that save and compare them are not kept here. Of 18 of them at 1200 and 600 wide: 99% or more of the boxes are within a pixel on 15, at least 96.9% on
+the others but Wikipedia (90%), and in the top 6,000 pixels at most 0.09% are off by more than 60 of 255, but for GitHub (0.29% and 0.50%), which centres its README by the obsolete `align`. What is left: Hacker News, which is written for quirks
+mode and cannot come out right, letters of other scripts on Wikipedia, the BBC and Tailwind, for which Chromium takes fonts of the machine, animations without an end, media queries such as `hover` that a headless Chromium answers otherwise, and what
+those sites ask by obsolete attributes or hide without scripts. Not measured: narrower than 600, and lower than 6,000 pixels but for seven at 1200. In the saved copies `content-visibility: auto`
 was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen;
 and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxes in shadow trees are not among those counted.
 
@@ -359,8 +366,8 @@ The first needs numpy and Pillow (`uv run --no-project --with numpy --with pillo
 compare every computed style and every box with the Chromium on this machine. Try `boxes.py --page` on a
 page of your own as well: the ten pages no longer find much.
 
-leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.08%, 06 0.40%,
-07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 33 ms for a whole run including the
+leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.12%, 05 0.08%, 06 0.39%,
+07 0.07%, 08 0.09%, 09 0.07%, 10 0.06%. On a desktop with a Ryzen 7 9800X3D: 19 to 33 ms for a whole run including the
 PNG, 15 to 25 MB. The binary is 5.2 MB. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
@@ -409,4 +416,5 @@ and net, providers supplied by the host, a very fast cold start.
 - A loop with a recursive call in it goes in a function of its own: the compiler copies loop bodies, and the stack per level doubles.
 - `Box` has no fields to reach: use a `Vec` of one.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
+- Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
 - Reports must be true: say what was measured, where, and what was not tried.
