@@ -1,0 +1,175 @@
+/// Shadow trees, as `<template shadowrootmode>` writes them out. The page keeps the tree as it is shown: a host has the kids
+/// of its shadow, and a `<slot>` what the host put in it. What selectors go by, the tree as it is written, is kept beside it.
+namespace leech
+
+/// The tree as it is written, where that is not the one that is shown. Empty for a page without shadows.
+pub struct Written {
+    /// For every node the one it stands in; none at the top of a shadow. And its tree: 0 is the page, others are counted from 1.
+    priv owners: Vec<u32> = [],
+    priv trees: Vec<u32> = [],
+    /// The kids of hosts, and of slots that got something else in place of theirs.
+    priv kids: Map<u32, Vec<u32>> = Map.new(),
+    /// By tree, the hosts, what stands at the top, and how many shadows it lies deep.
+    priv hosts: Vec<u32> = [],
+    priv tops: Vec<Vec<u32>> = [],
+    priv deep: Vec<u32> = [],
+}
+
+/// For rules of the browser, which count in every tree.
+priv const ALL_TREES: u32 = 0xFFFF_FFFF
+
+fn Dom.split(d: Dom) -> bool { d.written.hosts.len() > 0 }
+fn Dom.tree_of(d: Dom, k: u32) -> u32 { if d.written.trees.len() == 0 { 0 } else { d.written.trees[k.to_u64()] } }
+fn Dom.owner_of(d: Dom, k: u32) -> u32 { if d.written.owners.len() == 0 { d.nodes[k.to_u64()].parent } else { d.written.owners[k.to_u64()] } }
+fn Dom.kids_of(d: Dom, k: u32) -> Vec<u32> { d.written.kids.get_cloned(k) ?? d.nodes[k.to_u64()].kids.clone() }
+/// The host of tree `t`; none for the page.
+fn Dom.host_of(d: Dom, t: u32) -> u32 { if t == 0 || t == ALL_TREES || t.to_u64() > d.written.hosts.len() { NO_NODE } else { d.written.hosts[t.to_u64() - 1] } }
+fn Dom.depth_of(d: Dom, t: u32) -> u32 { if t == 0 || t == ALL_TREES || t.to_u64() > d.written.deep.len() { 0 } else { d.written.deep[t.to_u64() - 1] } }
+/// The slot of tree `t` that shows node `k`, if there is one.
+fn Dom.slot_in(d: Dom, k: u32, t: u32) -> u32 {
+    // What a slot shows for want of anything else is not put in it.
+    if d.tree_of(k) == t { return NO_NODE }
+    let at: u32 = d.nodes[k.to_u64()].parent
+    while at != NO_NODE && d.nodes[at.to_u64()].tag == "slot" { if d.tree_of(at) == t { return at }; at = d.nodes[at.to_u64()].parent }
+    NO_NODE
+}
+
+/// The host that `::part()` in tree `t` starts from, for a part `k` further in. `:host::part()` speaks of its own tree.
+fn Dom.part_host(d: Dom, k: u32, t: u32) -> u32 {
+    let tree: u32 = d.tree_of(k)
+    if tree == t { return d.host_of(t) }
+    loop {
+        let host: u32 = d.host_of(tree)
+        if host == NO_NODE { return NO_NODE }
+        tree = d.tree_of(host)
+        if tree == t { return host }
+    }
+}
+
+/// Whether node `k` is a part by all these names, seen from tree `t`. Through every host in between they have to be passed on.
+fn Dom.has_parts(d: Dom, k: u32, t: u32, names: Vec<str>) -> bool {
+    let have: Vec<str> = split_top(d.nodes[k.to_u64()].attr("part") ?? "", ' ')
+    let tree: u32 = d.tree_of(k)
+    if tree == t && t == 0 { return false }
+    while tree != t && have.len() > 0 {
+        let host: u32 = d.host_of(tree)
+        if host == NO_NODE { return false }
+        tree = d.tree_of(host)
+        if tree == t { break }
+        let next: Vec<str> = []
+        for one in split_top(d.nodes[host.to_u64()].attr("exportparts") ?? "", ',') {
+            let sides: Vec<str> = split_top(one, ':')
+            if sides.len() > 0 && sides.len() < 3 && have.contains(sides[0].trim()) { next.push(sides[sides.len() - 1].trim().clone()) }
+        }
+        have = move next
+    }
+    for x in names { if !have.contains(x) { return false } }
+    names.len() > 0
+}
+
+priv const HOST_TAGS: str = "article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span"
+
+/// Whether a `<template>` is written as the shadow of what it stands in.
+priv fn is_shadow(n: Node) -> bool { n.tag == "template" && lower(n.attr("shadowrootmode") ?? "") is "open" | "closed" }
+priv fn can_host(n: Node) -> bool { n.tag.contains("-") || has_word(HOST_TAGS, n.tag) }
+
+/// What the shown tree is made from, in the numbers the tree has while it is read.
+priv struct Shades {
+    /// By template, its tree, and by host its template.
+    priv tree: Map<u32, u32> = Map.new(),
+    priv by_host: Map<u32, u32> = Map.new(),
+    priv hosts: Vec<u32> = [],
+    priv deep: Vec<u32> = [],
+    priv trees: Vec<u32> = [],
+    /// What a slot shows in place of its kids.
+    priv shown: Map<u32, Vec<u32>> = Map.new(),
+}
+
+/// Finds the shadows, and which slot shows what.
+priv fn shades_of(d: Dom) -> Shades {
+    let out: Shades = Shades { trees: Vec.filled<u32>(d.nodes.len(), 0) }
+    // A template hangs in the light; its kids are the top of a new tree.
+    let todo: Vec<(u32, u32)> = [(0, 0)]
+    let slots: Vec<Map<str, u32>> = []
+    while todo.len() > 0 {
+        let (id, tree): (u32, u32) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let n: view Node = d.nodes[id.to_u64()]
+        out.trees[id.to_u64()] = tree
+        if n.tag == "template" {
+            if !is_shadow(n) || n.parent == NO_NODE || !can_host(d.nodes[n.parent.to_u64()]) || out.by_host.contains(n.parent) { continue }
+            let _ = out.by_host.insert(n.parent, id)
+            out.hosts.push(n.parent)
+            out.deep.push(1 + (if tree == 0 { 0 } else { out.deep[tree.to_u64() - 1] }))
+            slots.push(Map.new())
+            let now: u32 = out.hosts.len().to_u32()
+            let _ = out.tree.insert(id, now)
+            for k in n.kids { out.trees[k.to_u64()] = now }
+            let k: u64 = n.kids.len()
+            while k > 0 { k -= 1; todo.push((n.kids[k], now)) }
+            continue
+        }
+        // The first slot of a name counts.
+        if n.tag == "slot" && tree > 0 { let name: str = n.attr("name") ?? ""; if !slots[tree.to_u64() - 1].contains_str(name) { slots[tree.to_u64() - 1].insert(name, id) } }
+        let k: u64 = n.kids.len()
+        while k > 0 { k -= 1; todo.push((n.kids[k], tree)) }
+    }
+    for i in 0..out.hosts.len() {
+        for k in d.nodes[out.hosts[i].to_u64()].kids {
+            let n: view Node = d.nodes[k.to_u64()]
+            if n.tag == "template" { continue }
+            if slots[i].get_cloned_str(n.attr("slot") ?? "") is .Some(to) { out.shown.push_at(out.shown.ensure(to, []), k) }
+        }
+    }
+    out
+}
+
+/// The numbers of the kids that are shown in a node.
+priv fn shown_kids(d: Dom, s: Shades, id: u32) -> Vec<u32> {
+    let t: u32 = s.by_host.get(id) ?? id
+    if t != id { return d.nodes[t.to_u64()].kids.clone() }
+    s.shown.get_cloned(id) ?? d.nodes[id.to_u64()].kids.clone()
+}
+
+/// Turns the tree as it was read into the one that is shown, numbered anew. What is not shown stands at the end, out of
+/// reach of layout.
+priv fn unfold_shadows(mut d: Dom) {
+    let s: Shades = shades_of(d)
+    let new: Vec<u32> = Vec.filled<u32>(d.nodes.len(), NO_NODE)
+    let order: Vec<u32> = []
+    let ups: Vec<u32> = []
+    // First all that is shown, then what is left of the written tree.
+    for late in [false, true] {
+        let todo: Vec<(u32, u32)> = [(0, NO_NODE)]
+        while todo.len() > 0 {
+            let (id, up): (u32, u32) = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            if new[id.to_u64()] == NO_NODE { new[id.to_u64()] = order.len().to_u32(); order.push(id); ups.push(up) }
+            let me: u32 = new[id.to_u64()]
+            let n: view Node = d.nodes[id.to_u64()]
+            if n.tag == "template" && !(late && s.tree.contains(id)) { continue }
+            let kids: Vec<u32> = if late { n.kids.clone() } else { shown_kids(d, s, id) }
+            let k: u64 = kids.len()
+            while k > 0 { k -= 1; todo.push((kids[k], me)) }
+        }
+    }
+    let out: Vec<Node> = []
+    let w: Written = Written { deep: s.deep.clone(), trees: [s.trees[x.to_u64()] for x in order] }
+    for i in 0..order.len() {
+        let id: u32 = order[i]
+        let n: Node = d.nodes[id.to_u64()].clone()
+        let top: bool = n.parent != NO_NODE && s.tree.contains(n.parent)
+        w.owners.push(if n.parent == NO_NODE || top { NO_NODE } else { new[n.parent.to_u64()] })
+        let written: Vec<u32> = if n.tag == "template" { [] } else { [new[k.to_u64()] for k in n.kids if d.nodes[k.to_u64()].tag != "template" || !s.tree.contains(k)] }
+        if n.tag == "template" { n.kids = [] } else { n.kids = [new[k.to_u64()] for k in shown_kids(d, s, id)] }
+        if s.by_host.contains(id) || s.shown.contains(id) { let _ = w.kids.insert(i.to_u32(), move written) }
+        n.parent = ups[i]
+        out.push(move n)
+    }
+    for h in s.hosts { w.hosts.push(new[h.to_u64()]); let t: u32 = s.by_host.get(h) ?? 0; w.tops.push([new[k.to_u64()] for k in d.nodes[t.to_u64()].kids]) }
+    // A sheet belongs to the shadow it stands in.
+    for i in 0..d.css.len() { if d.css[i].within != 0 { d.css[i].within = s.tree.get(d.css[i].within) ?? ALL_TREES } }
+    d.css.retain(|x| x.within != ALL_TREES)
+    d.nodes = move out
+    d.written = move w
+}

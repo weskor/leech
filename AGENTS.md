@@ -34,7 +34,7 @@ Done:
 - `files.blood`: what a page asks for next to pictures: sheets by `<link>` and `@import`, and fonts by `@font-face` (`unicode-range`, `local()`, the
   `-override`s, `size-adjust`). The host asks `wanted` for names and answers with `add_file`, until nothing is left. Names in a sheet are as seen from the page
   (`resolved`). Lines of a sheet are counted from `FILE_LINES` times its number, so a line says which file it is in: `place_of`.
-  What is on the page before layout says which fonts and instances are needed (`wishes_of`). `<base>` is not followed.
+  What is on the page before layout says which fonts and instances are needed (`wishes_of`). Names on the page start from its first `<base href>` (`Dom.base`).
 - `woff.blood`, `brotli.blood`, `brotli_data.blood`: WOFF and WOFF2. No collections. Checked: 66 fonts packed with `woff2_compress` came back with the same
   127,590 glyphs, and 96 texts packed with `brotli` byte for byte.
 - `vary.blood`: variable fonts with `glyf` outlines (`gvar`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a copy of the font, at most 100
@@ -43,7 +43,7 @@ Done:
   letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
   the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
   apart. The work is counted, and past the limit the rest is left as it is, with a report.
-- `feature.blood`: `font-feature-settings`, `font-variant-*` and `font-kerning`, turned into one text of wishes; every font keeps a plan per script,
+- `feature.blood`: `font-feature-settings`, `font-variant-*` with the names of `@font-feature-values`, and `font-kerning`, turned into one text of wishes; every font keeps a plan per script,
   direction and wish. Small capitals and raised letters come from the font or not at all, with a report.
 - `place.blood`: where glyphs go, from GPOS, the old `kern` table, or by the size of the accents where a font has neither. One
   difference from HarfBuzz on purpose: an accent on an accent that moves goes along.
@@ -58,6 +58,9 @@ Done:
 - `tree.blood`: the tree by the steps of the HTML standard: marks that go on in the next block, what stands wrong in a table, templates. A page always
   gets its `<html>`, `<head>` and `<body>`. Nesting stops at 512, as in Chromium, with a report; what a table needs is opened past that (`need`).
   `<title>`, `<script>` and `<style>` are in the tree without their text. Of 10,000 random pages 37 trees differ from Chromium's, those looked at by HTML inside an SVG or formula.
+- `shadow.blood`: shadow trees from `<template shadowrootmode>`. `Dom.nodes` is the tree as it is shown: a host has the kids of its shadow, a `<slot>` what was put in it. What
+  selectors go by, the tree as it is written, is beside it in `Written`, and every rule knows the tree it stands in (`Rule.tree`). `:host`, `:host()`, `:host-context()`, `::slotted()`,
+  `::part()` and `exportparts`; the page goes before the shadow, but not when it is `!important`. What is not shown stands at the end of `nodes`, so those are not all in the order of the page.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
   `@property`, `@container`, `:nth-child(.. of ..)`. What is written for other browsers (`-moz-`, `-ms-`, `-o-`) goes without a report. `:has()` is worked out for the whole page before anything is styled.
 - `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
@@ -104,6 +107,7 @@ Done:
   a box out of the flow goes free of what it does not go by. `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
 - `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
+  `image-set()` is settled by `from_set` in `style.blood`, for one pixel of the screen per pixel of the page.
   `edge.blood`: `border-image`. Of 480 random ones about 110 have more than 40 pixels off by a quarter of the scale; those looked at were cuts between
   two pixels, where Chromium lets the next piece shine through.
   `shapes.blood`: `clip-path` with every shape but `shape()`, and `clip`, which makes a stacking context here and does not in a browser.
@@ -146,7 +150,7 @@ Done:
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
 colour profiles (reported for JPEG and PNG only), `<video>`, `vector-effect`, `<textPath>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
-what follows `auto`). Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
+what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
@@ -157,7 +161,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<template shadowrootmode>`, `<base>`.
+Next: `offset-path`, `revert`, `shape-rendering`.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -166,6 +170,13 @@ Unicode's own cases (BidiTest.txt and BidiCharacterTest.txt, 862,000); those fil
 
 Of lines: 1,440 random paragraphs with Latin, Hebrew, Arabic, numbers, brackets, controls and inline boxes, 20 not within half a
 pixel of Chromium. Those are odd: `unicode-bidi: plaintext` with isolates, edges around a `<br>` in an isolate, `<bdo>` over Arabic.
+
+Of 1,800 more with nested inline boxes, many of them empty and with edges: 86 have a box off. Most of those looked at are inline boxes without edges around one with them, which
+Chromium reports as high as what is inside. An empty box after a space stays with the word before it, and the line may end after the box.
+
+Of shadow trees: 3,000 random ones of 200 by 200, up to three deep, with slots, parts and up to five rules each, against Chromium's pixels: 52 have more than 60 pixels off by over
+100 of 255, 6 more than 300. Half of the largest show the text of a `<style>`, the others looked at are a third of a pixel after a slanted word, and `:host::part()::after`,
+which Chromium leaves out. 4,500 damaged pages with shadows: no failures.
 
 Of layout: random pages of nested flex, grid, tables and positioned boxes, counted as wrong when any box is more than half a
 pixel from Chromium's. Of 560 pages 1 is, and 2 when they run from right to left (147 and 150 before the gaps were closed). Of 560
@@ -190,8 +201,7 @@ scale; the boxes themselves are where Chromium says but for four. Those looked a
 
 Of floats: 700 random boxes of floats, cleared blocks, text and boxes that keep floats out, counted the same way: 34 are off, and 52 of 700 from right to
 left, most of them by the place of a box with nothing in it. Known differences: an empty box after a `<br>` or after floats, `clear` on a block that
-is empty itself beside a float without a height, a `<br clear>` at the end of an inline box (it clears here, not in Chromium), and an empty box with
-only padding at the end of a full line.
+is empty itself beside a float without a height, and a `<br clear>` at the end of an inline box (it clears here, not in Chromium).
 
 Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off. Of 480 more with `break-*`, limits and right to left too, 30. Of
 1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures. With masks, shapes
@@ -199,10 +209,10 @@ and inline elements in pieces, 24,000 more damaged pages: none either; with shad
 on a blur of a billion pixels.
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
-that save and compare them are not kept here. Of all 21,094 boxes 87.1% are within a pixel of Chromium's place for them, and on 16 of the 19 that were compared
-more than 95%. What is left: Hacker News, which is written for quirks mode and cannot come out right; MDN, whose parts are in shadow DOM (`<template shadowrootmode>`),
-which leech does not know; and letters of other scripts on Wikipedia, for which Chromium takes fonts of the machine. In the saved copies `content-visibility: auto`
-was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen.
+that save and compare them are not kept here. Of all 21,083 boxes 93.7% are within a pixel of Chromium's place for them, and on 17 of the 19 that were compared
+more than 95%. What is left: Hacker News, which is written for quirks mode and cannot come out right, and letters of other scripts on Wikipedia, for which Chromium takes fonts of the machine. In the saved copies `content-visibility: auto`
+was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen;
+and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxes in shadow trees are not among those counted.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.

@@ -15,6 +15,8 @@ pub struct Node {
     pub parent: u32 = NO_NODE,
     pub kids: Vec<u32> = [],
     pub line: u32 = 0,
+    /// There is text in it that is not kept, as in a `<style>`.
+    full: bool = false,
 }
 
 pub struct Dom {
@@ -24,10 +26,13 @@ pub struct Dom {
     pub too_deep: u32 = 0,
     /// What is wrong with `&...;` in the page.
     odd: Vec<StyleText> = [],
+    written: Written = Written {},
+    /// What names on the page start from, by its first `<base href>`.
+    base: str = "",
 }
 
 /// The text of one `<style>` and the line it starts on, or the file a `<link>` asks for.
-pub struct StyleText { pub text: str, pub line: u32, pub link: str = "", pub media: str = "" }
+pub struct StyleText { pub text: str, pub line: u32, pub link: str = "", pub media: str = "", within: u32 = 0 }
 
 priv const VOID_TAGS: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param"]
 priv fn one_of(list: [str], s: str) -> bool { for x in list { if x == s { return true } }; false }
@@ -36,10 +41,22 @@ pub fn Node.attr(n: Node, name: str) -> Option<str> { for a in n.attrs { if a.na
 
 priv fn attr_in(list: Vec<Attr>, name: str) -> str { for a in list { if a.name == name { return a.value.clone() } }; "" }
 
+/// Past the end of the comment whose first `--` is at `i`: after `-->` or `--!>`, or the end of the page.
+priv fn end_of_comment(b: [u8], i: u64) -> u64 {
+    let k: u64 = i
+    loop {
+        k = std.bytes.find_byte(b, k, b.len, '-')
+        if k + 2 >= b.len { return b.len }
+        if b[k + 1] == '-' && b[k + 2] == '>' { return k + 3 }
+        if k > i + 1 && b[k + 1] == '-' && b[k + 2] == '!' && k + 3 < b.len && b[k + 3] == '>' { return k + 4 }
+        k += 1
+    }
+}
+
 priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
 priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80 }
 /// Only a letter starts a tag: `x <-1` and `<3` are text.
-priv fn opens_tag(b: [u8], at: u64) -> bool { at < b.len && ((b[at] | 32 >= 'a' && b[at] | 32 <= 'z') || b[at] == '/' || b[at] == '!') }
+priv fn opens_tag(b: [u8], at: u64) -> bool { at < b.len && ((b[at] | 32 >= 'a' && b[at] | 32 <= 'z') || b[at] == '/' || b[at] == '!' || b[at] == '?') }
 priv fn lower(s: str) -> str { let out: str = ""; for c in s.chars() { out.push_char(std.text.Char(if c >= 'A' && c <= 'Z' { c + 32 } else { c })) }; out }
 
 /// The names of HTML 4, and `apos`: what pages use of the 2,231 there are. Any other is reported.
@@ -128,7 +145,14 @@ priv fn read_markup(src: str, page: bool) -> Dom {
                 continue
             }
             if same_word(src, i + 2, "doctype") { typed = true }
-            let end: u64 = if src[i..src.len()].starts_with("<!--") { match (try src.find_from("-->", i)) { .Ok(e) => e + 3, .Err(_) => b.len } } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
+            let end: u64 = if src[i..src.len()].starts_with("<!--") { end_of_comment(b, i + 2) } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
+            for k in i..end { if b[k] == '\n' { line += 1 } }
+            i = end
+            continue
+        }
+        // An instruction for XML is a comment here.
+        if b[i + 1] == '?' {
+            let end: u64 = std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len)
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
             continue
@@ -182,13 +206,15 @@ priv fn read_markup(src: str, page: bool) -> Dom {
             continue
         }
         // Nothing in a `<template>` is there yet.
-        let apart: bool = t.in_template()
+        let within: u32 = t.shadow_here()
+        let apart: bool = within == NO_NODE
+        if tag == "base" && page && !drawn && within == 0 && t.d.base == "" { let base: str = attr_in(attrs, "href").trim().clone(); if !is_data(base) { t.d.base = base } }
         if tag == "link" && page && !apart {
             let rel: Vec<str> = classes_of(lower(attr_in(attrs, "rel")))
             let link: str = attr_in(attrs, "href").trim().clone()
             let off: bool = false
             for a in attrs { if a.name == "disabled" { off = true } }
-            if rel.contains("stylesheet") && !rel.contains("alternate") && !off && link != "" { let media: str = attr_in(attrs, "media"); t.d.css.push(StyleText { text: "", line: here, link, media }) }
+            if rel.contains("stylesheet") && !rel.contains("alternate") && !off && link != "" { let media: str = attr_in(attrs, "media"); t.d.css.push(StyleText { text: "", line: here, link, media, within }) }
         }
         let (kind, media): (str, str) = if tag == "style" { (attr_in(attrs, "type"), attr_in(attrs, "media")) } else { ("", "") }
         if !drawn && !apart { for a in attrs { if is_old(tag, a.name) && !old.contains(a.name) { old.push(a.name.clone()); t.d.odd.push(StyleText { text: "the attribute `${a.name}` of `<$tag>` is left to CSS today, so it does nothing here", line: here }) } } }
@@ -198,12 +224,13 @@ priv fn read_markup(src: str, page: bool) -> Dom {
         if one_of(RAW_TAGS, tag) && !(tag == "textarea" && drawn) {
             let end: u64 = end_of_raw(src, i, tag)
             let part: str = src[i..end].clone()
-            if tag == "style" && !apart { if lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media }) } }
+            if tag == "style" && !apart { if id != NO_NODE && part != "" { t.d.nodes[id.to_u64()].full = true }; if lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media, within }) } }
             else if tag is "textarea" | "xmp" && id != NO_NODE {
                 if t.skip_break && part.starts_with("\n") { part = part[1..part.len()].clone() }
                 let plain: str = if tag == "xmp" { part.clone() } else { unescape(mut t.d, part, line, true) }
                 if plain != "" { t.open.push(id); t.put_text(plain, line); t.pop() }
             }
+            else if id != NO_NODE && part != "" { t.d.nodes[id.to_u64()].full = true }
             t.skip_break = false
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = std.num.min(std.bytes.find_byte(b, end, b.len, '>') + 1, b.len)

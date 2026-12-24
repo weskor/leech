@@ -46,12 +46,15 @@ priv fn set_variant(mut t: TextStyle, o: TextStyle, name: str, v: str) -> Set1 {
 priv fn variant_short(mut t: TextStyle, o: TextStyle, v: str) -> Set1 {
     let w: str = lower(v)
     let parts: [str; 5] = ["", "", "", "", ""]
+    let others: Vec<str> = []
     if w == "none" { parts[0] = "none" } else if !(w is "normal" | "inherit") {
-        for x in split_top(w, ' ') {
+        for x in split_top(v, ' ') {
+            if x.contains("(") || lower(x) == "historical-forms" { others.push(x.clone()); continue }
+            let word: str = lower(x)
             let found: bool = false
             for k in 0u64..5 {
                 let (_, words): (str, str) = VARIANTS[k]
-                if !found && has_word(words.replace("|", " "), x) { found = true; parts[k] = if parts[k] == "" { x.clone() } else { "${parts[k]} $x" } }
+                if !found && has_word(words.replace("|", " "), word) { found = true; parts[k] = if parts[k] == "" { word.clone() } else { "${parts[k]} $word" } }
             }
             if !found { return .No }
         }
@@ -63,8 +66,85 @@ priv fn variant_short(mut t: TextStyle, o: TextStyle, v: str) -> Set1 {
         let part: str = if w == "inherit" { w.clone() } else if parts[k] == "" { "normal" } else { parts[k].clone() }
         if set_variant(mut made, o, name, part) != .Yes { return .No }
     }
+    made.alternates = if w == "inherit" { o.alternates.clone() } else { "normal" }
+    if others.len() > 0 { let .Some(all) = read_alternates(std.text.join(others, " ")) else { return .No }; made.alternates = all }
     t = made
     .Yes
+}
+
+/// What `font-variant-alternates` takes, and how many names go in each.
+priv const ALTERNATES: str = "stylistic styleset character-variant swash ornaments annotation"
+
+priv fn read_alternates(v: str) -> Option<str> {
+    if lower(v) == "normal" { return .Some("normal") }
+    let out: Vec<str> = []
+    for x in split_top(v, ' ') {
+        if lower(x) == "historical-forms" { out.push("historical-forms"); continue }
+        let at: u64 = std.bytes.find_byte(x, 0, x.len(), '(')
+        if at >= x.len() || !x.ends_with(")") { return .None }
+        let (kind, names): (str, Vec<str>) = (lower(x[0..at]), split_top(x[at + 1..x.len() - 1], ','))
+        if !has_word(ALTERNATES, kind) || names.len() == 0 || (names.len() > 1 && !(kind is "styleset" | "character-variant")) { return .None }
+        for n in names { if ident_end(n, 0) != n.len() || n == "" { return .None } }
+        out.push("$kind(${std.text.join(names, ", ")})")
+    }
+    if out.len() == 0 { return .None }
+    .Some(std.text.join(out, " "))
+}
+
+/// Reads the names of a `@font-feature-values`.
+priv fn read_forms(mut sh: Sheet, families: str, text: str, line: u32) {
+    let b: [u8] = text
+    let i: u64 = 0
+    loop {
+        let at: u64 = std.bytes.find_byte(b, i, b.len, '@')
+        let stray: str = text[i..at].trim().clone()
+        if stray != "" { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "ignored `$stray` in `@font-feature-values`" }) }
+        if at >= b.len { return }
+        let open: u64 = std.bytes.find_byte(b, at, b.len, '{')
+        if open >= b.len { return }
+        let end: u64 = past_close(b, open)
+        let kind: str = lower(text[at + 1..open].trim())
+        let inside: str = text[open + 1..inner_end(b, open, end)].clone()
+        i = end
+        if !has_word(ALTERNATES, kind) { if kind != "historical-forms" { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "ignored `@$kind` in `@font-feature-values`" }) }; continue }
+        for part in split_top(inside, ';') {
+            let colon: u64 = std.bytes.find_byte(part, 0, part.len(), ':')
+            if colon >= part.len() { continue }
+            let (name, value): (str, str) = (part[0..colon].trim().clone(), part[colon + 1..part.len()].trim().clone())
+            let ok: bool = value != ""
+            for c in value.chars() { if !(c >= '0' && c <= '9' || c == ' ') { ok = false } }
+            if !ok || value.len() > 100 { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "`$part` in `@font-feature-values` is not a number" }); continue }
+            for family in split_top(families, ',') { sh.forms.insert("${lower(bare(family))}|$kind|$name", value.clone()) }
+        }
+    }
+}
+
+/// The features behind the names in `font-variant-alternates`, for the first family that has them.
+fn Cascade.pick_features(mut me: Cascade, t: TextStyle, line: u32) -> str {
+    let out: str = ""
+    for x in split_top(t.alternates, ' ') {
+        if x == "historical-forms" { out.push("hist1,"); continue }
+        let at: u64 = std.bytes.find_byte(x, 0, x.len(), '(')
+        let kind: str = x[0..at].clone()
+        for name in split_top(x[at + 1..x.len() - 1], ',') {
+            let found: Option<str> = .None
+            for family in t.family { if found is .None { found = me.sheet.forms.get_cloned_str("${lower(family)}|$kind|$name") } }
+            let .Some(value) = found else {
+                let known: bool = false
+                for x in me.sheet.forms.keys() { if x.ends_with("|$kind|$name") { known = true } }
+                if !known { me.say(line, "`font-variant-alternates: $kind($name)`: there is no such name in a `@font-feature-values`") }
+                continue
+            }
+            let all: Vec<str> = split_top(value, ' ')
+            let n: str = all[0].clone()
+            match kind {
+                "stylistic" => out.push("salt$n,"), "ornaments" => out.push("ornm$n,"), "annotation" => out.push("nalt$n,"), "swash" => out.push("swsh$n,cswh$n,"),
+                "styleset" => { for k in all { if k.len() < 3 { out.push(if k.len() == 1 { "ss0${k}1," } else { "ss${k}1," }) } } },
+                _ => { if n.len() < 3 { out.push(if n.len() == 1 { "cv0$n" } else { "cv$n" }); out.push(if all.len() > 1 { all[1] } else { "1" }); out.push(",") } },
+            }
+        }
+    }
+    out
 }
 
 /// `"ss01", "liga" off`: every tag once, the last one counting, by name.
@@ -114,6 +194,7 @@ priv fn wishes(t: TextStyle) -> str {
     if t.east != "normal" {
         for w in t.east.split(" ") { out.push(match w { "jis78" => "jp781,", "jis83" => "jp831,", "jis90" => "jp901,", "jis04" => "jp041,", "simplified" => "smpl1,", "traditional" => "trad1,", "full-width" => "fwid1,", "proportional-width" => "pwid1,", _ => "ruby1," }) }
     }
+    out.push(t.picked)
     if t.features != "normal" {
         for part in split_top(t.features, ',') {
             let tag: str = part[1..5].clone()
