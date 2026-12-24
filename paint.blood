@@ -47,6 +47,7 @@ priv enum Words { Drawn, Left, Blocks }
 priv fn paint_part(d: Dom, mut f: Flow, w: u64, h: u64, top: f64, words: Words, mut marks: Vec<Mark>) -> Option<svg.Canvas> {
     f.css.shapes_left = MAX_SHAPES
     f.css.dashes_left = MAX_DASHES
+    f.css.effects_left = MAX_EFFECTS
     let made: Option<svg.Canvas> = try svg.canvas_try_new(w, h)
     let .Some(cv) = move made else { return .None }
     let p: Painter = Painter { cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: new_art(w, h), kept: [], words, marks: [], cut: Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, tf: svg.tf_translate(0.0, -top), w, h }
@@ -133,9 +134,7 @@ priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
     if !group { return .Plain }
     if s.blend != "normal" && !is_blend(s.blend) { report(mut f, d, id, "`mix-blend-mode: ${s.blend}` is drawn as `normal`") }
     let ink: Rect = ink_of(f, id, p.tf, false, false)
-    let spread: f64 = 0.0
-    for one in s.filters { spread += if one.name == "blur" { one.amount * 3.0 } else if one.name == "drop-shadow" { one.shadow.blur * 3.0 + std.f64.max(one.shadow.x.abs(), one.shadow.y.abs()) } else { 0.0 } }
-    spread = spread * p.tf.max_scale() + 1.0
+    let spread: f64 = spread_of(s.filters) * p.tf.max_scale() + 1.0
     let a: Area = area_of(ink.x - spread, ink.y - spread, ink.x + ink.w + spread, ink.y + ink.h + spread, p.w, p.h)
     if no_area(a) { return .Nothing }
     if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return .Plain }
@@ -151,8 +150,8 @@ priv fn leave_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, a: Area) {
     let got: Option<svg.Canvas> = try p.under.pop()
     let .Some(layer) = move got else { return }
     std.mem.swap(mut p.cv, mut layer)
-    let scaled: Vec<Filter> = [Filter { amount: if x.name == "blur" { x.amount * p.tf.max_scale() } else { x.amount }, ..x.clone() } for x in s.filters]
-    filter(mut layer, a, scaled, false)
+    for x in s.filters { if x.name == "url" { report(mut f, d, id, "a `<filter>` does nothing yet: `${x.from}`") } }
+    filter(mut layer, a, scaled_filters(s.filters, p.tf), false)
     if s.clip.len() + s.old_clip.len() > 0 { keep_by_shapes(mut p, d, mut f, id, s, mut layer, a) }
     if s.mask.len() > 0 { keep_by_masks(mut p, d, mut f, id, s, mut layer, a) }
     merge(mut p.cv, layer, a, s.opacity, s.blend)
@@ -427,12 +426,17 @@ priv fn unpacked_for(mut p: Painter, mut f: Flow, which: u32, w: f64, h: f64, kw
         let s: Style = inner.css.style(art, root, "", .None, .None)
         inner.css.shapes_left = f.css.shapes_left
         inner.css.dashes_left = f.css.dashes_left
+        inner.css.effects_left = f.css.effects_left
+        let mixed: u8 = p.art.mixes
+        p.art.mixes = 0
         // A transform on the outermost element counts in the measures of the picture.
         let (kx, ky): (f64, f64) = (cw / size[0], ch / size[1])
         let turn: svg.Transform = if moved(s) { svg.tf_mul(svg.tf_mul(svg.tf_scale(kx, ky), transform_of(s, Rect { x: 0.0, y: 0.0, w: size[0], h: size[1] })), svg.tf_scale(1.0 / kx, 1.0 / ky)) } else { svg.tf_identity() }
         draw_svg(mut cv, mut p.art, art, mut inner, root, s, turn, cw, ch, size, 1)
         f.css.shapes_left = inner.css.shapes_left
         f.css.dashes_left = inner.css.dashes_left
+        f.css.effects_left = inner.css.effects_left
+        p.art.mixes = mixed
         f.fonts = std.mem.take(mut inner.fonts)
         for x in inner.css.sheet.problems { told.push("line ${x.line}: ${x.text}") }
     }
@@ -1272,10 +1276,14 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
         // Most of them are upright: then a piece of the canvas of that size does the clipping.
         let a: Area = area_of(out.x, out.y, out.x + out.w, out.y + out.h, p.w, p.h)
         if no_area(a) { return }
-        let part: svg.Canvas = svg.Canvas { width: a.x1 - a.x0, height: a.y1 - a.y0, pixels: Vec.filled<u8>((a.x1 - a.x0) * (a.y1 - a.y0) * 4, 0) }
-        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut part, x - a.x0, y - a.y0, px_at(p.cv, x, y)) } }
-        draw_svg(mut part, mut p.art, d, mut f, node, s, svg.tf_mul(svg.tf_translate(-a.x0.to_f64(), -a.y0.to_f64()), tf), one.w, one.h, [one.w, one.h], line)
-        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut p.cv, x, y, px_at(part, x - a.x0, y - a.y0)) } }
+        p.art.look(f, d)
+        // What lies outside can be blurred into it.
+        let more: u64 = if p.art.blurs { 128 } else { 0 }
+        let (w, h): (u64, u64) = (a.x1 - a.x0 + 2 * more, a.y1 - a.y0 + 2 * more)
+        let part: svg.Canvas = svg.Canvas { width: w, height: h, pixels: Vec.filled<u8>(w * h * 4, 0) }
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut part, x - a.x0 + more, y - a.y0 + more, px_at(p.cv, x, y)) } }
+        draw_svg(mut part, mut p.art, d, mut f, node, s, svg.tf_mul(svg.tf_translate(more.to_f64() - a.x0.to_f64(), more.to_f64() - a.y0.to_f64()), tf), one.w, one.h, [one.w, one.h], line)
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut p.cv, x, y, px_at(part, x - a.x0 + more, y - a.y0 + more)) } }
         return
     }
     if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return }

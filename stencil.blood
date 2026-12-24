@@ -1,0 +1,413 @@
+/// What a drawing holds against something else in it: `<clipPath>`, `<mask>` and `<pattern>`, and the effects of CSS on a
+/// part of a drawing. All of them draw some element on a canvas of its own first.
+namespace leech
+
+/// Clips, masks, patterns and filters of the drawings on a page may go over this many pixels together.
+priv const MAX_EFFECTS: u64 = 1_000_000_000
+
+/// What is done to a layer before it is put down. `tf` of the layer leads from the measures of the element.
+priv struct Hold {
+    priv node: u32,
+    /// What percentages refer to.
+    priv reach: [f64; 2],
+    /// The `<clipPath>` and the `<mask>`s that keep a part of it.
+    priv clip: u32 = NO_NODE,
+    priv shape: Vec<Shape> = [],
+    priv masks: Vec<u32> = [],
+    priv filters: Vec<Filter> = [],
+    priv blend: str = "normal",
+}
+
+/// A box that grows with everything that is drawn, in the measures of `tf`, and one with the strokes. Each turned group has
+/// one of its own, which goes into the one around it as a whole, as in Chromium.
+@derive(Copy)
+priv struct Grown { priv tf: svg.Transform, priv box: svg.BBox, priv wide: svg.BBox = svg.BBox { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0, valid: false } }
+
+/// One piece of a pattern as pixels.
+priv struct Tile { priv node: u32, priv key: [f64; 12], priv cv: svg.Canvas }
+
+priv fn measured_rect(b: svg.BBox) -> Rect { if b.valid { Rect { x: b.min_x, y: b.min_y, w: b.max_x - b.min_x, h: b.max_y - b.min_y } } else { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } }
+
+/// From parts of a box to the measures the box is in.
+priv fn onto(r: Rect) -> svg.Transform { svg.Transform { a: r.w, b: 0.0, c: 0.0, d: r.h, e: r.x, f: r.y } }
+
+/// Adds an outline to every box that is being measured.
+@inline(never)
+priv fn measure_shape(mut art: Art, mut all: Drawing, n: Node, s: Style, path: svg.PathBuf, over: Option<svg.BBox>) {
+    if all.sizes.len() == 0 { return }
+    let b: svg.BBox = over ?? box_over(path)
+    if !b.valid { return }
+    let around: Rect = stroke_box(mut art, n, s, path, measured_rect(b), over is .Some(_))
+    let here: svg.Transform = all.tf
+    add_size(mut all, here, measured_rect(b), around)
+}
+
+/// Adds a box and one with its stroke to the innermost that is being measured.
+priv fn add_size(mut all: Drawing, tf: svg.Transform, box: Rect, wide: Rect) {
+    if all.sizes.len() == 0 { return }
+    let k: u64 = all.sizes.len() - 1
+    let .Some(back) = all.sizes[k].tf.invert() else { return }
+    let into: svg.Transform = svg.tf_mul(back, tf)
+    let (r, w): (Rect, Rect) = (bounds(into, box), bounds(into, wide))
+    if !(r.x + r.y + r.w + r.h + w.x + w.y + w.w + w.h).is_finite() { return }
+    svg.bbox_include(mut all.sizes[k].box, r.x, r.y)
+    svg.bbox_include(mut all.sizes[k].box, r.x + r.w, r.y + r.h)
+    svg.bbox_include(mut all.sizes[k].wide, w.x, w.y)
+    svg.bbox_include(mut all.sizes[k].wide, w.x + w.w, w.y + w.h)
+}
+
+priv fn start_size(mut all: Drawing) { all.sizes.push(Grown { tf: all.tf, box: svg.bbox_empty() }) }
+
+/// Ends the innermost, which then counts in the one around it.
+priv fn end_size(mut all: Drawing) -> Grown {
+    let g: Grown = all.sizes[all.sizes.len() - 1]
+    all.sizes.truncate(all.sizes.len() - 1)
+    if g.box.valid { add_size(mut all, g.tf, measured_rect(g.box), measured_rect(g.wide)) }
+    g
+}
+
+/// The box around a shape with its stroke, dashes or not.
+@inline(never)
+priv fn stroke_box(mut art: Art, n: Node, s: Style, path: svg.PathBuf, b: Rect, text: bool) -> Rect {
+    let t: view TextStyle = s.text
+    if (t.stroke is .None && t.stroke_from == "") || t.stroke_width <= 0.0 { return b }
+    if text || n.tag is "rect" | "circle" | "ellipse" { return grown(b, t.stroke_width / 2.0) }
+    let line: svg.PathBuf = svg.path_buf_new(16)
+    svg.expand_stroke(path, stroke_style(t), std.f64.max((b.w + b.h) / 1000.0, 1e-6), mut art.strokes, mut line)
+    if line.is_empty() { b } else { measured_rect(svg.path_bbox(line)) }
+}
+
+/// The box around an element, by going through it without drawing. What it is moved by itself does not count.
+@inline(never)
+priv fn box_of_drawn(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, s: Style, reach: [f64; 2]) -> Rect {
+    let n: view Node = d.nodes[node.to_u64()]
+    let strokes: bool = s.pivot_box is "stroke-box" | "border-box"
+    if outline_of(n, n.tag, reach) is .Some(path) { let b: Rect = measured_rect(box_over(path)); return if strokes { stroke_box(mut art, n, s, path, b, false) } else { b } }
+    if all.tf.invert() is .None { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    if all.sizes.len() >= 64 { f.css.say(n.line, DEEP_EFFECTS); return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    // This one is looked at by itself.
+    let sizes: Vec<Grown> = std.mem.take(mut all.sizes)
+    start_size(mut all)
+    let (dry, tf): (bool, svg.Transform) = (all.dry, all.tf)
+    all.dry = true
+    all.depth += 1
+    if n.tag == "text" { draw_label(d, mut f, mut art, mut all, node, s, reach) } else {
+        all.styles.push(s.clone())
+        if n.tag == "use" { draw_use(d, mut f, mut art, mut all, node, reach) } else { draw_kids(d, mut f, mut art, mut all, node, reach) }
+        all.styles.truncate(all.styles.len() - 1)
+    }
+    all.depth -= 1
+    all.dry = dry
+    all.tf = tf
+    let g: Grown = end_size(mut all)
+    all.sizes = move sizes
+    measured_rect(if strokes { g.wide } else { g.box })
+}
+
+/// The element of this kind that `url(#...)` points at. Without it Chromium goes on as if nothing was asked.
+priv fn pointed_at(d: Dom, mut f: Flow, line: u32, name: str, url: str, tag: str) -> Option<u32> {
+    if !url.starts_with("#") { f.css.say(line, "`$name` cannot use something from another file: `$url`"); return .None }
+    let .Some(k) = f.css.node_of(d, url[1..url.len()]) else { f.css.say(line, "`$name` points at `$url`, which is not on the page"); return .None }
+    if d.nodes[k.to_u64()].tag != tag { f.css.say(line, "`$name` points at `$url`, which is a `<${d.nodes[k.to_u64()].tag}>`"); return .None }
+    .Some(k)
+}
+
+/// The masks among the layers of `mask`.
+priv fn masks_of(d: Dom, mut f: Flow, line: u32, l: Layers) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for g in l.pics {
+        if g.kind == "url" && g.url.starts_with("#") { if pointed_at(d, mut f, line, "mask", g.url, "mask") is .Some(k) { out.push(k) } }
+        else if g.kind != "none" { f.css.say(line, "a picture as a `mask` inside an SVG does nothing yet") }
+    }
+    out
+}
+
+/// Starts a layer when CSS asks for something that is done to an element as a whole. Then its opacity is seen to as well.
+@inline(never)
+priv fn start_effects(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, s: Style, reach: [f64; 2]) -> bool {
+    if all.dry || (s.clip.len() == 0 && (all.flat || (s.mask.len() == 0 && s.filters.len() == 0 && s.blend == "normal"))) { return false }
+    let line: u32 = d.nodes[node.to_u64()].line
+    let hold: Hold = Hold { node, reach }
+    if s.clip.len() > 0 { if s.clip[0].kind == "url" { hold.clip = pointed_at(d, mut f, line, "clip-path", s.clip[0].path, "clippath") ?? NO_NODE } else { hold.shape = s.clip.clone() } }
+    if !all.flat {
+        if s.mask.len() > 0 { hold.masks = masks_of(d, mut f, line, s.mask[0]) }
+        for x in s.filters { if x.name == "url" { f.css.say(line, "a `<filter>` does nothing yet: `${x.from}`") } else { hold.filters.push(x.clone()) } }
+        if s.blend != "normal" { if is_blend(s.blend) { hold.blend = s.blend.clone() } else { f.css.say(line, "`mix-blend-mode: ${s.blend}` is drawn as `normal`") } }
+    }
+    if hold.clip == NO_NODE && hold.shape.len() == 0 && hold.masks.len() == 0 && hold.filters.len() == 0 && hold.blend == "normal" { return false }
+    if all.tf.invert() is .None { return false }
+    if !start_layer(mut f, mut art, mut all, line, if all.flat { 1.0 } else { s.opacity }, .None) { return false }
+    let k: u64 = all.under.len() - 1
+    all.under[k].hold = .Some(move hold)
+    start_size(mut all)
+    true
+}
+
+/// Does to a layer what was asked for. `a` is where it was drawn on, and grows with a blur.
+@inline(never)
+priv fn hold_layer(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, mut layer: svg.Canvas, mut a: Area, h: Hold, tf: svg.Transform, box: Rect, wide: Rect) {
+    let line: u32 = d.nodes[h.node.to_u64()].line
+    if !afford(mut f, line, a) { return }
+    if h.filters.len() > 0 {
+        a = spread_area(h.filters, tf, a, layer)
+        filter(mut layer, a, scaled_filters(h.filters, tf), false)
+    }
+    if h.shape.len() > 0 {
+        let r: Rect = match h.shape[0].against { "view-box" => Rect { x: 0.0, y: 0.0, w: h.reach[0], h: h.reach[1] }, "fill-box" | "content-box" | "padding-box" => box, _ => wide }
+        let path: svg.PathBuf = if h.shape[0].kind == "box" { box_path(r, Corners {}) } else { shape_path(h.shape[0], r) }
+        keep_by_path(mut art, mut layer, path, if h.shape[0].even { .EvenOdd } else { .NonZero }, tf, a)
+    }
+    if h.clip != NO_NODE { keep_by_clip(d, mut f, mut art, mut all, mut layer, a, h.clip, tf, box, h.reach) }
+    for k in h.masks { keep_by_mask(d, mut f, mut art, mut all, mut layer, a, k, tf, box, h.reach) }
+}
+
+/// Counts the pixels an effect goes over. False when there have been too many.
+priv fn afford(mut f: Flow, line: u32, a: Area) -> bool {
+    if f.css.effects_left == 0 { return false }
+    let n: u64 = if no_area(a) { 1 } else { (a.x1 - a.x0) * (a.y1 - a.y0) + 1 }
+    if n > f.css.effects_left { f.css.effects_left = 0; f.css.say(line, "clips, masks, patterns and filters in SVGs go over more than $MAX_EFFECTS pixels; from here on they do nothing"); return false }
+    f.css.effects_left -= n
+    true
+}
+
+/// Lengths of filters in pixels of the canvas.
+priv fn scaled_filters(list: Vec<Filter>, tf: svg.Transform) -> Vec<Filter> {
+    let k: f64 = tf.max_scale()
+    [Filter {
+        amount: if x.name == "blur" { x.amount * k } else { x.amount },
+        shadow: Shadow { x: x.shadow.x * tf.a + x.shadow.y * tf.c, y: x.shadow.x * tf.b + x.shadow.y * tf.d, blur: x.shadow.blur * k, ..x.shadow },
+        ..x.clone()
+    } for x in list]
+}
+
+/// How far filters reach outside of what they are put on, in the measures of `tf`.
+priv fn spread_of(list: Vec<Filter>) -> f64 {
+    let out: f64 = 0.0
+    for x in list { out += if x.name == "blur" { x.amount * 3.0 } else if x.name == "drop-shadow" { x.shadow.blur * 3.0 + std.f64.max(x.shadow.x.abs(), x.shadow.y.abs()) } else { 0.0 } }
+    out
+}
+
+priv fn spread_area(list: Vec<Filter>, tf: svg.Transform, a: Area, cv: svg.Canvas) -> Area {
+    if no_area(a) { return a }
+    let by: f64 = std.f64.min(std.f64.ceil(spread_of(list) * tf.max_scale()), 100000.0)
+    area_of(a.x0.to_f64() - by, a.y0.to_f64() - by, a.x1.to_f64() + by, a.y1.to_f64() + by, cv.width, cv.height)
+}
+
+/// Keeps of a layer what lies in an outline.
+@inline(never)
+priv fn keep_by_path(mut art: Art, mut layer: svg.Canvas, path: svg.PathBuf, rule: svg.FillRule, tf: svg.Transform, a: Area) {
+    let mask: svg.Canvas = art.empty(layer)
+    svg.raster_fill_solid(mut mask, path, tf, rule, 0xFFFFFFFF, mut art.sc)
+    keep_masked(mut layer, mask, a)
+    let used: Area = touched(path, tf, mask)
+    wipe(mut mask, used)
+    art.spare.push(move mask)
+}
+
+/// Draws what is in `node` on a canvas of its own, and answers with that and where it was drawn on. `flat` is for the
+/// shapes of a clip, which only say what is inside.
+@inline(never)
+priv fn draw_apart(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, tf: svg.Transform, reach: [f64; 2], flat: bool) -> (svg.Canvas, Area) {
+    let cv: svg.Canvas = art.empty(all.cv)
+    std.mem.swap(mut all.cv, mut cv)
+    let under: Vec<Under> = std.mem.take(mut all.under)
+    let styles: Vec<Style> = std.mem.take(mut all.styles)
+    let sizes: Vec<Grown> = std.mem.take(mut all.sizes)
+    let (used, was, dry, before): (Area, bool, bool, svg.Transform) = (all.used, all.flat, all.dry, all.tf)
+    all.used = Area { x0: 0, y0: 0, x1: 0, y1: 0 }
+    all.flat = flat
+    all.dry = false
+    all.tf = tf
+    all.styles.push(style_alone(d, mut f, node))
+    all.within.push(node)
+    all.depth += 1
+    draw_kids(d, mut f, mut art, mut all, node, reach)
+    all.depth -= 1
+    all.within.truncate(all.within.len() - 1)
+    let a: Area = all.used
+    all.used = used
+    all.flat = was
+    all.dry = dry
+    all.tf = before
+    all.under = move under
+    all.styles = move styles
+    all.sizes = move sizes
+    std.mem.swap(mut all.cv, mut cv)
+    (move cv, a)
+}
+
+/// Whether something is drawn for itself, or too deep.
+priv fn goes_round(mut f: Flow, all: Drawing, line: u32, k: u32) -> bool {
+    let round: bool = all.within.len() >= 16
+    for x in all.within { if x == k { round = true } }
+    if round { f.css.say(line, "a clip, mask, pattern or marker in an SVG goes round in a circle, or more than 16 deep") }
+    round
+}
+
+/// Keeps of a layer what lies in the shapes of a `<clipPath>`.
+priv fn keep_by_clip(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, mut layer: svg.Canvas, a: Area, k: u32, tf: svg.Transform, box: Rect, reach: [f64; 2]) {
+    if no_area(a) { return }
+    let n: view Node = d.nodes[k.to_u64()]
+    if goes_round(mut f, all, n.line, k) { return }
+    let s: Style = style_alone(d, mut f, k)
+    let into: svg.Transform = tf
+    if moved(s) { into = svg.tf_mul(into, transform_of(s, Rect { x: 0.0, y: 0.0, w: reach[0], h: reach[1] })) }
+    if n.attr("clipPathUnits") == .Some("objectBoundingBox") { into = svg.tf_mul(into, onto(box)) }
+    if !into.is_finite() || into.invert() is .None { wipe(mut layer, a); return }
+    let (mask, used): (svg.Canvas, Area) = draw_apart(d, mut f, mut art, mut all, k, into, reach, true)
+    // It can be cut off itself.
+    if s.clip.len() > 0 && s.clip[0].kind == "url" { if pointed_at(d, mut f, n.line, "clip-path", s.clip[0].path, "clippath") is .Some(up) { all.within.push(k); keep_by_clip(d, mut f, mut art, mut all, mut mask, used, up, tf, box, reach); all.within.truncate(all.within.len() - 1) } }
+    keep_masked(mut layer, mask, a)
+    wipe(mut mask, used)
+    art.spare.push(move mask)
+}
+
+/// Keeps of a layer what a `<mask>` lets through.
+priv fn keep_by_mask(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, mut layer: svg.Canvas, a: Area, k: u32, tf: svg.Transform, box: Rect, reach: [f64; 2]) {
+    if no_area(a) { return }
+    let n: view Node = d.nodes[k.to_u64()]
+    if goes_round(mut f, all, n.line, k) { return }
+    let s: Style = style_alone(d, mut f, k)
+    let own: bool = n.attr("maskUnits") != .Some("userSpaceOnUse")
+    let into: svg.Transform = if n.attr("maskContentUnits") == .Some("objectBoundingBox") { svg.tf_mul(tf, onto(box)) } else { tf }
+    if (own && (box.w <= 0.0 || box.h <= 0.0)) || !into.is_finite() || into.invert() is .None { wipe(mut layer, a); return }
+    let whole: [f64; 2] = if own { [1.0, 1.0] } else { reach }
+    let room: Rect = Rect { x: far(n, "x", whole[0], -0.1 * whole[0]), y: far(n, "y", whole[1], -0.1 * whole[1]), w: far(n, "width", whole[0], 1.2 * whole[0]), h: far(n, "height", whole[1], 1.2 * whole[1]) }
+    if own { room = Rect { x: box.x + room.x * box.w, y: box.y + room.y * box.h, w: room.w * box.w, h: room.h * box.h } }
+    if room.w <= 0.0 || room.h <= 0.0 { wipe(mut layer, a); return }
+    let (mask, used): (svg.Canvas, Area) = draw_apart(d, mut f, mut art, mut all, k, into, reach, false)
+    if !no_area(used) { keep_by_path(mut art, mut mask, box_path(room, Corners {}), .NonZero, tf, used) }
+    if s.mask_type == "luminance" { to_luminance(mut mask, used) }
+    all.within.push(k)
+    if s.clip.len() > 0 && s.clip[0].kind == "url" { if pointed_at(d, mut f, n.line, "clip-path", s.clip[0].path, "clippath") is .Some(up) { keep_by_clip(d, mut f, mut art, mut all, mut mask, used, up, tf, box, reach) } }
+    if s.mask.len() > 0 { for up in masks_of(d, mut f, n.line, s.mask[0]) { keep_by_mask(d, mut f, mut art, mut all, mut mask, used, up, tf, box, reach) } }
+    all.within.truncate(all.within.len() - 1)
+    keep_masked(mut layer, mask, a)
+    wipe(mut mask, used)
+    art.spare.push(move mask)
+}
+
+/// The same for a box of the page instead of a part of a drawing. `r` is the box around its border.
+@inline(never)
+priv fn keep_box(mut layer: svg.Canvas, mut art: Art, d: Dom, mut f: Flow, line: u32, k: u32, r: Rect, page: svg.Transform, a: Area) {
+    if no_area(a) || !afford(mut f, line, a) { return }
+    let tf: svg.Transform = svg.tf_mul(page, svg.tf_translate(r.x, r.y))
+    if art.spare.len() > 0 && (art.spare[0].width != layer.width || art.spare[0].height != layer.height) { art.spare.clear() }
+    let all: Drawing = Drawing { cv: svg.Canvas { width: layer.width, height: layer.height, pixels: [] }, tf, to_box: svg.tf_identity(), root: NO_NODE, size: [r.w, r.h], cut: false }
+    let box: Rect = Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }
+    if d.nodes[k.to_u64()].tag == "mask" { keep_by_mask(d, mut f, mut art, mut all, mut layer, a, k, tf, box, [r.w, r.h]) } else { keep_by_clip(d, mut f, mut art, mut all, mut layer, a, k, tf, box, [r.w, r.h]) }
+}
+
+// ── patterns ────────────────────────────────────────────────────────────────────────────────
+
+/// Pattern `k` laid over one shape, or nothing where it cannot be.
+@inline(never)
+priv fn pattern_for(d: Dom, mut f: Flow, mut all: Drawing, k: u32, path: svg.PathBuf, over: Option<svg.BBox>, reach: [f64; 2]) -> Option<Paint> {
+    let line: u32 = d.nodes[k.to_u64()].line
+    if goes_round(mut f, all, line, k) { return .None }
+    let from: [u32; 9] = [NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE]
+    let names: [str; 9] = ["x", "y", "width", "height", "patternUnits", "patternContentUnits", "patternTransform", "viewBox", ""]
+    let at: u32 = k
+    for _ in 0..16 {
+        let n: view Node = d.nodes[at.to_u64()]
+        for i in 0..8 { if from[i] == NO_NODE && n.attr(names[i]) is .Some(_) { from[i] = at } }
+        if from[8] == NO_NODE { for x in n.kids { if d.nodes[x.to_u64()].tag != "" { from[8] = at; break } } }
+        let href: str = (n.attr("href") ?? n.attr("xlink:href") ?? "").trim().clone()
+        if !href.starts_with("#") { break }
+        let .Some(next) = f.css.node_of(d, href[1..href.len()]) else { f.css.say(n.line, "a pattern builds on `$href`, which is not on the page"); break }
+        if d.nodes[next.to_u64()].tag != "pattern" || next == at { break }
+        at = next
+    }
+    if from[8] == NO_NODE { return .None }
+    let b: Rect = measured_rect(over ?? box_over(path))
+    let user: bool = said(d, from[4], "patternUnits") == "userSpaceOnUse"
+    let whole: [f64; 2] = if user { reach } else { [1.0, 1.0] }
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4 { if from[i] != NO_NODE { v[i] = far(d.nodes[from[i].to_u64()], names[i], whole[i % 2], 0.0) } }
+    if !user { v = [b.x + v[0] * b.w, b.y + v[1] * b.h, v[2] * b.w, v[3] * b.h] }
+    if !(v[2] > 0.0) || !(v[3] > 0.0) { return .None }
+    let turn: svg.Transform = svg.tf_identity()
+    if from[6] != NO_NODE { let t: str = said(d, from[6], "patternTransform"); turn = svg.parse_transform(t, svg.Span { start: 0, end: t.len() }) }
+    let into: svg.Transform = svg.tf_mul(all.tf, turn)
+    if !into.is_finite() || into.invert() is .None { return .None }
+    // A piece is drawn as large as it is seen, on whole pixels.
+    let (w, h): (f64, f64) = (v[2] * std.f64.sqrt(into.a * into.a + into.b * into.b), v[3] * std.f64.sqrt(into.c * into.c + into.d * into.d))
+    if !(w * h).is_finite() { return .None }
+    let less: f64 = std.f64.min(1.0, std.f64.sqrt(4_000_000.0 / std.f64.max(w * h, 1.0)))
+    w = std.f64.clamp(std.f64.ceil(w * less - 0.001), 1.0, 16000.0)
+    h = std.f64.clamp(std.f64.ceil(h * less - 0.001), 1.0, 16000.0)
+    let inner: svg.Transform = svg.tf_scale(w / v[2], h / v[3])
+    if from[7] != NO_NODE {
+        let n: view Node = d.nodes[from[7].to_u64()]
+        if view_box(n) is .Some(box) { if box[2] <= 0.0 || box[3] <= 0.0 { return .None }; inner = svg.tf_mul(inner, fit_view(mut f, n, box, v[2], v[3], line)) }
+    } else if said(d, from[5], "patternContentUnits") == "objectBoundingBox" { inner = svg.tf_mul(inner, svg.tf_scale(b.w, b.h)) }
+    if !inner.is_finite() || inner.invert() is .None { return .None }
+    let key: [f64; 12] = [w, h, inner.a, inner.b, inner.c, inner.d, inner.e, inner.f, reach[0], reach[1], 0.0, 0.0]
+    let which: u64 = 0
+    while which < all.tiles.len() && (all.tiles[which].node != k || all.tiles[which].key != key) { which += 1 }
+    if which == all.tiles.len() {
+        if !afford(mut f, line, Area { x0: 0, y0: 0, x1: w.to_u64(), y1: h.to_u64() }) { return .None }
+        // A drawing where every shape needs a piece of its own keeps only the last ones.
+        if which >= 8 { all.tiles.truncate(0); which = 0 }
+        let one: Tile = Tile { node: k, key, cv: draw_tile(d, mut f, all, from[8], k, inner, w.to_u64(), h.to_u64(), reach) }
+        all.tiles.push(move one)
+    }
+    .Some(Paint { kind: .Tiles, which, tf: turn, at: [v[0], v[1], v[2], v[3], 0.0, 0.0] })
+}
+
+priv fn said(d: Dom, node: u32, name: str) -> str { if node == NO_NODE { "" } else { (d.nodes[node.to_u64()].attr(name) ?? "").clone() } }
+
+/// One piece of a pattern, drawn as a drawing of its own.
+@inline(never)
+priv fn draw_tile(d: Dom, mut f: Flow, all: Drawing, node: u32, k: u32, tf: svg.Transform, w: u64, h: u64, reach: [f64; 2]) -> svg.Canvas {
+    let art: Art = new_art(w, h)
+    let one: Drawing = Drawing { cv: svg.Canvas { width: w, height: h, pixels: Vec.filled<u8>(w * h * 4, 0) }, tf, to_box: all.to_box, root: all.root, size: all.size, cut: false, depth: all.depth + 1, within: all.within.clone() }
+    one.within.push(k)
+    one.styles.push(style_alone(d, mut f, node))
+    draw_kids(d, mut f, mut art, mut one, node, reach)
+    move one.cv
+}
+
+/// Fills what `mask` covers with a piece again and again. `at` is where the first one lies.
+@inline(never)
+priv fn pour_tiles(mut c: svg.Canvas, mask: svg.Canvas, a: Area, t: svg.Canvas, at: [f64; 6], back: svg.Transform, opacity: u32) {
+    let (w, h): (f64, f64) = (t.width.to_f64(), t.height.to_f64())
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let m: u32 = px_at(mask, x, y) >> 24
+        if m == 0 { continue }
+        let q: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+        let (u, v): (f64, f64) = ((q.x - at[0]) / at[2], (q.y - at[1]) / at[3])
+        u = (u - std.f64.floor(u)) * w - 0.5
+        v = (v - std.f64.floor(v)) * h - 0.5
+        let (iu, iv): (f64, f64) = (std.f64.floor(u + 1e-6), std.f64.floor(v + 1e-6))
+        let (fu, fv): (u32, u32) = ((std.f64.clamp(u - iu, 0.0, 1.0) * 256.0 + 0.5).to_u32(), (std.f64.clamp(v - iv, 0.0, 1.0) * 256.0 + 0.5).to_u32())
+        let x0: u64 = if iu < 0.0 { t.width - 1 } else { std.num.min(iu.to_u64(), t.width - 1) }
+        let y0: u64 = if iv < 0.0 { t.height - 1 } else { std.num.min(iv.to_u64(), t.height - 1) }
+        let color: u32 = px_at(t, x0, y0)
+        if fu > 0 || fv > 0 {
+            let (x1, y1): (u64, u64) = ((x0 + 1) % t.width, (y0 + 1) % t.height)
+            color = weighed(weighed(color, px_at(t, x1, y0), fu), weighed(px_at(t, x0, y1), px_at(t, x1, y1), fu), fv)
+        }
+        px_put(mut c, x, y, over(px_at(c, x, y), dim(dim(color, opacity), m)))
+    } }
+}
+
+/// From one pixel to another, in 256 steps.
+priv fn weighed(a: u32, b: u32, by: u32) -> u32 {
+    if a == b || by == 0 { return a }
+    let out: u32 = 0
+    for k in 0..4u32 { out |= ((((a >> (k * 8)) & 255) * (256 - by) + ((b >> (k * 8)) & 255) * by + 128) >> 8) << (k * 8) }
+    out
+}
+
+/// Whether anything on the page is mixed with what lies behind it. Then a drawing is put down as one, so that it is only mixed with itself.
+priv fn says(sheet: Sheet, d: Dom, name: str) -> bool {
+    for r in sheet.rules { for x in r.decls { if x.name == name { return true } } }
+    for n in d.nodes { if n.attr("style") is .Some(v) { if v.contains(name) { return true } }; if n.attr(name) is .Some(_) { return true } }
+    false
+}
+
+/// Looks once for what a drawing has to be ready for.
+fn Art.look(mut art: Art, f: Flow, d: Dom) {
+    if art.mixes == 0 { art.mixes = if says(f.css.sheet, d, "mix-blend-mode") { 2 } else { 1 }; art.blurs = says(f.css.sheet, d, "filter") }
+}
