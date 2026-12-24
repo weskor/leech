@@ -117,6 +117,10 @@ Done:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
   at most a billion pixels, then a report. CSS transforms work inside drawings; the attribute is made into a declaration first.
+- `effect.blood`: `<filter>`, on parts of a drawing and on boxes of the page: blur, offset, flood, blend, composite, merge, colours, morphology, shadow, tile, noise,
+  displacement and `feImage` with a file. Light, `feConvolveMatrix` and `stitchTiles` are reported, and so is what works along the screen in a turned drawing. `Pane` is a picture on the way,
+  with its colours as light or as written. Blurs are true Gaussians, where Chromium takes three boxes and leaves blurs under 0.8 pixels out.
+- `inlay.blood`: `<image>` in a drawing. `picture_pixels` unpacks a picture for all; an SVG as a picture shows the `data:` pictures in it, up to 4 deep.
 - `check.blood`: `find_faults`, for what is wrong with a page that is drawn as it asks: `overflow`, `wide` (the
   page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
   or in the colour of its background). Contrast comes from painting the page without its text and with a block
@@ -139,7 +143,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
-colour profiles (reported for JPEG and PNG only), `<filter>`, `<video>`, `vector-effect`, `<textPath>`, `<image>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+colour profiles (reported for JPEG and PNG only), `<video>`, `vector-effect`, `<textPath>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -151,7 +155,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<filter>` and `<image>` inside an SVG.
+Next: `perspective` and `preserve-3d`, `<template shadowrootmode>`, `<base>`.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -217,6 +221,10 @@ fixes 10,000 other pages had no failures.
 Of clips, masks, patterns, markers, CSS transforms, blend modes and filter functions in drawings: 1,920 random ones of 100 by 100 with two of these at a time, against
 Chromium's pixels: 39 have more than 20 pixels off by over a quarter of the scale, 2 of them more than 100; half of the 39 are markers, a few pixels each. On purpose different: several
 shapes in one `<clipPath>` are all of them together, where Chromium sometimes leaves holes, and `refX="center"` is understood.
+
+Of filters: 480 random drawings of 100 by 100 with one to four steps each, half with clips too, counted the same way: 27 have more than 20 pixels off, 7 of them more than 100. Of 240
+with CSS transforms 62 and 19, as Chromium filters a turned drawing before it turns it. On purpose different: `feTile` stays inside the region of the filter. Of 240 with
+`<image>` 63 have, 2 more than 100; those looked at were edges that Chromium puts on whole pixels. 9,000 damaged drawings with both: no failures.
 
 Of dashes: 1,200 random drawings of 100 by 100 against Chromium's pixels. 135 have more than 20 pixels off by over a quarter of the scale,
 nearly all by small amounts: dense dashes on curves, which Chromium measures more coarsely (measuring finer here changes nothing), and strokes that

@@ -1,0 +1,492 @@
+/// `<filter>`: goes through its steps, each of which makes a picture from one or two others. All of them are as large as
+/// the part of the canvas the filter works on.
+namespace leech
+
+/// A picture on the way, multiplied by its alpha. `linear` is for one whose colours are kept by how much light they are.
+priv struct Pane { priv px: Vec<u32>, priv linear: bool = false }
+
+/// What a filter works with: how large a picture is, and how its measures become pixels.
+@derive(Copy)
+priv struct Bench {
+    priv w: u64, priv h: u64,
+    /// The corner of the pictures on the canvas.
+    priv x: f64, priv y: f64,
+    priv tf: svg.Transform,
+    /// The filter region, and the box and the reach that lengths in the steps refer to.
+    priv room: Rect,
+    priv box: Rect,
+    priv reach: [f64; 2],
+    /// Whether lengths in the steps are parts of the box.
+    priv parts: bool,
+}
+
+priv struct Stage { priv name: str, priv pane: Pane, priv at: Rect }
+
+/// Runs `<filter>` `k` over a layer that was drawn on in `a`, a box of the page or a part of a drawing. After it `a` is where the outcome is.
+@inline(never)
+priv fn run_filter(d: Dom, mut f: Flow, mut art: Art, mut layer: svg.Canvas, mut a: Area, k: u32, tf: svg.Transform, box: Rect, reach: [f64; 2], page: bool) {
+    let n: view Node = d.nodes[k.to_u64()]
+    let own: bool = n.attr("filterUnits") != .Some("userSpaceOnUse")
+    let whole: [f64; 2] = if own { [1.0, 1.0] } else { reach }
+    let r: Rect = Rect { x: far(n, "x", whole[0], -0.1 * whole[0]), y: far(n, "y", whole[1], -0.1 * whole[1]), w: far(n, "width", whole[0], 1.2 * whole[0]), h: far(n, "height", whole[1], 1.2 * whole[1]) }
+    if own { r = Rect { x: box.x + r.x * box.w, y: box.y + r.y * box.h, w: r.w * box.w, h: r.h * box.h } }
+    let on: Rect = bounds(tf, r)
+    let work: Area = if r.w > 0.0 && r.h > 0.0 && (on.x + on.y + on.w + on.h).is_finite() { around_px(on, 0.0, 0.0, layer.width, layer.height) } else { Area { x0: 0, y0: 0, x1: 0, y1: 0 } }
+    // The steps end at the region, but what they start from does not: an offset can bring in what lies outside.
+    if !no_area(work) && !no_area(a) { work = Area { x0: std.num.min(work.x0, a.x0), y0: std.num.min(work.y0, a.y0), x1: std.num.max(work.x1, a.x1), y1: std.num.max(work.y1, a.y1) } }
+    if page && !(r.w > 0.0 && r.h > 0.0) { return }
+    if no_area(work) || !afford(mut f, n.line, work) { wipe(mut layer, a); return }
+    let b: Bench = Bench { w: work.x1 - work.x0, h: work.y1 - work.y0, x: work.x0.to_f64(), y: work.y0.to_f64(), tf, room: r, box, reach, parts: n.attr("primitiveUnits") == .Some("objectBoundingBox") }
+    // A box of the page stays as it is when there is nothing to do; a part of a drawing goes.
+    let any: bool = false
+    for x in n.kids { if d.nodes[x.to_u64()].tag.starts_with("fe") { any = true } }
+    if page && !any { return }
+    let first: Pane = Pane { px: Vec.with_capacity(b.w * b.h) }
+    for y in work.y0..work.y1 { for x in work.x0..work.x1 { first.px.push(px_at(layer, x, y)) } }
+    let steps: Vec<Stage> = []
+    for x in n.kids {
+        let one: view Node = d.nodes[x.to_u64()]
+        if !one.tag.starts_with("fe") { continue }
+        // Steps are paid for by the pixel, and each keeps its picture.
+        if steps.len() >= 64 || (steps.len() + 1) * b.w * b.h > 128_000_000 { f.css.say(one.line, "a `<filter>` has too many steps for its size: the rest is left out"); break }
+        if !afford(mut f, one.line, work) { break }
+        let s: Style = style_alone(d, mut f, x)
+        let pane: Pane = make_pane(d, mut f, mut art, b, one, s, steps, first)
+        let at: Rect = place_of_step(b, one, place_of_inputs(d, b, one, steps))
+        let end: Rect = common(at, b.room)
+        cut_pane(mut pane, b, end)
+        steps.push(Stage { name: one.attr("result") ?? "", pane: move pane, at })
+    }
+    wipe(mut layer, a)
+    if steps.len() > 0 {
+        let last: Pane = in_space(steps[steps.len() - 1].pane, false)
+        for y in 0..b.h { for x in 0..b.w { let v: u32 = last.px[y * b.w + x]; if v != 0 { px_put(mut layer, work.x0 + x, work.y0 + y, v) } } }
+    }
+    a = work
+}
+
+/// A length in a step, as parts of the box where the filter says so.
+priv fn step_far(b: Bench, n: Node, name: str, axis: u64, or: f64) -> f64 {
+    if n.attr(name) is .None { return or }
+    if b.parts { far(n, name, 1.0, 0.0) * (if axis == 0 { b.box.w } else { b.box.h }) } else { far(n, name, b.reach[axis], 0.0) }
+}
+
+/// Where a step works when it does not say so: all the places of what it is made from.
+priv fn place_of_inputs(d: Dom, b: Bench, n: Node, steps: Vec<Stage>) -> Rect {
+    if n.tag is "feflood" | "feturbulence" | "fetile" | "feimage" { return b.room }
+    let out: svg.BBox = svg.bbox_empty()
+    let names: Vec<str> = [n.attr("in") ?? ""]
+    if n.tag is "feblend" | "fecomposite" | "fedisplacementmap" { names.push(n.attr("in2") ?? "") }
+    if n.tag == "femerge" { names = []; for k in n.kids { if d.nodes[k.to_u64()].tag == "femergenode" { names.push(d.nodes[k.to_u64()].attr("in") ?? "") } } }
+    for asked in names {
+        let at: Rect = b.room
+        if !(asked is "SourceGraphic" | "SourceAlpha") && steps.len() > 0 {
+            at = steps[steps.len() - 1].at
+            for x in steps { if asked != "" && x.name == asked.trim() { at = x.at } }
+        }
+        if at.w > 0.0 && at.h > 0.0 { svg.bbox_include(mut out, at.x, at.y); svg.bbox_include(mut out, at.x + at.w, at.y + at.h) }
+    }
+    if out.valid { measured_rect(out) } else { b.room }
+}
+
+priv fn place_of_step(b: Bench, n: Node, or: Rect) -> Rect {
+    let from: [f64; 2] = if b.parts { [b.box.x, b.box.y] } else { [0.0, 0.0] }
+    Rect {
+        x: if n.attr("x") is .Some(_) { from[0] + step_far(b, n, "x", 0, 0.0) } else { or.x }, y: if n.attr("y") is .Some(_) { from[1] + step_far(b, n, "y", 1, 0.0) } else { or.y },
+        w: std.f64.max(0.0, step_far(b, n, "width", 0, or.w)), h: std.f64.max(0.0, step_far(b, n, "height", 1, or.h)),
+    }
+}
+
+/// All pixels that a rectangle touches, counted from a corner.
+priv fn around_px(q: Rect, x: f64, y: f64, w: u64, h: u64) -> Area { area_of(std.f64.floor(q.x + 0.001) - x, std.f64.floor(q.y + 0.001) - y, std.f64.ceil(q.x + q.w - 0.001) - x, std.f64.ceil(q.y + q.h - 0.001) - y, w, h) }
+
+/// The pixels of a rectangle in the pictures.
+priv fn spot_of(b: Bench, r: Rect) -> Area {
+    let q: Rect = bounds(b.tf, r)
+    if !(q.x + q.y + q.w + q.h).is_finite() { return Area { x0: 0, y0: 0, x1: b.w, y1: b.h } }
+    around_px(q, b.x, b.y, b.w, b.h)
+}
+
+/// What two rectangles share.
+priv fn common(a: Rect, b: Rect) -> Rect {
+    let (x, y): (f64, f64) = (std.f64.max(a.x, b.x), std.f64.max(a.y, b.y))
+    Rect { x, y, w: std.f64.max(0.0, std.f64.min(a.x + a.w, b.x + b.w) - x), h: std.f64.max(0.0, std.f64.min(a.y + a.h, b.y + b.h) - y) }
+}
+
+/// Leaves only what lies in the place of a step.
+priv fn cut_pane(mut p: Pane, b: Bench, r: Rect) {
+    if (b.tf.b != 0.0 || b.tf.c != 0.0) && (b.tf.a != 0.0 || b.tf.d != 0.0) {
+        // A turned one has slanted edges.
+        let mask: svg.Canvas = svg.Canvas { width: b.w, height: b.h, pixels: Vec.filled<u8>(b.w * b.h * 4, 0) }
+        let sc: svg.RasterScratch = svg.raster_scratch_new(b.w, b.h)
+        svg.raster_fill_solid(mut mask, box_path(r, Corners {}), svg.tf_mul(svg.tf_translate(-b.x, -b.y), b.tf), .NonZero, 0xFFFFFFFF, mut sc)
+        for i in 0..p.px.len() { if p.px[i] != 0 { p.px[i] = dim(p.px[i], px_at(mask, i % b.w, i / b.w) >> 24) } }
+        return
+    }
+    let a: Area = spot_of(b, r)
+    if a.x0 == 0 && a.y0 == 0 && a.x1 >= b.w && a.y1 >= b.h { return }
+    for y in 0..b.h { for x in 0..b.w { if x < a.x0 || y < a.y0 || x >= a.x1 || y >= a.y1 { p.px[y * b.w + x] = 0 } } }
+}
+
+/// The picture with its colours as the step wants them.
+priv fn in_space(p: Pane, linear: bool) -> Pane {
+    if p.linear == linear { return p.clone() }
+    let table: Vec<f64> = [if linear { to_linear(i.to_f64() / 255.0) } else { to_gamma(i.to_f64() / 255.0) } for i in 0..256u64]
+    let out: Pane = Pane { px: Vec.with_capacity(p.px.len()), linear }
+    let (last, made): (u32, u32) = (0, 0)
+    for v in p.px {
+        if v != last { last = v; let c: Color = unpacked(v); made = packed(Color { r: table[byte_of(c.r).to_u64()], g: table[byte_of(c.g).to_u64()], b: table[byte_of(c.b).to_u64()], a: c.a }) }
+        out.px.push(made)
+    }
+    out
+}
+
+/// What `in` or `in2` names. Without a name it is the step before.
+priv fn input_of(mut f: Flow, n: Node, name: str, steps: Vec<Stage>, first: Pane, linear: bool) -> Pane {
+    let asked: str = (n.attr(name) ?? "").trim().clone()
+    if asked == "SourceGraphic" { return in_space(first, linear) }
+    if asked == "SourceAlpha" { return Pane { px: [v >> 24 << 24 for v in first.px], linear } }
+    if asked != "" {
+        let k: u64 = steps.len()
+        while k > 0 { k -= 1; if steps[k].name == asked { return in_space(steps[k].pane, linear) } }
+        if asked is "BackgroundImage" | "BackgroundAlpha" | "FillPaint" | "StrokePaint" { f.css.say(n.line, "`$name=\"$asked\"` is not known in a `<filter>` today") } else { f.css.say(n.line, "`$name` names `$asked`, which no step before makes") }
+    }
+    if steps.len() > 0 { in_space(steps[steps.len() - 1].pane, linear) } else { in_space(first, linear) }
+}
+
+/// One or two numbers, the second as the first when it is left out.
+priv fn two_of(n: Node, name: str, or: f64) -> [f64; 2] {
+    let v: Vec<f64> = numbers_in(n.attr(name) ?? "")
+    if v.len() == 0 { [or, or] } else if v.len() == 1 { [v[0], v[0]] } else { [v[0], v[1]] }
+}
+
+priv fn numbers_in(s: str) -> Vec<f64> { let out: Vec<f64> = []; let i: u64 = 0; while number_in(s, mut i, false) is .Some(v) { out.push(v) }; out }
+
+/// A distance across and one down, in pixels.
+priv fn on_canvas(b: Bench, x: f64, y: f64) -> [f64; 2] {
+    let (w, h): (f64, f64) = if b.parts { (b.box.w, b.box.h) } else { (1.0, 1.0) }
+    [x * w * b.tf.a + y * h * b.tf.c, x * w * b.tf.b + y * h * b.tf.d]
+}
+
+/// How large a size across and one down are in pixels, whichever way they are turned.
+priv fn sizes_on(b: Bench, v: [f64; 2]) -> [f64; 2] {
+    let (w, h): (f64, f64) = if b.parts { (b.box.w, b.box.h) } else { (1.0, 1.0) }
+    [std.f64.max(0.0, v[0] * w * std.f64.sqrt(b.tf.a * b.tf.a + b.tf.b * b.tf.b)), std.f64.max(0.0, v[1] * h * std.f64.sqrt(b.tf.c * b.tf.c + b.tf.d * b.tf.d))]
+}
+
+/// Works out one step.
+@inline(never)
+priv fn make_pane(d: Dom, mut f: Flow, mut art: Art, b: Bench, n: Node, s: Style, steps: Vec<Stage>, first: Pane) -> Pane {
+    let linear: bool = s.text.linear_filters
+    let flood: u32 = { let c: Color = ink_color(s.flood, s.text.color); let l: bool = linear; packed(Color { r: if l { to_linear(c.r) } else { c.r }, g: if l { to_linear(c.g) } else { c.g }, b: if l { to_linear(c.b) } else { c.b }, a: c.a * s.flood_opacity }) }
+    let odd: bool = n.tag is "femorphology" | "fetile" || (n.tag is "fegaussianblur" | "fedropshadow" && { let v: [f64; 2] = two_of(n, "stdDeviation", 2.0); v[0] != v[1] })
+    if odd && (b.tf.b != 0.0 || b.tf.c != 0.0) && (b.tf.a != 0.0 || b.tf.d != 0.0) { f.css.say(n.line, "`<${n.tag}>` works along the screen here, not along the turned drawing") }
+    match n.tag {
+        "feflood" => Pane { px: Vec.filled<u32>(b.w * b.h, flood), linear },
+        "feimage" => in_space(shown_pane(mut f, mut art, b, n), linear),
+        "feturbulence" => noise(mut f, b, n, linear),
+        "femerge" => {
+            let out: Pane = Pane { px: Vec.filled<u32>(b.w * b.h, 0), linear }
+            for k in n.kids {
+                let one: view Node = d.nodes[k.to_u64()]
+                if one.tag != "femergenode" { continue }
+                if !afford(mut f, one.line, Area { x0: 0, y0: 0, x1: b.w, y1: b.h }) { break }
+                let top: Pane = input_of(mut f, one, "in", steps, first, linear)
+                for i in 0..out.px.len() { out.px[i] = over(out.px[i], top.px[i]) }
+            }
+            out
+        },
+        "fegaussianblur" => { if n.attr("edgeMode") is .Some(m) { if m != "none" { f.css.say(n.line, "`edgeMode=\"$m\"` on `<feGaussianBlur>` does nothing yet") } }; soften(input_of(mut f, n, "in", steps, first, linear), b, sizes_on(b, two_of(n, "stdDeviation", 0.0))) },
+        "feoffset" => shift_pane(input_of(mut f, n, "in", steps, first, linear), b, on_canvas(b, far(n, "dx", 1.0, 0.0), far(n, "dy", 1.0, 0.0))),
+        "fedropshadow" => {
+            let top: Pane = input_of(mut f, n, "in", steps, first, linear)
+            let low: Pane = shift_pane(soften(Pane { px: [dim(flood, v >> 24) for v in top.px], linear }, b, sizes_on(b, two_of(n, "stdDeviation", 2.0))), b, on_canvas(b, far(n, "dx", 1.0, 2.0), far(n, "dy", 1.0, 2.0)))
+            for i in 0..low.px.len() { low.px[i] = over(low.px[i], top.px[i]) }
+            low
+        },
+        "fecolormatrix" => match matrix_of(mut f, n) { .Some(m) => recolored(input_of(mut f, n, "in", steps, first, linear), m), .None => input_of(mut f, n, "in", steps, first, linear) },
+        "fecomponenttransfer" => {
+            let tables: [Vec<f64>; 4] = [[], [], [], []]
+            for k in n.kids { let one: view Node = d.nodes[k.to_u64()]; for i in 0..4 { if one.tag == ["fefuncr", "fefuncg", "fefuncb", "fefunca"][i] { tables[i] = table_of(one) } } }
+            let out: Pane = input_of(mut f, n, "in", steps, first, linear)
+            for i in 0..out.px.len() {
+                let c: Color = unpacked(out.px[i])
+                out.px[i] = packed(Color { r: through(tables[0], c.r), g: through(tables[1], c.g), b: through(tables[2], c.b), a: through(tables[3], c.a) })
+            }
+            out
+        },
+        "feblend" | "fecomposite" => join_panes(mut f, n, input_of(mut f, n, "in", steps, first, linear), input_of(mut f, n, "in2", steps, first, linear)),
+        "femorphology" => {
+            let by: [f64; 2] = sizes_on(b, two_of(n, "radius", 0.0))
+            let from: Pane = input_of(mut f, n, "in", steps, first, linear)
+            if by[0] <= 0.0 && by[1] <= 0.0 { return from }
+            let grow: bool = n.attr("operator") == .Some("dilate")
+            Pane { px: spread_rows(spread_rows(from.px, b.w, b.h, reach_of_step(by[0], b.w), grow), b.h, b.w, reach_of_step(by[1], b.h), grow), linear }
+        },
+        "fetile" => {
+            let from: Pane = input_of(mut f, n, "in", steps, first, linear)
+            // What is repeated is the place of the step it comes from.
+            let at: Rect = b.room
+            let asked: str = (n.attr("in") ?? "").trim().clone()
+            for k in 0..steps.len() { if (asked == "" && k + 1 == steps.len()) || (asked != "" && steps[k].name == asked) { at = steps[k].at } }
+            let q: Rect = bounds(b.tf, at)
+            let (x0, y0): (f64, f64) = (std.f64.round(q.x) - b.x, std.f64.round(q.y) - b.y)
+            let (w, h): (f64, f64) = (std.f64.round(q.x + q.w) - b.x - x0, std.f64.round(q.y + q.h) - b.y - y0)
+            let out: Pane = Pane { px: Vec.filled<u32>(b.w * b.h, 0), linear }
+            if !(w >= 1.0) || !(h >= 1.0) || !(x0 + y0 + w + h).is_finite() { return out }
+            // It can stick out of the region, where there is nothing.
+            for y in 0..b.h { for x in 0..b.w {
+                let (u, v): (f64, f64) = (x.to_f64() - x0, y.to_f64() - y0)
+                let (sx, sy): (f64, f64) = (x0 + u - std.f64.floor(u / w) * w, y0 + v - std.f64.floor(v / h) * h)
+                if sx >= 0.0 && sy >= 0.0 && sx < b.w.to_f64() && sy < b.h.to_f64() { out.px[y * b.w + x] = from.px[sy.to_u64() * b.w + sx.to_u64()] }
+            } }
+            out
+        },
+        "fedisplacementmap" => displaced(b, n, input_of(mut f, n, "in", steps, first, linear), input_of(mut f, n, "in2", steps, first, linear)),
+        _ => { f.css.say(n.line, "`<${n.tag}>` in a `<filter>` does nothing yet"); input_of(mut f, n, "in", steps, first, linear) },
+    }
+}
+
+@inline(never)
+priv fn soften(move p: Pane, b: Bench, sigma: [f64; 2]) -> Pane {
+    if sigma[0] <= 0.0 && sigma[1] <= 0.0 { return move p }
+    let cv: svg.Canvas = svg.Canvas { width: b.w, height: b.h, pixels: Vec.filled<u8>(b.w * b.h * 4, 0) }
+    for i in 0..p.px.len() { if p.px[i] != 0 { px_put(mut cv, i % b.w, i / b.w, p.px[i]) } }
+    let all: Area = Area { x0: 0, y0: 0, x1: b.w, y1: b.h }
+    if (sigma[0] - sigma[1]).abs() < 0.01 { blur_area(mut cv, all, sigma[0], false) } else { blur_apart(mut cv, sigma) }
+    for i in 0..p.px.len() { p.px[i] = px_at(cv, i % b.w, i / b.w) }
+    move p
+}
+
+/// Blurs one way more than the other.
+priv fn blur_apart(mut c: svg.Canvas, sigma: [f64; 2]) {
+    let v: Vec<f32> = []
+    for y in 0..c.height { for x in 0..c.width { let p: u32 = px_at(c, x, y); for k in 0..4u32 { v.push(((p >> (k * 8)) & 255).to_f32()) } } }
+    // Further than this it is the same all over; the rows get as much room as that on both sides.
+    let one: Vec<f32> = blur_rows(v, c.width, c.height, 4, std.f64.clamp(sigma[0], 0.05, c.width.to_f64()), false)
+    let two: Vec<f32> = blur_rows(one, c.height, c.width, 4, std.f64.clamp(sigma[1], 0.05, c.height.to_f64()), false)
+    for y in 0..c.height { for x in 0..c.width { let p: u32 = 0; for k in 0..4u32 { p |= near_byte(two[(y * c.width + x) * 4 + k.to_u64()]) << (k * 8) }; px_put(mut c, x, y, p) } }
+}
+
+priv fn shift_pane(p: Pane, b: Bench, by: [f64; 2]) -> Pane {
+    let out: Pane = Pane { px: Vec.filled<u32>(p.px.len(), 0), linear: p.linear }
+    if !(by[0].abs() < 1e6) || !(by[1].abs() < 1e6) { return out }
+    let (dx, dy): (i64, i64) = (std.f64.round(by[0]).to_i64(), std.f64.round(by[1]).to_i64())
+    let (w, h): (i64, i64) = (b.w.to_i64(), b.h.to_i64())
+    for y in std.num.max(0i64, dy)..std.num.max(0i64, std.num.min(h, h + dy)) { for x in std.num.max(0i64, dx)..std.num.max(0i64, std.num.min(w, w + dx)) { out.px[(y * w + x).to_u64()] = p.px[((y - dy) * w + x - dx).to_u64()] } }
+    out
+}
+
+/// The five by four numbers of `<feColorMatrix>`.
+priv fn matrix_of(mut f: Flow, n: Node) -> Option<[f64; 20]> {
+    let v: Vec<f64> = numbers_in(n.attr("values") ?? "")
+    let out: [f64; 20] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    let kind: str = (n.attr("type") ?? "matrix").clone()
+    if kind == "matrix" {
+        if v.len() == 0 { return .None }
+        if v.len() != 20 { f.css.say(n.line, "`values` of `<feColorMatrix>` takes 20 numbers, and here are ${v.len()}"); return .None }
+        for i in 0..20 { out[i] = v[i] }
+        return .Some(out)
+    }
+    if kind == "luminanceToAlpha" { for i in 0..20 { out[i] = 0.0 }; out[15] = 0.2125; out[16] = 0.7154; out[17] = 0.0721; return .Some(out) }
+    let by: f64 = if v.len() > 0 { v[0] } else if kind == "saturate" { 1.0 } else { 0.0 }
+    let m: Option<[f64; 12]> = match kind { "saturate" => .Some(saturation(by)), "hueRotate" => color_matrix("hue-rotate", by), _ => .None }
+    let .Some(q) = m else { f.css.say(n.line, "`type=\"$kind\"` of `<feColorMatrix>` is not known"); return .None }
+    for r in 0..3 { for c in 0..3 { out[r * 5 + c] = q[r * 4 + c] } }
+    .Some(out)
+}
+
+priv fn recolored(move p: Pane, m: [f64; 20]) -> Pane {
+    let (last, made): (u32, u32) = (1, 0)
+    for i in 0..p.px.len() {
+        if p.px[i] != last {
+            last = p.px[i]
+            let c: Color = unpacked(last)
+            let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+            for r in 0..4 { v[r] = m[r * 5] * c.r + m[r * 5 + 1] * c.g + m[r * 5 + 2] * c.b + m[r * 5 + 3] * c.a + m[r * 5 + 4] }
+            made = packed(Color { r: v[0], g: v[1], b: v[2], a: v[3] })
+        }
+        p.px[i] = made
+    }
+    move p
+}
+
+/// What a `<feFunc*>` makes of each of 256 values; nothing where it changes none.
+priv fn table_of(n: Node) -> Vec<f64> {
+    let v: Vec<f64> = numbers_in(n.attr("tableValues") ?? "")
+    let kind: str = (n.attr("type") ?? "identity").clone()
+    let out: Vec<f64> = []
+    if !(kind is "table" | "discrete" | "linear" | "gamma") || (kind is "table" | "discrete" && v.len() == 0) { return out }
+    let (slope, up): (f64, f64) = (far(n, "slope", 1.0, 1.0), far(n, "intercept", 1.0, 0.0))
+    let (tall, power, more): (f64, f64, f64) = (far(n, "amplitude", 1.0, 1.0), far(n, "exponent", 1.0, 1.0), far(n, "offset", 1.0, 0.0))
+    for i in 0..256u64 {
+        let c: f64 = i.to_f64() / 255.0
+        out.push(match kind {
+            "linear" => slope * c + up,
+            "gamma" => tall * std.f64.pow(c, power) + more,
+            "discrete" => v[std.num.min((c * v.len().to_f64()).to_u64(), v.len() - 1)],
+            _ => { let k: u64 = std.num.min((c * (v.len() - 1).to_f64()).to_u64(), v.len() - 1); let q: f64 = v[std.num.min(k + 1, v.len() - 1)]; v[k] + (c * (v.len() - 1).to_f64() - k.to_f64()) * (q - v[k]) },
+        })
+    }
+    out
+}
+
+priv fn through(t: Vec<f64>, v: f64) -> f64 { if t.len() == 0 { v } else { t[byte_of(v).to_u64()] } }
+
+/// Two pictures by `<feBlend>` or `<feComposite>`; `top` is `in`.
+priv fn join_panes(mut f: Flow, n: Node, move top: Pane, low: Pane) -> Pane {
+    if n.tag == "feblend" {
+        let mode: str = (n.attr("mode") ?? "normal").clone()
+        if mode != "normal" && !is_blend(mode) { f.css.say(n.line, "`mode=\"$mode\"` of `<feBlend>` is not known") }
+        for i in 0..top.px.len() { top.px[i] = blended_px(low.px[i], top.px[i], mode) }
+        return move top
+    }
+    let how: str = (n.attr("operator") ?? "over").clone()
+    if !(how is "over" | "in" | "out" | "atop" | "xor" | "lighter" | "arithmetic") { f.css.say(n.line, "`operator=\"$how\"` of `<feComposite>` is not known") }
+    let k: [f64; 4] = [far(n, "k1", 1.0, 0.0), far(n, "k2", 1.0, 0.0), far(n, "k3", 1.0, 0.0), far(n, "k4", 1.0, 0.0)]
+    for i in 0..top.px.len() {
+        let (s, b): (u32, u32) = (top.px[i], low.px[i])
+        let (sa, ba): (u32, u32) = (s >> 24, b >> 24)
+        top.px[i] = match how {
+            "in" => dim(s, ba), "out" => dim(s, 255 - ba),
+            "atop" => summed(dim(s, ba), dim(b, 255 - sa)), "xor" => summed(dim(s, 255 - ba), dim(b, 255 - sa)), "lighter" => summed(s, b),
+            "arithmetic" => {
+                let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+                for j in 0..4u32 { let (x, y): (f64, f64) = (((s >> (j * 8)) & 255).to_f64() / 255.0, ((b >> (j * 8)) & 255).to_f64() / 255.0); v[j.to_u64()] = std.f64.clamp(k[0] * x * y + k[1] * x + k[2] * y + k[3], 0.0, 1.0) }
+                // No colour is stronger than its alpha.
+                byte_of(std.f64.min(v[0], v[3])) | (byte_of(std.f64.min(v[1], v[3])) << 8) | (byte_of(std.f64.min(v[2], v[3])) << 16) | (byte_of(v[3]) << 24)
+            },
+            _ => over(b, s),
+        }
+    }
+    move top
+}
+
+priv fn summed(a: u32, b: u32) -> u32 { let out: u32 = 0; for k in 0..4u32 { out |= std.num.min(((a >> (k * 8)) & 255) + ((b >> (k * 8)) & 255), 255) << (k * 8) }; out }
+
+priv fn reach_of_step(v: f64, most: u64) -> u64 { std.num.min(std.f64.min(std.f64.round(v), 1e9).to_u64(), most) }
+
+/// The largest or the smallest of each channel within `by` pixels along a row, turned on its side. Past the edge there is nothing.
+priv fn spread_rows(v: Vec<u32>, w: u64, h: u64, by: u64, grow: bool) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled<u32>(w * h, 0)
+    let line: Vec<u64> = Vec.filled<u64>(w + by + 1, 0)
+    for y in 0..h { for k in 0..4u32 {
+        // The places that can still be the largest, best first.
+        let (from, to): (u64, u64) = (0, 0)
+        for x in 0..w + by {
+            let c: u32 = if x < w { (v[y * w + x] >> (k * 8)) & 255 } else { 0 }
+            while to > from && { let o: u64 = line[to - 1]; let p: u32 = if o < w { (v[y * w + o] >> (k * 8)) & 255 } else { 0 }; if grow { p <= c } else { p >= c } } { to -= 1 }
+            line[to] = x
+            to += 1
+            if x < by { continue }
+            while line[from] + 2 * by < x { from += 1 }
+            let o: u64 = line[from]
+            let best: u32 = if o < w { (v[y * w + o] >> (k * 8)) & 255 } else { 0 }
+            // At the start of a row the window sticks out over nothing.
+            if !grow && x < 2 * by { best = 0 }
+            out[(x - by) * h + y] |= best << (k * 8)
+        }
+    } }
+    out
+}
+
+/// Moves every pixel by the colours of another picture.
+@inline(never)
+priv fn displaced(b: Bench, n: Node, from: Pane, map: Pane) -> Pane {
+    let out: Pane = Pane { px: Vec.filled<u32>(from.px.len(), 0), linear: from.linear }
+    let by: f64 = far(n, "scale", 1.0, 0.0)
+    let pick: [u64; 2] = [channel_of(n, "xChannelSelector"), channel_of(n, "yChannelSelector")]
+    for y in 0..b.h { for x in 0..b.w {
+        let c: Color = unpacked(map.px[y * b.w + x])
+        let v: [f64; 4] = [c.r, c.g, c.b, c.a]
+        let to: [f64; 2] = on_canvas(b, by * (v[pick[0]] - 0.5), by * (v[pick[1]] - 0.5))
+        let (sx, sy): (f64, f64) = (std.f64.floor(x.to_f64() + 0.5 + to[0]), std.f64.floor(y.to_f64() + 0.5 + to[1]))
+        if sx >= 0.0 && sy >= 0.0 && sx < b.w.to_f64() && sy < b.h.to_f64() { out.px[y * b.w + x] = from.px[sy.to_u64() * b.w + sx.to_u64()] }
+    } }
+    out
+}
+
+priv fn channel_of(n: Node, name: str) -> u64 { match n.attr(name) ?? "A" { "R" => 0, "G" => 1, "B" => 2, _ => 3 } }
+
+// ── noise ───────────────────────────────────────────────────────────────────────────────────
+
+/// The tables of the noise in the SVG standard: an order of 256 numbers, and a direction for each in four channels.
+priv struct Grain { priv order: Vec<u64>, priv ways: Vec<[f64; 2]> }
+
+priv fn grain_of(seed: f64) -> Grain {
+    let s: i64 = std.f64.clamp(if seed < 0.0 { std.f64.ceil(seed) } else { std.f64.floor(seed) }, -2147483647.0, 2147483647.0).to_i64()
+    if s <= 0 { s = -(s % 2147483646) + 1 }
+    if s > 2147483646 { s = 2147483646 }
+    let g: Grain = Grain { order: [i for i in 0..256u64], ways: [] }
+    for _ in 0..4 { for _ in 0..256 {
+        let v: [f64; 2] = [0.0, 0.0]
+        for j in 0..2 { s = (16807 * s) % 2147483647; v[j] = ((s % 512) - 256).to_f64() / 256.0 }
+        let long: f64 = std.f64.sqrt(v[0] * v[0] + v[1] * v[1])
+        g.ways.push(if long > 0.0 { [v[0] / long, v[1] / long] } else { [0.0, 0.0] })
+    } }
+    let i: u64 = 255
+    while i > 0 { s = (16807 * s) % 2147483647; let j: u64 = (s % 256).to_u64(); let k: u64 = g.order[i]; g.order[i] = g.order[j]; g.order[j] = k; i -= 1 }
+    g
+}
+
+priv fn grain_at(g: Grain, channel: u64, x: f64, y: f64) -> f64 {
+    let (fx, fy): (f64, f64) = (std.f64.floor(x), std.f64.floor(y))
+    let (rx, ry): (f64, f64) = (x - fx, y - fy)
+    let (x0, y0): (u64, u64) = ((fx - std.f64.floor(fx / 256.0) * 256.0).to_u64() & 255, (fy - std.f64.floor(fy / 256.0) * 256.0).to_u64() & 255)
+    let (x1, y1): (u64, u64) = ((x0 + 1) & 255, (y0 + 1) & 255)
+    let (i, j): (u64, u64) = (g.order[x0], g.order[x1])
+    let (sx, sy): (f64, f64) = (rx * rx * (3.0 - 2.0 * rx), ry * ry * (3.0 - 2.0 * ry))
+    let at: [u64; 4] = [g.order[(i + y0) & 255], g.order[(j + y0) & 255], g.order[(i + y1) & 255], g.order[(j + y1) & 255]]
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4 { let q: [f64; 2] = g.ways[channel * 256 + at[k]]; v[k] = (rx - (k % 2).to_f64()) * q[0] + (ry - (k / 2).to_f64()) * q[1] }
+    let (a, c): (f64, f64) = (v[0] + sx * (v[1] - v[0]), v[2] + sx * (v[3] - v[2]))
+    a + sy * (c - a)
+}
+
+@inline(never)
+priv fn noise(mut f: Flow, b: Bench, n: Node, linear: bool) -> Pane {
+    let out: Pane = Pane { px: Vec.filled<u32>(b.w * b.h, 0), linear }
+    let often: [f64; 2] = two_of(n, "baseFrequency", 0.0)
+    let times: u64 = std.f64.clamp(far(n, "numOctaves", 1.0, 1.0), 0.0, 9.0).to_u64()
+    if n.attr("stitchTiles") == .Some("stitch") { f.css.say(n.line, "`stitchTiles` does nothing yet") }
+    if often[0] < 0.0 || often[1] < 0.0 { return out }
+    let .Some(back) = b.tf.invert() else { return out }
+    if !afford(mut f, n.line, Area { x0: 0, y0: 0, x1: b.w * (times + 1), y1: b.h * 4 }) { return out }
+    let flat: bool = n.attr("type") == .Some("fractalNoise")
+    let g: Grain = grain_of(far(n, "seed", 1.0, 0.0))
+    for y in 0..b.h { for x in 0..b.w {
+        let q: svg.Pt = back.apply(x.to_f64() + b.x + 0.5, y.to_f64() + b.y + 0.5)
+        q = svg.Pt { x: q.x + 0.5, y: q.y + 0.5 }
+        let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for c in 0..4 {
+            let (px, py, by): (f64, f64, f64) = (q.x * often[0], q.y * often[1], 1.0)
+            for _ in 0..times {
+                let t: f64 = grain_at(g, c, px, py)
+                v[c] += (if flat { t } else { t.abs() }) / by
+                px *= 2.0
+                py *= 2.0
+                by *= 2.0
+            }
+            if flat { v[c] = (v[c] + 1.0) / 2.0 }
+        }
+        out.px[y * b.w + x] = packed(Color { r: v[0], g: v[1], b: v[2], a: v[3] })
+    } }
+    out
+}
+
+/// The picture of an `<feImage>`, in the place of its step.
+@inline(never)
+priv fn shown_pane(mut f: Flow, mut art: Art, b: Bench, n: Node) -> Pane {
+    let out: Pane = Pane { px: Vec.filled<u32>(b.w * b.h, 0) }
+    let name: str = href_of(n)
+    if name == "" { f.css.say(n.line, "`<feImage>` has no `href`"); return out }
+    if name.starts_with("#") { f.css.say(n.line, "`<feImage>` of an element does nothing yet: `$name`"); return out }
+    let which: u32 = find_picture(mut f, name, n.line)
+    if which == NO_NODE { return out }
+    let at: Rect = place_of_step(b, n, b.room)
+    if !(at.w > 0.0) || !(at.h > 0.0) { return out }
+    let cv: svg.Canvas = svg.Canvas { width: b.w, height: b.h, pixels: Vec.filled<u8>(b.w * b.h * 4, 0) }
+    let _ = pour_inlay(mut cv, mut art, mut f, which, n, at, svg.tf_mul(svg.tf_translate(-b.x, -b.y), b.tf), 1.0, false)
+    for i in 0..out.px.len() { out.px[i] = px_at(cv, i % b.w, i / b.w) }
+    out
+}
