@@ -1,0 +1,422 @@
+/// Text inside an SVG. It is shaped like the text of a page, with frames that are made for the moment, and then every
+/// letter gets the place that the SVG gives it. Chromium's own answers about places were the example.
+namespace leech
+
+/// An element of the text: `<text>` itself, a `<tspan>` or an `<a>`.
+priv struct Span {
+    priv node: u32,
+    priv frame: u32,
+    /// The element around it, in the same list; itself for the outermost.
+    priv up: u64,
+    /// Its steps, from the first up to `to`.
+    priv from: u64,
+    priv to: u64 = 0,
+    /// The numbers in `x`, `y`, `dx`, `dy` and `rotate`.
+    priv lists: Vec<Vec<f64>> = [],
+    /// How far its letters go down, by `baseline-shift` and by the baseline that they hang on.
+    priv shift: f64 = 0.0,
+    priv drop: f64 = 0.0,
+    /// How far they reach above and below the baseline.
+    priv above: f64 = 0.0,
+    priv below: f64 = 0.0,
+    /// `textLength`.
+    priv long: Option<f64> = .None,
+    /// How see-through it is within the text.
+    priv thin: f64 = 1.0,
+}
+
+/// Letters that go to a place of their own. They have a frame of their own, by which their glyphs are found again.
+@derive(Copy)
+priv struct LetterSpot { priv span: u64, priv x: Option<f64> = .None, priv y: Option<f64> = .None, priv dx: f64 = 0.0, priv dy: f64 = 0.0, priv turn: f64 = 0.0 }
+
+/// A glyph in its place. `wide` is how much it is stretched.
+@derive(Copy)
+priv struct Put { priv cell: Cell, priv span: u64, priv x: f64, priv y: f64, priv turn: f64, priv wide: f64 = 1.0 }
+
+priv struct Label {
+    priv first: u32,
+    priv row: Row = Row {},
+    priv spans: Vec<Span> = [],
+    /// The span or the spot of each frame, counted from `first`.
+    priv owner: Vec<u64> = [],
+    priv spots: Vec<LetterSpot> = [],
+    priv puts: Vec<Put> = [],
+    /// How many pixels one step in the drawing is, which fonts are rounded by.
+    priv scale: f64,
+}
+
+/// Draws a `<text>`.
+@inline(never)
+priv fn draw_label(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, s: Style, reach: [f64; 2]) {
+    let (frames, styles): (u64, u64) = (f.frames.len(), f.styles.len())
+    let t: svg.Transform = all.tf
+    let scale: f64 = std.f64.sqrt((t.a * t.a + t.b * t.b + t.c * t.c + t.d * t.d) / 2.0)
+    let l: Label = set_label(d, mut f, node, s, if scale > 0.0 && scale.is_finite() { scale } else { 1.0 }, reach)
+    if f.fonts.len() > 0 {
+        let layers: u64 = all.under.len()
+        if s.opacity < 1.0 { let _ = start_layer(mut f, mut art, mut all, d.nodes[node.to_u64()].line, s.opacity, .None) }
+        ink_label(d, mut f, mut art, mut all, l, reach)
+        if all.under.len() > layers { end_layer(mut art, mut all) }
+    }
+    f.frames.truncate(frames)
+    f.styles.truncate(styles)
+    f.faces.truncate(styles)
+}
+
+/// Shapes a text and places its letters. Its frames stay behind the others until the text is drawn.
+priv fn set_label(d: Dom, mut f: Flow, node: u32, s: Style, scale: f64, reach: [f64; 2]) -> Label {
+    let l: Label = Label { first: f.frames.len().to_u32(), scale }
+    open_span(d, mut f, mut l, node, s.clone(), 0, reach)
+    gather_label(d, mut f, mut l, 0, reach)
+    l.spans[0].to = l.row.steps.len()
+    // The space at the end does not count.
+    let n: u64 = l.row.steps.len()
+    while n > 0 && !is_text(l.row.steps[n - 1]) { n -= 1 }
+    if n > 0 && l.row.steps[n - 1].kind == .Space && !keeps_space(f, l.row.steps[n - 1].frame) { l.row.steps.truncate(n - 1) }
+    // Eight letters are as much work as a shape.
+    f.css.shapes_left -= std.num.min(f.css.shapes_left, l.row.steps.len() / 8)
+    pick_fonts(f, mut l.row.steps)
+    for i in l.first.to_u64()..f.frames.len() { if f.frames[i].what == .Text { check_text(mut f, d, i.to_u32()) } }
+    find_spots(mut f, mut l)
+    place_label(d, mut f, mut l)
+    l
+}
+
+/// Starts an element of the text: its frame, its numbers and how far its letters are moved up or down.
+@inline(never)
+priv fn open_span(d: Dom, mut f: Flow, mut l: Label, node: u32, move s: Style, up: u64, reach: [f64; 2]) {
+    let n: view Node = d.nodes[node.to_u64()]
+    let lists: Vec<Vec<f64>> = []
+    for (name, whole) in [("x", reach[0]), ("y", reach[1]), ("dx", reach[0]), ("dy", reach[1]), ("rotate", 1.0)] { lists.push(numbers(n, name, whole, s.text.size)) }
+    if n.attr("writing-mode") is .Some(v) { if v.starts_with("vertical") || v.starts_with("tb") { f.css.say(n.line, "`writing-mode: $v` is not supported") } }
+    if s.decoration != "none" { f.css.say(n.line, "`text-decoration` inside an SVG is not drawn") }
+    let one: Span = Span { node, frame: 0, up, from: l.row.steps.len(), lists: move lists }
+    if n.attr("textLength") is .Some(_) {
+        let v: f64 = far(n, "textLength", reach[0], -1.0)
+        if v >= 0.0 { one.long = .Some(v) }
+    }
+    let kind: str = if s.align_base != "auto" && s.align_base != "baseline" { s.align_base.clone() } else { s.text.base.clone() }
+    // `auto` is what the `<text>` has, not what is around it.
+    if kind == "auto" && l.spans.len() > 0 { kind = f.look(l.spans[0].frame).text.base.clone() }
+    let size: f64 = s.text.size
+    let (rise, percent): (Size, str) = (s.base_shift, s.base_word.clone())
+    if l.spans.len() > 0 { one.thin = l.spans[up].thin * s.opacity }
+    let style: u32 = add_style(mut f, move s)
+    let face: u32 = f.faces[style.to_u64()]
+    let (a, b, _): (f64, f64, f64) = if f.fonts.len() == 0 { (size * l.scale, 0.0, 0.0) } else { font_box(f, face, size * l.scale) }
+    one.above = a / l.scale
+    one.below = b / l.scale
+    let high: f64 = one.above + one.below
+    let raised: f64 = match percent { "super" => high / 2.0, "sub" => -high / 2.0, _ => px_or(rise, size, 0.0) }
+    one.shift = (if l.spans.len() == 0 { 0.0 } else { l.spans[up].shift }) - raised
+    one.drop = match kind {
+        "middle" => x_height_of(f, style) / 2.0, "central" => (one.above - one.below) / 2.0, "hanging" => one.above * 0.8, "mathematical" => one.above / 2.0,
+        "text-before-edge" | "before-edge" => one.above, "text-after-edge" | "after-edge" | "ideographic" => -one.below, _ => 0.0,
+    }
+    one.frame = add_frame(mut f, node, .Inline, style, if l.spans.len() == 0 { NO_NODE } else { l.spans[up].frame })
+    l.owner.push(l.spans.len())
+    l.spans.push(move one)
+}
+
+/// The numbers in a list, with percentages of `whole` and `em` of the letters it is about.
+priv fn numbers(n: Node, name: str, whole: f64, em: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let text: str = (n.attr(name) ?? "").replace(",", " ").replace("\n", " ").replace("\t", " ")
+    for t in split_top(text, ' ') {
+        if t == "" { continue }
+        if plain(t, Around {}) is .Some(k) { out.push(k); continue }
+        match length(t, Around { em }) { .Some(.Len { px, pct }) => out.push(px + pct / 100.0 * whole), _ => break }
+    }
+    out
+}
+
+/// Takes in the text of a span and the spans in it.
+priv fn gather_label(d: Dom, mut f: Flow, mut l: Label, at: u64, reach: [f64; 2]) {
+    let node: u64 = l.spans[at].node.to_u64()
+    for i in 0..d.nodes[node].kids.len() {
+        let k: u32 = d.nodes[node].kids[i]
+        if d.nodes[k.to_u64()].tag == "" { gather_words(d, mut f, mut l, at, k); continue }
+        if !start_inner(d, mut f, mut l, at, k, reach) { continue }
+        let me: u64 = l.spans.len() - 1
+        gather_label(d, mut f, mut l, me, reach)
+        end_inner(f, mut l, at, me)
+    }
+}
+
+@inline(never)
+priv fn gather_words(d: Dom, mut f: Flow, mut l: Label, at: u64, k: u32) {
+    let frame: u32 = add_frame(mut f, l.spans[at].node, .Text, f.frames[l.spans[at].frame.to_u64()].style, l.spans[at].frame)
+    // There is one line, whatever is kept.
+    f.frames[frame.to_u64()].text = d.nodes[k.to_u64()].text.replace("\r", "").replace("\n", " ").replace("\t", " ")
+    l.owner.push(at)
+    gather_text(f, frame, mut l.row)
+}
+
+@inline(never)
+priv fn start_inner(d: Dom, mut f: Flow, mut l: Label, at: u64, k: u32, reach: [f64; 2]) -> bool {
+    let n: view Node = d.nodes[k.to_u64()]
+    if n.tag is "title" | "desc" | "metadata" { return false }
+    if !(n.tag is "tspan" | "a") { f.css.say(n.line, "`<${n.tag}>` inside a `<text>` is not drawn"); return false }
+    if f.css.shapes_left == 0 { return false }
+    f.css.shapes_left -= 1
+    let up: Style = f.look(l.spans[at].frame).to_owned()
+    let s: Style = f.css.style(d, k, "", .Some(up), .None)
+    if s.display == "none" { return false }
+    let own: Vec<u64> = ghosts_for(s)
+    open_span(d, mut f, mut l, k, move s, at, reach)
+    let frame: u32 = l.spans[l.spans.len() - 1].frame
+    for way in own { add_ghost(mut l.row, frame, way) }
+    l.row.steps.push(Step { kind: .Open, frame, way: BN })
+    true
+}
+
+@inline(never)
+priv fn end_inner(f: Flow, mut l: Label, at: u64, me: u64) {
+    let frame: u32 = l.spans[me].frame
+    l.row.steps.push(Step { kind: .Close, frame, way: BN })
+    let own: Vec<u64> = ghosts_for(f.look(frame))
+    for z in 0..own.len() { add_ghost(mut l.row, l.spans[at].frame, close_of(own[own.len() - 1 - z])) }
+    l.spans[me].to = l.row.steps.len()
+}
+
+/// Finds out which letters get a place of their own, and gives those a frame.
+@inline(never)
+priv fn find_spots(mut f: Flow, mut l: Label) {
+    let steps: u64 = l.row.steps.len()
+    let given: bool = false
+    for s in l.spans { for x in s.lists { if x.len() > 0 { given = true } } }
+    // Numbers are counted by letters, and one beyond 16 bits counts twice.
+    let nth: Vec<u64> = []
+    let count: u64 = 0
+    for x in l.row.steps { nth.push(count); if is_text(x) { count += if x.c > 0xFFFF { 2 } else { 1 } } }
+    let words: Vec<u64> = l.owner.clone()
+    // From here on `owner` tells the spot of a frame.
+    let last: u32 = NO_NODE
+    let now: u32 = NO_NODE
+    let turn: f64 = 0.0
+    for i in 0..steps {
+        if !is_text(l.row.steps[i]) { continue }
+        let frame: u32 = l.row.steps[i].frame
+        let span: u64 = words[(frame - l.first).to_u64()]
+        let spot: LetterSpot = LetterSpot { span }
+        if given {
+            let got: [Option<f64>; 5] = [.None, .None, .None, .None, .None]
+            let k: u64 = span
+            loop {
+                let one: view Span = l.spans[k]
+                let place: u64 = nth[i] - nth[one.from]
+                for z in 0..5 {
+                    if got[z] is .Some(_) || one.lists[z].len() == 0 { continue }
+                    // The last turn goes for all that follows.
+                    if place < one.lists[z].len() { got[z] = .Some(one.lists[z][place]) } else if z == 4 { got[z] = .Some(one.lists[z][one.lists[z].len() - 1]) }
+                }
+                if one.up == k { break }
+                k = one.up
+            }
+            spot = LetterSpot { span, x: got[0], y: got[1], dx: got[2] ?? 0.0, dy: got[3] ?? 0.0, turn: got[4] ?? 0.0 }
+        }
+        let apart: bool = spot.x is .Some(_) || spot.y is .Some(_) || spot.dx != 0.0 || spot.dy != 0.0 || spot.turn != turn
+        if frame != last || apart {
+            last = frame
+            turn = spot.turn
+            now = frame
+            if apart {
+                now = add_frame(mut f, l.spans[span].node, .Text, f.frames[frame.to_u64()].style, l.spans[span].frame)
+                l.owner.push(0)
+            }
+            l.owner[(now - l.first).to_u64()] = l.spots.len()
+            l.spots.push(spot)
+        }
+        l.row.steps[i].frame = now
+    }
+}
+
+/// Shapes the text and puts it in its place, step by step as SVG 2 says: first as one line; then `dx` and `dy`, and
+/// `textLength`; then `x` and `y`, where a new part starts; and last every part goes to its anchor.
+@inline(never)
+priv fn place_label(d: Dom, mut f: Flow, mut l: Label) {
+    let root: u32 = l.spans[0].frame
+    let both: bool = l.row.both || f.look(root).text.rtl || f.look(root).bidi == "plaintext"
+    let steps: Vec<Step> = []
+    // The directions that are open: a new part closes them and opens them again.
+    let ways: Vec<u64> = []
+    if f.look(root).bidi is "bidi-override" | "isolate-override" {
+        both = true
+        ways.push(if f.look(root).text.rtl { RLO } else { LRO })
+        steps.push(Step { kind: .Open, frame: root, way: ways[0], ghost: true })
+    }
+    let (seen, open): (u32, bool) = (NO_NODE, false)
+    for x in l.row.steps {
+        if is_text(x) && x.frame != seen {
+            let p: LetterSpot = l.spots[l.owner[(x.frame - l.first).to_u64()]]
+            if seen != NO_NODE && (p.x is .Some(_) || p.y is .Some(_)) {
+                // A part does not run together with the one before it, nor does it turn that around.
+                for z in 0..ways.len() { steps.push(Step { kind: .Open, frame: root, way: close_of(ways[ways.len() - 1 - z]), ghost: true }) }
+                if open { steps.push(Step { kind: .Open, frame: root, way: PDI, ghost: true }) }
+                steps.push(Step { kind: .Open, frame: root, way: if f.look(root).text.rtl { RLI } else { LRI }, ghost: true })
+                for w in ways { steps.push(Step { kind: .Open, frame: root, way: w, ghost: true }) }
+                open = true
+            }
+            seen = x.frame
+        }
+        if x.ghost { if x.way is PDI | PDF { ways.truncate(ways.len().saturating_sub(1)) } else { ways.push(x.way) } }
+        steps.push(x)
+    }
+    if open { steps.push(Step { kind: .Open, frame: root, way: PDI, ghost: true }) }
+    if both { let _ = set_levels(f, root, mut steps) }
+    set_scripts(mut steps)
+    // What keeps parts from each other counts for the order.
+    let cells: Vec<Cell> = [c for c in shape_steps(d, mut f, steps) if c.kind is .Glyph | .Space | .Wall]
+    let list: Vec<Cell> = []
+    let nth: Vec<Option<u64>> = []
+    for c in cells { if c.kind == .Wall { nth.push(.None) } else { nth.push(.Some(list.len())); list.push(c) } }
+    if list.len() == 0 { return }
+    let order: Vec<u64> = []
+    for i in drawn_order([c.level for c in cells]) { if nth[i] is .Some(k) { order.push(k) } }
+    let spot_at: Vec<LetterSpot> = [l.spots[l.owner[(c.frame - l.first).to_u64()]] for c in list]
+    let puts: Vec<Put> = [Put { cell: list[i], span: spot_at[i].span, x: 0.0, y: 0.0, turn: spot_at[i].turn } for i in 0..list.len()]
+    let x: f64 = 0.0
+    for i in order { puts[i].x = x; x += list[i].w }
+    let (mx, my): (f64, f64) = (0.0, 0.0)
+    let told: u64 = 0
+    for i in 0..puts.len() {
+        // A letter that went into the glyph before it still moves what follows.
+        let at: u64 = l.owner[(list[i].frame - l.first).to_u64()]
+        while told <= at { mx += l.spots[told].dx; my += l.spots[told].dy; told += 1 }
+        puts[i].x += mx
+        puts[i].y = my
+    }
+    // From the inside out.
+    for k in 0..l.spans.len() {
+        let at: u64 = l.spans.len() - 1 - k
+        let .Some(long) = l.spans[at].long else { continue }
+        let cost: u64 = (puts.len() + l.spans.len()) / 1000
+        if cost >= f.css.shapes_left { f.css.shapes_left = 0; break }
+        f.css.shapes_left -= cost
+        stretch(d, l, at, long, order, mut puts)
+    }
+    // Letters that run to the left are together at the left edge of their run, as in Chromium, unless `textLength`
+    // or `rotate` parts them.
+    let edge: Vec<f64> = [p.x for p in puts]
+    // Whether `textLength` puts room between the letters of each span.
+    let parted: Vec<bool> = []
+    for one in l.spans { parted.push((parted.len() > 0 && parted[one.up]) || (one.long is .Some(_) && d.nodes[one.node.to_u64()].attr("lengthAdjust") != .Some("spacingAndGlyphs"))) }
+    for i in 0..puts.len() {
+        if list[i].level % 2 == 0 || (i > 0 && list[i].frame == list[i - 1].frame && list[i].level == list[i - 1].level) || puts[i].turn != 0.0 || parted[spot_at[i].span] { continue }
+        for k in i + 1..puts.len() { if list[k].frame != list[i].frame || list[k].level != list[i].level { break }; edge[i] = std.f64.min(edge[i], puts[k].x) }
+    }
+    // Where each part starts.
+    let starts: Vec<u64> = [0]
+    mx = 0.0
+    my = 0.0
+    for i in 0..puts.len() {
+        if i == 0 || list[i].frame != list[i - 1].frame {
+            let p: LetterSpot = spot_at[i]
+            if p.x is .Some(v) { mx = v + p.dx - edge[i] }
+            if p.y is .Some(v) { my = v + p.dy - puts[i].y }
+            if i > 0 && (p.x is .Some(_) || p.y is .Some(_)) { starts.push(i) }
+        }
+        puts[i].x += mx
+        edge[i] += mx
+        puts[i].y += my
+    }
+    starts.push(puts.len())
+    for k in 1..starts.len() {
+        let (from, to): (u64, u64) = (starts[k - 1], starts[k])
+        let (lo, hi): (f64, f64) = (1e300, -1e300)
+        for i in from..to { lo = std.f64.min(lo, puts[i].x); hi = std.f64.max(hi, puts[i].x + list[i].w * puts[i].wide) }
+        let s: view TextStyle = f.look(list[from].frame).text
+        let by: f64 = edge[from] - (match s.anchor { "middle" => (lo + hi) / 2.0, "end" => if s.rtl { lo } else { hi }, _ => if s.rtl { hi } else { lo } })
+        for i in from..to {
+            puts[i].x += by
+            // Raised by whole pixels, and a baseline counted in parts of 64, as in Chromium.
+            let one: view Span = l.spans[puts[i].span]
+            puts[i].y += std.f64.floor(one.shift * l.scale + 0.5) / l.scale + std.f64.floor(one.drop * l.scale * 64.0) / 64.0 / l.scale
+        }
+    }
+    l.puts = move puts
+}
+
+/// Makes what is in span `k` as long as `textLength` says, with more room between the letters or with wider letters, and
+/// moves what follows.
+priv fn stretch(d: Dom, l: Label, k: u64, long: f64, order: Vec<u64>, mut puts: Vec<Put>) {
+    let glyphs: bool = d.nodes[l.spans[k].node.to_u64()].attr("lengthAdjust") == .Some("spacingAndGlyphs")
+    let (lo, hi, count, end): (f64, f64, f64, u64) = (1e300, -1e300, 0.0, 0)
+    // What has a length of its own counts as one letter.
+    let fresh: Vec<bool> = Vec.filled(puts.len(), false)
+    // For each span the one right inside `k` that has a length and holds it, or else `k`; nothing for those outside.
+    let held: Vec<Option<u64>> = []
+    for s in 0..l.spans.len() {
+        let up: Option<u64> = if s == k { .Some(k) } else if s < k || l.spans[s].up < k { .None } else { held[l.spans[s].up] }
+        held.push(if up == .Some(k) && l.spans[s].long is .Some(_) { .Some(s) } else { up })
+    }
+    let mine: Vec<Option<u64>> = [held[p.span] for p in puts]
+    let known: Vec<bool> = Vec.filled(l.spans.len(), false)
+    for z in 0..order.len() {
+        let i: u64 = order[z]
+        let .Some(h) = mine[i] else { continue }
+        end = z
+        lo = std.f64.min(lo, puts[i].x)
+        hi = std.f64.max(hi, puts[i].x + puts[i].cell.w * puts[i].wide)
+        if h == k { fresh[i] = !puts[i].cell.tied } else if !known[h] { known[h] = true; fresh[i] = true }
+        if fresh[i] { count += 1.0 }
+    }
+    if hi < lo || (glyphs && hi == lo) || (!glyphs && count < 2.0) { return }
+    let by: f64 = if glyphs { long / (hi - lo) } else { (long - hi + lo) / (count - 1.0) }
+    let moved: f64 = 0.0
+    for z in 0..order.len() {
+        let i: u64 = order[z]
+        if mine[i] is .None { if z > end { puts[i].x += if glyphs { (hi - lo) * (by - 1.0) } else { by * count } }; continue }
+        if glyphs { puts[i].x = lo + (puts[i].x - lo) * by; puts[i].wide *= by; continue }
+        // A mark goes with its letter, and there is room after the last letter too.
+        puts[i].x += if puts[i].cell.tied && moved != 0.0 { moved - by } else { moved }
+        if fresh[i] { moved += by }
+    }
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+/// Draws the glyphs, each element with its own colours. Gradients go over the whole text.
+@inline(never)
+priv fn ink_label(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, l: Label, reach: [f64; 2]) {
+    let over: svg.BBox = svg.bbox_empty()
+    for p in l.puts {
+        let one: view Span = l.spans[p.span]
+        let t: svg.Transform = svg.tf_mul(svg.tf_mul(svg.tf_translate(p.x, p.y), svg.tf_scale(p.wide, 1.0)), svg.tf_rotate_deg(p.turn))
+        for (x, y) in [(0.0f64, -one.above), (p.cell.w, -one.above), (0.0, one.below), (p.cell.w, one.below)] { let q: svg.Pt = t.apply(x, y); svg.bbox_include(mut over, q.x, q.y) }
+    }
+    let i: u64 = 0
+    let path: svg.PathBuf = svg.path_buf_new(256)
+    while i < l.puts.len() {
+        let (span, wide): (u64, f64) = (l.puts[i].span, l.puts[i].wide)
+        path.clear()
+        while i < l.puts.len() && l.puts[i].span == span && l.puts[i].wide == wide { add_letter(f, all.tf, l.puts[i], mut path); i += 1 }
+        let s: Style = f.look(l.spans[span].frame).to_owned()
+        ink_shape(d, mut f, mut art, mut all, d.nodes[l.spans[span].node.to_u64()], s, path, reach, .Some(over), l.spans[span].thin, wide)
+    }
+}
+
+/// Adds a glyph to `path`, in the measures of the drawing. On an upright drawing it stands on whole pixels down and
+/// quarters across, as text on a page does.
+priv fn add_letter(f: Flow, tf: svg.Transform, p: Put, mut path: svg.PathBuf) {
+    let c: Cell = p.cell
+    if c.kind != .Glyph { return }
+    let s: view Style = f.look(c.frame)
+    let one: view Font = f.fonts[c.font.to_u64()]
+    let k: f64 = s.text.size / one.upem
+    let slant: bool = leans(f, c, s)
+    if p.turn == 0.0 && tf.b == 0.0 && tf.c == 0.0 && tf.a != 0.0 && tf.d != 0.0 {
+        let at: svg.Pt = tf.apply(p.x + c.dx * p.wide, p.y - c.dy)
+        let (x, y): (f64, f64) = ((std.f64.floor(at.x * 4.0 + 0.5) / 4.0 - tf.e) / tf.a, (std.f64.round(at.y) - tf.f) / tf.d)
+        if !slant && p.wide == 1.0 { one.outline(c.glyph, x, y, k, mut path); return }
+        let from: u64 = path.cmds.len()
+        one.outline(c.glyph, 0.0, 0.0, k, mut path)
+        bend(mut path, from, svg.Transform { a: p.wide, b: 0.0, c: if slant { -0.25 * p.wide } else { 0.0 }, d: 1.0, e: x, f: y })
+        return
+    }
+    let from: u64 = path.cmds.len()
+    one.outline(c.glyph, 0.0, 0.0, k, mut path)
+    let own: svg.Transform = svg.Transform { a: 1.0, b: 0.0, c: if slant { -0.25 } else { 0.0 }, d: 1.0, e: c.dx, f: -c.dy }
+    // A letter is turned first and made wider after.
+    bend(mut path, from, svg.tf_mul(svg.tf_mul(svg.tf_mul(svg.tf_translate(p.x, p.y), svg.tf_scale(p.wide, 1.0)), svg.tf_rotate_deg(p.turn)), own))
+}

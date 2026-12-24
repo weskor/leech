@@ -70,7 +70,9 @@ Done:
 - `drawing.blood`: draws an SVG shape by shape: colours, opacity, `<use>`, `<symbol>` and inner `<svg>` with their boxes and what they
   cut off, `preserveAspectRatio`, linear and radial gradients from anywhere on the page. The `svg` package only reads paths, widens strokes and
   fills outlines. `dashes.blood`: strokes with `stroke-dasharray`, as a path of their own,
-  as `svg` widens whole ones only. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
+  as `svg` widens whole ones only. `label.blood`: `<text>`, `<tspan>` and `<a>`, shaped like the text of a page with frames made for the moment, then
+  put in place by Chromium's rules: lists in `x`, `y`, `dx`, `dy` and `rotate`, `text-anchor`, `dominant-baseline`, `baseline-shift`,
+  `textLength`, `paint-order`, gradients, both directions. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
 - `check.blood`: `find_faults`, for what is wrong with a page that is drawn as it asks: `overflow`, `wide` (the
   page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
   or in the colour of its background). Contrast comes from painting the page without its text and with a block
@@ -90,7 +92,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens, floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
-`<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
+`<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
 dotted underlines, sliders and date fields. Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -102,7 +104,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<text>` inside an SVG.
+Next: clips, masks, patterns and markers inside an SVG.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -129,6 +131,12 @@ pixels: 19 have more than 20 pixels off by over a quarter of the scale. Of 1,200
 `stroke-miterlimit` too, 28 have, and one of those more than 100, by its dashes. One difference on purpose: a gradient kept in a `display: none` SVG works here.
 20,000 damaged drawings: no failures. A page gets at most 100,000 elements in its SVGs, with those a `<use>` repeats, and then a report.
 
+Of text in drawings: 1,248 random ones of 200 by 120 in Latin and Arabic, with nested `<tspan>`s and nearly every attribute above, against Chromium's
+pixels without hinting. Allowing a shift of one pixel, 14 have more than 150 pixels off by over a third of the scale and 71 more than 60. Those
+looked at were a pixel up or down, or `textLength` with lists. Of 16,000 damaged pages with six
+of these each and real fonts, 4 stopped the program, over two older mistakes with wide characters; a third was found by reading. After the
+fixes 10,000 other pages had no failures.
+
 Of dashes: 1,200 random drawings of 100 by 100 against Chromium's pixels. 135 have more than 20 pixels off by over a quarter of the scale,
 nearly all by small amounts: dense dashes on curves, which Chromium measures more coarsely (measuring finer here changes nothing), and strokes that
 run over themselves. 20,000 damaged paths and dash lists: no failures. A page gets at most 300,000 dashes, then a report.
@@ -136,7 +144,7 @@ run over themselves. 20,000 damaged paths and dash lists: no failures. A page ge
 Fuzzed with text in both directions: 15,400 damaged pages, 60,000 damaged GSUB and as many GPOS tables, and 2,000 pages in five
 scripts with a damaged font. No failures. A paragraph of 30,000 Arabic words takes 0.46 s, and 20,000 accents on one letter end with a report.
 
-Of the checks: they look at text, and at boxes only for sticking out. A cut-off picture, text over other text, and
+Of the checks: they look at text, and at boxes only for sticking out. Text inside an SVG is not looked at. A cut-off picture, text over other text, and
 the contrast of icons are not looked at. Against Chromium on the ten pages and a page of faults, the 241 texts
 on plain colours gave the same verdict, and the same contrast where it was too low, apart from a disabled button, which is skipped on
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.
