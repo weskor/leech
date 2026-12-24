@@ -91,6 +91,7 @@ Done:
   is open, a block with the rest.
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
   a page that has them is styled once before layout (`count_page`). `counter(list-item)` is the number of the marker; Chromium forgets `value` there.
+  The marks per language were asked of Chromium for every code of two or three letters, and for all regions of those of two.
 - `motion.blood`: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
 - `travel.blood`: `offset` in all its parts: `path()`, `ray()`, shapes, boxes and `url()`, on boxes of the page and in drawings. The place is found once all boxes are placed (`lead_all`) and is
