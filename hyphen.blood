@@ -1,0 +1,121 @@
+/// `hyphens: auto`: where words may be parted at the end of a line, by the patterns that TeX has for American English.
+namespace leech
+
+/// The patterns, once a page has asked for them. Letters take five bits each, and the numbers between them four.
+priv struct Parting { priv marks: Map<u64, u64>, priv whole: Map<str, str> }
+
+priv fn read_patterns() -> Parting {
+    let out: Parting = Parting { marks: Map.new(), whole: Map.new() }
+    for row in PATTERNS {
+        let (key, nums, at): (u64, u64, u64) = (0, 0, 0)
+        for i in 0..=row.len() {
+            let c: u8 = if i < row.len() { row.byte(i) } else { ' ' }
+            if c == ' ' { let _ = out.marks.insert(key, nums); key = 0; nums = 0; at = 0 }
+            else if c >= '0' && c <= '9' { nums |= (c - '0').to_u64() << (at * 4) }
+            else { key = key << 5 | letter_key(c); at += 1 }
+        }
+    }
+    for row in WHOLE_WORDS { for word in split_top(row, ' ') { let _ = out.whole.insert(word.replace("-", ""), word.clone()) } }
+    out
+}
+
+priv fn letter_key(c: u8) -> u64 { if c == '.' { 27 } else { (c - 'a').to_u64() + 1 } }
+
+/// The longest pattern, with its dots.
+priv const LONGEST: u64 = 9
+
+/// After how many letters a word of small letters may be parted, as bits. Two letters stay before, and three behind.
+priv fn word_parts(p: Parting, word: str) -> u64 {
+    let n: u64 = word.len()
+    if n < 5 || n > 60 { return 0 }
+    let out: u64 = 0
+    if p.whole.contains(word) {
+        let way: str = p.whole.get(word) ?? ""
+        let at: u64 = 0
+        for i in 0..way.len() { if way.byte(i) == '-' { out |= 1u64 << at } else { at += 1 } }
+    } else {
+        let marks: [u8; 64] = [0; 64]
+        // The word stands between two dots.
+        for from in 0..n + 2 {
+            let key: u64 = 0
+            for to in from..std.num.min(from + LONGEST, n + 2) {
+                key = key << 5 | letter_key(if to == 0 || to == n + 1 { '.' } else { word.byte(to - 1) })
+                let left: u64 = p.marks.get(key) ?? 0
+                if left != 0 {
+                    let at: u64 = from
+                    while left != 0 { marks[at] = std.num.max(marks[at], (left & 15).to_u8()); left >>= 4; at += 1 }
+                }
+            }
+        }
+        for i in 1..n { if marks[i + 1] % 2 == 1 { out |= 1u64 << i } }
+    }
+    (out & ((1u64 << (n - 2)) - 1)) >> 2 << 2
+}
+
+/// The language the text of a frame is in, in small letters.
+priv fn tongue(d: Dom, f: Flow, id: u32) -> str {
+    let k: u32 = f.frames[id.to_u64()].node
+    while k != NO_NODE {
+        if d.nodes[k.to_u64()].attr("lang") is .Some(v) { return lower(v) }
+        k = d.nodes[k.to_u64()].parent
+    }
+    ""
+}
+
+/// Punctuation around a word, which is not part of it.
+priv fn around_word(c: u32) -> bool {
+    if c < 0x80 { return !((c >= '0' && c <= '9') || (c | 32) >= 'a' && (c | 32) <= 'z') }
+    c < 0xC0 || (c >= 0x2010 && c < 0x2070) || (c >= 0x3001 && c < 0x3020)
+}
+
+/// Marks the letters after which a word may be parted. A word with a capital at its start stays whole, as in Chromium.
+priv fn part_words(d: Dom, mut f: Flow, mut steps: Vec<Step>) {
+    let frame: u32 = NO_NODE
+    let on: bool = false
+    let limits: [u8; 3] = [5, 2, 2]
+    // Where the letters start that no line can end between, and the character before.
+    let from: u64 = 0
+    let last: u32 = 0
+    for i in 0..=steps.len() {
+        let ends: bool = i == steps.len() || steps[i].kind != .Glyph || steps[i].frame != frame || steps[i].c == 0xAD || steps[i].c == 0x200B
+        if ends || (last != 0 && splits_between(last, steps[i].c)) {
+            if on && i >= from + 5 { part_word(mut f, mut steps, from, i, limits) }
+            from = if ends && i < steps.len() && steps[i].kind != .Glyph { i + 1 } else { i }
+            last = 0
+        }
+        if i == steps.len() || steps[i].kind != .Glyph { continue }
+        if steps[i].frame != frame {
+            frame = steps[i].frame
+            let t: view TextStyle = f.look(frame).text
+            on = t.hyphens == "auto" && !t.nowrap
+            limits = t.parts
+            if on { on = knows_tongue(d, mut f, frame) }
+        }
+        last = after_letter(last, steps[i].c)
+    }
+}
+
+/// Whether there are patterns for the language of some text, and a report when there are none. Text of no language is not parted.
+@inline(never)
+priv fn knows_tongue(d: Dom, mut f: Flow, id: u32) -> bool {
+    let name: str = tongue(d, f, id)
+    if name == "" { return false }
+    let line: u32 = line_of(f, d, id)
+    if name != "en" && !name.starts_with("en-") { f.css.say(line, "`hyphens: auto` parts words only at soft hyphens: there is no dictionary for `$name` here"); return false }
+    if name != "en" && name != "en-us" { f.css.say(line, "`hyphens: auto` parts words in `$name` as in American English") }
+    if f.parting is .None { f.parting = .Some(read_patterns()) }
+    true
+}
+
+priv fn part_word(mut f: Flow, mut steps: Vec<Step>, start: u64, end: u64, limits: [u8; 3]) {
+    let (from, to): (u64, u64) = (start, end)
+    while from < to && around_word(steps[from].c) { from += 1 }
+    while to > from && around_word(steps[to - 1].c) { to -= 1 }
+    let n: u64 = to - from
+    if n < limits[0].to_u64() || steps[from].c < 'a' { return }
+    let word: str = ""
+    for k in from..to { let c: u32 = steps[k].c | 32; if steps[k].c >= 0x80 || c < 'a' || c > 'z' { return }; word.push_char(std.text.Char(c)) }
+    let .Some(p) = f.parting else { return }
+    let at: u64 = word_parts(p, word)
+    for k in 1..n { if (at >> std.num.min(k, 63)) & 1 == 1 && k >= limits[1].to_u64() && n - k >= limits[2].to_u64() { steps[from + k - 1].part = true } }
+}

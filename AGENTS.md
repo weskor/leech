@@ -52,6 +52,13 @@ Done:
   Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character, and a second one for
   `word-break: break-all`. Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
 - Soft hyphens: `Cell.shy` is the width of the hyphen, which is there only when the line ends at it. The widest line, the narrowest width and evened-out lines count it.
+- `hyphen.blood`, `hyphen_data.blood`: `hyphens: auto` for English by TeX's American patterns (`python3 bench/hyphen.py .../hyphen.en > hyphen_data.blood`) and some 110 common words by themselves. Words with
+  a capital, digit or apostrophe stay whole, and the last word of a block goes to the next line first, as in Chromium. `Cell.parted` marks such places. `boxes.py` can't check this: the Chromium of this machine has
+  no dictionary in a new profile.
+- `font-size-adjust`: `TextStyle.size` has it in it during layout and `grown` says by how much; `Cascade.style` takes it out again before anything is passed down. `line-break` is `splits_asked` in `layout.blood`; some
+  of its rules hold for `lang` `ja` and `zh` only (`TextStyle.asian`).
+- `calc-size()`: `Style.sums` keeps the calculation as text, and `box_sum` works it out when the size it starts from is known. `spans_in` answers without it. `initial-letter`: `raise_letter` makes the letter a
+  float and `trim_letter` cuts it to its ink; `Frame.push` moves the lines down, and is below 0 without such a letter.
 - `direction`, `dir`, `unicode-bidi` and all names for the start and end of a line. A box from right to left is laid out as one from
   left to right with its sides swapped, and `turn_kids` turns the places around at the end.
 - `html.blood`: tokenizer with source lines. Knows the 252 characters HTML 4 has names for and reports others. A page without a doctype is
@@ -82,7 +89,7 @@ Done:
   in `Flow.late` until all else has its place (`tie_all`). Then `worked_out` fills in its style for the box it goes by, once for everything there is to try, and `place_out` says whether it fits. A declaration with
   `anchor()` is kept as text in `Ties.calls`. A fixed box tied to one of the page scrolls along with it. `anchors-valid` works here, and not in Chromium. A name that is nowhere is reported.
 - `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
-  along a line. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
+  along a line. A page gets 100,000 steps of a pixel for lines along shapes (`slides`), then a report. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
   and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are not parted, with a report where that shows.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
@@ -95,7 +102,7 @@ Done:
   shared borders, captions, and rows and cells for what stands loose in a table.
 - `repeat.blood`: `box-decoration-break: clone` on inline boxes, by putting the ends in as cells of their own. On purpose different: a line leaves room for both ends, as the standard
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
-- `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, no gradients), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
+- `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
 - `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
@@ -116,7 +123,7 @@ Done:
 - `picture.blood`: PNG, JPEG, GIF, WebP, BMP and QOI through the `image` package, and SVG. The host hands them over as
   it does sheets; `data:` URLs need no host.
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
-  are turned upright by their EXIF. `object-fit`, `object-position`, `background-size`, `-position` and
+  are turned upright by their EXIF, unless `image-orientation: none` asks otherwise (`find_shot` keeps a second `Picture`). `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
 - `source.blood`: which file an `<img>` shows, from `srcset`, `sizes` and `<picture>`, as Chromium chooses with nothing in its cache and one
   pixel of the screen for each of the page. `wanted_pictures` names only that one, so it depends on the window.
@@ -183,7 +190,7 @@ Done:
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
-lines that break between words, `hyphens: auto` (parts words at soft hyphens only, as there is no dictionary), a `hyphenate-character` of more than one character,
+lines that break between words, `hyphens: auto` in other languages than English,
 vertical or underlined text inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
 
@@ -191,7 +198,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 123 on `bench/more/media.html`, the 41 on `bench/more/zoom.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 123 on `bench/more/media.html`, the 41 on `bench/more/zoom.html`, the 71 on `bench/more/queries.html`, the 51 on `bench/more/small.html`, the 43 on `bench/more/calc-size.html`, the 39 on `bench/more/letters.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -216,6 +223,8 @@ have a `<br>` or an empty inline box, or are a quarter of a pixel apart where a 
 
 Of soft hyphens: of 1,200 random paragraphs with them in plain words 22 have a box off, of 1,200 with elements and spaces right around them 95. With `text-wrap: balance` on all of them 30 of 500 are off
 (9 without the hyphens), with `pretty` 36 (1 without): Chromium also redoes the lines when the last but one ends in a hyphen, and what it then chooses was not found out. 8,000 damaged layouts: no failures.
+
+Of `hyphens: auto`: of 14,344 English words 233 were parted elsewhere than in Chromium, before the common words were added; of 1,200 random paragraphs, with elements, `balance` and `pretty` too, 32 have a box off.
 
 Of `revert`, `revert-layer`, `all` and the like: 160 random cascades with layers, 636,000 computed values against Chromium's. All agree but for the padding of table cells, which Chromium takes from
 `cellpadding`, as the standard does not.
