@@ -1,0 +1,437 @@
+/// CSS syntax: turns style sheets into a flat list of rules in cascade order terms. Nesting,
+/// `@layer`, `@media` and `@supports` are settled here; `@container` stays on the rule, because its
+/// answer depends on layout.
+namespace leech
+
+pub struct Decl { pub name: str, pub value: str, pub important: bool, pub line: u32 }
+
+/// `@container (width >= n)`; bounds in CSS pixels, inclusive.
+@derive(Copy)
+pub struct Within { pub min: f64, pub max: f64 }
+
+pub struct Rule {
+    pub sels: Vec<Selector>,
+    pub text: str,
+    pub decls: Vec<Decl>,
+    pub layer: u32,
+    pub within: Vec<Within>,
+    pub line: u32,
+}
+
+/// An `@property` registration.
+pub struct Registered { pub inherits: bool, pub initial: Option<str> }
+
+pub struct Sheet {
+    pub rules: Vec<Rule> = [],
+    pub layers: Vec<str> = [],
+    pub props: Map<str, Registered> = Map.new(),
+    pub problems: Vec<Problem> = [],
+}
+
+/// Something the page asked for that will not look as intended, and where it was asked.
+pub struct Problem { pub kind: str, pub node: u32, pub line: u32, pub text: str }
+
+/// Rules outside any layer win over every layer.
+pub const NO_LAYER: u32 = 0xFFFF
+
+// ── selectors ───────────────────────────────────────────────────────────────────────────────
+
+pub enum Simple {
+    Any,
+    Tag(str),
+    Class(str),
+    Id(str),
+    /// `op` is 0 for presence, else the character before `=` (`=` itself for equality).
+    Attr { name: str, op: u8, value: str },
+    Is(Vec<Selector>),
+    Not(Vec<Selector>),
+    Nth { a: i64, b: i64, last: bool, of_type: bool },
+    Root,
+    Empty,
+    Checked,
+    /// States a still picture is never in, such as `:hover`.
+    Never,
+}
+
+/// Simple selectors on one element; `comb` is how it relates to the one before it.
+pub struct Compound { pub simples: Vec<Simple>, pub comb: u8 }
+
+pub struct Selector { pub parts: Vec<Compound>, pub pseudo: str, pub spec: u32 }
+
+priv const NEVER_STATES: [str; 22] = ["hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "disabled", "invalid", "user-invalid", "placeholder-shown", "autofill", "indeterminate", "open", "-moz-focusring", "-moz-ui-invalid", "in-range", "out-of-range", "read-only", "popover-open", "default", "host"]
+
+priv fn ident_end(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len { if b[i] == '\\' { i += 2 } else if is_word(b[i]) { i += 1 } else { break } }
+    std.num.min(i, b.len)
+}
+
+priv fn unescape_ident(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' {
+            let j: u64 = i + 1
+            let code: u32 = 0
+            while j < s.len() && j < i + 7 && hex_of(s.byte(j)) < 16 { code = code * 16 + hex_of(s.byte(j)); j += 1 }
+            if j > i + 1 { if code > 0 && code < 0xD800 { out.push_char(std.text.Char(code)) }; if j < s.len() && s.byte(j) == ' ' { j += 1 }; i = j; continue }
+            i += 1
+            if i >= s.len() { break }
+        }
+        let n: u64 = std.text.scalar_len(s.byte(i))
+        out.push(s[i..i + n])
+        i += n
+    }
+    out
+}
+
+priv fn hex_of(c: u8) -> u32 { if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 16 } }
+
+/// The index just past the bracket that closes the one at `from`.
+priv fn past_close(b: [u8], from: u64) -> u64 {
+    let depth: u64 = 0
+    let i: u64 = from
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' || c == '\'' { i += 1; while i < b.len && b[i] != c { if b[i] == '\\' { i += 1 }; i += 1 } }
+        else if c == '(' || c == '[' || c == '{' { depth += 1 }
+        else if c == ')' || c == ']' || c == '}' { if depth <= 1 { return i + 1 }; depth -= 1 }
+        i += 1
+    }
+    b.len
+}
+
+/// Where the contents of a bracket end, given the index past its close. An unclosed bracket runs
+/// to the end of the text, which may finish on a multi-byte character.
+priv fn inner_end(b: [u8], open: u64, past: u64) -> u64 {
+    if past > open + 1 && (b[past - 1] == ')' || b[past - 1] == ']' || b[past - 1] == '}') { past - 1 } else { std.num.max(past, open + 1) }
+}
+
+/// Splits on `sep` outside brackets and quotes. For a space, runs count once.
+pub fn split_top(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = s
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '(' || c == '[' || c == '{' { i = past_close(b, i); continue }
+        if c == '"' || c == '\'' { i += 1; while i < b.len && b[i] != c { if b[i] == '\\' { i += 1 }; i += 1 }; i += 1; continue }
+        if c == sep || (sep == ' ' && is_space(c)) { if sep != ' ' || i > from { out.push(s[from..i].trim().clone()) }; from = i + 1 }
+        i += 1
+    }
+    if from < b.len { let last: str = s[from..b.len].trim().clone(); if last.len() > 0 || sep != ' ' { out.push(last) } }
+    out
+}
+
+pub fn parse_selectors(text: str) -> Option<Vec<Selector>> {
+    let out: Vec<Selector> = []
+    for piece in split_top(text, ',') {
+        match move parse_selector(piece) { .Some(s) => out.push(move s), .None => return .None }
+    }
+    .Some(move out)
+}
+
+priv fn best_spec(list: Vec<Selector>) -> u32 { let m: u32 = 0; for s in list { if s.spec > m { m = s.spec } }; m }
+
+priv fn parse_selector(s: str) -> Option<Selector> {
+    let b: [u8] = s
+    let parts: Vec<Compound> = []
+    let cur: Vec<Simple> = []
+    let comb: u8 = ' '
+    let pseudo: str = ""
+    let spec: u32 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if is_space(c) || c == '>' || c == '+' || c == '~' {
+            let next: u8 = ' '
+            while i < b.len && (is_space(b[i]) || b[i] == '>' || b[i] == '+' || b[i] == '~') { if !is_space(b[i]) { next = b[i] }; i += 1 }
+            if i >= b.len { break }
+            if cur.len() > 0 { parts.push(Compound { simples: std.mem.take(mut cur), comb }) } else if parts.len() > 0 { return .None }
+            comb = next
+            continue
+        }
+        if c == '*' { cur.push(.Any); i += 1; continue }
+        if c == '.' || c == '#' {
+            let e: u64 = ident_end(b, i + 1)
+            if e == i + 1 { return .None }
+            let raw: str = s[i + 1..e].clone()
+            let name: str = unescape_ident(raw)
+            if c == '.' { cur.push(.Class(move name)); spec += 1000 } else { cur.push(.Id(move name)); spec += 1_000_000 }
+            i = e
+            continue
+        }
+        if c == '[' {
+            let e: u64 = past_close(b, i)
+            let inner: str = s[i + 1..inner_end(b, i, e)].trim().clone()
+            let at: u64 = std.bytes.find_byte(inner, 0, inner.len(), '=')
+            if at >= inner.len() { cur.push(.Attr { name: inner.clone(), op: 0, value: "" }) }
+            else {
+                let op: u8 = if at > 0 && !is_word(inner.byte(at - 1)) { inner.byte(at - 1) } else { '=' }
+                let name: str = inner[0..(if op == '=' { at } else { at - 1 })].trim().clone()
+                cur.push(.Attr { name, op, value: bare(inner[at + 1..inner.len()].trim()) })
+            }
+            spec += 1000
+            i = e
+            continue
+        }
+        if c == ':' {
+            let double: bool = i + 1 < b.len && b[i + 1] == ':'
+            let from: u64 = i + (if double { 2 } else { 1 })
+            let e: u64 = ident_end(b, from)
+            let name: str = s[from..e].clone()
+            let arg: str = ""
+            if e < b.len && b[e] == '(' { let close: u64 = past_close(b, e); arg = s[e + 1..inner_end(b, e, close)].trim().clone(); e = close }
+            i = e
+            if double || name == "before" || name == "after" || name == "first-letter" || name == "first-line" { pseudo = name; spec += 1; continue }
+            if name == "is" || name == "where" || name == "not" {
+                let .Some(list) = move parse_selectors(arg) else { return .None }
+                if name != "where" { spec += best_spec(list) }
+                cur.push(if name == "not" { .Not(move list) } else { .Is(move list) })
+                continue
+            }
+            spec += 1000
+            if name == "root" { cur.push(.Root) }
+            else if name == "empty" { cur.push(.Empty) }
+            else if name == "checked" { cur.push(.Checked) }
+            else if name == "first-child" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: false }) }
+            else if name == "last-child" { cur.push(.Nth { a: 0, b: 1, last: true, of_type: false }) }
+            else if name == "first-of-type" { cur.push(.Nth { a: 0, b: 1, last: false, of_type: true }) }
+            else if name == "last-of-type" { cur.push(.Nth { a: 0, b: 1, last: true, of_type: true }) }
+            else if name.starts_with("nth-") { let (x, y) = nth_of(arg); cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
+            else if name == "enabled" || name == "link" || name == "any-link" { cur.push(.Any) }
+            else if one_of(NEVER_STATES, name) || name.starts_with("-webkit-") { cur.push(.Never) }
+            else { return .None }
+            continue
+        }
+        let e: u64 = ident_end(b, i)
+        if e == i { return .None }
+        let raw: str = s[i..e].clone()
+        cur.push(.Tag(lower(unescape_ident(raw))))
+        spec += 1
+        i = e
+    }
+    if cur.len() == 0 && pseudo != "" { cur.push(.Any) }
+    if cur.len() == 0 { return .None }
+    parts.push(Compound { simples: move cur, comb })
+    .Some(Selector { parts: move parts, pseudo, spec })
+}
+
+/// Strips matching quotes.
+priv fn bare(s: str) -> str { if s.len() >= 2 && (s.byte(0) == '"' || s.byte(0) == '\'') && s.byte(s.len() - 1) == s.byte(0) { s[1..s.len() - 1].clone() } else { s.clone() } }
+
+/// `odd`, `even`, `3`, `2n+1` as `(a, b)`.
+priv fn nth_of(arg: str) -> (i64, i64) {
+    let s: str = arg.replace(" ", "")
+    if s == "odd" { return (2, 1) }
+    if s == "even" { return (2, 0) }
+    match (try s.find("n")) {
+        .Err(_) => (0, int_or(s, 0)),
+        .Ok(at) => {
+            let head: str = s[0..at].clone()
+            let a: i64 = if head == "" || head == "+" { 1 } else if head == "-" { -1 } else { int_or(head, 0) }
+            let rest: str = s[at + 1..s.len()].clone()
+            let tail: str = rest.replace("+", "")
+            (a, if tail == "" { 0 } else { int_or(tail, 0) })
+        },
+    }
+}
+
+priv fn int_or(s: str, other: i64) -> i64 { let v: Option<i64> = try std.num.parse_i64(s); v ?? other }
+
+// ── sheets ──────────────────────────────────────────────────────────────────────────────────
+
+/// Where a stretch of CSS sits: enclosing selector, layer and container conditions.
+priv struct Place { priv parent: str, priv layer: str, priv within: Vec<Within> }
+
+priv struct Lines { priv starts: Vec<u64>, priv first: u32 }
+
+priv fn line_at(l: Lines, at: u64) -> u32 {
+    let lo: u64 = 0
+    let hi: u64 = l.starts.len()
+    while lo + 1 < hi { let mid: u64 = (lo + hi) / 2; if l.starts[mid] <= at { lo = mid } else { hi = mid } }
+    l.first + lo.to_u32()
+}
+
+pub fn parse_css(mut sh: Sheet, text: str, first_line: u32, vw: f64, vh: f64) {
+    let clean: std.bytes.Bytes = std.bytes.Bytes.new()
+    let b: [u8] = text
+    let starts: Vec<u64> = [0]
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == '/' && i + 1 < b.len && b[i + 1] == '*' {
+            while i < b.len && !(b[i] == '*' && i + 1 < b.len && b[i + 1] == '/') { clean.push_byte(if b[i] == '\n' { '\n' } else { ' ' }); if b[i] == '\n' { starts.push(clean.len()) }; i += 1 }
+            clean.push_str("  ")
+            i += 2
+            continue
+        }
+        clean.push_byte(b[i])
+        if b[i] == '\n' { starts.push(clean.len()) }
+        i += 1
+    }
+    let src: str = clean.to_str() ?? ""
+    read_block(mut sh, src, 0, src.len(), Place { parent: "", layer: "", within: [] }, Lines { starts, first: first_line }, vw, vh, 0)
+}
+
+priv fn layer_index(mut sh: Sheet, name: str) -> u32 {
+    if name == "" { return NO_LAYER }
+    for i in 0..sh.layers.len() { if sh.layers[i] == name { return i.to_u32() } }
+    sh.layers.push(name.clone())
+    (sh.layers.len() - 1).to_u32()
+}
+
+priv fn read_block(mut sh: Sheet, src: str, from: u64, to: u64, at: Place, lines: Lines, vw: f64, vh: f64, depth: u64) {
+    if depth > 32 { return }
+    let b: [u8] = src
+    let decls: Vec<Decl> = []
+    let i: u64 = from
+    while i < to {
+        while i < to && (is_space(b[i]) || b[i] == ';' || b[i] == '}') { i += 1 }
+        if i >= to { break }
+        let start: u64 = i
+        // The prelude runs to a `{` or `;` outside brackets.
+        while i < to && b[i] != '{' && b[i] != ';' && b[i] != '}' {
+            if b[i] == '(' || b[i] == '[' { i = past_close(b, i) }
+            else if b[i] == '\\' { i += 2 }
+            else if b[i] == '"' || b[i] == '\'' { let q: u8 = b[i]; i += 1; while i < to && b[i] != q { if b[i] == '\\' { i += 1 }; i += 1 }; i += 1 }
+            else { i += 1 }
+        }
+        i = std.num.min(i, to)
+        let head: str = src[start..i].trim().clone()
+        let line: u32 = line_at(lines, start)
+        if i >= to || b[i] != '{' {
+            if head.starts_with("@layer") {
+                let names: str = head[6..head.len()].clone()
+                for n in split_top(names, ',') { let _ = layer_index(mut sh, joined(at.layer, n)) }
+            }
+            else if head.starts_with("@") { if !head.starts_with("@charset") { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "ignored `$head`" }) } }
+            else if at.parent != "" { read_decl(mut decls, head, line) }
+            i += 1
+            continue
+        }
+        let end: u64 = past_close(b, i)
+        let inner: u64 = i + 1
+        let stop: u64 = std.num.min(inner_end(b, i, end), to)
+        i = end
+        // Declarations before a nested block come first in source order.
+        flush(mut sh, mut decls, at, line)
+        if head.starts_with("@layer") {
+            let name: str = joined(at.layer, head[6..head.len()].trim())
+            let _ = layer_index(mut sh, name)
+            read_block(mut sh, src, inner, stop, Place { parent: at.parent.clone(), layer: name, within: at.within.clone() }, lines, vw, vh, depth + 1)
+        } else if head.starts_with("@media") {
+            if media_holds(head[6..head.len()].trim(), vw, vh) { read_block(mut sh, src, inner, stop, at, lines, vw, vh, depth + 1) }
+        } else if head.starts_with("@supports") {
+            read_block(mut sh, src, inner, stop, at, lines, vw, vh, depth + 1)
+        } else if head.starts_with("@container") {
+            match container_range(head[10..head.len()]) {
+                .Some(w) => {
+                    let within: Vec<Within> = at.within.clone()
+                    within.push(w)
+                    read_block(mut sh, src, inner, stop, Place { parent: at.parent.clone(), layer: at.layer.clone(), within }, lines, vw, vh, depth + 1)
+                },
+                .None => sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "unsupported container condition `$head`" }),
+            }
+        } else if head.starts_with("@property") {
+            let inside: Vec<Decl> = []
+            for d in split_top(src[inner..stop], ';') { read_decl(mut inside, d, line) }
+            let reg: Registered = Registered { inherits: true, initial: .None }
+            for d in inside { if d.name == "inherits" { reg.inherits = d.value == "true" } else if d.name == "initial-value" { reg.initial = .Some(d.value.clone()) } }
+            sh.props.insert(head[9..head.len()].trim().clone(), move reg)
+        } else if head.starts_with("@") {
+            if !head.starts_with("@keyframes") && !head.starts_with("@page") { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "ignored `$head`" }) }
+        } else {
+            let sel: str = head.clone()
+            if at.parent != "" { sel = if head.contains("&") { head.replace("&", ":is(${at.parent})") } else { ":is(${at.parent}) $head" } }
+            read_block(mut sh, src, inner, stop, Place { parent: sel, layer: at.layer.clone(), within: at.within.clone() }, lines, vw, vh, depth + 1)
+        }
+    }
+    flush(mut sh, mut decls, at, line_at(lines, from))
+}
+
+priv fn joined(outer: str, name: str) -> str { if outer == "" { name.clone() } else { "$outer.$name" } }
+
+priv fn read_decl(mut out: Vec<Decl>, s: str, line: u32) {
+    let at: u64 = std.bytes.find_byte(s, 0, s.len(), ':')
+    if at >= s.len() || at == 0 { return }
+    let name: str = s[0..at].trim().clone()
+    let value: str = s[at + 1..s.len()].trim().clone()
+    let important: bool = value.ends_with("!important")
+    if important { value = value[0..value.len() - 10].trim().clone() }
+    out.push(Decl { name: if name.starts_with("--") { name } else { lower(name) }, value, important, line })
+}
+
+priv fn flush(mut sh: Sheet, mut decls: Vec<Decl>, at: Place, line: u32) {
+    if decls.len() == 0 { return }
+    let mine: Vec<Decl> = std.mem.take(mut decls)
+    let first: u32 = mine[0].line
+    let layer: u32 = layer_index(mut sh, at.layer)
+    match move parse_selectors(at.parent) {
+        .Some(sels) => sh.rules.push(Rule { sels: move sels, text: at.parent.clone(), decls: move mine, layer, within: at.within.clone(), line: first }),
+        .None => sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "selector not understood: `${at.parent}`" }),
+    }
+}
+
+/// Pixels in a media or container length; font-relative units use the initial 16px.
+priv fn plain_px(s: str) -> Option<f64> {
+    let t: str = s.trim().clone()
+    let k: f64 = 1.0
+    let n: u64 = t.len()
+    if t.ends_with("rem") { k = 16.0; n -= 3 } else if t.ends_with("em") { k = 16.0; n -= 2 } else if t.ends_with("px") { n -= 2 }
+    let v: Option<f64> = try std.num.parse_f64(t[0..n])
+    match v { .Some(x) => .Some(x * k), .None => .None }
+}
+
+/// The widths one parenthesised condition allows.
+priv fn width_range(cond: str) -> Option<Within> {
+    let s: str = cond.trim().clone()
+    let all: Within = Within { min: 0.0, max: 1e12 }
+    if s.starts_with("min-width:") { match plain_px(s[10..s.len()]) { .Some(v) => return .Some(Within { min: v, ..all }), .None => return .None } }
+    if s.starts_with("max-width:") { match plain_px(s[10..s.len()]) { .Some(v) => return .Some(Within { max: v, ..all }), .None => return .None } }
+    if s.starts_with("width") || s.starts_with("inline-size") {
+        let rest: str = s[(if s.starts_with("width") { 5u64 } else { 11u64 })..s.len()].trim().clone()
+        if rest.starts_with(">=") { match plain_px(rest[2..rest.len()]) { .Some(v) => return .Some(Within { min: v, ..all }), .None => return .None } }
+        if rest.starts_with("<=") { match plain_px(rest[2..rest.len()]) { .Some(v) => return .Some(Within { max: v, ..all }), .None => return .None } }
+        if rest.starts_with(">") { match plain_px(rest[1..rest.len()]) { .Some(v) => return .Some(Within { min: v + 0.001, ..all }), .None => return .None } }
+        if rest.starts_with("<") { match plain_px(rest[1..rest.len()]) { .Some(v) => return .Some(Within { max: v - 0.001, ..all }), .None => return .None } }
+    }
+    .None
+}
+
+priv fn container_range(head: str) -> Option<Within> {
+    let out: Within = Within { min: 0.0, max: 1e12 }
+    let seen: bool = false
+    for t in split_top(head.trim(), ' ') {
+        if t == "and" { continue }
+        // A name before the condition selects by container name, which is not supported yet.
+        if !t.starts_with("(") || !t.ends_with(")") { return .None }
+        match width_range(t[1..t.len() - 1]) { .Some(w) => { out.min = std.num.max(out.min, w.min); out.max = std.num.min(out.max, w.max); seen = true }, .None => return .None }
+    }
+    if seen { .Some(out) } else { .None }
+}
+
+/// A still, light, colour screen with a mouse.
+priv fn media_holds(query: str, vw: f64, vh: f64) -> bool {
+    for q in split_top(query, ',') {
+        let ok: bool = true
+        let flip: bool = false
+        for t in split_top(q, ' ') {
+            if t == "and" || t == "only" || t == "screen" || t == "all" { continue }
+            if t == "not" { flip = true; continue }
+            if t == "print" { ok = false; continue }
+            if !t.starts_with("(") || !t.ends_with(")") { ok = false; continue }
+            let c: str = t[1..t.len() - 1].trim().clone()
+            if width_range(c) is .Some(w) { if vw < w.min || vw > w.max { ok = false } }
+            else if c.starts_with("prefers-color-scheme") { if !c.ends_with("light") { ok = false } }
+            else if c.starts_with("prefers-reduced-motion") { if !c.ends_with("reduce") { ok = false } }
+            else if c.starts_with("orientation") { if c.ends_with("portrait") != (vh >= vw) { ok = false } }
+            else if !(c.starts_with("hover") || c.starts_with("pointer") || c.starts_with("any-")) { ok = false }
+        }
+        if ok != flip { return true }
+    }
+    false
+}

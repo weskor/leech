@@ -1,0 +1,179 @@
+/// HTML: builds the element tree. Every element keeps the line it came from, so answers can point
+/// back at the source. Omitted end tags close the way browsers close them for well-formed pages.
+namespace leech
+
+pub const NO_NODE: u32 = 0xFFFF_FFFF
+
+pub struct Attr { pub name: str, pub value: str }
+
+pub struct Node {
+    /// Empty for text.
+    pub tag: str = "",
+    pub attrs: Vec<Attr> = [],
+    pub classes: Vec<str> = [],
+    pub text: str = "",
+    pub parent: u32 = NO_NODE,
+    pub kids: Vec<u32> = [],
+    pub line: u32 = 0,
+}
+
+pub struct Dom { pub nodes: Vec<Node> = [], pub css: Vec<StyleText> = [] }
+
+/// The text of one `<style>` and the line it starts on.
+pub struct StyleText { pub text: str, pub line: u32 }
+
+priv const VOID_TAGS: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param"]
+/// Tags that end an open `<p>`.
+priv const BLOCK_TAGS: [str; 26] = ["address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre", "section", "table", "ul", "figure"]
+
+priv fn one_of(list: [str], s: str) -> bool { for x in list { if x == s { return true } }; false }
+
+pub fn Node.attr(n: Node, name: str) -> Option<str> { for a in n.attrs { if a.name == name { return .Some(a.value.clone()) } }; .None }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80 }
+priv fn lower(s: str) -> str { let out: str = ""; for c in s.chars() { out.push_char(std.text.Char(if c >= 'A' && c <= 'Z' { c + 32 } else { c })) }; out }
+
+priv const ENTITY_NAMES: [str; 16] = ["amp", "lt", "gt", "quot", "apos", "nbsp", "copy", "reg", "euro", "hellip", "mdash", "ndash", "middot", "rarr", "larr", "times"]
+priv const ENTITY_CODES: [u32; 16] = [38, 60, 62, 34, 39, 160, 169, 174, 0x20AC, 0x2026, 0x2014, 0x2013, 183, 0x2192, 0x2190, 215]
+
+pub fn unescape(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '&' {
+            let end: u64 = i + 1
+            while end < s.len() && end < i + 12 && s.byte(end) != ';' { end += 1 }
+            if end < s.len() && s.byte(end) == ';' && end > i + 1 {
+                let name: str = s[i + 1..end].clone()
+                let code: u32 = 0
+                if name.byte(0) == '#' {
+                    let hex: bool = name.len() > 1 && (name.byte(1) == 'x' || name.byte(1) == 'X')
+                    for k in (if hex { 2u64 } else { 1u64 })..name.len() {
+                        let c: u8 = name.byte(k)
+                        let v: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if hex && c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 0 }
+                        if code < 0x110000 { code = code * (if hex { 16 } else { 10 }) + v }
+                    }
+                } else { for k in 0..ENTITY_NAMES.len { if ENTITY_NAMES[k] == name { code = ENTITY_CODES[k] } } }
+                if code > 0 && code < 0x110000 && (code < 0xD800 || code > 0xDFFF) { out.push_char(std.text.Char(code)); i = end + 1; continue }
+            }
+        }
+        let n: u64 = std.text.scalar_len(s.byte(i))
+        out.push(s[i..i + n])
+        i += n
+    }
+    out
+}
+
+pub fn parse_html(src: str) -> Dom {
+    let d: Dom = Dom {}
+    let open: Vec<u32> = []
+    // A document always has a root, whether or not the text says so.
+    d.nodes.push(Node { tag: "#document" })
+    open.push(0)
+    let i: u64 = 0
+    let line: u32 = 1
+    let b: [u8] = src
+    while i < b.len {
+        if b[i] != '<' || i + 1 >= b.len || !(is_word(b[i + 1]) || b[i + 1] == '/' || b[i + 1] == '!') {
+            let end: u64 = i + 1
+            while end < b.len && !(b[end] == '<' && end + 1 < b.len && (is_word(b[end + 1]) || b[end + 1] == '/' || b[end + 1] == '!')) { end += 1 }
+            let part: str = src[i..end].clone()
+            add_text(mut d, open[open.len() - 1], unescape(part), line)
+            for k in i..end { if b[k] == '\n' { line += 1 } }
+            i = end
+            continue
+        }
+        if b[i + 1] == '!' {
+            let end: u64 = if src[i..src.len()].starts_with("<!--") { match (try src.find_from("-->", i)) { .Ok(e) => e + 3, .Err(_) => b.len } } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
+            for k in i..end { if b[k] == '\n' { line += 1 } }
+            i = end
+            continue
+        }
+        let closing: bool = b[i + 1] == '/'
+        let at: u64 = i + (if closing { 2 } else { 1 })
+        let j: u64 = at
+        while j < b.len && (is_word(b[j]) || b[j] == ':') { j += 1 }
+        let tag: str = lower(src[at..j])
+        let here: u32 = line
+        let attrs: Vec<Attr> = []
+        let self_close: bool = false
+        while j < b.len && b[j] != '>' {
+            if is_space(b[j]) { if b[j] == '\n' { line += 1 }; j += 1; continue }
+            if b[j] == '/' { self_close = j + 1 < b.len && b[j + 1] == '>'; j += 1; continue }
+            let from: u64 = j
+            while j < b.len && !is_space(b[j]) && b[j] != '=' && b[j] != '>' && !(b[j] == '/' && j + 1 < b.len && b[j + 1] == '>') { j += 1 }
+            // Attribute names keep their case here, since SVG's matter.
+            let name: str = src[from..j].clone()
+            if j == from { j += 1; continue }
+            let value: str = ""
+            if j < b.len && b[j] == '=' {
+                j += 1
+                if j < b.len && (b[j] == '"' || b[j] == '\'') {
+                    let end: u64 = std.bytes.find_byte(b, j + 1, b.len, b[j])
+                    let part: str = src[j + 1..end].clone()
+                    value = unescape(part)
+                    for k in j..end { if b[k] == '\n' { line += 1 } }
+                    j = std.num.min(end + 1, b.len)
+                } else {
+                    let vf: u64 = j
+                    while j < b.len && !is_space(b[j]) && b[j] != '>' { j += 1 }
+                    let part: str = src[vf..j].clone()
+                    value = unescape(part)
+                }
+            }
+            attrs.push(Attr { name, value })
+        }
+        i = std.num.min(j + 1, b.len)
+        if closing {
+            let k: u64 = open.len()
+            while k > 1 && d.nodes[open[k - 1].to_u64()].tag != tag { k -= 1 }
+            if k > 1 { open.truncate(k - 1) }
+            continue
+        }
+        if one_of(BLOCK_TAGS, tag) { close_open(mut open, d, "p", ["div", "section", "article", "td", "li", "button"]) }
+        if tag == "li" { close_open(mut open, d, "li", ["ul", "ol"]) }
+        else if tag == "tr" { close_open(mut open, d, "tr", ["table"]) }
+        else if tag == "td" || tag == "th" { close_open(mut open, d, "td", ["tr"]); close_open(mut open, d, "th", ["tr"]) }
+        else if tag == "option" { close_open(mut open, d, "option", ["select"]) }
+        else if tag == "dt" || tag == "dd" { close_open(mut open, d, "dt", ["dl"]); close_open(mut open, d, "dd", ["dl"]) }
+        let classes: Vec<str> = []
+        for a in attrs { if a.name == "class" { for c in a.value.replace("\n", " ").split(" ") { if c.len() > 0 { classes.push(c.clone()) } } } }
+        let raw: bool = tag == "style" || tag == "script" || tag == "textarea" || tag == "title"
+        if raw {
+            let end: u64 = match (try src.find_from("</$tag", i)) { .Ok(e) => e, .Err(_) => b.len }
+            let body: str = src[i..end].clone()
+            if tag == "style" { d.css.push(StyleText { text: body, line }) }
+            else if tag == "textarea" { let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag, attrs: move attrs, classes: move classes, line: here }); add_text(mut d, id, unescape(body), line) }
+            for k in i..end { if b[k] == '\n' { line += 1 } }
+            i = std.num.min(std.bytes.find_byte(b, end, b.len, '>') + 1, b.len)
+            continue
+        }
+        let is_void: bool = one_of(VOID_TAGS, tag)
+        let id: u32 = add_node(mut d, open[open.len() - 1], Node { tag, attrs: move attrs, classes: move classes, line: here })
+        if !is_void && !self_close && open.len() < 512 { open.push(id) }
+    }
+    d
+}
+
+priv fn add_node(mut d: Dom, parent: u32, move n: Node) -> u32 {
+    let id: u32 = d.nodes.len().to_u32()
+    n.parent = parent
+    d.nodes.push(move n)
+    d.nodes[parent.to_u64()].kids.push(id)
+    id
+}
+
+priv fn add_text(mut d: Dom, parent: u32, text: str, line: u32) { if text.len() > 0 { let _ = add_node(mut d, parent, Node { text: text.clone(), line }) } }
+
+/// Closes an open `tag`, unless one of `stops` was opened inside it first.
+priv fn close_open(mut open: Vec<u32>, d: Dom, tag: str, stops: [str]) {
+    let k: u64 = open.len()
+    while k > 1 {
+        let t: str = d.nodes[open[k - 1].to_u64()].tag.clone()
+        if t == tag { open.truncate(k - 1); return }
+        if one_of(stops, t) { return }
+        k -= 1
+    }
+}
