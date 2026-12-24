@@ -135,6 +135,9 @@ Done:
   displacement and `feImage` with a file. Light, `feConvolveMatrix` and `stitchTiles` are reported, and so is what works along the screen in a turned drawing. `Pane` is a picture on the way,
   with its colours as light or as written. Blurs are true Gaussians, where Chromium takes three boxes and leaves blurs under 0.8 pixels out.
 - `inlay.blood`: `<image>` in a drawing. `picture_pixels` unpacks a picture for all; an SVG as a picture shows the `data:` pictures in it, up to 4 deep.
+- `guest.blood`: `<foreignObject>`. What is in it is laid out as a box of the page after everything else (`lay_guests`), with the way through the drawing as its transform, so `inspect` and the checks know it.
+  It hangs in `Frame.guests` of the SVG, not in `kids`, and `draw_guest` paints it with a `Painter` of its own when the drawing comes by. Not through a `<use>`, in patterns or masks, or in SVG files, with a
+  report. Of a `<switch>` the first kid is drawn that asks for nothing missing; its language is English.
 - `check.blood`: `find_faults`, for what is wrong with a page that is drawn as it asks: `overflow`, `wide` (the
   page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
   or in the colour of its background). Contrast comes from painting the page without its text and with a block
@@ -157,19 +160,19 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
-colour profiles (reported for JPEG and PNG only), `<video>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+colour profiles (reported for JPEG and PNG only), `<video>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 166 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<foreignObject>`.
+Next: CFF2, the light filters, `x`, `y`, `r` and the like as CSS properties in drawings.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -260,6 +263,9 @@ Of clips, masks, patterns, markers, CSS transforms, blend modes and filter funct
 Chromium's pixels: 39 have more than 20 pixels off by over a quarter of the scale, 2 of them more than 100; half of the 39 are markers, a few pixels each. On purpose different: several
 shapes in one `<clipPath>` are all of them together, where Chromium sometimes leaves holes, and `refX="center"` is understood.
 
+Of HTML in drawings: 600 random ones of 100 by 100 with up to three `<foreignObject>`s, turned, see-through, blurred and cut off, between shapes: one has more than 20 pixels off by over a third of the
+scale, allowing a shift of one pixel, and 2 of the 3,444 boxes in them are off. 12,000 damaged ones: no failures.
+
 Of filters: 480 random drawings of 100 by 100 with one to four steps each, half with clips too, counted the same way: 27 have more than 20 pixels off, 7 of them more than 100. Of 240
 with CSS transforms 62 and 19, as Chromium filters a turned drawing before it turns it. On purpose different: `feTile` stays inside the region of the filter. Of 240 with
 `<image>` 63 have, 2 more than 100; those looked at were edges that Chromium puts on whole pixels. 9,000 damaged drawings with both: no failures.
@@ -271,7 +277,7 @@ run over themselves. 20,000 damaged paths and dash lists: no failures. With stro
 Fuzzed with text in both directions: 15,400 damaged pages, 60,000 damaged GSUB and as many GPOS tables, and 2,000 pages in five
 scripts with a damaged font. No failures. A paragraph of 30,000 Arabic words takes 0.46 s, and 20,000 accents on one letter end with a report.
 
-Of the checks: they look at text, and at boxes only for sticking out. Text inside an SVG is not looked at. A cut-off picture, text over other text, and
+Of the checks: they look at text, and at boxes only for sticking out. Text inside an SVG is not looked at, but for that in a `<foreignObject>`. A cut-off picture, text over other text, and
 the contrast of icons are not looked at. Against Chromium on the ten pages and a page of faults, the 241 texts
 on plain colours gave the same verdict, and the same contrast where it was too low, apart from a disabled button, which is skipped on
 purpose; what is cut off was the same too, but for text pushed out of the window, which `scrollWidth` does not tell.

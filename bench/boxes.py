@@ -20,7 +20,7 @@ SCRIPT = """<script>addEventListener('load', async () => {
   await document.fonts.ready;
   const out = [];
   for (const e of document.querySelectorAll('html, body, body *')) {
-    if (e.ownerSVGElement) continue;
+    if (e.ownerSVGElement && e.tagName != 'svg' && e.tagName != 'a') continue;
     const r = e.getBoundingClientRect();
     out.push({tag: e.tagName.toLowerCase(), box: [r.x, r.y, r.width, r.height]});
   }
@@ -52,12 +52,14 @@ def page(job):
     mine = {b["node"]: b for b in ours["boxes"]}
     # `leech style` lists every element, so it lines the two trees up.
     listed = json.loads(subprocess.run([str(HERE.parent / "leech"), "style", str(src), str(w), str(h)], capture_output=True, text=True).stdout)["elements"]
-    skip, order, inside = {"head", "title", "style", "script", "meta", "link"}, [], {"rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop", "use", "symbol", "text", "tspan"}
+    skip, order, inside = {"head", "title", "style", "script", "meta", "link"}, [], {"rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop", "use", "symbol", "text", "tspan", "textpath", "switch", "foreignobject", "marker", "clippath", "mask", "pattern", "image", "filter", "desc", "metadata"}
     for e in listed:
         if e["tag"] not in skip | inside: order.append(e)
     if [e["tag"] for e in order] != [e["tag"] for e in theirs]: return name, [], 0, "the trees differ"
     off = []
     for a, b in zip(order, theirs):
+        # An SVG in another one has no box here.
+        if a["tag"] in {"svg", "a"} and a["node"] not in mine: continue
         one = mine.get(a["node"], {"box": [0, 0, 0, 0]})
         box = one.get("shown", one["box"])
         if any(abs(x - y) > 0.5 for x, y in zip(box, b["box"])): off.append((a, box, [round(v, 2) for v in b["box"]]))
