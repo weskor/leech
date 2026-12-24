@@ -1,0 +1,389 @@
+namespace leech.js
+
+/// What a piece of source is.
+@derive(Copy, Eq)
+pub enum Kind { End, Name, Private, Punct, Num, Big, Text, Template, Regex, Bad }
+
+/// One piece of source. Text is kept as JavaScript counts it, in units of 16 bits.
+pub struct Token {
+    pub kind: Kind = .End,
+    /// A name, the digits of a big number, the pattern of a regular expression, or what is wrong.
+    pub name: str = "",
+    /// The flags of a regular expression.
+    pub flags: str = "",
+    /// The signs, packed from the right: `=>` is `=` times 256 plus `>`.
+    pub punct: u32 = 0,
+    pub num: f64 = 0.0,
+    pub units: Vec<u16> = [],
+    /// The same as it is written, for `String.raw`.
+    pub raw: Vec<u16> = [],
+    /// Whether a template ends here, not at `${`.
+    pub last: bool = false,
+    /// A template with an escape that means nothing, which only a tag may see.
+    pub odd: bool = false,
+    pub line: u32 = 1,
+    pub from: u64 = 0,
+    pub to: u64 = 0,
+    /// There is a new line before it.
+    pub fresh: bool = false,
+    /// Written with an escape, so it is not a word of the language, or in the old octal way.
+    pub escaped: bool = false,
+}
+
+pub struct Lexer { priv at: u64 = 0, priv line: u32 = 1 }
+
+/// The signs of `s` as one number.
+pub fn sign(s: str) -> u32 { let out: u32 = 0; for i in 0..s.len() { out = out * 256 + s.byte(i).to_u32() }; out }
+
+priv fn at_byte(src: [u8], i: u64) -> u8 { if i < src.len { src[i] } else { 0 } }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_start(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' }
+
+/// The character at `i` and how many bytes it takes. The source is known to be UTF-8.
+priv fn char_at(src: [u8], i: u64) -> (u32, u64) {
+    let a: u32 = at_byte(src, i).to_u32()
+    if a < 0x80 { return (a, 1) }
+    let b: u32 = at_byte(src, i + 1).to_u32() & 63
+    if a < 0xE0 { return ((a & 31) << 6 | b, 2) }
+    let c: u32 = at_byte(src, i + 2).to_u32() & 63
+    if a < 0xF0 { return ((a & 15) << 12 | b << 6 | c, 3) }
+    ((a & 7) << 18 | b << 12 | c << 6 | at_byte(src, i + 3).to_u32() & 63, 4)
+}
+
+pub fn is_space(c: u32) -> bool {
+    c is 9 | 11 | 12 | 32 | 0xA0 | 0xFEFF | 0x1680 | 0x202F | 0x205F | 0x3000 || (c >= 0x2000 && c <= 0x200A)
+}
+
+pub fn is_break(c: u32) -> bool { c is 10 | 13 | 0x2028 | 0x2029 }
+
+pub fn push_char(mut out: Vec<u16>, c: u32) {
+    if c < 0x10000 { out.push(c.to_u16()); return }
+    out.push((0xD800 + ((c - 0x10000) >> 10)).to_u16())
+    out.push((0xDC00 + ((c - 0x10000) & 1023)).to_u16())
+}
+
+priv fn hex_of(b: u8) -> Option<u32> {
+    if is_digit(b) { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Passes over space and comments, and says in `fresh` whether there was a new line. False when a comment has no end.
+priv fn pass_space(src: [u8], mut l: Lexer, mut fresh: bool) -> bool {
+    while l.at < src.len {
+        let (c, n): (u32, u64) = char_at(src, l.at)
+        if is_break(c) {
+            fresh = true
+            if !(c == 13 && at_byte(src, l.at + 1) == 10) { l.line += 1 }
+            l.at += n
+            continue
+        }
+        if is_space(c) { l.at += n; continue }
+        if c != 47 && !(c == 35 && l.at == 0 && at_byte(src, 1) == '!') { return true }
+        let next: u8 = at_byte(src, l.at + 1)
+        if next is '/' | '!' {
+            while l.at < src.len { let (d, m): (u32, u64) = char_at(src, l.at); if is_break(d) { break }; l.at += m }
+            continue
+        }
+        if next != '*' { return true }
+        l.at += 2
+        loop {
+            if l.at >= src.len { return false }
+            if src[l.at] == '*' && at_byte(src, l.at + 1) == '/' { l.at += 2; break }
+            let (d, m): (u32, u64) = char_at(src, l.at)
+            if is_break(d) { fresh = true; if !(d == 13 && at_byte(src, l.at + 1) == 10) { l.line += 1 } }
+            l.at += m
+        }
+    }
+    true
+}
+
+priv fn wrong(l: Lexer, from: u64, why: str) -> Token { Token { kind: .Bad, name: why.clone(), line: l.line, from, to: l.at } }
+
+/// The next piece of source. A `/` is always a sign here: whoever reads knows where a regular expression can stand and calls `regex_from`.
+pub fn next_token(src: [u8], mut l: Lexer) -> Token {
+    let fresh: bool = false
+    let start: u64 = l.at
+    if !pass_space(src, mut l, mut fresh) { return wrong(l, start, "a comment has no end") }
+    let from: u64 = l.at
+    if from >= src.len { return Token { line: l.line, from, to: from, fresh } }
+    let b: u8 = src[from]
+    let out: Token = if is_digit(b) || (b == '.' && is_digit(at_byte(src, from + 1))) { read_number(src, mut l) }
+        else if b == '"' || b == '\'' { read_quoted(src, mut l, b) }
+        else if b == '`' { l.at += 1; template_from(src, mut l) }
+        else if is_start(b) || b == '\\' || b >= 0x80 { read_name(src, mut l, .Name) }
+        else if b == '#' { l.at += 1; read_name(src, mut l, .Private) }
+        else { read_punct(src, mut l) }
+    out.fresh = fresh
+    out.from = from
+    out.to = l.at
+    out
+}
+
+priv fn read_name(src: [u8], mut l: Lexer, kind: Kind) -> Token {
+    let from: u64 = l.at
+    let name: std.bytes.Bytes = std.bytes.Bytes.new()
+    let escaped: bool = false
+    while l.at < src.len {
+        let b: u8 = src[l.at]
+        if is_start(b) || (is_digit(b) && l.at > from) { name.push_byte(b); l.at += 1; continue }
+        if b == '\\' {
+            if at_byte(src, l.at + 1) != 'u' { return wrong(l, from, "a `\\` in a name") }
+            l.at += 2
+            let .Some(c) = read_code(src, mut l) else { return wrong(l, from, "an escape in a name that means nothing") }
+            push_utf8(mut name, c)
+            escaped = true
+            continue
+        }
+        if b < 0x80 { break }
+        let (c, n): (u32, u64) = char_at(src, l.at)
+        if is_space(c) || is_break(c) { break }
+        name.push_bytes(src[l.at..l.at + n])
+        l.at += n
+    }
+    if l.at == from { return wrong(l, from, "a `#` without a name") }
+    Token { kind, name: name.into_str_lossy(), escaped, line: l.line }
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()); return }
+    if c < 0x800 { out.push_byte((0xC0 | c >> 6).to_u8()); out.push_byte((0x80 | c & 63).to_u8()); return }
+    if c < 0x10000 { out.push_byte((0xE0 | c >> 12).to_u8()) } else { out.push_byte((0xF0 | c >> 18).to_u8()); out.push_byte((0x80 | c >> 12 & 63).to_u8()) }
+    if c < 0x10000 { out.push_byte((0x80 | c >> 6 & 63).to_u8()) } else { out.push_byte((0x80 | c >> 6 & 63).to_u8()) }
+    out.push_byte((0x80 | c & 63).to_u8())
+}
+
+/// What follows `\u`: four digits, or any number of them in braces.
+priv fn read_code(src: [u8], mut l: Lexer) -> Option<u32> {
+    if at_byte(src, l.at) != '{' { return read_hex(src, mut l, 4) }
+    l.at += 1
+    let out: u32 = 0
+    let any: bool = false
+    while hex_of(at_byte(src, l.at)) is .Some(d) { out = out * 16 + d; if out > 0x10FFFF { return .None }; any = true; l.at += 1 }
+    if !any || at_byte(src, l.at) != '}' { return .None }
+    l.at += 1
+    .Some(out)
+}
+
+priv fn read_hex(src: [u8], mut l: Lexer, many: u64) -> Option<u32> {
+    let out: u32 = 0
+    for k in 0..many { let .Some(d) = hex_of(at_byte(src, l.at + k)) else { return .None }; out = out * 16 + d }
+    l.at += many
+    .Some(out)
+}
+
+priv fn read_number(src: [u8], mut l: Lexer) -> Token {
+    let from: u64 = l.at
+    let kind: u8 = at_byte(src, from + 1) | 32
+    let base: u32 = if src[from] != '0' { 10 } else if kind == 'x' { 16 } else if kind == 'o' { 8 } else if kind == 'b' { 2 } else { 10 }
+    let digits: std.bytes.Bytes = std.bytes.Bytes.new()
+    let whole: bool = true
+    let num: f64 = 0.0
+    if base != 10 {
+        l.at += 2
+        loop {
+            let b: u8 = at_byte(src, l.at)
+            if b == '_' && hex_of(at_byte(src, l.at - 1)) is .Some(_) && hex_of(at_byte(src, l.at + 1)) is .Some(_) { l.at += 1; continue }
+            let .Some(d) = hex_of(b) else { break }
+            if d >= base { break }
+            digits.push_byte(b)
+            l.at += 1
+        }
+        if digits.len() == 0 { return wrong(l, from, "a number without digits") }
+        num = whole_number(digits.to_str() ?? "", base)
+    } else {
+        if src[from] == '0' && is_digit(at_byte(src, from + 1)) { return wrong(l, from, "a number that starts with 0, as octal ones once did") }
+        if !take_digits(src, mut l, mut digits) { return wrong(l, from, "a `_` in a number that is not between digits") }
+        if at_byte(src, l.at) == '.' {
+            whole = false
+            digits.push_byte('.')
+            l.at += 1
+            if is_digit(at_byte(src, l.at)) { if !take_digits(src, mut l, mut digits) { return wrong(l, from, "a `_` in a number that is not between digits") } } else { digits.push_byte('0') }
+        }
+        if at_byte(src, l.at) | 32 == 'e' {
+            whole = false
+            digits.push_byte('e')
+            l.at += 1
+            if at_byte(src, l.at) is '+' | '-' { digits.push_byte(src[l.at]); l.at += 1 }
+            if !is_digit(at_byte(src, l.at)) || !take_digits(src, mut l, mut digits) { return wrong(l, from, "a number without digits after `e`") }
+        }
+        let text: str = digits.to_str() ?? "0"
+        if text.starts_with(".") { text = "0$text" }
+        num = std.num.parse_f64(text) ?? 0.0
+    }
+    let big: bool = at_byte(src, l.at) == 'n'
+    if big && !whole { return wrong(l, from, "a big number with a fraction") }
+    if big { l.at += 1 }
+    let after: u8 = at_byte(src, l.at)
+    if is_start(after) || is_digit(after) || after == '\\' { return wrong(l, from, "a letter or digit right after a number") }
+    if big { let text: str = digits.to_str() ?? "0"; let lead: str = match base { 16 => "0x", 8 => "0o", 2 => "0b", _ => "" }; return Token { kind: .Big, name: "$lead$text", line: l.line } }
+    Token { kind: .Num, num, line: l.line }
+}
+
+/// Digits with single `_`s between them.
+priv fn take_digits(src: [u8], mut l: Lexer, mut out: std.bytes.Bytes) -> bool {
+    loop {
+        let b: u8 = at_byte(src, l.at)
+        if is_digit(b) { out.push_byte(b); l.at += 1; continue }
+        if b != '_' { return true }
+        if l.at == 0 || !is_digit(at_byte(src, l.at - 1)) || !is_digit(at_byte(src, l.at + 1)) { return false }
+        l.at += 1
+    }
+}
+
+/// The value of digits in a base that is a power of two, rounded once to the nearest number, to an even one when in the middle.
+pub fn whole_number(s: str, base: u32) -> f64 {
+    let each: u32 = if base == 16 { 4 } else if base == 8 { 3 } else { 1 }
+    let kept: u64 = 0
+    let more: f64 = 1.0
+    let rest: bool = false
+    let full: bool = false
+    for i in 0..s.len() {
+        let .Some(d) = hex_of(s.byte(i)) else { break }
+        for k in 0..each {
+            let bit: u64 = (d >> (each - 1 - k) & 1).to_u64()
+            // 62 bits are enough to round 53 by, with one more for whether anything follows.
+            if full { more *= 2.0; if bit == 1 { rest = true } } else { kept = kept * 2 + bit; if kept >> 61 == 1 { full = true } }
+        }
+    }
+    if rest { kept |= 1 }
+    kept.to_f64() * more
+}
+
+/// One escape, after its `\`. False when it means nothing.
+priv fn read_escape(src: [u8], mut l: Lexer, mut out: Vec<u16>, mut old: bool) -> bool {
+    if l.at >= src.len { return false }
+    let (c, n): (u32, u64) = char_at(src, l.at)
+    l.at += n
+    if is_break(c) { if c == 13 && at_byte(src, l.at) == 10 { l.at += 1 }; l.line += 1; return true }
+    if c >= 0x80 { push_char(mut out, c); return true }
+    match c.to_u8() {
+        'n' => out.push(10), 't' => out.push(9), 'r' => out.push(13), 'b' => out.push(8), 'f' => out.push(12), 'v' => out.push(11),
+        'x' => { let .Some(v) = read_hex(src, mut l, 2) else { return false }; out.push(v.to_u16()) },
+        'u' => { let .Some(v) = read_code(src, mut l) else { return false }; push_char(mut out, v) },
+        '0' => { if is_digit(at_byte(src, l.at)) { old = true; return false }; out.push(0) },
+        '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => { old = true; return false },
+        _ => out.push(c.to_u16()),
+    }
+    true
+}
+
+priv fn read_quoted(src: [u8], mut l: Lexer, quote: u8) -> Token {
+    let from: u64 = l.at
+    let line: u32 = l.line
+    let units: Vec<u16> = []
+    let escaped: bool = false
+    let old: bool = false
+    l.at += 1
+    loop {
+        if l.at >= src.len { return wrong(l, from, "a text has no end") }
+        let b: u8 = src[l.at]
+        if b == quote { l.at += 1; break }
+        if b == '\\' {
+            l.at += 1
+            escaped = true
+            if !read_escape(src, mut l, mut units, mut old) { return wrong(l, from, if old { "an octal escape" } else { "an escape in a text that means nothing" }) }
+            continue
+        }
+        if b is 10 | 13 { return wrong(l, from, "a text has no end on its line") }
+        if b < 0x80 { units.push(b.to_u16()); l.at += 1; continue }
+        let (c, n): (u32, u64) = char_at(src, l.at)
+        push_char(mut units, c)
+        l.at += n
+    }
+    Token { kind: .Text, units: move units, escaped, line }
+}
+
+/// A piece of a template, from after its `` ` `` or `}` up to the next `${` or the end.
+pub fn template_from(src: [u8], mut l: Lexer) -> Token {
+    let from: u64 = l.at
+    let line: u32 = l.line
+    let out: Token = Token { kind: .Template, line, from }
+    let old: bool = false
+    loop {
+        if l.at >= src.len { return wrong(l, from, "a template has no end") }
+        let b: u8 = src[l.at]
+        if b == '`' { l.at += 1; out.last = true; break }
+        if b == '$' && at_byte(src, l.at + 1) == '{' { l.at += 2; break }
+        if b == '\\' {
+            let begin: u64 = l.at
+            l.at += 1
+            if !read_escape(src, mut l, mut out.units, mut old) { out.odd = true }
+            push_raw(mut out.raw, src[begin..l.at])
+            continue
+        }
+        let (c, n): (u32, u64) = char_at(src, l.at)
+        l.at += n
+        if is_break(c) { l.line += 1 }
+        // Every kind of new line is a plain one here.
+        if c == 13 { if at_byte(src, l.at) == 10 { l.at += 1 }; c = 10 }
+        push_char(mut out.units, c)
+        push_char(mut out.raw, c)
+    }
+    out.to = l.at
+    out
+}
+
+priv fn push_raw(mut out: Vec<u16>, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len {
+        let (c, n): (u32, u64) = char_at(s, i)
+        i += n
+        if c == 13 { if at_byte(s, i) == 10 { i += 1 }; c = 10 }
+        push_char(mut out, c)
+    }
+}
+
+/// A regular expression whose first `/` is at `from`, which was read as a sign.
+pub fn regex_from(src: [u8], mut l: Lexer, from: u64) -> Token {
+    l.at = from + 1
+    let set: bool = false
+    loop {
+        let (c, n): (u32, u64) = char_at(src, l.at)
+        if l.at >= src.len || is_break(c) { return wrong(l, from, "a regular expression has no end on its line") }
+        if c == 92 {
+            l.at += 1
+            let (d, m): (u32, u64) = char_at(src, l.at)
+            if l.at >= src.len || is_break(d) { return wrong(l, from, "a regular expression has no end on its line") }
+            l.at += m
+            continue
+        }
+        if c == 91 { set = true }
+        if c == 93 { set = false }
+        if c == 47 && !set { break }
+        l.at += n
+    }
+    let name: str = std.bytes.to_str(src[from + 1..l.at]) ?? ""
+    l.at += 1
+    let begin: u64 = l.at
+    while is_start(at_byte(src, l.at)) || is_digit(at_byte(src, l.at)) { l.at += 1 }
+    let flags: str = std.bytes.to_str(src[begin..l.at]) ?? ""
+    Token { kind: .Regex, name, flags, line: l.line, from, to: l.at }
+}
+
+priv fn read_punct(src: [u8], mut l: Lexer) -> Token {
+    let from: u64 = l.at
+    let b: u8 = src[from]
+    let next: u8 = at_byte(src, from + 1)
+    let third: u8 = at_byte(src, from + 2)
+    let n: u64 = match b {
+        '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | '~' | ':' | '@' => 1,
+        '.' => if next == '.' && third == '.' { 3 } else { 1 },
+        '=' => if next == '=' { if third == '=' { 3 } else { 2 } } else if next == '>' { 2 } else { 1 },
+        '!' => if next == '=' { if third == '=' { 3 } else { 2 } } else { 1 },
+        '+' | '-' | '&' | '|' => if next == b { if b is '&' | '|' && third == '=' { 3 } else { 2 } } else if next == '=' { 2 } else { 1 },
+        '*' => if next == '*' { if third == '=' { 3 } else { 2 } } else if next == '=' { 2 } else { 1 },
+        '/' | '%' | '^' => if next == '=' { 2 } else { 1 },
+        '<' => if next == '<' { if third == '=' { 3 } else { 2 } } else if next == '=' { 2 } else { 1 },
+        '>' => if next == '>' { if third == '>' { if at_byte(src, from + 3) == '=' { 4 } else { 3 } } else if third == '=' { 3 } else { 2 } } else if next == '=' { 2 } else { 1 },
+        // `a?.5:b` is a choice, not a chain.
+        '?' => if next == '?' { if third == '=' { 3 } else { 2 } } else if next == '.' && !is_digit(third) { 2 } else { 1 },
+        _ => 0,
+    }
+    if n == 0 { l.at += 1; return wrong(l, from, "a character that means nothing here") }
+    let punct: u32 = 0
+    for k in 0..n { punct = punct * 256 + src[from + k].to_u32() }
+    l.at += n
+    Token { kind: .Punct, punct, line: l.line }
+}
