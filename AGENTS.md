@@ -123,7 +123,8 @@ Done:
   fills outlines. `dashes.blood`: strokes with `stroke-dasharray`, as a path of their own,
   as `svg` widens whole ones only. `label.blood`: `<text>`, `<tspan>` and `<a>`, shaped like the text of a page with frames made for the moment, then
   put in place by Chromium's rules: lists in `x`, `y`, `dx`, `dy` and `rotate`, `text-anchor`, `dominant-baseline`, `baseline-shift`,
-  `textLength`, `paint-order`, gradients, both directions. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
+  `textLength`, `paint-order`, gradients, both directions, and `<textPath>` with `path`, `side`, `startOffset` and `pathLength`: letters are placed as on one line and then brought to
+  the path by their middle (`set_on_roads`). What follows starts at the end of the path, as in Chromium. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
 - `stencil.blood`: `<clipPath>`, `<mask>` and `<pattern>`, on parts of a drawing and (the first two) on boxes of the page, and what CSS does to a part of a drawing as a whole:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
@@ -156,7 +157,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens,
-colour profiles (reported for JPEG and PNG only), `<video>`, `<textPath>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+colour profiles (reported for JPEG and PNG only), `<video>`, `<foreignObject>`, vertical or underlined text and animation inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -168,7 +169,7 @@ Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, wi
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<textPath>`, `<foreignObject>`.
+Next: `<foreignObject>`.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -250,6 +251,10 @@ pixels without hinting. Allowing a shift of one pixel, 14 have more than 150 pix
 looked at were a pixel up or down, or `textLength` with lists. Of 16,000 damaged pages with six
 of these each and real fonts, 4 stopped the program, over two older mistakes with wide characters; a third was found by reading. After the
 fixes 10,000 other pages had no failures.
+
+Of text on a path: 800 random ones of 100 by 100 with lines, curves, nested `<tspan>`s, anchors and lists, counted with a shift of one pixel allowed: 82 have more than 20 pixels off by over a
+third of the scale, 19 more than 60. Those looked at were letters with their middle right at the end of a path, and `textLength` on more than one element. On purpose different: a
+`<rect>`, `<circle>` and the like can be the path too, as the standard says and Chromium does not.
 
 Of clips, masks, patterns, markers, CSS transforms, blend modes and filter functions in drawings: 1,920 random ones of 100 by 100 with two of these at a time, against
 Chromium's pixels: 39 have more than 20 pixels off by over a quarter of the scale, 2 of them more than 100; half of the 39 are markers, a few pixels each. On purpose different: several

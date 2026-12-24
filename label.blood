@@ -2,7 +2,7 @@
 /// letter gets the place that the SVG gives it. Chromium's own answers about places were the example.
 namespace leech
 
-/// An element of the text: `<text>` itself, a `<tspan>` or an `<a>`.
+/// An element of the text: `<text>` itself, a `<tspan>`, a `<textPath>` or an `<a>`.
 priv struct Span {
     priv node: u32,
     priv frame: u32,
@@ -23,7 +23,12 @@ priv struct Span {
     priv long: Option<f64> = .None,
     /// How see-through it is within the text.
     priv thin: f64 = 1.0,
+    /// The line it stands on, by its number in `Label.roads`.
+    priv road: Option<u64> = .None,
 }
+
+/// The line of a `<textPath>`, where on it the text starts, and whether it goes the other way.
+priv struct Road { priv lines: Vec<Vec<Leg>>, priv long: f64, priv start: f64, priv back: bool }
 
 /// Letters that go to a place of their own. They have a frame of their own, by which their glyphs are found again.
 @derive(Copy)
@@ -31,7 +36,16 @@ priv struct LetterSpot { priv span: u64, priv x: Option<f64> = .None, priv y: Op
 
 /// A glyph in its place. `wide` is how much it is stretched.
 @derive(Copy)
-priv struct Put { priv cell: Cell, priv span: u64, priv x: f64, priv y: f64, priv turn: f64, priv wide: f64 = 1.0 }
+priv struct Put { priv cell: Cell, priv span: u64, priv x: f64, priv y: f64, priv turn: f64, priv wide: f64 = 1.0,
+    /// On a line `x` and `y` are a point of it. The glyph is turned by `way` and `turn` there, and starts `back` before it and `rise` over it.
+    priv on: bool = false, priv way: f64 = 0.0, priv back: f64 = 0.0, priv rise: f64 = 0.0 }
+
+/// From the measures of a glyph to those of the text.
+priv fn seat_of(p: Put) -> svg.Transform {
+    if p.on { return svg.tf_mul(svg.tf_mul(svg.tf_mul(svg.tf_translate(p.x, p.y), svg.tf_rotate_deg(p.way + p.turn)), svg.tf_translate(-p.back, -p.rise)), svg.tf_scale(p.wide, 1.0)) }
+    // A letter is turned first and made wider after.
+    svg.tf_mul(svg.tf_mul(svg.tf_translate(p.x, p.y), svg.tf_scale(p.wide, 1.0)), svg.tf_rotate_deg(p.turn))
+}
 
 priv struct Label {
     priv first: u32,
@@ -41,6 +55,7 @@ priv struct Label {
     priv owner: Vec<u64> = [],
     priv spots: Vec<LetterSpot> = [],
     priv puts: Vec<Put> = [],
+    priv roads: Vec<Road> = [],
     /// How many pixels one step in the drawing is, which fonts are rounded by.
     priv scale: f64,
 }
@@ -87,7 +102,10 @@ priv fn set_label(d: Dom, mut f: Flow, node: u32, s: Style, scale: f64, reach: [
 priv fn open_span(d: Dom, mut f: Flow, mut l: Label, node: u32, move s: Style, up: u64, reach: [f64; 2]) {
     let n: view Node = d.nodes[node.to_u64()]
     let lists: Vec<Vec<f64>> = []
-    for (name, whole) in [("x", reach[0]), ("y", reach[1]), ("dx", reach[0]), ("dy", reach[1]), ("rotate", 1.0)] { lists.push(numbers(n, name, whole, s.text.size)) }
+    let road: bool = n.tag == "textpath"
+    if road { for name in ["x", "y", "dx", "dy", "rotate"] { if n.attr(name) is .Some(_) { f.css.say(n.line, "`$name` does nothing on a `<textPath>`") } } }
+    else { for (name, whole) in [("x", reach[0]), ("y", reach[1]), ("dx", reach[0]), ("dy", reach[1]), ("rotate", 1.0)] { lists.push(numbers(n, name, whole, s.text.size)) } }
+    if road { for _ in 0..5 { lists.push([]) } }
     if n.attr("writing-mode") is .Some(v) { if v.starts_with("vertical") || v.starts_with("tb") { f.css.say(n.line, "`writing-mode: $v` is not supported") } }
     if s.decoration != "none" { f.css.say(n.line, "`text-decoration` inside an SVG is not drawn") }
     let one: Span = Span { node, frame: 0, up, from: l.row.steps.len(), lists: move lists }
@@ -100,7 +118,8 @@ priv fn open_span(d: Dom, mut f: Flow, mut l: Label, node: u32, move s: Style, u
     if kind == "auto" && l.spans.len() > 0 { kind = f.look(l.spans[0].frame).text.base.clone() }
     let size: f64 = s.text.size
     let (rise, percent): (Size, str) = (s.base_shift, s.base_word.clone())
-    if l.spans.len() > 0 { one.thin = l.spans[up].thin * s.opacity }
+    if l.spans.len() > 0 { one.thin = l.spans[up].thin * s.opacity; one.road = l.spans[up].road }
+    if road { one.road = .Some(l.roads.len()); l.roads.push(road_of(d, mut f, n, s, reach)) }
     let style: u32 = add_style(mut f, move s)
     let face: u32 = f.faces[style.to_u64()]
     let (a, b, _): (f64, f64, f64) = if f.fonts.len() == 0 { (size * l.scale, 0.0, 0.0) } else { font_box(f, face, size * l.scale) }
@@ -116,6 +135,47 @@ priv fn open_span(d: Dom, mut f: Flow, mut l: Label, node: u32, move s: Style, u
     one.frame = add_frame(mut f, node, .Inline, style, if l.spans.len() == 0 { NO_NODE } else { l.spans[up].frame })
     l.owner.push(l.spans.len())
     l.spans.push(move one)
+}
+
+/// The line that a `<textPath>` asks for. Without one its letters are not drawn.
+@inline(never)
+priv fn road_of(d: Dom, mut f: Flow, n: Node, s: Style, reach: [f64; 2]) -> Road {
+    let out: Road = Road { lines: [], long: 0.0, start: 0.0, back: false }
+    if n.attr("method") == .Some("stretch") { f.css.say(n.line, "`method=\"stretch\"` is not supported: the letters keep their shape") }
+    let own: str = (n.attr("path") ?? "").trim().clone()
+    let path: svg.PathBuf = svg.path_buf_new(16)
+    let by: f64 = 1.0
+    let said: f64 = -1.0
+    if own.starts_with("M") || own.starts_with("m") { svg.parse_path_d(own, svg.Span { start: 0, end: own.len() }, mut path) } else {
+        let name: str = href_of(n)
+        if name == "" { f.css.say(n.line, "a `<textPath>` without a path is not drawn"); return out }
+        if !name.starts_with("#") { f.css.say(n.line, "a `<textPath>` cannot use something from another file: `$name`"); return out }
+        let .Some(k) = f.css.node_of(d, name[1..name.len()]) else { f.css.say(n.line, "a `<textPath>` points at `$name`, which is not on the page"); return out }
+        let to: view Node = d.nodes[k.to_u64()]
+        let .Some(line) = outline_of(to, to.tag, reach) else { f.css.say(n.line, "a `<textPath>` points at `$name`, which is a `<${to.tag}>`"); return out }
+        path = move line
+        said = plain((to.attr("pathLength") ?? "").trim(), Around {}) ?? -1.0
+        let look: Style = f.css.style(d, k, "", .Some(s), .None)
+        if moved(look) { bend(mut path, 0, transform_of(look, Rect { x: 0.0, y: 0.0, w: reach[0], h: reach[1] })) }
+    }
+    let shut: Vec<bool> = []
+    out.long = contours(path, mut out.lines, mut shut)
+    if !out.long.is_finite() || out.lines.len() == 0 { out.lines = []; out.long = 0.0; f.css.say(n.line, "the path of a `<textPath>` has no length"); return out }
+    if said > 0.0 { by = out.long / said }
+    let from: str = (n.attr("startOffset") ?? "").trim().clone()
+    if from != "" {
+        if plain(from, Around {}) is .Some(v) { out.start = v * by } else {
+            match length(from, Around { em: s.text.size, vw: f.css.around.vw, vh: f.css.around.vh }) { .Some(.Len { px, pct }) => out.start = px * by + pct / 100.0 * out.long, _ => f.css.say(n.line, "`startOffset` cannot be `$from`") }
+        }
+    }
+    match n.attr("side") ?? "left" { "right" => out.back = true, "left" => {}, v => f.css.say(n.line, "`side` cannot be `$v`") }
+    out
+}
+
+/// A point on a line and the way it goes there, counted from its start as the text goes.
+priv fn on_road(r: Road, at: f64) -> ([f64; 2], f64) {
+    let (q, way): ([f64; 2], f64) = walk(r.lines, if r.back { r.long - at } else { at })
+    (q, if r.back { way + 180.0 } else { way })
 }
 
 /// The numbers in a list, with percentages of `whole` and `em` of the letters it is about.
@@ -156,7 +216,13 @@ priv fn gather_words(d: Dom, mut f: Flow, mut l: Label, at: u64, k: u32) {
 priv fn start_inner(d: Dom, mut f: Flow, mut l: Label, at: u64, k: u32, reach: [f64; 2]) -> bool {
     let n: view Node = d.nodes[k.to_u64()]
     if n.tag is "title" | "desc" | "metadata" { return false }
-    if !(n.tag is "tspan" | "a") { f.css.say(n.line, "`<${n.tag}>` inside a `<text>` is not drawn"); return false }
+    if !(n.tag is "tspan" | "a" | "textpath") { f.css.say(n.line, "`<${n.tag}>` inside a `<text>` is not drawn"); return false }
+    if n.tag == "textpath" {
+        // Only right inside the `<text>`, or in links there.
+        let z: u64 = at
+        while z != 0 && d.nodes[l.spans[z].node.to_u64()].tag == "a" { z = l.spans[z].up }
+        if z != 0 { f.css.say(n.line, "a `<textPath>` inside a `<${if d.nodes[l.spans[z].node.to_u64()].tag == "textpath" { "textPath" } else { "tspan" }}>` is not drawn"); return false }
+    }
     if f.css.shapes_left == 0 { return false }
     f.css.shapes_left -= 1
     let up: Style = f.look(l.spans[at].frame).to_owned()
@@ -307,14 +373,33 @@ priv fn place_label(d: Dom, mut f: Flow, mut l: Label) {
     }
     // Where each part starts.
     let starts: Vec<u64> = [0]
+    let pinned: Vec<u64> = []
+    let free: Option<[f64; 2]> = .None
     mx = 0.0
     my = 0.0
     for i in 0..puts.len() {
         if i == 0 || list[i].frame != list[i - 1].frame {
             let p: LetterSpot = spot_at[i]
-            if p.x is .Some(v) { mx = v + p.dx - edge[i] }
-            if p.y is .Some(v) { my = v + p.dy - puts[i].y }
-            if i > 0 && (p.x is .Some(_) || p.y is .Some(_)) { starts.push(i) }
+            let now: Option<u64> = l.spans[p.span].road
+            let was: Option<u64> = if i == 0 { .None } else { l.spans[spot_at[i - 1].span].road }
+            let fresh: bool = now != was
+            // A place of its own after a line is counted as if the text had not been moved to the end of that.
+            if free is .Some(b) { if p.x is .Some(_) || p.y is .Some(_) || fresh { mx = b[0]; my = b[1]; free = .None } }
+            if p.x is .Some(v) { mx = v + p.dx - edge[i] } else if fresh && now is .Some(_) { mx = p.dx - edge[i] }
+            // On a line only the steps down count, from its start on.
+            if now is .Some(_) { if fresh { my = p.dy - puts[i].y } }
+            else if p.y is .Some(v) { my = v + p.dy - puts[i].y }
+            if fresh && now is .None && p.x is .None && p.y is .None {
+                // What follows a line starts where that ends.
+                free = .Some([mx, my])
+                let r: view Road = l.roads[was ?? 0]
+                let (end, _): ([f64; 2], f64) = on_road(r, r.long)
+                mx = end[0] - edge[i]
+                // Raised or lowered letters stand there too, and what comes after them goes along.
+                my = end[1] - puts[i].y - l.spans[p.span].shift
+                pinned.push(i)
+            }
+            if i > 0 && (p.x is .Some(_) || fresh || (p.y is .Some(_) && now is .None)) { starts.push(i) }
         }
         puts[i].x += mx
         edge[i] += mx
@@ -326,7 +411,7 @@ priv fn place_label(d: Dom, mut f: Flow, mut l: Label) {
         let (lo, hi): (f64, f64) = (1e300, -1e300)
         for i in from..to { lo = std.f64.min(lo, puts[i].x); hi = std.f64.max(hi, puts[i].x + list[i].w * puts[i].wide) }
         let s: view TextStyle = f.look(list[from].frame).text
-        let by: f64 = edge[from] - (match s.anchor { "middle" => (lo + hi) / 2.0, "end" => if s.rtl { lo } else { hi }, _ => if s.rtl { hi } else { lo } })
+        let by: f64 = if pinned.contains(from) { 0.0 } else { edge[from] - (match s.anchor { "middle" => (lo + hi) / 2.0, "end" => if s.rtl { lo } else { hi }, _ => if s.rtl { hi } else { lo } }) }
         for i in from..to {
             puts[i].x += by
             // Raised by whole pixels, and a baseline counted in parts of 64, as in Chromium.
@@ -334,7 +419,40 @@ priv fn place_label(d: Dom, mut f: Flow, mut l: Label) {
             puts[i].y += std.f64.floor(one.shift * l.scale + 0.5) / l.scale + std.f64.floor(one.drop * l.scale * 64.0) / 64.0 / l.scale
         }
     }
+    if l.roads.len() > 0 {
+        // Every letter goes along the line from its start.
+        let legs: u64 = 0
+        for r in l.roads { for one in r.lines { legs += one.len() } }
+        let cost: u64 = legs * puts.len() / 20_000
+        if cost >= f.css.shapes_left { f.css.shapes_left = 0; return }
+        f.css.shapes_left -= cost
+        set_on_roads(l, mut puts)
+    }
     l.puts = move puts
+}
+
+/// Brings the letters of every `<textPath>` to their line, each by its middle. Those with their middle past an end are left out.
+@inline(never)
+priv fn set_on_roads(l: Label, mut puts: Vec<Put>) {
+    let out: Vec<Put> = []
+    let i: u64 = 0
+    while i < puts.len() {
+        let .Some(z) = l.spans[puts[i].span].road else { out.push(puts[i]); i += 1; continue }
+        // A letter goes with its accents.
+        let to: u64 = i + 1
+        while to < puts.len() && puts[to].cell.tied && puts[to].span == puts[i].span { to += 1 }
+        let (lo, hi): (f64, f64) = (1e300, -1e300)
+        for k in i..to { lo = std.f64.min(lo, puts[k].x); hi = std.f64.max(hi, puts[k].x + puts[k].cell.w * puts[k].wide) }
+        let r: view Road = l.roads[z]
+        let mid: f64 = (lo + hi) / 2.0
+        let at: f64 = mid + r.start
+        if r.lines.len() > 0 && at >= 0.0 && at <= r.long {
+            let (q, way): ([f64; 2], f64) = on_road(r, at)
+            for k in i..to { out.push(Put { x: q[0], y: q[1], on: true, way, back: mid - puts[k].x, rise: -puts[k].y, ..puts[k] }) }
+        }
+        i = to
+    }
+    puts = move out
 }
 
 /// Makes what is in span `k` as long as `textLength` says, with more room between the letters or with wider letters, and
@@ -382,7 +500,7 @@ priv fn ink_label(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, l: Label,
     let over: svg.BBox = svg.bbox_empty()
     for p in l.puts {
         let one: view Span = l.spans[p.span]
-        let t: svg.Transform = svg.tf_mul(svg.tf_mul(svg.tf_translate(p.x, p.y), svg.tf_scale(p.wide, 1.0)), svg.tf_rotate_deg(p.turn))
+        let t: svg.Transform = seat_of(p)
         for (x, y) in [(0.0f64, -one.above), (p.cell.w, -one.above), (0.0, one.below), (p.cell.w, one.below)] { let q: svg.Pt = t.apply(x, y); svg.bbox_include(mut over, q.x, q.y) }
     }
     let i: u64 = 0
@@ -406,8 +524,8 @@ priv fn add_letter(f: Flow, tf: svg.Transform, p: Put, mut path: svg.PathBuf) {
     let k: f64 = s.text.size / one.upem
     let slant: bool = leans(f, c, s)
     let extra: f64 = extra_weight(f, c, s)
-    if p.turn == 0.0 && tf.b == 0.0 && tf.c == 0.0 && tf.a != 0.0 && tf.d != 0.0 {
-        let at: svg.Pt = tf.apply(p.x + c.dx * p.wide, p.y - c.dy)
+    if p.turn == 0.0 && p.way == 0.0 && tf.b == 0.0 && tf.c == 0.0 && tf.a != 0.0 && tf.d != 0.0 {
+        let at: svg.Pt = tf.apply(p.x - p.back + c.dx * p.wide, p.y - p.rise - c.dy)
         let (x, y): (f64, f64) = ((std.f64.floor(at.x * 4.0 + 0.5) / 4.0 - tf.e) / tf.a, (std.f64.round(at.y) - tf.f) / tf.d)
         if !slant && p.wide == 1.0 { put_outline(one, c.glyph, x, y, k, extra, mut path); return }
         let from: u64 = path.cmds.len()
@@ -418,6 +536,5 @@ priv fn add_letter(f: Flow, tf: svg.Transform, p: Put, mut path: svg.PathBuf) {
     let from: u64 = path.cmds.len()
     put_outline(one, c.glyph, 0.0, 0.0, k, extra, mut path)
     let own: svg.Transform = svg.Transform { a: 1.0, b: 0.0, c: if slant { -0.25 } else { 0.0 }, d: 1.0, e: c.dx, f: -c.dy }
-    // A letter is turned first and made wider after.
-    bend(mut path, from, svg.tf_mul(svg.tf_mul(svg.tf_mul(svg.tf_translate(p.x, p.y), svg.tf_scale(p.wide, 1.0)), svg.tf_rotate_deg(p.turn)), own))
+    bend(mut path, from, svg.tf_mul(seat_of(p), own))
 }
