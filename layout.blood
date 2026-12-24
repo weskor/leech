@@ -60,6 +60,15 @@ pub struct Frame {
     pub legend: u32 = NO_NODE,
     /// How far a table cell moves its content down, or a legend that of its fieldset.
     drop: f64 = 0.0,
+    /// The box around it trims its first or its last line, which are those of this one.
+    trim: [bool; 2] = [false, false],
+    /// The columns are made by anonymous boxes in this one, as something in it spans them all.
+    spread: bool = false,
+    /// How high these columns may be, for one of those anonymous boxes.
+    left_over: f64 = HUGE,
+    /// How it is parted over columns, and for a box with columns: how wide they are, the gap, how high and how many.
+    pieces: Pieces = Pieces {},
+    rules: [f64; 4] = [0.0, 0.0, 0.0, 0.0],
     /// The height of the captions above a table, which its border and background leave out.
     over: f64 = 0.0,
     /// Its height was settled by what is inside and its limits, which leaves nothing for percentages to refer to.
@@ -135,7 +144,7 @@ pub struct LineBox {
 
 /// The piece of an inline box that lies in one line, as a border box.
 @derive(Copy)
-pub struct Part { pub frame: u32, pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub first: bool, pub last: bool }
+pub struct Part { pub frame: u32, pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub first: bool, pub last: bool, row: u64 = 0 }
 
 /// Margins that meet: the largest positive and the most negative one count.
 @derive(Copy)
@@ -273,9 +282,50 @@ priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<u32>, move kids:
         f.frames[id.to_u64()].what = .Block
     }
     if boxes || blocks { kids = wrap_runs(mut f, id, kids, boxes) }
+    if in_columns(f, id) && blocks { kids = part_by_spans(mut f, id, kids) }
     f.frames[id.to_u64()].kids = move kids
+    for side in 0..2 { if trims(f, id, side) { hand_trim(mut f, id, side) } }
     if is_table(f, id) { ready_table(d, mut f, id) }
     if node != 0 && node != NO_NODE && f.frames[id.to_u64()].what != .Inline && f.css.speaks_of(d, node, "first-letter", container) { split_first(d, mut f, id, container) }
+}
+
+/// Whether `text-box-trim` takes away what is above the first line (0) or below the last (1).
+priv fn trims(f: Flow, id: u32, side: u64) -> bool { f.frames[id.to_u64()].trim[side] || f.look(id).trim == "trim-both" || f.look(id).trim == (if side == 0 { "trim-start" } else { "trim-end" }) }
+
+/// The first and last line of a box can be those of a block in it, unless something keeps them apart.
+@inline(never)
+priv fn hand_trim(mut f: Flow, from: u32, side: u64) {
+    let id: u32 = from
+    loop {
+        if f.frames[id.to_u64()].replaced || is_table(f, id) || is_fitting(f, id) { return }
+        let next: u32 = NO_NODE
+        for k in f.frames[id.to_u64()].kids { if f.frames[k.to_u64()].what != .Block || f.frames[k.to_u64()].out || floats(f, k) { continue }; next = k; if side == 0 { break } }
+        if next == NO_NODE { return }
+        let s: view Style = f.look(next)
+        let edge: u64 = side * 2
+        if s.in_line || s.border[edge] > 0.0 || !(s.padding[edge] is .Len { px, pct } && px == 0.0 && pct == 0.0) { return }
+        f.frames[next.to_u64()].trim[side] = true
+        id = next
+    }
+}
+
+/// How far text reaches above and below its baseline for `text-box-trim`.
+priv fn trimmed_reach(f: Flow, id: u32) -> (f64, f64) {
+    let own: u32 = f.frames[id.to_u64()].style
+    let (up, down, _) = font_reach(f, own)
+    let t: view TextStyle = f.styles[own.to_u64()].text
+    let edge: view str = t.box_edge
+    if edge.starts_with("ex ") { up = x_height_of(f, own) }
+    if edge.starts_with("cap ") { up = if f.fonts.len() == 0 { t.size * 0.7 } else { let one: view Font = f.fonts[f.faces[own.to_u64()].to_u64()]; one.cap_height / one.upem * t.size } }
+    (up, if edge.ends_with("alphabetic") { 0.0 } else { down })
+}
+
+/// How far the piece of an inline box reaches above and below its baseline.
+priv fn inline_reach(f: Flow, id: u32) -> (f64, f64) {
+    let (a, b, _) = font_reach(f, f.frames[id.to_u64()].style)
+    if f.look(id).trim == "none" { return (a, b) }
+    let (c, e) = trimmed_reach(f, id)
+    (if trims(f, id, 0) { c } else { a }, if trims(f, id, 1) { e } else { b })
 }
 
 /// Puts the first letter in a box of its own, with the marks around it.
@@ -508,7 +558,6 @@ priv fn short_name(name: str) -> str {
 
 /// What is styled but not laid out yet, so that nobody has to find out from the picture.
 priv fn report_missing(mut f: Flow, n: Node, s: Style) {
-    if s.text.wrap == "pretty" { f.css.say(n.line, "`text-wrap: pretty` is treated as `wrap`") }
     if s.vertical is "top" | "bottom" && s.display == "inline" && !(n.tag is "img" | "svg" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button") { f.css.say(n.line, "`vertical-align: ${s.vertical}` is treated as `baseline`") }
     let kind: str = control_kind(n)
     if kind == "date" { f.css.say(n.line, "the field for a date or time is drawn as plain text, and its width is an estimate") }
@@ -881,6 +930,11 @@ priv fn outer_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 }
 
 priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
+    let (lo, hi) = spans_inside(d, mut f, id)
+    if in_columns(f, id) { spans_of_columns(f.look(id), lo, hi) } else { (lo, hi) }
+}
+
+priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let i: u64 = id.to_u64()
     let lo: f64 = 0.0
     let hi: f64 = 0.0
@@ -1018,7 +1072,7 @@ priv fn closed(f: Flow, id: u32) -> bool {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.look(id)
     if one.out || one.what == .Atom || one.up == NO_NODE || s.float != "none" || s.display != "block" && s.display != "list-item" && s.display != "inline" { return true }
-    if !(s.overflow[0] is "visible" | "clip") || s.container != "normal" || s.align_content != "normal" { return true }
+    if !(s.overflow[0] is "visible" | "clip") || s.container != "normal" || s.align_content != "normal" || s.column_count > 0.0 || s.column_width != .Auto { return true }
     let over: u32 = f.frames[one.up.to_u64()].node
     over == 0 || f.look(one.up).display is "flex" | "inline-flex" | "grid" | "inline-grid"
 }
@@ -1188,6 +1242,7 @@ priv fn lay_sort(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     if is_table(f, id) { return lay_table(d, mut f, id, at.e, at.cw, at.ch) }
     if is_grid(f.look(id).display) { return lay_grid(d, mut f, id, at.e, at.cw, at.ch) }
     if is_fitting(f, id) { return lay_flex(d, mut f, id, at.e, at.cw, at.ch) }
+    if in_columns(f, id) { return lay_columns(d, mut f, id, at) }
     if holds_text(f, id) { return lay_lines(d, mut f, id, at.e, at.cw, at.known) }
     lay_blocks(d, mut f, id, at.e, at.cw, at.known, at.top, at.bottom)
 }
@@ -1239,6 +1294,7 @@ priv fn remember(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room, told:
     f.frames[i].told = Flowed { h: high, first: got.first, last: got.last, top: meet(m.mt).with(got.top), bottom: meet(m.mb).with(got.bottom), through: got.through && !closed(f, id) && high == 0.0 }
     f.frames[i].w = w
     f.frames[i].h = high
+    f.frames[i].pieces = Pieces {}
     f.frames[i].asked_w = w
     f.frames[i].asked_h = h ?? -1.0
     f.frames[i].asked_for = key_of(h, room)
@@ -1362,6 +1418,11 @@ priv fn lay_blocks(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f
         let (kh, room) = asked_height(f, k, w, cw, ch)
         // A block that only holds lines is not there for percentages.
         if f.frames[i].node == NO_NODE && f.frames[i].what == .Block { room.base = ch }
+        if f.frames[id.to_u64()].spread {
+            let most: f64 = std.f64.min(ch ?? HUGE, px_or(f.look(id).max_height, ch ?? -1.0, HUGE))
+            let left: f64 = if most < HUGE { std.f64.max(1.0, most - y - gap.value()) } else { HUGE }
+            if f.frames[i].left_over != left { f.frames[i].left_over = left; f.frames[i].asked_w = -1.0 }
+        }
         let told: Flowed = lay(d, mut f, k, w, kh, room)
         gap = gap.with(told.top)
         f.frames[i].x = e.l + x
@@ -1434,8 +1495,23 @@ priv fn line_group(c: u32) -> u64 {
     18
 }
 
+/// Stand for a hyphen after a letter or a number of ASCII, which is no minus sign and lets a line end before a number,
+/// and for one after anything else but a space.
+priv const HYPHEN: u32 = 0x4000_002D
+priv const LATER_HYPHEN: u32 = 0x4001_002D
+
+priv fn is_hebrew(c: u32) -> bool { c >= 0x5D0 && c <= 0x5F2 }
+
+/// `last` for the character after this one.
+priv fn after_letter(before: u32, c: u32) -> u32 {
+    if c != '-' { return c }
+    if (before >= '0' && before <= '9') || (before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z') { return HYPHEN }
+    if before == 0 || before == ' ' || before == 0x3000 || before == 0xA0 || is_hebrew(before) { c } else { LATER_HYPHEN }
+}
+
 /// Whether a line may end between two characters that are not spaces.
 priv fn splits_between(a: u32, b: u32) -> bool {
+    if a >= HYPHEN { return (a == HYPHEN && b >= '0' && b <= '9') || (b > 0x7F && (line_group(b) == 18 || is_hebrew(b))) || splits_between('-', b) }
     // Letters, by far the most.
     if a >= 'a' && a <= 'z' && b < 0x7F { return false }
     // Nothing parts what these join, or a tint from the emoji it follows.
@@ -1470,6 +1546,57 @@ priv fn break_lines(mut cells: Vec<Cell>, wide: f64, indent: f64, anywhere: bool
     let start: u64 = 0
     while start < cells.len() { let end: u64 = next_line(mut cells, start, wide, if start == 0 { indent } else { 0.0 }, anywhere, tail); out.push((start, end)); start = end }
     out
+}
+
+/// How wide the cells of a line are, without the spaces at its end.
+priv fn line_width(cells: Vec<Cell>, from: u64, to: u64) -> f64 {
+    let end: u64 = to
+    while end > from && (cells[end - 1].kind is .Space | .Newline | .Open | .Close | .Wall) { end -= 1 }
+    let w: f64 = 0.0
+    for i in from..to { if i < end || cells[i].kind is .Open | .Close { w += cells[i].w } }
+    w
+}
+
+/// `text-wrap: pretty` as Chromium does it: where one short word is left for the last line, the last four lines are broken again,
+/// so that they are as even as they can be with more than that word at the end.
+@inline(never)
+priv fn pretty_lines(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wide: f64, indent: f64) {
+    let n: u64 = rows.len()
+    for c in cells { if c.kind == .Newline { return } }
+    for r in 0..n { let (a, b): (u64, u64) = rows[r]; if line_width(cells, a, b) + (if r == 0 { indent } else { 0.0 }) > wide + HAIR { return } }
+    let (last, end): (u64, u64) = rows[n - 1]
+    if line_width(cells, last, end) >= wide / 3.0 { return }
+    // Lines without room hold one word each.
+    let words: Vec<(u64, u64)> = break_lines(mut cells, 0.0, 0.0, false)
+    if words.len() < 4 || words[words.len() - 1].0 != last { return }
+    let keep: u64 = if n > 4 { n - 4 } else { 0 }
+    let start: u64 = rows[keep].0
+    let first: u64 = 0
+    while first < words.len() && words[first].0 < start { first += 1 }
+    let m: u64 = words.len() - first
+    if m < 2 || m > 400 { return }
+    // For every word: the least the lines before it can cost, and where the last of those starts.
+    let least: Vec<f64> = Vec.filled(m + 1, 1e30)
+    let from: Vec<u64> = Vec.filled(m + 1, 0)
+    least[0] = 0.0
+    for j in 1..=m {
+        let to: u64 = if j == m { end } else { words[first + j].0 }
+        let i: u64 = j
+        while i > 0 {
+            i -= 1
+            let w: f64 = line_width(cells, words[first + i].0, to) + (if first + i == 0 { indent } else { 0.0 })
+            if w > wide + HAIR { break }
+            // The last line may be as short as it likes, but not a single word.
+            let price: f64 = if j < m { (wide - w) * (wide - w) } else if i + 1 == m { 1e20 } else { 0.0 }
+            if least[i] + price <= least[j] * (1.0 + 1e-12) { least[j] = least[i] + price; from[j] = i }
+        }
+    }
+    if least[m] >= 1e20 { return }
+    let made: Vec<(u64, u64)> = []
+    let j: u64 = m
+    while j > 0 { let i: u64 = from[j]; made.push((words[first + i].0, if j == m { end } else { words[first + j].0 })); j = i }
+    rows.truncate(keep)
+    for k in 0..made.len() { rows.push(made[made.len() - 1 - k]) }
 }
 
 /// Where the line that starts at `start` ends, with `taken` already in use on it.
@@ -1567,12 +1694,16 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         while hi - lo > 0.25 { let mid: f64 = (lo + hi) / 2.0; let tried: Vec<(u64, u64)> = break_lines(mut cells, mid, indent, anywhere); if tried.len() > rows.len() || too_wide(cells, tried, mid) { lo = mid } else { hi = mid } }
         rows = break_lines(mut cells, hi, indent, anywhere)
     }
+    if f.look(id).text.wrap == "pretty" && !among && rows.len() > 1 { pretty_lines(mut cells, mut rows, cw, indent) }
     let align: str = f.look(id).text.align.clone()
     let lines: Vec<LineBox> = []
     let parts: Vec<Part> = []
     // Inline boxes still open at the end of a line go on in the next.
     let open: Vec<Part> = []
     let y: f64 = e.t
+    // What `text-box-trim` takes off at the top, and at the bottom of the last line.
+    let lift: f64 = 0.0
+    let cut: f64 = 0.0
     let clamp: u64 = f.look(id).clamp
     let dotted: bool = f.look(id).ellipsis == "ellipsis" && f.look(id).overflow[0] != "visible"
     for i in 0..cells.len() { cells[i].gone = false }
@@ -1585,7 +1716,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let spaces: f64 = 0.0
         for i in from..to { if i < end || cells[i].kind is .Open | .Close { wide += cells[i].w; if cells[i].kind == .Space { spaces += 1.0 } } }
         let (left_room, right_room): (f64, f64) = if among { (near[r].l, near[r].r) } else { (0.0, 0.0) }
-        if among { y = e.t + near[r].y }
+        if among { y = e.t + near[r].y - lift }
         let forced: bool = false
         for i in end..to { if cells[i].kind == .Newline { forced = true } }
         let rtl: bool = if f.look(id).bidi == "plaintext" { let n: u64 = from; while n < cells.len() && cells[n].kind != .Newline { n += 1 }; if n < cells.len() { cells[n].level == 1 } else { f.frames[me].ends_back } } else { rtl }
@@ -1596,6 +1727,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let shift: f64 = if free <= 0.0 { 0.0 } else { match align { "right" => if rtl { 0.0 } else { free }, "left" => if rtl { free } else { 0.0 }, "end" => free, "center" => free / 2.0, _ => 0.0 } }
         let spread: f64 = if align == "justify" && spaces > 0.0 && free > 0.0 && r + 1 < rows.len() && !forced { free / spaces } else { 0.0 }
         let (up, down) = line_ends(f, id, cells, from, to, cw)
+        if r == 0 && trims(f, id, 0) { let (a, _) = trimmed_reach(f, id); lift = up - a; y -= lift }
+        if trims(f, id, 1) { let (_, b) = trimmed_reach(f, id); cut = down - b }
         for i in from..to { if cells[i].kind == .Atom { f.frames[cells[i].frame.to_u64()].line_ends = [up, down] } }
         let base: f64 = y + up
         let x: f64 = e.l + shift + left_room + (if r == 0 { indent } else { 0.0 })
@@ -1605,7 +1738,9 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             for i in end..to { if cells[i].kind == .Space && keeps_space(f, cells[i].frame) { hang += cells[i].w } }
             if rtl { x = e.l + cw - right_room - shift - wide - spread * spaces }
             let begin: f64 = x
+            let before: u64 = parts.len()
             let order: Vec<u64> = place_both_ways(mut f, id, mut cells, from, to, end, if rtl { 1u8 } else { 0u8 }, if rtl { x - hang } else { x }, base, spread, cw, mut parts)
+            for k in before..parts.len() { parts[k].row = r }
             for i in from..to {
                 let k: u32 = cells[i].frame
                 if cells[i].kind == .Open { open.push(Part { frame: k, x: 0.0, y: 0.0, w: 0.0, h: 0.0, first: false, last: false }) }
@@ -1624,7 +1759,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         }
         let begin: f64 = x
         for k in 0..open.len() {
-            let (a, b, _) = font_reach(f, f.frames[open[k].frame.to_u64()].style)
+            let (a, b) = inline_reach(f, open[k].frame)
             let m: Edges = edges(f.look(open[k].frame), cw)
             open[k].x = x
             open[k].y = base - raised(f, open[k].frame, id) - a - m.t
@@ -1637,14 +1772,14 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             cells[i].y = base - raised(f, k, id)
             match cells[i].kind {
                 .Open => {
-                    let (a, b, _) = font_reach(f, f.frames[k.to_u64()].style)
+                    let (a, b) = inline_reach(f, k)
                     let m: Edges = edges(f.look(k), cw)
                     open.push(Part { frame: k, x: x + m.ml, y: cells[i].y - a - m.t, w: 0.0, h: a + b + m.t + m.b, first: true, last: false })
                 },
                 .Close => {
                     let m: Edges = edges(f.look(k), cw)
                     let got: Option<Part> = try open.pop()
-                    if got is .Some(p) { p.w = x + cells[i].w - m.mr - p.x; p.last = true; parts.push(p) }
+                    if got is .Some(p) { p.w = x + cells[i].w - m.mr - p.x; p.last = true; p.row = r; parts.push(p) }
                 },
                 .Atom => {
                     let m: Edges = edges(f.look(k), cw)
@@ -1665,6 +1800,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         for k in 0..open.len() {
             let p: Part = open[k]
             p.w = std.f64.max(0.0, x - p.x)
+            p.row = r
             parts.push(p)
         }
         let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base }
@@ -1693,7 +1829,21 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let kept: Vec<Part> = []
     for p in parts { if p.w != 0.0 || !once.contains(p.frame) { once.insert(p.frame, true); kept.push(p) } }
     parts = move kept
-    // An inline box as a whole is what its pieces cover.
+    cover(mut f, parts)
+    // A line break may go on below a float.
+    if clamp == 0 { y = std.f64.max(y, e.t + filled - lift) }
+    y -= cut
+    let out: Flowed = Flowed { h: y - e.t, through: lines.len() == 0 }
+    if lines.len() > 0 { out.first = lines[0].base; out.last = lines[lines.len() - 1].base }
+    f.frames[me].cells = move cells
+    f.frames[me].lines = move lines
+    f.frames[me].parts = move parts
+    out
+}
+
+/// An inline box as a whole is what its pieces cover.
+@inline(never)
+priv fn cover(mut f: Flow, parts: Vec<Part>) {
     let seen: Map<u32, bool> = Map.new()
     for i in 0..parts.len() {
         let p: Part = parts[i]
@@ -1706,14 +1856,6 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         f.frames[k].w = right - f.frames[k].x
         f.frames[k].h = low - f.frames[k].y
     }
-    // A line break may go on below a float.
-    if clamp == 0 { y = std.f64.max(y, e.t + filled) }
-    let out: Flowed = Flowed { h: y - e.t, through: lines.len() == 0 }
-    if lines.len() > 0 { out.first = lines[0].base; out.last = lines[lines.len() - 1].base }
-    f.frames[me].cells = move cells
-    f.frames[me].lines = move lines
-    f.frames[me].parts = move parts
-    out
 }
 
 /// How far a line reaches above and below its baseline.

@@ -1,0 +1,442 @@
+/// Text in columns: `columns`, `column-gap`, `column-fill`, `column-span`, `column-rule` and the rules for breaks.
+/// Everything is laid out below each other first, as wide as one column, and then cut to the height of the
+/// columns and moved beside each other.
+namespace leech
+
+/// What a box is cut by.
+@derive(Copy)
+priv struct Cutting {
+    /// How high the columns are, and how far one lies from the next.
+    priv high: f64,
+    priv step: f64,
+    /// Columns follow each other to the left.
+    priv back: bool,
+    priv count: f64,
+    /// Whether some box in it asks for a break.
+    priv forced: bool,
+    /// The places are for real, not to find out how high the columns have to be.
+    priv real: bool,
+    /// The least that a column was too low for what came next.
+    priv low: f64 = HUGE,
+    /// Something was parted, or sticks out, that should not.
+    priv bad: bool = false,
+    /// The columns cannot get any higher.
+    priv tight: bool = false,
+}
+
+/// How a box that goes on in the next column is painted: as one that is `whole` high, seen through a hole in each column.
+@derive(Copy)
+priv struct Pieces { priv count: f64 = 0.0, priv first: f64 = 0.0, priv high: f64 = 0.0, priv step: f64 = 0.0, priv whole: f64 = 0.0 }
+
+/// Where something came: from which column to which, and how far down in one long column.
+@derive(Copy)
+priv struct Cutout { priv frame: u32, priv from: f64, priv to: f64, priv y: f64, priv h: f64 }
+
+/// Whether what is in a box stands in columns.
+priv fn in_columns(f: Flow, id: u32) -> bool {
+    let s: view Style = f.look(id)
+    (s.column_count > 0.0 || s.column_width != .Auto) && !f.frames[id.to_u64()].spread && f.frames[id.to_u64()].what != .Inline && is_plain(f, id)
+}
+
+/// How many columns there are in `wide` pixels, how wide they are and what is between them.
+priv fn columns_in(s: Style, wide: f64) -> (f64, f64, f64) {
+    let gap: f64 = if s.gap[1] == .Auto { s.text.size } else { std.f64.max(0.0, px_or(s.gap[1], wide, 0.0)) }
+    let n: f64 = s.column_count
+    if px_of(s.column_width, .None) is .Some(w) {
+        let fits: f64 = std.f64.max(1.0, std.f64.floor((wide + gap) / std.f64.max(1.0, w + gap)))
+        n = if n > 0.0 { std.f64.min(n, fits) } else { fits }
+    }
+    n = std.f64.clamp(n, 1.0, 10_000.0)
+    (n, std.f64.max(0.0, (wide + gap) / n - gap), gap)
+}
+
+/// The narrowest and widest a box with columns can be, from that of what is in it.
+priv fn spans_of_columns(s: Style, lo: f64, hi: f64) -> (f64, f64) {
+    let (_, _, gap) = columns_in(s, 0.0)
+    let n: f64 = std.f64.max(1.0, s.column_count)
+    let more: f64 = gap * (n - 1.0)
+    match px_of(s.column_width, .None) { .Some(w) => (std.f64.min(lo, w), std.f64.max(hi, w) * n + more), .None => (lo * n + more, hi * n + more) }
+}
+
+/// A block with `column-span: all` parts the columns, so what is before and after it gets columns of its own.
+@inline(never)
+priv fn part_by_spans(mut f: Flow, id: u32, kids: Vec<u32>) -> Vec<u32> {
+    let found: bool = false
+    for k in kids { if spans_all(f, k) { found = true } }
+    if !found { return [k for k in kids] }
+    f.frames[id.to_u64()].spread = true
+    let out: Vec<u32> = []
+    let run: Vec<u32> = []
+    for i in 0..=kids.len() {
+        if i < kids.len() && !spans_all(f, kids[i]) { run.push(kids[i]); continue }
+        if run.len() > 0 {
+            let s: view Style = f.look(id)
+            let anon: Style = plain_box("block", s.text)
+            anon.column_width = s.column_width
+            anon.column_count = s.column_count
+            anon.gap = s.gap
+            anon.rule = s.rule
+            anon.rule_style = s.rule_style.clone()
+            anon.rule_color = s.rule_color
+            let own: u32 = add_style(mut f, move anon)
+            let b: u32 = add_frame(mut f, NO_NODE, .Block, own, id)
+            for k in run { f.frames[k.to_u64()].up = b }
+            f.frames[b.to_u64()].kids = std.mem.take(mut run)
+            out.push(b)
+        }
+        if i < kids.len() { out.push(kids[i]) }
+    }
+    out
+}
+
+priv fn spans_all(f: Flow, k: u32) -> bool { f.look(k).span_all && f.frames[k.to_u64()].what == .Block && !f.frames[k.to_u64()].out && !floats(f, k) }
+
+priv fn lay_columns(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
+    let (count, wide, gap) = columns_in(f.look(id), at.cw)
+    let out: Flowed = if holds_text(f, id) { lay_lines(d, mut f, id, at.e, wide, at.known) } else { lay_blocks(d, mut f, id, at.e, wide, at.known, false, false) }
+    set_columns(d, mut f, id, at, out, count, wide, gap)
+}
+
+@inline(never)
+priv fn set_columns(d: Dom, mut f: Flow, id: u32, at: Inner, told: Flowed, count: f64, wide: f64, gap: f64) -> Flowed {
+    let out: Flowed = told
+    let i: u64 = id.to_u64()
+    let e: Edges = at.e
+    // How high the box may be.
+    let limit: f64 = at.ch ?? f.frames[i].left_over
+    if px_of(f.look(id).max_height, at.known) is .Some(v) { limit = std.f64.min(limit, if f.look(id).sizing == "border-box" { std.f64.max(0.0, v - e.t - e.b) } else { v }) }
+    // The parts between breaks that are asked for.
+    let ends: Vec<(f64, f64)> = []
+    survey(d, mut f, id, -e.t, mut ends, 0)
+    let c: Cutting = Cutting { high: std.f64.max(1.0, std.f64.min(limit, std.f64.max(out.h, 1.0))), step: wide + gap, back: starts_right(f, id), count, forced: ends.len() > 0, real: false }
+    let used: f64 = 1.0
+    if f.look(id).column_fill == "balance" {
+        // Each part gets one column, and the highest ones get what is left.
+        let parts: Vec<f64> = []
+        let from: f64 = 0.0
+        for (a, b) in ends { parts.push(std.f64.max(0.0, a - from)); from = b }
+        parts.push(std.f64.max(0.0, out.h - from))
+        let shares: Vec<f64> = Vec.filled(parts.len(), 1.0)
+        let left: f64 = std.f64.min(count, 1000.0) - parts.len().to_f64()
+        while left >= 1.0 {
+            let best: u64 = 0
+            for k in 1..parts.len() { if parts[k] / shares[k] > parts[best] / shares[best] { best = k } }
+            shares[best] += 1.0
+            left -= 1.0
+        }
+        let need: f64 = 0.0
+        for k in 0..parts.len() { need = std.f64.max(need, parts[k] / shares[k]) }
+        c.high = std.f64.max(1.0, std.f64.min(limit, need))
+        let most: f64 = std.f64.max(count, parts.len().to_f64())
+        for tries in 0..400 {
+            c.low = HUGE
+            c.bad = false
+            c.tight = c.high >= limit
+            let (_, last) = cut_box(d, mut f, mut c, id, -e.t, 0.0)
+            f.work += 1
+            if (last + 1.0 <= most && !c.bad) || c.low >= HUGE || c.high >= limit { break }
+            c.high = std.f64.min(limit, c.high + std.f64.max(c.low, if tries < 60 { 0.016 } else { c.high * 0.02 }))
+        }
+    }
+    c.real = true
+    c.tight = c.high >= limit
+    let (_, last) = cut_box(d, mut f, mut c, id, -e.t, 0.0)
+    used = last + 1.0
+    if out.h > 0.0 { out.h = c.high }
+    f.frames[i].rules = [wide, gap, c.high, used]
+    out
+}
+
+/// Whether a box can go on in the next column.
+priv fn can_part(f: Flow, k: u32) -> bool {
+    let s: view Style = f.look(k)
+    f.frames[k.to_u64()].what == .Block && is_plain(f, k) && !in_columns(f, k) && s.overflow[0] is "visible" | "clip" && s.overflow[1] is "visible" | "clip" && s.container != "size"
+}
+
+/// Finds the breaks that are asked for. `top` is where the box starts.
+priv fn survey(d: Dom, mut f: Flow, id: u32, top: f64, mut ends: Vec<(f64, f64)>, depth: u64) {
+    if holds_text(f, id) { return }
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    let ask: bool = false
+    let started: bool = false
+    let after: f64 = top
+    for k in kids {
+        let i: u64 = k.to_u64()
+        if f.frames[i].out || f.frames[i].what != .Block || floats(f, k) { continue }
+        let y: f64 = top + f.frames[i].y
+        if spans_all(f, k) && !f.frames[id.to_u64()].spread { let line: u32 = line_of(f, d, k); f.css.say(line, "`column-span: all` only works right inside the box with the columns") }
+        if started && (ask || breaks_at(f, k, false, 0)) { ends.push((after, y - f.frames[i].told.top.value())) }
+        started = true
+        after = y + f.frames[i].h + (if depth == 0 { f.frames[i].told.bottom.value() } else { 0.0 })
+        ask = breaks_at(f, k, true, 0)
+        if can_part(f, k) && depth < 512 { survey(d, mut f, k, y, mut ends, depth + 1) }
+    }
+}
+
+/// Whether a box, or the first or last one in it, asks for a break on that side.
+priv fn breaks_at(f: Flow, id: u32, after: bool, depth: u64) -> bool {
+    let s: view Style = f.look(id)
+    if is_break(if after { s.break_after } else { s.break_before }) { return true }
+    if depth > 512 || !can_part(f, id) || holds_text(f, id) { return false }
+    let next: u32 = NO_NODE
+    for k in f.frames[id.to_u64()].kids { let one: view Frame = f.frames[k.to_u64()]; if one.out || one.what != .Block || floats(f, k) { continue }; next = k; if !after { break } }
+    next != NO_NODE && breaks_at(f, next, after, depth + 1)
+}
+
+priv fn holds_on(s: str) -> bool { s is "avoid" | "avoid-column" }
+
+priv fn is_break(s: str) -> bool { s is "column" | "always" | "all" }
+
+/// Up to where the lines go that have to stay with the first one, from the top of the box. A box with too few lines
+/// is not parted if it can start in the next column, which is what `firm` says.
+priv fn first_lines(f: Flow, id: u32, firm: bool) -> f64 {
+    let one: view Frame = f.frames[id.to_u64()]
+    let n: u64 = one.lines.len()
+    if n == 0 { return 0.0 }
+    let t: view TextStyle = f.look(id).text
+    let k: u64 = if firm && n < t.orphans + t.widows { n } else { std.num.min(n, t.orphans) }
+    one.lines[k - 1].y + one.lines[k - 1].h
+}
+
+/// How much of a box has to be in one column at least, from its top.
+priv fn least_of(f: Flow, k: u32, high: f64, firm: bool, depth: u64) -> f64 {
+    let one: view Frame = f.frames[k.to_u64()]
+    if !can_part(f, k) || depth > 512 || (holds_on(f.look(k).break_inside) && one.h <= high) { return one.h }
+    if holds_text(f, k) { let h: f64 = first_lines(f, k, firm); return if h > high && one.lines.len() > 0 { one.lines[0].y + one.lines[0].h } else { h } }
+    for z in one.kids { let x: view Frame = f.frames[z.to_u64()]; if !x.out && x.what == .Block && !floats(f, z) && x.h > 0.0 { return x.y + least_of(f, z, high, firm, depth + 1) } }
+    0.0
+}
+
+/// Cuts what is in a box, whose top is at `top` and whose first piece is in column `start`. Answers with how much higher
+/// it became and the column it ends in.
+priv fn cut_box(d: Dom, mut f: Flow, mut c: Cutting, id: u32, top: f64, start: f64) -> (f64, f64) {
+    if holds_text(f, id) { return cut_lines(mut f, mut c, id, top, start) }
+    let kids: Vec<u32> = [k for k in f.frames[id.to_u64()].kids if f.frames[k.to_u64()].what == .Block]
+    let placed: Vec<Cutout> = []
+    let col: f64 = start
+    let moved: f64 = 0.0
+    let ask: bool = false
+    // A break comes between two boxes, not before the first one: then it belongs before the box around it.
+    let started: bool = false
+    for n in 0..kids.len() {
+        let k: u32 = kids[n]
+        let i: u64 = k.to_u64()
+        let y: f64 = top + f.frames[i].y + moved
+        let h: f64 = f.frames[i].h
+        if f.frames[i].out { placed.push(Cutout { frame: k, from: col, to: col, y, h }); continue }
+        if floats(f, k) {
+            // A float finds the next column by itself.
+            let own: f64 = std.f64.max(col, std.f64.floor((y + HAIR) / c.high))
+            let edge: f64 = (own + 1.0) * c.high
+            if c.real && y + h > edge + HAIR { let line: u32 = line_of(f, d, k); f.css.say(line, "a float is not parted over two columns") }
+            if y + h > edge + HAIR && y > own * c.high + HAIR { c.low = std.f64.min(c.low, y + h - edge); own += 1.0; y = edge }
+            placed.push(Cutout { frame: k, from: own, to: own, y, h })
+            continue
+        }
+        let edge: f64 = (col + 1.0) * c.high
+        let forced: bool = c.forced && started && (ask || breaks_at(f, k, false, 0))
+        ask = c.forced && breaks_at(f, k, true, 0)
+        let next: bool = forced || (h > 0.0 && started && y >= edge - HAIR)
+        if !next && y > col * c.high + HAIR {
+            let need: f64 = least_with_next(f, kids, n, c.high, false)
+            if y + need > edge + HAIR { c.low = std.f64.min(c.low, y + need - edge); if started || (c.tight && !can_part(f, k)) { next = true } else { c.bad = true } }
+        }
+        if next && !forced { c.low = std.f64.min(c.low, y + least_of(f, k, c.high, false, 0) - edge) }
+        if next {
+            // The margin after a break is gone, unless the break was asked for.
+            let to: f64 = edge + (if forced { f.frames[i].told.top.value() } else { 0.0 })
+            moved += to - y
+            y = to
+            col += 1.0
+        }
+        started = true
+        let from: f64 = col
+        let grown: f64 = 0.0
+        if can_part(f, k) {
+            if y + h > (col + 1.0) * c.high + HAIR || c.forced {
+                let (more, last) = cut_box(d, mut f, mut c, k, y, col)
+                if last > col && holds_on(f.look(k).break_inside) { c.bad = true }
+                // A box that says how high it is stays that high.
+                if f.look(k).height == .Auto { grown = more; col = last }
+                if c.real { f.frames[i].asked_w = -1.0 }
+            }
+        } else if y + h > (col + 1.0) * c.high + HAIR { c.bad = true }
+        if !can_part(f, k) && c.real && h > c.high + HAIR { let line: u32 = line_of(f, d, k); f.css.say(line, "a box that is higher than its column is cut through") }
+        let end: f64 = y + h + grown
+        let low: f64 = (col + 1.0) * c.high
+        // The edge below what is in a box stays with it.
+        if end > low + HAIR && f.frames[i].what == .Block { let m: Edges = edges(f.look(k), 0.0); if m.b > 0.0 && end - m.b <= low + HAIR { c.bad = true } }
+        if end > low + HAIR && holds_on(f.look(k).break_inside) { c.bad = true }
+        if end > low + HAIR { c.low = std.f64.min(c.low, end - (col + 1.0) * c.high); col = std.f64.max(col, std.f64.ceil((end - HAIR) / c.high) - 1.0) }
+        moved += grown
+        placed.push(Cutout { frame: k, from, to: col, y, h: h + grown })
+    }
+    if c.real { put_down(mut f, c, id, placed, top, start, col, moved) }
+    (moved, col)
+}
+
+/// The same for a box with what may not be parted from it by `break-after: avoid`.
+priv fn least_with_next(f: Flow, kids: Vec<u32>, from: u64, high: f64, firm: bool) -> f64 {
+    let top: f64 = f.frames[kids[from].to_u64()].y
+    let need: f64 = least_of(f, kids[from], high, firm, 0)
+    let n: u64 = from
+    while n + 1 < kids.len() && n < from + 16 {
+        let (a, b): (u32, u32) = (kids[n], kids[n + 1])
+        if !(holds_on(f.look(a).break_after) || holds_on(f.look(b).break_before)) || f.frames[b.to_u64()].out || floats(f, b) { break }
+        let more: f64 = f.frames[b.to_u64()].y - top + least_of(f, b, high, firm, 0)
+        if more > high { break }
+        need = more
+        n += 1
+    }
+    need
+}
+
+/// Where the top of a box is in its first column, and the column that places in it are counted from.
+priv fn home_of(f: Flow, c: Cutting, id: u32, top: f64, start: f64, end: f64) -> (f64, f64) {
+    // The box with the columns itself starts above the first.
+    if in_columns(f, id) { return (top, if c.back && holds_text(f, id) { c.count - 1.0 } else { 0.0 }) }
+    let broken: bool = end > start && f.look(id).height == .Auto
+    (if broken { std.f64.min(0.0, top - start * c.high) } else { top - start * c.high }, if c.back { if broken { end } else { start } } else { start })
+}
+
+/// Gives the kids of a box their places, counted from that box.
+@inline(never)
+priv fn put_down(mut f: Flow, c: Cutting, id: u32, placed: Vec<Cutout>, top: f64, start: f64, end: f64, moved: f64) {
+    let (up, home) = home_of(f, c, id, top, start, end)
+    // Only what is inside is turned around by now, not yet the box with the columns.
+    let back: bool = c.back && !in_columns(f, id)
+    for p in placed {
+        let i: u64 = p.frame.to_u64()
+        let broken: bool = p.to > p.from
+        f.frames[i].x += if back { (home - p.to) * c.step } else { (p.from - home) * c.step }
+        f.frames[i].y = (if broken { std.f64.min(0.0, p.y - p.from * c.high) } else { p.y - p.from * c.high }) - up
+        f.frames[i].pieces = Pieces {}
+        if !broken { f.frames[i].h = p.h; continue }
+        f.frames[i].w += (p.to - p.from) * c.step
+        f.frames[i].h = c.high - std.f64.min(0.0, p.y - p.from * c.high)
+        f.frames[i].pieces = Pieces { count: p.to - p.from + 1.0, first: p.y - p.from * c.high, high: c.high, step: if c.back { -c.step } else { c.step }, whole: p.h }
+    }
+}
+
+/// Cuts a box between its lines.
+@inline(never)
+priv fn cut_lines(mut f: Flow, mut c: Cutting, id: u32, top: f64, start: f64) -> (f64, f64) {
+    let i: u64 = id.to_u64()
+    let n: u64 = f.frames[i].lines.len()
+    let (orphans, widows): (u64, u64) = (f.look(id).text.orphans, f.look(id).text.widows)
+    // For every line its column and how far it went down.
+    let to: Vec<(f64, f64)> = Vec.filled(n, (start, 0.0))
+    let col: f64 = start
+    let moved: f64 = 0.0
+    let first: u64 = 0
+    let r: u64 = 0
+    while r < n {
+        let y: f64 = top + f.frames[i].lines[r].y + moved
+        let h: f64 = f.frames[i].lines[r].h
+        let edge: f64 = (col + 1.0) * c.high
+        if y + h > edge + HAIR && y > col * c.high + HAIR {
+            c.low = std.f64.min(c.low, y + h - edge)
+            // Not too few lines on either side.
+            let at: u64 = std.num.min(r, if n > widows { n - widows } else { 0 })
+            if at < first + orphans { at = r; if r < first + orphans { c.bad = true } }
+            moved += edge - (top + f.frames[i].lines[at].y + moved)
+            col += 1.0
+            first = at
+            r = at
+            to[r] = (col, moved)
+            r += 1
+            continue
+        }
+        if y + h > edge + HAIR { c.bad = true; c.low = std.f64.min(c.low, y + h - edge); col = std.f64.max(col, std.f64.ceil((y + h - HAIR) / c.high) - 1.0) }
+        to[r] = (col, moved)
+        r += 1
+    }
+    if !c.real || n == 0 { return (moved, col) }
+    let (up, home) = home_of(f, c, id, top, start, col)
+    let lines: Vec<LineBox> = f.frames[i].lines.clone()
+    for r in 0..n {
+        let (at, down): (f64, f64) = to[r]
+        let dx: f64 = (if c.back { home - at } else { at - home }) * c.step
+        let dy: f64 = top + down - at * c.high - up
+        lines[r].x += dx
+        lines[r].y += dy
+        lines[r].base += dy
+        if lines[r].dots is .Some(z) { z.x += dx; z.y += dy; lines[r].dots = .Some(z) }
+        for k in lines[r].from..lines[r].to {
+            let one: Cell = f.frames[i].cells[k]
+            f.frames[i].cells[k].x += dx
+            f.frames[i].cells[k].y += dy
+            let own: u64 = one.frame.to_u64()
+            if one.kind == .Atom || (one.kind == .Newline && f.frames[own].what == .Break) || (one.kind == .Wall && (f.frames[own].out || floats(f, one.frame))) { f.frames[own].x += dx; f.frames[own].y += dy }
+        }
+        for k in 0..f.frames[i].parts.len() { if f.frames[i].parts[k].row == r { f.frames[i].parts[k].x += dx; f.frames[i].parts[k].y += dy } }
+    }
+    f.frames[i].lines = move lines
+    let parts: Vec<Part> = f.frames[i].parts.clone()
+    cover(mut f, parts)
+    (moved, col)
+}
+
+/// Paints a box that goes on in another column: the whole of it once for every piece, with the rest taken away again.
+/// `round_it` is for its outline.
+@inline(never)
+priv fn in_pieces(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, round_it: bool) {
+    let (one, cut): (Rect, Pieces) = (frame_rect(f, id), f.frames[id.to_u64()].pieces)
+    if !(has_background(s) || s.shadows.len() > 0 || s.outline > 0.0 || s.border[0] + s.border[1] + s.border[2] + s.border[3] > 0.0) { return }
+    let wide: f64 = one.w - (cut.count - 1.0) * cut.step.abs()
+    // How far shadows reach out of the box.
+    let far: f64 = 2.0
+    for x in s.shadows { if !x.inset { far = std.f64.max(far, x.x.abs() + x.y.abs() + std.f64.max(0.0, x.spread) + 3.0 * x.blur + 2.0) } }
+    let drawn: u64 = 0
+    let n: u64 = std.f64.min(cut.count, 10_000.0).to_u64()
+    for k in 0..n {
+        let at: f64 = k.to_f64()
+        let x: f64 = if cut.step < 0.0 { one.x + (cut.count - 1.0 - at) * -cut.step } else { one.x + at * cut.step }
+        // The box starts above the column where its margin pulls it up.
+        let above: f64 = std.f64.max(0.0, -cut.first)
+        let r: Rect = snapped(Rect { x, y: one.y + above + cut.first - at * cut.high, w: wide, h: cut.whole })
+        let hole: Rect = Rect { x: r.x - 1e5, y: std.f64.round(one.y + above), w: r.w + 2e5, h: std.f64.round(one.y + above + cut.high) - std.f64.round(one.y + above) }
+        // Nothing is cut off above the first piece and below the last.
+        if k == 0 { hole.y -= 1e5; hole.h += 1e5 }
+        if k + 1 == n { hole.h += 1e5 }
+        let whole: Rect = grown(r, far)
+        let seen: Area = reach_of(p, shared_part(whole, hole))
+        if seen.x1 <= seen.x0 || seen.y1 <= seen.y0 { continue }
+        drawn += 1
+        if drawn > 500 { report(mut f, d, id, "only 500 pieces of a box in columns are drawn"); return }
+        // Only as much of the picture is kept as this piece can change.
+        let all: Area = reach_of(p, whole)
+        // An outline goes all around each piece.
+        if round_it { let part: Rect = shared_part(r, hole); outline(mut p, d, mut f, id, s, part); continue }
+        let old: svg.Canvas = fresh(mut p)
+        copy_area(mut old, p.cv, all)
+        decorate(mut p, d, mut f, id, s, r, true, true)
+        let mask: svg.Canvas = mask_of(mut p, box_path(shared_part(grown(whole, 4.0), hole), Corners {}))
+        for y in all.y0..all.y1 { for x in all.x0..all.x1 { let m: u32 = px_at(mask, x, y) >> 24; if m < 255 { px_put(mut p.cv, x, y, dim(px_at(p.cv, x, y), m) + dim(px_at(old, x, y), 255 - m)) } } }
+        let held: Area = reach_of(p, grown(whole, 8.0))
+        hand_back(mut p, move mask, held)
+        hand_back(mut p, move old, all)
+    }
+}
+
+/// The lines between columns.
+@inline(never)
+priv fn paint_rules(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let s: Style = f.look(id).to_owned()
+    if s.rule <= 0.0 || s.rule_style is "none" | "hidden" || s.text.visibility != "visible" { return }
+    let q: [f64; 4] = f.frames[id.to_u64()].rules
+    let (wide, gap, high, used): (f64, f64, f64, f64) = (q[0], q[1], q[2], q[3])
+    let box: Rect = frame_rect(f, id)
+    let e: Edges = edges(s, box.w)
+    let line: Style = Style { text: s.text.clone(), border: [0.0, 0.0, 0.0, s.rule], outline: 0.0 }
+    line.border_style = ["none", "none", "none", s.rule_style.clone()]
+    line.border_color[3] = s.rule_color
+    let n: f64 = 1.0
+    while n < used && n < 2_000.0 {
+        let along: f64 = n * (wide + gap) - gap / 2.0
+        let x: f64 = if starts_right(f, id) { box.x + box.w - e.r - along } else { box.x + e.l + along }
+        let r: Rect = snapped(Rect { x: x - s.rule / 2.0, y: box.y + e.t, w: s.rule, h: high })
+        border(mut p, d, mut f, id, line, r, Corners {}, line.border)
+        n += 1.0
+    }
+}
