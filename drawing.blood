@@ -1,0 +1,378 @@
+/// SVG: written out again with its colours, its `<use>`s and its boxes worked out, for the `svg` package to draw.
+namespace leech
+
+/// More elements than this in the drawings of one page, those a `<use>` repeats counted each time, are left out.
+priv const MAX_SHAPES: u64 = 100_000
+
+/// A box inside a drawing that should cut off what sticks out of it. `to` leads from the drawing into the box.
+@derive(Copy)
+priv struct SvgBox { priv to: svg.Transform, priv w: f64, priv h: f64, priv line: u32, priv told: bool = false }
+
+/// A drawing while it is written.
+priv struct Drawing {
+    priv out: std.bytes.Bytes,
+    priv depth: u64 = 0,
+    /// The styles of the elements around where the writing is, kept off the stack.
+    priv styles: Vec<Style> = [],
+    /// The gradients that something is filled with, and those fitted to one shape. They are written last.
+    priv poured: Vec<u32> = [],
+    priv fitted: str = "",
+    priv fits: u64 = 0,
+    /// What is being drawn for a `<use>`, from the outside in.
+    priv within: Vec<u32> = [],
+    /// From where the writing is to the `viewBox` of the whole.
+    priv tf: svg.Transform,
+    priv boxes: Vec<SvgBox> = [],
+    priv size: [f64; 2],
+    /// Whether the whole is cut off at its own box.
+    priv cut: bool,
+    priv hidden: bool = false,
+}
+
+/// Draws the SVG at `node` in a box of `w` by `h`. `size` is what it measures without a `viewBox`.
+priv fn draw_svg(mut cv: svg.Canvas, mut art: svg.Context, d: Dom, mut css: Cascade, node: u32, s: Style, tf: svg.Transform, w: f64, h: f64, size: [f64; 2], line: u32) {
+    let n: view Node = d.nodes[node.to_u64()]
+    let box: [f64; 4] = view_box(n) ?? [0.0, 0.0, size[0], size[1]]
+    if box[2] <= 0.0 || box[3] <= 0.0 { return }
+    let at: svg.Transform = fit_view(mut css, n, box, w, h, line)
+    let all: Drawing = Drawing { out: std.bytes.Bytes.new(), tf: svg.tf_identity(), size: [box[2], box[3]], cut: clips(s) }
+    all.out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    write_look(d, mut css, mut all, node, "svg", s, [box[2], box[3]])
+    all.out.push_str(">")
+    all.styles.push(s.clone())
+    write_kids(d, mut css, mut all, node, [box[2], box[3]])
+    write_gradients(d, mut css, mut all)
+    all.out.push_str("</svg>")
+    if css.dashes_left == 0 { css.say(line, "the page has more than $MAX_DASHES dashes in SVGs; from here on strokes are drawn whole or in part") }
+    if css.shapes_left == 0 { css.say(line, "the page draws more than $MAX_SHAPES elements in SVGs; from here on they are left out") }
+    let text: str = all.out.to_str() ?? ""
+    let view_box: svg.Viewport = svg.Viewport { width: cv.width, height: cv.height, root_tf: svg.tf_mul(tf, at), ref_w: box[2], ref_h: box[3] }
+    svg.render_svg_into(text, view_box, 0, false, mut cv, mut art)
+}
+
+/// How a `viewBox` goes into a box of `w` by `h`.
+@inline(never)
+priv fn fit_view(mut css: Cascade, n: Node, box: [f64; 4], w: f64, h: f64, line: u32) -> svg.Transform {
+    let kx: f64 = w / box[2]
+    let ky: f64 = h / box[3]
+    let part: [f64; 2] = [0.5, 0.5]
+    let how: str = (n.attr("preserveAspectRatio") ?? "").trim().clone()
+    // Without a `viewBox` the drawing has no shape to keep.
+    if view_box(n) is .Some(_) && how != "none" {
+        let t: Vec<str> = split_top(how, ' ')
+        let good: bool = t.len() == 0
+        if t.len() > 0 && t.len() < 3 && t[0].len() == 8 {
+            let (x, y): (Option<f64>, Option<f64>) = (side_part(t[0], "x"), side_part(t[0][4..8], "Y"))
+            if x is .Some(a) { if y is .Some(b) { part = [a, b]; good = t.len() == 1 || t[1] is "meet" | "slice" } }
+        }
+        if !good { css.say(line, "`preserveAspectRatio=\"$how\"` is not valid") }
+        kx = if t.len() == 2 && t[1] == "slice" { std.f64.max(kx, ky) } else { std.f64.min(kx, ky) }
+        ky = kx
+    }
+    svg.tf_mul(svg.tf_translate((w - box[2] * kx) * part[0], (h - box[3] * ky) * part[1]), svg.tf_mul(svg.tf_scale(kx, ky), svg.tf_translate(-box[0], -box[1])))
+}
+
+priv fn side_part(s: str, axis: str) -> Option<f64> { if !s.starts_with(axis) { return .None }; match s[1..4] { "Min" => .Some(0.0), "Mid" => .Some(0.5), "Max" => .Some(1.0), _ => .None } }
+
+priv fn write_kids(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, reach: [f64; 2]) {
+    for i in 0..d.nodes[node.to_u64()].kids.len() {
+        let k: u32 = d.nodes[node.to_u64()].kids[i]
+        if d.nodes[k.to_u64()].tag != "" { write_one(d, mut css, mut all, k, reach) }
+    }
+}
+
+/// What still has to be written after the start of an element.
+@derive(Copy, Eq)
+priv enum Rest { Nothing, End, Kids, Use, View }
+
+/// Writes one element with what is in it. `reach` is what percentages refer to.
+priv fn write_one(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, reach: [f64; 2]) {
+    let before: svg.Transform = all.tf
+    let rest: Rest = start_one(d, mut css, mut all, node, reach)
+    if rest == .Nothing { return }
+    all.depth += 1
+    if rest == .Kids { write_kids(d, mut css, mut all, node, reach) } else if rest == .Use { write_use(d, mut css, mut all, node, reach) } else if rest == .View { write_view(d, mut css, mut all, node, box_in(d.nodes[node.to_u64()], reach)) }
+    all.depth -= 1
+    all.tf = before
+    all.out.push_str(if rest == .Kids { "</${d.nodes[node.to_u64()].tag}>" } else { "</g>" })
+    all.styles.truncate(all.styles.len() - 1)
+}
+
+/// Where an inner `<svg>` stands.
+priv fn box_in(n: Node, reach: [f64; 2]) -> [f64; 4] { [far(n, "x", reach[0], 0.0), far(n, "y", reach[1], 0.0), far(n, "width", reach[0], reach[0]), far(n, "height", reach[1], reach[1])] }
+
+/// Writes the start of an element. Its style goes on `styles`, unless nothing of it is drawn.
+@inline(never)
+priv fn start_one(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, reach: [f64; 2]) -> Rest {
+    let n: view Node = d.nodes[node.to_u64()]
+    // These are only drawn where something points at them.
+    if n.tag is "title" | "desc" | "metadata" | "defs" | "symbol" | "lineargradient" | "radialgradient" | "clippath" | "mask" | "filter" | "pattern" | "marker" { return .Nothing }
+    if n.tag is "text" | "image" | "foreignobject" { css.say(n.line, "`<${n.tag}>` inside an SVG is not drawn"); return .Nothing }
+    if css.shapes_left == 0 { return .Nothing }
+    css.shapes_left -= 1
+    if all.depth >= 512 { css.say(n.line, "elements inside an SVG go more than 512 deep; the rest is left out"); return .Nothing }
+    let s: Style = css.style(d, node, "", .Some(all.styles[all.styles.len() - 1]), .None)
+    if s.display == "none" { return .Nothing }
+    let rest: Rest = match n.tag { "use" => .Use, "svg" => .View, _ => .Kids }
+    let tag: str = if rest == .Kids { n.tag.clone() } else { "g" }
+    let dashes: Option<str> = dashes_of(n, tag, s, reach, mut css.dashes_left)
+    all.out.push_str(if dashes is .Some(_) { "<g" } else { "<$tag" })
+    write_look(d, mut css, mut all, node, tag, s, reach)
+    all.out.push_str(">")
+    if dashes is .Some(path) {
+        // A dashed shape is a group of its inside and its dashes, so that opacity and gradients hold for both.
+        all.out.push_str("<$tag stroke=\"none\"")
+        for a in n.attrs { if is_shape(a.name) { add_attr(a, mut all.out) } }
+        all.out.push_str("/><path fill=\"none\" d=\"$path\"/>")
+        rest = .End
+    }
+    all.styles.push(move s)
+    rest
+}
+
+/// Draws what a `<use>` points at, as if it stood here.
+priv fn write_use(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, reach: [f64; 2]) {
+    let .Some(to) = used_by(d, mut css, all, node) else { return }
+    start_use(mut all, d.nodes[node.to_u64()], to, reach)
+    if !(d.nodes[to.to_u64()].tag is "symbol" | "svg") { write_one(d, mut css, mut all, to, reach) } else if start_symbol(d, mut css, mut all, to, reach) {
+        write_view(d, mut css, mut all, to, box_used(d.nodes[node.to_u64()], d.nodes[to.to_u64()], reach))
+        all.out.push_str("</g>")
+        all.styles.truncate(all.styles.len() - 1)
+    }
+    all.out.push_str("</g>")
+    all.within.truncate(all.within.len() - 1)
+}
+
+@inline(never)
+priv fn start_use(mut all: Drawing, n: Node, to: u32, reach: [f64; 2]) {
+    let (x, y): (f64, f64) = (far(n, "x", reach[0], 0.0), far(n, "y", reach[1], 0.0))
+    all.within.push(to)
+    all.tf = svg.tf_mul(all.tf, svg.tf_translate(x, y))
+    all.out.push_str("<g transform=\"translate($x $y)\">")
+}
+
+/// The box of a used `<symbol>` or `<svg>`: the size on the `<use>` goes before its own.
+priv fn box_used(n: Node, t: Node, reach: [f64; 2]) -> [f64; 4] { let own: [f64; 4] = box_in(t, reach); [own[0], own[1], far(n, "width", reach[0], own[2]), far(n, "height", reach[1], own[3])] }
+
+@inline(never)
+priv fn start_symbol(d: Dom, mut css: Cascade, mut all: Drawing, to: u32, reach: [f64; 2]) -> bool {
+    let look: Style = css.style(d, to, "", .Some(all.styles[all.styles.len() - 1]), .None)
+    if look.display == "none" { return false }
+    all.out.push_str("<g")
+    write_look(d, mut css, mut all, to, "g", look, reach)
+    all.out.push_str(">")
+    all.styles.push(move look)
+    true
+}
+
+@inline(never)
+priv fn used_by(d: Dom, mut css: Cascade, all: Drawing, node: u32) -> Option<u32> {
+    let n: view Node = d.nodes[node.to_u64()]
+    let href: str = (n.attr("href") ?? n.attr("xlink:href") ?? "").trim().clone()
+    if href == "" { return .None }
+    if !href.starts_with("#") { css.say(n.line, "`<use>` cannot draw from another file: `$href`"); return .None }
+    let .Some(to) = css.node_of(d, href[1..href.len()]) else { css.say(n.line, "`<use>` points at `$href`, which is not on the page"); return .None }
+    let loops: bool = all.within.len() >= 16
+    for k in all.within { if k == to { loops = true } }
+    let inside: bool = false
+    let up: u32 = node
+    while up != NO_NODE { if up == to { loops = true }; up = d.nodes[up.to_u64()].parent }
+    up = to
+    while up != NO_NODE { if d.nodes[up.to_u64()].tag == "svg" { inside = true }; up = d.nodes[up.to_u64()].parent }
+    if loops { css.say(n.line, "`<use>` of `$href` goes round in a circle, or more than 16 deep"); return .None }
+    if !inside { css.say(n.line, "`<use>` points at `$href`, which is not in an SVG"); return .None }
+    .Some(to)
+}
+
+/// Writes the inside of a `<symbol>` or an inner `<svg>`, which has a box of its own: `at` is x, y, width and height.
+priv fn write_view(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, at: [f64; 4]) {
+    if at[2] <= 0.0 || at[3] <= 0.0 { return }
+    let marked: u64 = all.boxes.len()
+    let reach: [f64; 2] = start_view(d, mut css, mut all, node, at)
+    write_kids(d, mut css, mut all, node, reach)
+    all.out.push_str("</g>")
+    if all.boxes.len() > marked { all.boxes.truncate(marked) }
+}
+
+/// Writes how the inside of a box is moved and scaled, and answers with what percentages in it refer to.
+@inline(never)
+priv fn start_view(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, at: [f64; 4]) -> [f64; 2] {
+    let n: view Node = d.nodes[node.to_u64()]
+    let box: [f64; 4] = view_box(n) ?? [0.0, 0.0, at[2], at[3]]
+    let into: svg.Transform = svg.tf_mul(svg.tf_translate(at[0], at[1]), fit_view(mut css, n, box, at[2], at[3], n.line))
+    if clips(all.styles[all.styles.len() - 1]) { add_box_of(mut all, at, n.line) }
+    all.tf = svg.tf_mul(all.tf, into)
+    all.out.push_str("<g transform=\"matrix(${into.a} ${into.b} ${into.c} ${into.d} ${into.e} ${into.f})\">")
+    [box[2], box[3]]
+}
+
+/// Remembers a box to cut off at, unless the box of the whole drawing does that already.
+@inline(never)
+priv fn add_box_of(mut all: Drawing, at: [f64; 4], line: u32) {
+    let .Some(back) = svg.tf_mul(all.tf, svg.tf_translate(at[0], at[1])).invert() else { return }
+    let covers: bool = all.cut
+    let (ex, ey): (f64, f64) = (at[2] * 0.001, at[3] * 0.001)
+    for (x, y) in [(0.0f64, 0.0f64), (all.size[0], 0.0), (0.0, all.size[1]), (all.size[0], all.size[1])] {
+        let q: svg.Pt = back.apply(x, y)
+        if q.x < -ex || q.x > at[2] + ex || q.y < -ey || q.y > at[3] + ey { covers = false }
+    }
+    if !covers { all.boxes.push(SvgBox { to: back, w: at[2], h: at[3], line }) }
+}
+
+/// Says so when a shape sticks out of a box that should cut it off.
+@inline(never)
+priv fn watch_boxes(mut css: Cascade, mut all: Drawing, n: Node, tag: str, s: Style, reach: [f64; 2]) {
+    let .Some(line) = outline_of(n, tag, reach) else { return }
+    let lines: Vec<Vec<Leg>> = []
+    let shut: Vec<bool> = []
+    let _ = contours(line, mut lines, mut shut)
+    let half: f64 = if s.text.stroke is .None && s.text.stroke_from == "" { 0.0 } else { s.text.stroke_width / 2.0 }
+    for i in 0..all.boxes.len() {
+        let b: SvgBox = all.boxes[i]
+        if b.told { continue }
+        let to: svg.Transform = svg.tf_mul(b.to, all.tf)
+        let more: f64 = half * std.f64.sqrt(std.f64.abs(to.a * to.d - to.b * to.c))
+        let (ex, ey): (f64, f64) = (b.w * 0.01, b.h * 0.01)
+        let out: bool = false
+        for legs in lines { for l in legs { for k in 0..=8u64 {
+            let at: [f64; 2] = if l.flat { part_way(l.a, l.d, k.to_f64() / 8.0) } else { before(l, k.to_f64() / 8.0).d }
+            let q: svg.Pt = to.apply(at[0], at[1])
+            if q.x - more < -ex || q.x + more > b.w + ex || q.y - more < -ey || q.y + more > b.h + ey { out = true; break }
+        } } }
+        if out { all.boxes[i].told = true; css.say(b.line, "what sticks out of the box of a `<symbol>` or an inner `<svg>` is not cut off") }
+    }
+}
+
+priv fn is_shape(name: str) -> bool { name is "d" | "points" | "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "r" | "x1" | "y1" | "x2" | "y2" }
+
+priv fn add_attr(a: Attr, mut out: std.bytes.Bytes) { out.push_str(" ${a.name}=\"${a.value.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")}\"") }
+
+/// Writes the attributes of an element, with what CSS makes of them.
+@inline(never)
+priv fn write_look(d: Dom, mut css: Cascade, mut all: Drawing, node: u32, tag: str, s: Style, reach: [f64; 2]) {
+    let n: view Node = d.nodes[node.to_u64()]
+    let root: bool = tag == "svg"
+    if !root {
+        if moved(s) { css.say(n.line, "CSS transforms inside an SVG do nothing yet") }
+        if s.clip.len() > 0 || s.masks.len() > 0 || s.filters.len() > 0 || s.blend != "normal" { css.say(n.line, "clips, masks, filters and blend modes inside an SVG do nothing yet") }
+        if n.attr("transform") is .Some(t) { all.tf = svg.tf_mul(all.tf, svg.parse_transform(t, svg.Span { start: 0, end: t.len() })) }
+    }
+    if all.boxes.len() > 0 { watch_boxes(mut css, mut all, n, tag, s, reach) }
+    for a in n.attrs {
+        if a.name is "id" | "class" | "style" | "href" | "xlink:href" | "xmlns" | "xmlns:xlink" | "viewBox" | "preserveAspectRatio" | "pathLength" { continue }
+        if a.name is "fill" | "stroke" | "stroke-width" | "fill-opacity" | "stroke-opacity" | "stroke-linecap" | "stroke-linejoin" | "stroke-dasharray" | "stroke-dashoffset" | "color" | "opacity" | "visibility" | "display" | "overflow" { continue }
+        if a.name is "clip-path" | "mask" | "filter" | "vector-effect" | "marker" | "marker-start" | "marker-mid" | "marker-end" { if a.value != "none" { css.say(n.line, "`${a.name}` inside an SVG does nothing yet") }; continue }
+        if is_shape(a.name) && (root || n.tag is "svg" | "use" | "symbol" | "g") { continue }
+        add_attr(a, mut all.out)
+    }
+    write_ink(d, mut css, mut all, n, tag, reach, "fill", s.text.fill, s.text.fill_from, s.text.fill_opacity, s.text.color)
+    write_ink(d, mut css, mut all, n, tag, reach, "stroke", s.text.stroke, s.text.stroke_from, s.text.stroke_opacity, s.text.color)
+    all.out.push_str(" stroke-width=\"${s.text.stroke_width}\" stroke-linecap=\"${s.text.line_cap}\" stroke-linejoin=\"${s.text.line_join}\"")
+    if s.text.visibility != "visible" { all.hidden = true }
+    if all.hidden { all.out.push_str(" visibility=\"${s.text.visibility}\"") }
+    if !root && s.opacity < 1.0 { all.out.push_str(" opacity=\"${s.opacity}\"") }
+}
+
+/// Writes a colour or the gradient called `from`, with the colour in its place where there is no such gradient.
+priv fn write_ink(d: Dom, mut css: Cascade, mut all: Drawing, n: Node, tag: str, reach: [f64; 2], name: str, ink: Ink, from: str, opacity: f64, own: Color) {
+    // Every shape says for itself what it is drawn with.
+    if from != "" && tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" {
+        let found: Option<u32> = css.node_of(d, from)
+        if found is .Some(k) {
+            if d.nodes[k.to_u64()].tag == "lineargradient" {
+                pour_later(mut all, k)
+                let id: str = fit_gradient(d, mut css, mut all, k, n, tag, reach)
+                all.out.push_str(if id == "" { " $name=\"none\"" } else { " $name=\"url(#$id)\" $name-opacity=\"$opacity\"" })
+                return
+            }
+            css.say(n.line, "`$name` with a `<${d.nodes[k.to_u64()].tag}>` is not drawn")
+        } else { css.say(n.line, "`$name` points at `#$from`, which is not on the page") }
+    }
+    let c: Color = match ink { .None => { all.out.push_str(" $name=\"none\""); return }, .Auto => own, .Is(c) => c }
+    all.out.push_str(" $name=\"${hex(c)}\" $name-opacity=\"${c.a * opacity}\"")
+}
+
+/// The name of gradient `k` for one shape. `svg` lays a gradient over the points that steer a curve, where it should
+/// go over the curve itself, so such a shape gets a gradient of its own. Nothing where the shape has no width or height.
+@inline(never)
+priv fn fit_gradient(d: Dom, mut css: Cascade, mut all: Drawing, k: u32, n: Node, tag: str, reach: [f64; 2]) -> str {
+    let units: Option<str> = .None
+    let turn: Option<str> = .None
+    let at: u32 = k
+    for _ in 0..16 {
+        let g: view Node = d.nodes[at.to_u64()]
+        if units is .None && g.attr("gradientUnits") is .Some(v) { units = .Some(v.clone()) }
+        if turn is .None && g.attr("gradientTransform") is .Some(v) { turn = .Some(v.clone()) }
+        let href: str = (g.attr("href") ?? g.attr("xlink:href") ?? "").trim().clone()
+        if !href.starts_with("#") { break }
+        let .Some(next) = css.node_of(d, href[1..href.len()]) else { break }
+        at = next
+    }
+    if units == .Some("userSpaceOnUse") { return "g$k" }
+    let .Some(line) = outline_of(n, tag, reach) else { return "g$k" }
+    let rough: svg.BBox = svg.path_bbox(line)
+    let lines: Vec<Vec<Leg>> = []
+    let shut: Vec<bool> = []
+    let _ = contours(line, mut lines, mut shut)
+    let fine: svg.BBox = svg.bbox_empty()
+    for legs in lines { for l in legs {
+        svg.bbox_include(mut fine, l.a[0], l.a[1])
+        if l.flat { svg.bbox_include(mut fine, l.d[0], l.d[1]) } else { for i in 1..=RULER { let q: [f64; 2] = before(l, i.to_f64() / RULER.to_f64()).d; svg.bbox_include(mut fine, q[0], q[1]) } }
+    } }
+    let (w, h): (f64, f64) = (fine.max_x - fine.min_x, fine.max_y - fine.min_y)
+    if !(w > 0.0) || !(h > 0.0) { return "" }
+    let (rw, rh): (f64, f64) = (rough.max_x - rough.min_x, rough.max_y - rough.min_y)
+    if rw - w <= rw * 0.002 && rh - h <= rh * 0.002 { return "g$k" }
+    let t: str = turn ?? ""
+    let m: svg.Transform = svg.tf_mul(svg.tf_mul(svg.tf_translate((fine.min_x - rough.min_x) / rw, (fine.min_y - rough.min_y) / rh), svg.tf_scale(w / rw, h / rh)), svg.parse_transform(t, svg.Span { start: 0, end: t.len() }))
+    all.fits += 1
+    all.fitted.push("<linearGradient id=\"f${all.fits}\" href=\"#g$k\" gradientTransform=\"matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})\"/>")
+    "f${all.fits}"
+}
+
+priv fn pour_later(mut all: Drawing, node: u32) { for k in all.poured { if k == node { return } }; all.poured.push(node) }
+
+/// Writes the gradients that were asked for, and those they build on, wherever on the page they are.
+@inline(never)
+priv fn write_gradients(d: Dom, mut css: Cascade, mut all: Drawing) {
+    let i: u64 = 0
+    while i < all.poured.len() {
+        let g: u32 = all.poured[i]
+        i += 1
+        let n: view Node = d.nodes[g.to_u64()]
+        // A radial one gets here only when a linear one takes its stops.
+        all.out.push_str("<linearGradient id=\"g$g\"")
+        for a in n.attrs { if a.name is "x1" | "y1" | "x2" | "y2" | "gradientUnits" | "gradientTransform" | "spreadMethod" { add_attr(a, mut all.out) } }
+        let href: str = (n.attr("href") ?? n.attr("xlink:href") ?? "").trim().clone()
+        if href.starts_with("#") {
+            if css.node_of(d, href[1..href.len()]) is .Some(k) { if d.nodes[k.to_u64()].tag is "lineargradient" | "radialgradient" { pour_later(mut all, k); all.out.push_str(" href=\"#g$k\"") } } else { css.say(n.line, "a gradient builds on `$href`, which is not on the page") }
+        }
+        all.out.push_str(">")
+        let s: Style = style_alone(d, mut css, g)
+        for k in n.kids {
+            if d.nodes[k.to_u64()].tag != "stop" { continue }
+            let stop: Style = css.style(d, k, "", .Some(s), .None)
+            let c: Color = match stop.stop_color { .Is(c) => c, _ => stop.text.color }
+            all.out.push_str("<stop offset=\"${far(d.nodes[k.to_u64()], "offset", 1.0, 0.0)}\" stop-color=\"${hex(c)}\" stop-opacity=\"${c.a * stop.stop_opacity}\"/>")
+        }
+        all.out.push_str("</linearGradient>")
+    }
+    all.out.push_str(all.fitted)
+}
+
+/// The style of an element that nothing has worked out yet, from the top of the page down.
+priv fn style_alone(d: Dom, mut css: Cascade, node: u32) -> Style {
+    let ups: Vec<u32> = [node]
+    let up: u32 = d.nodes[node.to_u64()].parent
+    while up != NO_NODE { if d.nodes[up.to_u64()].tag != "" { ups.push(up) }; up = d.nodes[up.to_u64()].parent }
+    let s: Style = css.style(d, ups[ups.len() - 1], "", .None, .None)
+    for i in 1..ups.len() { let above: Style = s.clone(); s = css.style(d, ups[ups.len() - 1 - i], "", .Some(above), .None) }
+    s
+}
+
+priv fn hex(c: Color) -> str {
+    let out: str = "#"
+    let digits: str = "0123456789abcdef"
+    for v in [c.r, c.g, c.b] { let b: u64 = byte_of(v).to_u64(); out.push(digits[b / 16..b / 16 + 1]); out.push(digits[b % 16..b % 16 + 1]) }
+    out
+}

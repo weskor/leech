@@ -53,7 +53,7 @@ def page(job):
     mine = {b["node"]: b for b in ours["boxes"]}
     # `leech style` lists every element, so it lines the two trees up.
     listed = json.loads(subprocess.run([str(HERE.parent / "leech"), "style", str(src), str(w), str(h)], capture_output=True, text=True).stdout)["elements"]
-    skip, order, inside = {"head", "title", "style", "script", "meta", "link"}, [], {"rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop"}
+    skip, order, inside = {"head", "title", "style", "script", "meta", "link"}, [], {"rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop", "use", "symbol"}
     for e in listed:
         if e["tag"] not in skip | inside: order.append(e)
     if [e["tag"] for e in order] != [e["tag"] for e in theirs]: return name, [], 0, 0, "the trees differ"

@@ -66,7 +66,9 @@ Done:
   are turned upright by their EXIF. `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
 - `paint.blood`: stacking order, borders, shadows, clipping, transforms, layers, text, list markers, SVG
-  through the `svg` package, cut off at its box. `dashes.blood`: strokes with `stroke-dasharray`, written as paths of their own,
+  through the `svg` package, cut off at its box.
+- `drawing.blood`: writes an SVG out for `svg` with everything worked out: colours, opacity, `<use>`, `<symbol>` and inner `<svg>` with
+  their boxes, `preserveAspectRatio`, and linear gradients from anywhere on the page. `svg` gets no references but to gradients. `dashes.blood`: strokes with `stroke-dasharray`, written as paths of their own,
   as `svg` draws whole ones only. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
 - `check.blood`: `find_faults`, for what is wrong with a page that is drawn as it asks: `overflow`, `wide` (the
   page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
@@ -87,20 +89,19 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, soft hyphens, floats beside blocks, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
-`<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, text, masks and clips inside an SVG, inline boxes with a filter, wavy and
-dotted underlines, sliders and date fields. **Without a report: `<use>` draws nothing when it points into another SVG**, as icon sheets do; what it points at does not take over
-the colours and strokes of the `<use>`, and the `viewBox` of a `<symbol>` is not looked at. Also a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
+`<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, text, radial gradients, patterns, markers, masks and clips inside an SVG, `<use>` from another file, cutting off at the box of a `<symbol>` that is smaller than the drawing, inline boxes with a filter, wavy and
+dotted underlines, sliders and date fields. Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
 All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
-so are the 91 on `bench/more/pictures.html` and the 48 on `bench/more/directions.html`.
+so are the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 14 on `bench/more/icons.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
 
-Next: `<use>` and `<symbol>` as icon sheets use them.
+Next: radial gradients inside an SVG, then `<text>` there.
 
 Of the shaping: 19 sets of random short texts, 313,500 in all, in up to 96 installed fonts a set, gave the same glyphs in the
 same places as HarfBuzz 15: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Syriac, N'Ko, Thai and Lao, accents, brackets, and
@@ -122,9 +123,13 @@ that make these pages are not kept here. Known differences, left as they are:
 
 After that, 7,500 damaged layouts with a wider list of properties: no failures.
 
+Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<svg>`, gradients and inheritance, against Chromium's pixels: 20 have
+more than 20 pixels off by over a quarter of the scale, none more than 53. One difference on purpose: a gradient kept in a `display: none` SVG works here.
+20,000 damaged drawings: no failures. A page gets at most 100,000 elements in its SVGs, with those a `<use>` repeats, and then a report.
+
 Of dashes: 1,200 random drawings of 100 by 100 against Chromium's pixels. 135 have more than 20 pixels off by over a quarter of the scale,
 nearly all by small amounts: dense dashes on curves, which Chromium measures more coarsely (measuring finer here changes nothing), and strokes that
-run over themselves. 20,000 damaged paths and dash lists: no failures. A drawing gets at most 100,000 dashes, then a report.
+run over themselves. 20,000 damaged paths and dash lists: no failures. A page gets at most 300,000 dashes, then a report.
 
 Fuzzed with text in both directions: 15,400 damaged pages, 60,000 damaged GSUB and as many GPOS tables, and 2,000 pages in five
 scripts with a damaged font. No failures. A paragraph of 30,000 Arabic words takes 0.46 s, and 20,000 accents on one letter end with a report.
@@ -185,7 +190,8 @@ and net, providers supplied by the host, a very fast cold start.
 - `svg` draws the edges too heavy where a stroke lies over itself, and a gradient on a line without a height in its last colour.
 - `svg` gradients interpolate in sRGB, so give oklab gradients many stops worked out beforehand.
 - `svg` has no CSS: turn `currentColor` and classes into hex before handing an SVG over. It has no
-  path clipping, masks, filters or dashes, and it does not pass on to a `<use>`d element what the `<use>` says.
+  path clipping, masks, filters, radial gradients or dashes, it lays a gradient over the points that steer a curve and not
+  over the curve, and it looks at no `viewBox` but the first. It says nothing about any of that.
 - Fuzzing runs in a VM with a memory limit, so a fuzz test that builds a whole `Cascade` stops after some
   30 cases. Take a plain `seed` for those and sweep them natively, as `style_tests.blood` does.
 - `flex: 1` has a basis of `0%`, which counts as `content` where the height is open. `Style.basis` holds
