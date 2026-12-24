@@ -67,7 +67,10 @@ Done:
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF. `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
-- `paint.blood`: stacking order, borders, shadows, clipping, transforms, layers, text, list markers, SVG
+- `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
+  window. Boxes with `overflow: auto` always show their beginning.
+- `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
+  a box out of the flow goes free of what it does not go by. `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
 - `drawing.blood`: draws an SVG shape by shape: colours, opacity, `<use>`, `<symbol>` and inner `<svg>` with their boxes and what they
   cut off, `preserveAspectRatio`, linear and radial gradients from anywhere on the page. The `svg` package only reads paths, widens strokes and
@@ -85,15 +88,15 @@ Done:
   findings only. `inspect` leaves out the browser's rules and custom properties that nothing on the element takes.
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and pictures in; `report`, `inspect`, `styles`,
-  `height` and `draw` (any rows) out. It lays out when an answer needs it and forgets that on a change.
+  `height` and `draw` (any rows) out, `scroll` for fixed and sticky boxes. It lays out when an answer needs it and forgets that on a change.
 - `cabi/`: the C interface over `Page`, a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
   holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
   handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
 - `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
-  `leech render PAGE OUT.png W H FONTS`, `leech text FONT TEXT OUT.png`.
+  `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
-lines that break between words, soft hyphens, `position: fixed` and `sticky` as such, `text-wrap: pretty`, `srcset` and
+lines that break between words, soft hyphens, `text-wrap: pretty`, `srcset` and
 `<source>`, colour profiles (reported for JPEG and PNG only), pictures in a mask, `<video>`, `vector-effect`, `<textPath>`, vertical or underlined text, patterns, markers, masks, clips and animation inside an SVG, `<use>` from another file, inline boxes with a filter, wavy and
 dotted underlines, sliders and date fields. Without a report: a moving GIF or WebP shows its first frame, and `lang` does not choose other letterforms.
 
@@ -101,7 +104,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`). `subgrid` works for rows, and is reported for columns.
 All 439 boxes that are not inside something scaled or rotated are within half a pixel of Chromium's, and
-so are the 35 on `bench/more/floats.html`, the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
+so are the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 91 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html` and the 17 on `bench/more/icons.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -131,7 +134,11 @@ left, most of them by the place of a box with nothing in it. Known differences: 
 is empty itself beside a float without a height, a `<br clear>` at the end of an inline box (it clears here, not in Chromium), and an empty box with
 only padding at the end of a full line.
 
-After that, 7,500 damaged layouts with a wider list of properties, and 12,000 more with floats: no failures.
+Of what lies over what: 1,200 random stacks of coloured boxes of 120 by 120 with every `position`, `z-index`, `overflow`, floats, opacity and some
+transforms, scrolled 0 to 90, against Chromium's pixels: 5 have more than 30 pixels off by over 40 of 255. Boxes in the flow inside a sticky box
+that is moved count for the height of the page as if it were not, as in Chromium. `contain` is reported and not done.
+
+After that, 7,500 damaged layouts with a wider list of properties, and 12,000 more with floats, fixed and sticky boxes, scrolled: no failures.
 
 Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<svg>`, linear gradients and inheritance, against Chromium's
 pixels: 19 have more than 20 pixels off by over a quarter of the scale. Of 1,200 more with radial gradients, boxes that cut off, `fill-rule` and

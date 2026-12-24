@@ -174,6 +174,15 @@ pub struct Flow {
     floats: Vec<Floated> = [],
     low: f64 = -1e9,
     at: [f64; 2] = [0.0, 0.0],
+    /// How far the page is scrolled, and the boxes that follow the window or stick.
+    scroll: f64 = 0.0,
+    page_low: f64 = 0.0,
+    /// The `overflow` of the page, from `<html>` or else `<body>`: it works on the window and not on that box.
+    page_overflow: [str; 2] = ["visible", "visible"],
+    pinned: Vec<u32> = [],
+    /// How many boxes are out of the flow.
+    outs: u64 = 0,
+    stuck: Vec<Stuck> = [],
 }
 
 /// Lays out the whole page in a window of the given size.
@@ -188,6 +197,9 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     grow(d, mut f, root, .None)
     let _ = lay(d, mut f, root, vw, .Some(vh), Room { cb: vw })
     settle(d, mut f, root, 0.0, 0.0, Part { frame: root, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true }, vw, vh)
+    for k in 0..f.stuck.len() { f.stuck[k].ends = scroll_ends(f, f.stuck[k].id) }
+    f.page_low = page_end(f)
+    scroll_to(mut f, 0.0)
     f
 }
 
@@ -333,6 +345,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     let s: Style = f.css.style(d, k, "", .Some(f.styles[style.to_u64()]), container)
     if s.display == "none" { return .Nothing }
     report_missing(mut f, n, s)
+    if (n.tag == "html" || (n.tag == "body" && f.page_overflow[0] == "visible" && f.page_overflow[1] == "visible")) && s.overflow[0] != "visible" { f.page_overflow = s.overflow.clone(); s.overflow = ["visible", "visible"] }
     let waits: bool = s.container != "normal"
     let what: What = if n.tag == "br" { .Break } else { match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block } }
     let kind: str = control_kind(n)
@@ -355,6 +368,7 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     if through { return .Through(own) }
     let kid: u32 = add_frame(mut f, k, if replaced && what == .Inline { .Atom } else { what }, own, id)
     f.frames[kid.to_u64()].out = out
+    if out { f.outs += 1 }
     f.frames[kid.to_u64()].replaced = replaced
     f.frames[kid.to_u64()].shows = shows
     if lost {
@@ -380,6 +394,7 @@ priv fn add_pseudo(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, name: st
     let own: u32 = add_style(mut f, move s)
     let kid: u32 = add_frame(mut f, NO_NODE, what, own, id)
     f.frames[kid.to_u64()].out = out
+    if out { f.outs += 1 }
     if text != "" { let t: u32 = add_frame(mut f, NO_NODE, .Text, own, kid); f.frames[t.to_u64()].text = move text; f.frames[kid.to_u64()].kids.push(t) }
     kids.push(kid)
 }
@@ -483,7 +498,6 @@ priv fn short_name(name: str) -> str {
 
 /// What is styled but not laid out yet, so that nobody has to find out from the picture.
 priv fn report_missing(mut f: Flow, n: Node, s: Style) {
-    if s.position is "fixed" | "sticky" { f.css.say(n.line, "`position: ${s.position}` is treated as `${if s.position == "fixed" { "absolute" } else { "relative" }}`") }
     if s.text.wrap == "pretty" { f.css.say(n.line, "`text-wrap: pretty` is treated as `wrap`") }
     if s.vertical is "top" | "bottom" && s.display == "inline" && !(n.tag is "img" | "svg" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button") { f.css.say(n.line, "`vertical-align: ${s.vertical}` is treated as `baseline`") }
     let kind: str = control_kind(n)
@@ -899,7 +913,7 @@ priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         if !boxed && floats(f, k) { aside[if goes_right(f, k) { 1 } else { 0 }] += b; continue }
         // A box that keeps floats out stands between them, others around them.
         let m: Edges = edges(f.look(k), 0.0)
-        hi = std.f64.max(hi, if shuts(f, k) { b - m.ml - m.mr + std.f64.max(m.ml, aside[0]) + std.f64.max(m.mr, aside[1]) } else { std.f64.max(b, aside[0] + aside[1]) })
+        hi = std.f64.max(hi, if shuts(f, k) { b + (if aside[0] > 0.0 { std.f64.max(0.0, aside[0] - m.ml) } else { 0.0 }) + (if aside[1] > 0.0 { std.f64.max(0.0, aside[1] - m.mr) } else { 0.0 }) } else { std.f64.max(b, aside[0] + aside[1]) })
         aside = [0.0, 0.0]
     }
     (lo, std.f64.max(hi, aside[0] + aside[1]))
@@ -1088,7 +1102,9 @@ priv fn remember(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room, told:
     let i: u64 = id.to_u64()
     let got: Flowed = told
     // Text that scrolls out of its box does not take the baseline along.
-    if !(f.look(id).overflow[1] is "visible" | "clip") && got.first > NO_BASE { got.first = std.f64.clamp(got.first, 0.0, high); got.last = std.f64.clamp(got.last, 0.0, high) }
+    // A block that scrolls and has no lines stands on its lower edge.
+    if !(f.look(id).overflow[1] is "visible" | "clip") && got.first <= NO_BASE && f.frames[id.to_u64()].what == .Block && f.look(id).display == "block" { let low: f64 = high + px_or(f.look(id).margin[2], 0.0, 0.0); got.first = low; got.last = low }
+    else if !(f.look(id).overflow[1] is "visible" | "clip") && got.first > NO_BASE { got.first = std.f64.clamp(got.first, 0.0, high); got.last = std.f64.clamp(got.last, 0.0, high) }
     if !f.frames[i].replaced && !holds_text(f, id) { turn_kids(mut f, id, w) }
     // The margin below what is inside stays inside where a limit decides the height.
     if h is .None && (high - whole).abs() > 0.01 { got.bottom = Meet {} }
@@ -2033,14 +2049,16 @@ priv fn spread_out(how: str, free: f64, n: u64, flip: bool) -> (f64, f64) {
 
 // ── places on the page ──────────────────────────────────────────────────────────────────────
 
-/// Whether boxes out of the flow inside go by this one.
-priv fn holds_out(s: Style) -> bool { s.position != "static" || s.moves.len() > 0 || s.rotate != 0.0 || s.filters.len() > 0 }
-
 /// Turns places into places on the page, and lays out what is positioned against `block`, the padding
 /// box of the nearest positioned ancestor.
 priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, block: Part, vw: f64, vh: f64) {
     let i: u64 = id.to_u64()
-    if f.frames[i].out { place_out(d, mut f, id, ox, oy, block) } else {
+    if f.frames[i].out {
+        let fixed: bool = f.look(id).position == "fixed"
+        let by: Part = if fixed { window_or(mut f, id, vw, vh) } else { block }
+        place_out(d, mut f, id, ox, oy, by)
+    } else {
+        if f.look(id).position == "sticky" && !(f.frames[i].what is .Text | .Inline) { f.stuck.push(Stuck { id, x: 0.0, y: 0.0, ends: [0.0, 0.0] }) }
         f.frames[i].x += ox
         f.frames[i].y += oy
         if f.look(id).position == "relative" && f.frames[i].what != .Inline {
@@ -2063,6 +2081,16 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, block: Part, vw: 
     let kids: Vec<u32> = f.frames[i].kids.clone()
     // What is inside an inline box is placed against the block that holds the lines.
     for k in kids { settle(d, mut f, k, if inline { ox } else { x }, if inline { oy } else { y }, mine, vw, vh) }
+}
+
+/// What a fixed box goes by.
+@inline(never)
+priv fn window_or(mut f: Flow, id: u32, vw: f64, vh: f64) -> Part {
+    let k: u32 = holder_of(f, id)
+    if k == NO_NODE { f.pinned.push(id); return Part { frame: 0, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true } }
+    let s: view Style = f.look(k)
+    let one: view Frame = f.frames[k.to_u64()]
+    Part { frame: k, x: one.x + s.border[3], y: one.y + s.border[0], w: one.w - s.border[3] - s.border[1], h: one.h - s.border[0] - s.border[2], first: true, last: true }
 }
 
 priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part) {
@@ -2092,7 +2120,7 @@ priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part) 
     let how_y: str = if own_y { align_of(f, block.frame, id) } else { "stretch" }
     let w: f64 = within(asked ?? (if both && how == "stretch" && f.look(id).width != .FitContent { room } else { fit(d, mut f, id, room, block.w) }), lo, hi)
     let (want, limits) = asked_height(f, id, w, block.w, .Some(block.h))
-    let tall: Option<f64> = if want is .None && how_y == "stretch" && side[0] is .Some(t) && side[2] is .Some(b) { .Some(within(std.f64.max(0.0, block.h - t - b) - m.mt - m.mb, limits.lo, limits.hi)) } else { want }
+    let tall: Option<f64> = if want is .None && f.look(id).height == .Auto && how_y == "stretch" && side[0] is .Some(t) && side[2] is .Some(b) { .Some(within(std.f64.max(0.0, block.h - t - b) - m.mt - m.mb, limits.lo, limits.hi)) } else { want }
     let told: Flowed = lay(d, mut f, id, w, tall, limits)
     let s: view Style = f.look(id)
     let spare_x: f64 = room - w

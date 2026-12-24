@@ -63,6 +63,12 @@ enum {
    small nothing is written: call it with NULL and 0 to learn the length, then again with room for it. */
 uint64_t leech_ask(uint64_t handle, uint32_t what, uint8_t *out, size_t len);
 
+/* Scrolls to `y` pixels down: boxes with `position: fixed` or `sticky` move along, everything else keeps its place on
+   the page. It goes no further than the page does and answers how far it went, so to draw what is in the window:
+   leech_draw(l, (uint32_t)leech_scroll(l, y), height, ...). Loading a page, changing the window and adding fonts or
+   pictures start at the top again. */
+double leech_scroll(uint64_t handle, double y);
+
 /* How far down the page goes in pixels, and no less than the window. */
 uint32_t leech_height(uint64_t handle);
 

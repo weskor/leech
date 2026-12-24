@@ -65,6 +65,11 @@ static void check_promises(Bytes font) {
     MUST(leech_draw(l, 0, 8, px, sizeof px));
     MUST(!memcmp(px, "\xff\0\0\xff", 4) && !memcmp(px + 7 * 8 * 4, "\0\0\xff\xff", 4));
     MUST(leech_height(l) == 24);
+    /* Scrolling takes fixed boxes along, and stops where the page ends. */
+    MUST(load(l, "<style>body{margin:0;height:40px;background:#f00}b{position:fixed;top:2px;width:8px;height:2px;background:#0f0}</style><b></b>", 8, 8));
+    MUST(leech_scroll(l, 20) == 20 && leech_draw(l, 20, 8, px, sizeof px) && !memcmp(px, "\xff\0\0\xff", 4) && !memcmp(px + 2 * 8 * 4, "\0\xff\0\xff", 4));
+    MUST(leech_scroll(l, 1e9) == 32 && leech_scroll(l, -5) == 0 && leech_height(l) == 40);
+    MUST(load(l, "<style>body{margin:0;background:#f00}p{margin:4px 0 0;height:20px;background:#00f}</style><p>", 8, 8));
     /* From further down, and only with a buffer of the right size. */
     MUST(leech_draw(l, 20, 8, px, sizeof px) && !memcmp(px, "\0\0\xff\xff", 4));
     MUST(!leech_draw(l, 0, 7, px, sizeof px) && !leech_draw(l, 0, 0xffffffffu, px, sizeof px));

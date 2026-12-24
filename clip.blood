@@ -1,0 +1,253 @@
+/// What is drawn when, and what cuts it off. A stacking context draws its parts in the order CSS gives. What sticks out of
+/// a box with `overflow` is cut off wherever its parts are drawn: with the backgrounds, the floats or the text around it,
+/// or later, for a box with a `position` inside it.
+namespace leech
+
+/// A clip that is on: what could be drawn on before, whether anything can show, and the area to put back, if any.
+@derive(Copy)
+priv struct Cut { priv before: Rect, priv shown: bool, priv area: Option<Area> }
+
+/// Whether everything in a frame is drawn as one thing, apart from what is around it: a stacking context.
+priv fn is_context(f: Flow, id: u32) -> bool {
+    let one: view Frame = f.frames[id.to_u64()]
+    let s: view Style = f.look(id)
+    if one.what is .Text | .Break | .Inline { return false }
+    if s.marks != 0 || s.position is "fixed" | "sticky" || (s.position != "static" && s.z is .Some(_)) { return true }
+    if s.z is .Some(_) && one.up != NO_NODE && f.look(one.up).display is "flex" | "inline-flex" | "grid" | "inline-grid" { return true }
+    s.opacity < 1.0 || moved(s) || s.filters.len() > 0 || s.backdrop.len() > 0 || s.masks.len() > 0 || s.clip.len() > 0 || s.blend != "normal" || s.isolation == "isolate"
+}
+
+priv fn moved(s: Style) -> bool { s.moves.len() > 0 || s.rotate != 0.0 || s.scale[0] != 1.0 || s.scale[1] != 1.0 || s.translate[0] != ZERO || s.translate[1] != ZERO }
+priv fn clips(s: Style) -> bool { s.overflow[0] != "visible" || s.overflow[1] != "visible" }
+
+/// Whether a frame cuts off what is in it.
+priv fn cuts(f: Flow, id: u32) -> bool { f.frames[id.to_u64()].what is .Block | .Atom && clips(f.look(id)) && f.frames[id.to_u64()].kids.len() > 0 }
+
+/// Drawn after the rest of the context it is in, by `z-index`.
+priv fn lifted(f: Flow, id: u32) -> bool { f.frames[id.to_u64()].what is .Block | .Atom && (f.look(id).position != "static" || is_context(f, id)) }
+
+/// Drawn whole, in the place it has in the flow; but what is lifted inside it is not part of that.
+priv fn stands_alone(f: Flow, id: u32) -> bool { let w: What = f.frames[id.to_u64()].what; w == .Atom || (w == .Block && f.look(id).float != "none") }
+
+/// Everything lifted within a context that is not in another one, in the order it is drawn in.
+@inline(never)
+priv fn raised_in(f: Flow, id: u32) -> Vec<(i64, u32)> {
+    let all: Vec<(i64, u32)> = []
+    collect(f, id, mut all)
+    if all.len() < 2 { return all }
+    let order: Vec<u64> = [i for i in 0..all.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering => if all[a].0 == all[b].0 { a.cmp(b) } else { all[a].0.cmp(all[b].0) } }
+    [all[i] for i in order]
+}
+
+priv fn collect(f: Flow, id: u32, mut out: Vec<(i64, u32)>) {
+    for k in f.frames[id.to_u64()].kids {
+        if lifted(f, k) { out.push((f.look(k).z ?? 0, k)) }
+        if !is_context(f, k) { collect(f, k, mut out) }
+    }
+}
+
+/// The boxes that cut off `k`, a lifted box in the context `top`, from the outside in. A box out of the flow is not cut off
+/// by what lies between it and the box it goes by.
+@inline(never)
+priv fn cut_by(f: Flow, k: u32, top: u32) -> Vec<u32> {
+    let back: Vec<u32> = []
+    let id: u32 = k
+    // Whether the box that holds what is out of the flow is still to come, and which kind it is.
+    let (skip, fixed): (bool, bool) = (false, false)
+    while id != top {
+        if !skip && f.frames[id.to_u64()].out { skip = true; fixed = f.look(id).position == "fixed" }
+        id = f.frames[id.to_u64()].up
+        if id == NO_NODE { break }
+        if skip && if fixed { holds_fixed(f.look(id)) } else { holds_out(f.look(id)) } { skip = false }
+        if !skip && cuts(f, id) { back.push(id) }
+    }
+    back.reverse()
+    back
+}
+
+// What calls itself below keeps little on the stack, as pages can be nested deep. The parts that need room
+// are functions of their own, which are done before it goes deeper.
+
+/// A box and what is in it, back to front. `own` says that lifted boxes inside are drawn here too.
+priv fn paint_box(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
+    let wait: Vec<u32> = std.mem.take(mut p.wait)
+    paint_edges(mut p, d, mut f, id, wait, true)
+    let raised: Vec<(i64, u32)> = if own { raised_in(f, id) } else { [] }
+    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z < 0 { paint_raised(mut p, d, mut f, k) } }
+    let held: Vec<Cut> = if wait.len() > 0 { cuts_on(mut p, d, mut f, id, wait, true) } else { [] }
+    let c: Cut = cut_in(mut p, d, mut f, id)
+    if c.shown && shows(held) {
+        paint_backs(mut p, d, mut f, id)
+        paint_wholes(mut p, d, mut f, id)
+        paint_fronts(mut p, d, mut f, id)
+    }
+    cut_out(mut p, c)
+    cuts_out(mut p, held)
+    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z >= 0 { paint_raised(mut p, d, mut f, k) } }
+    paint_edges(mut p, d, mut f, id, wait, false)
+}
+
+/// Whether all these clips leave something to see.
+priv fn shows(held: Vec<Cut>) -> bool { held.len() == 0 || held[held.len() - 1].shown }
+
+/// The background and borders of a box, or its outline.
+@inline(never)
+priv fn paint_edges(mut p: Painter, d: Dom, mut f: Flow, id: u32, wait: Vec<u32>, back: bool) {
+    let held: Vec<Cut> = if wait.len() > 0 { cuts_on(mut p, d, mut f, id, wait, false) } else { [] }
+    if shows(held) { if back { paint_back(mut p, d, mut f, id) } else { paint_outline(mut p, d, mut f, id) } }
+    cuts_out(mut p, held)
+}
+
+/// A lifted box, cut off by what is between it and the context it is in.
+priv fn paint_raised(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let base: u32 = p.base
+    let held: Vec<Cut> = raise(mut p, d, mut f, id)
+    if shows(held) { paint_whole(mut p, d, mut f, id, is_context(f, id)) }
+    p.base = base
+    // A box that is nowhere to be seen leaves these behind.
+    p.wait.clear()
+    cuts_out(mut p, held)
+}
+
+@inline(never)
+priv fn raise(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Vec<Cut> {
+    let chain: Vec<u32> = cut_by(f, id, p.base)
+    if chain.len() > 0 && f.outs > 0 && is_context(f, id) && loose_in(f, id, chain[chain.len() - 1]).len() > 0 {
+        // Something inside goes by a box further out, and is not cut off with the rest.
+        p.wait = move chain
+        return []
+    }
+    p.base = id
+    if chain.len() == 0 { [] } else { cuts_on(mut p, d, mut f, id, chain, false) }
+}
+
+/// Starts to cut off at all of `chain` for a box, or only for what it holds in the flow.
+@inline(never)
+priv fn cuts_on(mut p: Painter, d: Dom, mut f: Flow, id: u32, chain: Vec<u32>, inside: bool) -> Vec<Cut> {
+    let out: Vec<Cut> = []
+    let ink: Rect = if inside { ink_of(f, id, svg.tf_identity(), true, true) } else { ink_whole(f, id, svg.tf_identity()) }
+    let on: Rect = if inside { bounds(p.tf, ink) } else { ink_whole(f, id, p.tf) }
+    for k in chain.view_of() { let one: u32 = k; let c: Cut = cut_on(mut p, d, mut f, one, ink, on); out.push(c); if !c.shown { break } }
+    out
+}
+
+@inline(never)
+priv fn cuts_out(mut p: Painter, held: Vec<Cut>) { for i in 0..held.len() { let c: Cut = held[held.len() - 1 - i]; cut_out(mut p, c) } }
+
+/// Starts to cut off what a box holds in the flow.
+@inline(never)
+priv fn cut_in(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Cut {
+    if !cuts(f, id) { return Cut { before: p.cut, shown: true, area: .None } }
+    let ink: Rect = p.inks.get(id) ?? ink_of(f, id, svg.tf_identity(), true, true)
+    p.inks.insert(id, ink)
+    cut_on(mut p, d, mut f, id, ink, bounds(p.tf, ink))
+}
+
+/// Starts to cut off at the edges of box `id`. `ink` is where something is going to be drawn, and `on` the same on the canvas. What
+/// was there before is kept and put back in the end, so blending inside still sees what is behind; that and the shape wait in `under`.
+@inline(never)
+priv fn cut_on(mut p: Painter, d: Dom, mut f: Flow, id: u32, ink: Rect, on: Rect) -> Cut {
+    let c: Cut = Cut { before: p.cut, shown: true, area: .None }
+    let s: Style = f.look(id).to_owned()
+    let r: Rect = snapped(frame_rect(f, id))
+    let inner: Rect = inset(r, s.border)
+    let round: Corners = shrunk(corners(s, r), s.border)
+    // `clip` can work along one side only.
+    if s.overflow[0] == "visible" { inner.x -= 1e5; inner.w += 2e5; round = Corners {} }
+    if s.overflow[1] == "visible" { inner.y -= 1e5; inner.h += 2e5; round = Corners {} }
+    p.cut = shared_part(p.cut, bounds(p.tf, inner))
+    if p.cut.w <= 0.0 || p.cut.h <= 0.0 { c.shown = false; return c }
+    let far: f64 = 0.0
+    for k in 0..4 { far = std.f64.max(far, std.f64.max(round.x[k], round.y[k]) * 0.3) }
+    if ink.x >= inner.x + far && ink.y >= inner.y + far && ink.x + ink.w <= inner.x + inner.w - far && ink.y + ink.h <= inner.y + inner.h - far { return c }
+    if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return c }
+    let a: Area = area_of(on.x - 1.0, on.y - 1.0, on.x + on.w + 1.0, on.y + on.h + 1.0, p.w, p.h)
+    if no_area(a) { return c }
+    let mask: svg.Canvas = mask_of(mut p, box_path(inner, round))
+    let old: svg.Canvas = fresh(mut p)
+    copy_area(mut old, p.cv, a)
+    p.under.push(move old)
+    p.under.push(move mask)
+    c.area = .Some(a)
+    c
+}
+
+@inline(never)
+priv fn cut_out(mut p: Painter, c: Cut) {
+    p.cut = c.before
+    let .Some(a) = c.area else { return }
+    let shape: Option<svg.Canvas> = try p.under.pop()
+    let before: Option<svg.Canvas> = try p.under.pop()
+    let .Some(mask) = move shape else { return }
+    let .Some(old) = move before else { return }
+    restore_outside(mut p.cv, old, mask, a)
+    let all: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+    hand_back(mut p, move old, a)
+    hand_back(mut p, move mask, all)
+}
+
+@inline(never)
+priv fn paint_outline(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let s: Style = f.look(id).to_owned()
+    let r: Rect = snapped(frame_rect(f, id))
+    outline(mut p, d, mut f, id, s, r)
+}
+
+@inline(never)
+priv fn paint_back(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let s: Style = f.look(id).to_owned()
+    let r: Rect = snapped(frame_rect(f, id))
+    decorate(mut p, d, mut f, id, s, r, true, true)
+}
+
+priv fn paint_backs(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids {
+        if f.frames[k.to_u64()].what != .Block || lifted(f, k) || stands_alone(f, k) { continue }
+        paint_back(mut p, d, mut f, k)
+        let c: Cut = cut_in(mut p, d, mut f, k)
+        if c.shown { paint_backs(mut p, d, mut f, k) }
+        cut_out(mut p, c)
+        paint_outline(mut p, d, mut f, k)
+    }
+    if f.frames[id.to_u64()].strokes.len() > 0 { paint_strokes(mut p, f, id) }
+}
+
+priv fn paint_wholes(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids {
+        // A float can be inside an inline box.
+        if f.frames[k.to_u64()].what == .Inline { paint_wholes(mut p, d, mut f, k); continue }
+        if f.frames[k.to_u64()].what != .Block || lifted(f, k) { continue }
+        if stands_alone(f, k) { paint_box(mut p, d, mut f, k, false); continue }
+        if !has_wholes(mut p, f, k) { continue }
+        let c: Cut = cut_in(mut p, d, mut f, k)
+        if c.shown { paint_wholes(mut p, d, mut f, k) }
+        cut_out(mut p, c)
+    }
+}
+
+/// Whether there is a float in a box, so that there is no need to cut off nothing.
+@inline(never)
+priv fn has_wholes(mut p: Painter, f: Flow, id: u32) -> bool {
+    if !cuts(f, id) { return true }
+    let next: Vec<u32> = [id]
+    while next.len() > 0 {
+        let k: u32 = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        for z in f.frames[k.to_u64()].kids { if f.frames[z.to_u64()].what is .Block | .Inline && !lifted(f, z) { if stands_alone(f, z) { return true }; next.push(z) } }
+    }
+    false
+}
+
+priv fn paint_fronts(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    if !paint_front(mut p, d, mut f, id) { return }
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids {
+        if f.frames[k.to_u64()].what != .Block || lifted(f, k) || stands_alone(f, k) { continue }
+        let c: Cut = cut_in(mut p, d, mut f, k)
+        if c.shown { paint_fronts(mut p, d, mut f, k) }
+        cut_out(mut p, c)
+    }
+}
