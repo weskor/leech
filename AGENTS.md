@@ -81,6 +81,8 @@ Done:
 - `anchor.blood`: boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center`, `@position-try` and the ways to flip, `position-try-order`, `position-visibility`. Such a box waits
   in `Flow.late` until all else has its place (`tie_all`). Then `worked_out` fills in its style for the box it goes by, once for everything there is to try, and `place_out` says whether it fits. A declaration with
   `anchor()` is kept as text in `Ties.calls`. A fixed box tied to one of the page scrolls along with it. `anchors-valid` works here, and not in Chromium. A name that is nowhere is reported.
+- `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
+  along a line. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
   and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are not parted, with a report where that shows.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
@@ -125,7 +127,7 @@ Done:
   `image-set()` is settled by `from_set` in `style.blood`, for one pixel of the screen per pixel of the page.
   `edge.blood`: `border-image`. Of 480 random ones about 110 have more than 40 pixels off by a quarter of the scale; those looked at were cuts between
   two pixels, where Chromium lets the next piece shine through.
-  `shapes.blood`: `clip-path` with every shape, and `clip`, which makes a stacking context here and does not in a browser.
+  `shapes.blood`: `corner-shape` (`bent_corner`: the inside of a border runs at an even distance), `clip-path` with every shape, and `clip`, which makes a stacking context here and does not in a browser.
 - An inline element with a block in it is taken apart by `take_out` in `layout.blood`: pieces before and after, the block between them. `Frame.via` leads
   from such a block to the inline element, and `above` is the way up through it. `join_torn` gives the element the box around all of them.
 - `drawing.blood`: draws an SVG shape by shape: colours, opacity, `<use>`, `<symbol>` and inner `<svg>` with their boxes and what they
@@ -180,7 +182,7 @@ Computed styles agree with Chromium on all ten pages: about 45,000 values, none 
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
 values on native form controls (listed in `bench/styles.py`).
 All 462 boxes on them are within half a pixel of Chromium's, those that are scaled or rotated too, and
-so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
+so are the 62 on `bench/more/areas.html`, the 57 on `bench/more/lists.html`, the 95 on `bench/more/transforms.html`, the 35 on `bench/more/floats.html`, the 42 on `bench/more/window.html`, the 27 on `bench/more/sources.html`, the 92 on `bench/more/pictures.html`, the 48 on `bench/more/directions.html`, the 69 on `bench/more/columns.html`, the 66 on `bench/more/trims.html`, the 209 on `bench/more/sizes.html`, the 181 on `bench/more/pieces.html`, the 122 on `bench/more/tables.html`, the 99 on `bench/more/counters.html`, the 21 on `bench/more/fonts.html`, the 18 on `bench/more/icons.html` the 22 on `bench/more/drawn-in.html` the 60 on `bench/more/odds.html`, the 411 on `bench/more/anchors.html`, the 934 on `bench/more/shapes.html`, the 71 on `bench/more/queries.html` and the 7 on `bench/more/chart.html`.
 Fuzzed after pictures came in: 12,000 damaged pages through layout and paint, without fonts and at 120 by 90,
 and 20,000 damaged PNG, JPEG and SVG files. Before that 20,000 more pages, 57,000 for the parsers, 41,000
 damaged values and 20,000 pages for the cascade. No failures.
@@ -244,6 +246,9 @@ Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off.
 1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures. With masks, shapes
 and inline elements in pieces, 24,000 more damaged pages: none either; with shadows of text, counters, `contain` and animations 14,000, after one that hung
 on a blur of a billion pixels.
+
+Of lines along shapes: 1,200 random boxes with a float of 21 shapes, half with a margin, borders and round corners too: 69 are off, most of them by a pixel or less, as Chromium takes `path()` and `shape()` by
+whole pixels and this does not. Of `corner-shape`: 80 random boxes looked at beside Chromium's; the dashes on bent borders start somewhere else.
 
 Of boxes tied to another: 1,200 random ones with areas, sides, sizes, alignment and up to three things to try, a quarter from right to left: 6 are off, most of them with
 `anchor-center` next to a side of its own. 4,000 damaged layouts and 500 pages: no failures.

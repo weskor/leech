@@ -1,0 +1,164 @@
+/// `shape-outside`: lines beside a float go along a shape, or along what can be seen of a picture. Its outline becomes straight
+/// pieces, counted from the corner of the margin box; `edge_beside` says how far they reach along a line.
+namespace leech
+
+pub struct Wrap {
+    /// None, or one.
+    priv shape: Vec<Shape> = [],
+    /// A picture or a gradient, none or one, and how much of it has to be there.
+    priv pics: Vec<Gradient> = [],
+    priv solid: f64 = 0.0,
+    priv margin: Size = ZERO,
+}
+
+/// The outline of a float: pieces from `a` to `b`, and what is left free around them.
+priv struct Outline { priv legs: Vec<([f64; 2], [f64; 2])>, priv margin: f64, priv w: f64 }
+
+/// Curves are taken as this many straight pieces.
+priv const PIECES: u64 = 32
+
+priv fn set_wrap(mut s: Style, o: Style, c: Around, name: str, v: str) -> bool {
+    if s.wrap.len() == 0 { s.wrap.push(Wrap {}) }
+    let up: Wrap = if v == "inherit" && o.wrap.len() > 0 { o.wrap[0].clone() } else { Wrap {} }
+    let w: Wrap = s.wrap[0].clone()
+    let ok: bool = match name {
+        "shape-margin" => { if v == "inherit" { w.margin = up.margin; true } else { distance(mut w.margin, ZERO, v, c) } },
+        "shape-image-threshold" => { if v == "inherit" { w.solid = up.solid; true } else { match solid_of(v) { .Some(x) => { w.solid = std.f64.max(0.0, std.f64.min(1.0, x)); true }, .None => false } } },
+        _ => {
+            w.shape = up.shape.clone()
+            w.pics = up.pics.clone()
+            if v == "inherit" || lower(v) == "none" { true } else if gradient(v, c) is .Some(g) { w.pics = [g]; true } else {
+                let had: Vec<Shape> = []
+                let fine: bool = set_shape(mut had, [], v, c) && had.len() == 1 && had[0].kind != "url" && !(had[0].against is "fill-box" | "stroke-box" | "view-box")
+                // Without a box it goes by the one with the margins.
+                if fine && !split_top(lower(v), ' ').contains(had[0].against) { had[0].against = "margin-box" }
+                w.shape = move had
+                fine
+            }
+        },
+    }
+    if ok { s.wrap[0] = move w }
+    ok
+}
+
+/// A number from 0 to 1, or a percentage.
+priv fn solid_of(v: str) -> Option<f64> { if v.ends_with("%") { match plain(v[0..v.len() - 1], Around {}) { .Some(x) => .Some(x / 100.0), .None => .None } } else { plain(v, Around {}) } }
+
+/// Works out the outline of float `k`, which has its size; 0 when it has none.
+@inline(never)
+priv fn wrap_line(d: Dom, mut f: Flow, k: u32, cw: f64) -> u32 {
+    let i: u64 = k.to_u64()
+    if f.look(k).wrap.len() == 0 { return 0 }
+    let w: Wrap = f.look(k).wrap[0].clone()
+    if w.shape.len() == 0 && w.pics.len() == 0 { return 0 }
+    let s: Style = f.look(k).to_owned()
+    let m: Edges = edges(s, cw)
+    let whole: Rect = Rect { x: 0.0, y: 0.0, w: f.frames[i].w + m.ml + m.mr, h: f.frames[i].h + m.mt + m.mb }
+    let r: Rect = Rect { x: m.ml, y: m.mt, w: f.frames[i].w, h: f.frames[i].h }
+    let out: Outline = Outline { legs: [], margin: std.f64.max(0.0, px_or(w.margin, cw, 0.0)), w: whole.w }
+    if w.shape.len() > 0 {
+        let round: Corners = corners(s, r)
+        let path: svg.PathBuf = if w.shape[0].kind == "box" {
+            if w.shape[0].against == "margin-box" { box_path(whole, outside(round, [m.mt, m.mr, m.mb, m.ml])) } else { clip_of(boxes_for(s, r, s.border, round), w.shape[0].against) }
+        } else {
+            shape_path(w.shape[0], match w.shape[0].against { "margin-box" => whole, "padding-box" => inset(r, s.border), "content-box" => inset(r, [m.t, m.r, m.b, m.l]), _ => r })
+        }
+        let lines: Vec<Vec<Leg>> = []
+        let shut: Vec<bool> = []
+        let _ = contours(path, mut lines, mut shut)
+        for line in lines {
+            for l in line {
+                if l.flat { out.legs.push((l.a, l.d)); continue }
+                let from: [f64; 2] = l.a
+                for n in 1..=PIECES { let to: [f64; 2] = before(l, n.to_f64() / PIECES.to_f64()).d; out.legs.push((from, to)); from = to }
+            }
+            if line.len() > 0 { out.legs.push((line[line.len() - 1].d, line[0].a)) }
+        }
+    } else {
+        picture_outline(d, mut f, k, w, inset(r, [m.t, m.r, m.b, m.l]), mut out)
+    }
+    if f.frames[i].outline > 0 { f.outlines[(f.frames[i].outline - 1).to_u64()] = move out } else { f.outlines.push(move out); f.frames[i].outline = f.outlines.len().to_u32() }
+    f.frames[i].outline
+}
+
+/// Corners as they are further out. What is square stays square, and what is nearly so becomes round by less.
+priv fn outside(c: Corners, by: [f64; 4]) -> Corners {
+    let out: Corners = c
+    for k in 0..4 {
+        let (across, down): (f64, f64) = (by[if k == 0 || k == 3 { 3u64 } else { 1u64 }], by[if k < 2 { 0u64 } else { 2u64 }])
+        out.x[k] = further(c.x[k], across)
+        out.y[k] = further(c.y[k], down)
+    }
+    out
+}
+
+priv fn further(r: f64, by: f64) -> f64 {
+    if r <= 0.0 { return 0.0 }
+    let share: f64 = if by > 0.0 && r < by { r / by - 1.0 } else { 0.0 }
+    std.f64.max(0.0, r + by * (1.0 + share * share * share))
+}
+
+/// The outline of what is there of a picture: for every row of pixels the first and the last that count.
+@inline(never)
+priv fn picture_outline(d: Dom, mut f: Flow, k: u32, w: Wrap, r: Rect, mut out: Outline) {
+    let line: u32 = line_of(f, d, k)
+    if r.w > 4096.0 || r.h > 4096.0 { f.css.say(line, "a picture in `shape-outside` of more than 4096 pixels is not used"); return }
+    let (cw, ch): (u64, u64) = (std.f64.ceil(r.w).to_u64(), std.f64.ceil(r.h).to_u64())
+    if cw == 0 || ch == 0 { return }
+    let box: Rect = Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }
+    let p: Painter = Painter { cv: svg.Canvas { width: cw, height: ch, pixels: Vec.filled<u8>(cw * ch * 4, 0) }, sc: svg.raster_scratch_new(cw, ch), spare: [], art: new_art(cw, ch), kept: [], base: k, words: .Drawn, marks: [], cut: box, tf: svg.tf_identity(), w: cw, h: ch }
+    let l: Layers = Layers { pics: w.pics.clone(), sizes: [BackSize { fit: "", w: .Len { px: 0.0, pct: 100.0 }, h: .Len { px: 0.0, pct: 100.0 } }], repeats: [[.Once, .Once]] }
+    let _ = paint_layer(mut p, d, mut f, k, l, 0, box_path(box, Corners {}), box, Boxes { outer: box, padding: box, content: box, round: Corners {} }, "border-box")
+    for y in 0..ch {
+        let (first, last): (u64, u64) = (cw, 0)
+        for x in 0..cw { if (px_at(p.cv, x, y) >> 24).to_f64() > w.solid * 255.0 { if first == cw { first = x }; last = x + 1 } }
+        if last == 0 { continue }
+        let (y0, y1): (f64, f64) = (r.y + y.to_f64(), r.y + y.to_f64() + 1.0)
+        for x in [first, last] { let at: f64 = r.x + x.to_f64(); out.legs.push(([at, y0], [at, y1])) }
+    }
+}
+
+/// How far an outline reaches between `y0` and `y1`: to the right for a float at the left, or else to the left. `None` when it is
+/// not there at all.
+priv fn edge_beside(o: Outline, y0: f64, y1: f64, right: bool) -> Option<f64> {
+    let out: Option<f64> = .None
+    let sign: f64 = if right { -1.0 } else { 1.0 }
+    let m: f64 = o.margin
+    for (a, b) in o.legs {
+        if std.f64.max(a[1], b[1]) + m < y0 || std.f64.min(a[1], b[1]) - m > y1 { continue }
+        if on_leg(a, b, y0, y1, sign) is .Some(v) { out = .Some(std.f64.max(out ?? -HUGE, v)) }
+        if m <= 0.0 { continue }
+        // The piece moved out by the margin, and a circle around where it starts.
+        let long: f64 = std.f64.hypot(b[0] - a[0], b[1] - a[1])
+        if long > 0.0 {
+            let (nx, ny): (f64, f64) = ((b[1] - a[1]) / long * m, (a[0] - b[0]) / long * m)
+            let side: f64 = if nx * sign < 0.0 { -1.0 } else { 1.0 }
+            if on_leg([a[0] + nx * side, a[1] + ny * side], [b[0] + nx * side, b[1] + ny * side], y0, y1, sign) is .Some(v) { out = .Some(std.f64.max(out ?? -HUGE, v)) }
+        }
+        for q in [a, b] {
+            let off: f64 = if q[1] < y0 { y0 - q[1] } else if q[1] > y1 { q[1] - y1 } else { 0.0 }
+            if off < m { out = .Some(std.f64.max(out ?? -HUGE, q[0] * sign + std.f64.sqrt(m * m - off * off))) }
+        }
+    }
+    match out { .Some(v) => .Some(std.f64.max(0.0, std.f64.min(o.w, v * sign))), .None => .None }
+}
+
+/// The furthest that a straight piece reaches between two heights, times `sign`.
+priv fn on_leg(a: [f64; 2], b: [f64; 2], y0: f64, y1: f64, sign: f64) -> Option<f64> {
+    let (p, q): ([f64; 2], [f64; 2]) = if a[1] <= b[1] { (a, b) } else { (b, a) }
+    if q[1] <= y0 || p[1] >= y1 { return .None }
+    let high: f64 = q[1] - p[1]
+    let at: [f64; 2] = [p[0], q[0]]
+    if high > 0.0 {
+        if p[1] < y0 { at[0] = p[0] + (q[0] - p[0]) * (y0 - p[1]) / high }
+        if q[1] > y1 { at[1] = p[0] + (q[0] - p[0]) * (y1 - p[1]) / high }
+    }
+    .Some(std.f64.max(at[0] * sign, at[1] * sign))
+}
+
+/// Whether a line at `y` stands beside a float with a shape, so that there may be more room one pixel down.
+priv fn shaped_at(f: Flow, y: f64) -> bool {
+    let i: u64 = f.floats.len()
+    while i > 0 { i -= 1; let q: Floated = f.floats[i]; if q.low <= y + 0.005 { break }; if q.shape > 0 && q.y <= y + 1.0 && q.y + q.h > y + 0.005 { return true } }
+    false
+}
