@@ -83,6 +83,8 @@ Done:
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
   controls, `aspect-ratio`, `align-content` on blocks. Boxes hang in one list of `Frame`s; `lay` answers with a height and
   remembers its last answer. `Room` says what a box may be high and whether percentages inside have a height to refer to.
+- What a grid, flex box, table or stack of blocks works with is a record on the heap (`GridWork`, `FlexWork`, `TableWork`, `Stack`), with the steps before and after going deeper in `@inline(never)` functions.
+  What a container leaves behind when it is remade is taken back by `let_go`, or emptied by `drop_old` after layout; more than 300,000 remade boxes give a report.
 - `float.blood`: floats, `clear`, lines and blocks beside them, by Chromium's rules. `Flow.floats` is the list of the box that keeps them in
   and `Flow.at` the place in it of what is being laid out. A page without floats goes past all of this.
 - `anchor.blood`: boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center`, `@position-try` and the ways to flip, `position-try-order`, `position-visibility`. Such a box waits
@@ -172,6 +174,7 @@ Done:
   page scrolls sideways), `clipped`, `shortened` (an ellipsis), `contrast` (WCAG 2, AA) and `hidden` (covered,
   or in the colour of its background). Contrast comes from painting the page without its text and with a block
   for every letter. It leaves alone what is placed by hand, disabled controls, and text for screen readers.
+  After the first strip `Flow.reach` says how far each frame reaches, and what cannot be on a strip is passed over. What must be reported wherever it stands has no end to its reach (`own_reach`, `draws_apart`).
 - `why.blood`: which declaration won each property, by running the cascade a second time with `Cascade.watched` on.
   Every finding has `from`: the declarations behind it, through inheritance and `var()`. `inspect` lists for each
   box the author's rules that count, with the declarations that won. Colours of pseudo-elements are followed in
@@ -339,9 +342,8 @@ Of the C interface, on this desktop: the shared library is 4.6 MB and needs only
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (5.2 MB, 1.9 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
-600 random mixes of nested elements took at most 2.1 MB of stack, and nested grids with an `aspect-ratio` 2.3 MB. **WebAssembly has
-1 MB**, which the compiler sets: nested grids and flex boxes stop the module there at 216 to 307 levels, plain blocks and inline
-blocks do not up to 511. A `wasm-ld` that adds `-z stack-size=4194304` took all of them to 511.
+Every kind of box tried reaches the 512 levels of a page in WebAssembly, with its 1 MB of stack. V8 also counts calls: nested tables need about 800 KB of its stack.
+Large pages take some 12 KB per element, as every element has a full `Style` of its own: 20,000 take 250 MB.
 
 ## Measuring
 
@@ -359,7 +361,7 @@ page of your own as well: the ten pages no longer find much.
 
 leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.26%, 05 0.08%, 06 0.40%,
 07 0.07%, 08 0.09%, 09 0.07%, 10 0.08%. On a desktop with a Ryzen 7 9800X3D: 19 to 33 ms for a whole run including the
-PNG, 15 to 24 MB, but 31 MB for 10, which is over the target: it holds several canvases of the size of the window. The binary is 4.9 MB. What is left on 06 is a Japanese word no bench font has, and
+PNG, 15 to 25 MB. The binary is 5.2 MB. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,
@@ -404,4 +406,7 @@ and net, providers supplied by the host, a very fast cold start.
 - Don't use `ui`: on Linux it brings HarfBuzz, FreeType, Fontconfig and wgpu.
 - The checks paint a page in strips of 512, twice each. What is drawn per line or per inline box has to pass over what is off the canvas (`near_canvas`)
   before it copies a `Style` or unpacks a glyph: 75,000 underlined words took over a minute before that, and 8 seconds after.
+- A loop with a recursive call in it goes in a function of its own: the compiler copies loop bodies, and the stack per level doubles.
+- `Box` has no fields to reach: use a `Vec` of one.
+- New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Reports must be true: say what was measured, where, and what was not tried.
