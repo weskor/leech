@@ -132,6 +132,8 @@ Done:
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
 - `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
+- `casing.blood`: `text-transform`: a word starts after anything but letters and digits (`hello-world` becomes `Hello-World`, as in Chromium), also over the edges of inline elements, and by the capitals of all of Unicode. Rules for single languages are not there.
+- `told_height` is `asked_height` with limits that ask for the height of the content (`min-height: max-content`): use it wherever there is a `Dom`. On a flex box or grid with a height of its own Chromium takes that height for the content's, and this does not. `safe` and `unsafe` stay in the style as written: ask `align_of` and `justify_of`, and `safely` for the room.
 - `counting.blood`: `@counter-style` with every system, and the ready-made styles of the standard but for the longhand ones of Chinese, Japanese, Korean and Ethiopic. A name that is
   nowhere is reported and counts in plain numbers. Of 25 styles on a page of lists all numbers were as wide as Chromium's, but for those in letters no font had.
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
@@ -351,7 +353,6 @@ that make these pages are not kept here. Known differences, left as they are:
 - the width of a flex column whose items get theirs from a ratio, and of one that wraps with percentages for heights;
 - `grid-area` on a positioned box that is not a child of the grid itself, and `fit-content` with `max-height` and a ratio;
 - on purpose: collapsed borders of rows without borders, and an inline box's edge counted with the widest word.
-`safe` and `unsafe` are reported.
 
 Of grids with names: 360 random ones with areas, named lines, the shorthands and subgrids in subgrids: 32 are off, nearly all by items of a subgrid that
 ask for lines it does not have. Of transforms: 1,804 random boxes in boxes, in three dimensions too: none is off.
