@@ -1,0 +1,480 @@
+/// Which letter stands where on a page that is open: for what someone picks with the pointer, the mark where they type, and the keys that go
+/// up and down in a field.
+namespace leech
+
+/// A glyph or a space of a text, in the line `line` of block `home`: it stands for `from` to `to` of what is written, counted as scripts count.
+@derive(Copy)
+struct Stand { node: u32, from: u64, to: u64, home: u32, line: u64, x: f64, w: f64, y: f64, right: bool, frame: u32, blank: bool, ends: bool }
+
+/// How far one text has been followed. A word or the space before it is one of `runs`.
+priv struct Follower { priv units: Vec<u32>, priv runs: Vec<(u64, u64, bool)>, priv node: u32, priv run: u64 = 0, priv begun: bool = false, priv start: u64 = 0, priv end: u64 = 0, priv blanks: u64 = 0 }
+
+/// What stands in the lines of `home`, or of all blocks. For a field, `field` is its frame and all is what is typed in it; else the texts named in
+/// `want` count, or every one when it is empty.
+fn spots(l: Live, f: Flow, home: u32, field: u32, want: Map<u32, (u64, u64)>) -> Vec<Stand> {
+    let out: Vec<Stand> = []
+    let known: Map<u32, u64> = Map.new()
+    let list: Vec<Follower> = []
+    let (lo, hi): (u64, u64) = if home == NO_NODE { (0, f.frames.len()) } else { (home.to_u64(), home.to_u64() + 1) }
+    for i in lo..hi { if f.frames[i].lines.len() > 0 { spots_in(l, f, i.to_u32(), field, want, mut known, mut list, mut out) } }
+    out
+}
+
+priv const NOT_ASKED: u64 = 1 << 40
+
+priv fn follower(l: Live, f: Flow, id: u32, field: u32, want: Map<u32, (u64, u64)>, mut known: Map<u32, u64>, mut list: Vec<Follower>) -> u64 {
+    let n: u32 = f.frames[id.to_u64()].node
+    let k: u32 = if n != NO_NODE && n.to_u64() < l.from.len() { l.from[n.to_u64()] } else { NO_NODE }
+    if field != NO_NODE {
+        let up: u32 = f.frames[field.to_u64()].node
+        if f.frames[id.to_u64()].up != field || up == NO_NODE { return NOT_ASKED }
+        k = l.from[up.to_u64()]
+    } else if k == NO_NODE || l.doc.sort(k) != .Text || (want.len() > 0 && !want.contains(k)) { return NOT_ASKED }
+    let found: Option<u64> = try known.get(k)
+    if found is .Some(had) { return had }
+    let units: Vec<u32> = []
+    let text: str = if field != NO_NODE { value_of(l.doc, k) } else { l.doc.knots[k.to_u64()].text.clone() }
+    // Places in a text go by 16 bits.
+    for c in text.chars() { let v: u32 = c; units.push(v); if v > 0xFFFF { units.push(v) } }
+    // Behind the dots of a password nobody sees where a word ends.
+    let dots: bool = field != NO_NODE && lower(l.doc.attr(k, "type") ?? "") == "password"
+    let runs: Vec<(u64, u64, bool)> = if dots { [(0, units.len(), false)] } else { runs_in(units) }
+    list.push(Follower { units: move units, runs: move runs, node: k })
+    known.insert(k, list.len() - 1)
+    list.len() - 1
+}
+
+priv fn spots_in(l: Live, f: Flow, home: u32, field: u32, want: Map<u32, (u64, u64)>, mut known: Map<u32, u64>, mut list: Vec<Follower>, mut out: Vec<Stand>) {
+    let one: view Frame = f.frames[home.to_u64()]
+    let (last, r): (u32, u64) = (NO_NODE, NOT_ASKED)
+    // Where the word that is being followed ends, among the cells of this block.
+    let done: u64 = 0
+    for k in 0..one.lines.len() {
+        for q in one.lines[k].from..one.lines[k].to {
+            let x: Cell = one.cells[q]
+            if !(x.kind is .Glyph | .Space | .Tab | .Newline) { continue }
+            if x.frame != last { last = x.frame; r = follower(l, f, last, field, want, mut known, mut list) }
+            if r == NOT_ASKED { continue }
+            let spot: Stand = Stand { node: list[r].node, from: 0, to: 0, home, line: k, x: x.x, w: x.w, y: x.y, right: x.level % 2 == 1, frame: x.frame, blank: x.kind != .Glyph, ends: x.kind == .Newline }
+            if x.kind == .Glyph {
+                if q >= done {
+                    let (a, b): (u64, u64) = glyphs_around(one.cells, q)
+                    done = b
+                    list[r].start = a; list[r].end = b; list[r].blanks = 0
+                    let next: u64 = if list[r].begun { list[r].run + 1 } else { 0 }
+                    if next < list[r].runs.len() && list[r].runs[next].2 { next += 1 }
+                    list[r].begun = true
+                    list[r].run = next
+                }
+                if x.gone || list[r].run >= list[r].runs.len() { continue }
+                // In a word with fewer or more glyphs than letters they are shared out evenly.
+                let word: (u64, u64, bool) = list[r].runs[list[r].run]
+                let (count, all): (u64, u64) = (word.1 - word.0, list[r].end - list[r].start)
+                spot.from = word.0 + (q - list[r].start) * count / all
+                spot.to = word.0 + (q - list[r].start + 1) * count / all
+                if spot.to == spot.from { continue }
+            } else {
+                // A space stands before the word that comes next.
+                let i: u64 = if list[r].begun { list[r].run + 1 } else { 0 }
+                if i >= list[r].runs.len() || !list[r].runs[i].2 { continue }
+                let run: (u64, u64, bool) = list[r].runs[i]
+                spot.from = std.num.min(run.0 + list[r].blanks, run.1 - 1)
+                spot.to = spot.from + 1
+                list[r].blanks += 1
+                if x.gone && !spot.ends { continue }
+            }
+            out.push(spot)
+        }
+    }
+}
+
+/// The boxes of the letters from `from` to `to` of a text, one for every line.
+fn letter_rects(l: Live, k: u32, from: u64, to: u64) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    let .Some(f) = l.page.flow else { return out }
+    let want: Map<u32, (u64, u64)> = Map.new()
+    want.insert(k, (from, to))
+    let (home, line, lo, hi): (u32, u64, f64, f64) = (NO_NODE, 0, 0.0, 0.0)
+    let last: Option<Stand> = .None
+    for s in spots(l, f, NO_NODE, NO_NODE, want) {
+        let Some2 { a, b } = picked_part(s, from, to)
+        if s.ends || b < a { continue }
+        if last is .Some(p) && (p.home != s.home || p.line != s.line) { out.push(text_box(f, f.frames[p.home.to_u64()], p.frame, p.y, lo, hi)); last = .None }
+        if last is .None { lo = a; hi = b } else { lo = std.f64.min(lo, a); hi = std.f64.max(hi, b) }
+        last = .Some(s)
+    }
+    if last is .Some(p) { out.push(text_box(f, f.frames[p.home.to_u64()], p.frame, p.y, lo, hi)) }
+    out
+}
+
+/// From where to where a spot is picked, across; `b` is less than `a` when it is not.
+@derive(Copy)
+priv struct Some2 { priv a: f64, priv b: f64 }
+priv fn picked_part(s: Stand, from: u64, to: u64) -> Some2 {
+    let (a, b): (u64, u64) = (std.num.max(s.from, from), std.num.min(s.to, to))
+    if a >= b { return Some2 { a: 0.0, b: -1.0 } }
+    let wide: f64 = s.w / (s.to - s.from).to_f64()
+    let (p, q): (f64, f64) = ((a - s.from).to_f64() * wide, (b - s.from).to_f64() * wide)
+    if s.right { Some2 { a: s.x + s.w - q, b: s.x + s.w - p } } else { Some2 { a: s.x + p, b: s.x + q } }
+}
+
+// ── what is picked, on its way to the painter ───────────────────────────────────────────────
+
+/// What is picked now: from place `i` in node `a` to place `j` in node `b`, or in one field. Without anything between them it is where someone types.
+@derive(Copy)
+struct Chosen { a: u32, i: u64, b: u32, j: u64, field: bool, upper: bool = false }
+
+priv const PICKED_BACK: Color = Color { r: 0.2, g: 0.4039, b: 0.8196 }
+
+/// Everything to be painted for what is picked, block by block.
+fn lit_now(mut l: Live) -> Vec<Lit> {
+    let .Some(c) = l.chosen else { return [] }
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return [] }
+    let out: Vec<Lit> = lit_in(l, mut f, c)
+    l.page.flow = .Some(move f)
+    out
+}
+
+priv fn lit_in(l: Live, mut f: Flow, c: Chosen) -> Vec<Lit> {
+    let want: Map<u32, (u64, u64)> = Map.new()
+    let field: u32 = if c.field { frame_for(l, c.a) } else { NO_NODE }
+    if c.field { if field == NO_NODE { return [] }; want.insert(c.a, (c.i, c.j)) } else if c.a != c.b || c.i != c.j { want = texts_between(l.doc, c) }
+    if c.a == c.b && c.i == c.j { return match mark_at(l, f, c.a, field, c.i, c.upper) { .Some(m) => mark_lit(l, mut f, m, c.a), .None => [] } }
+    if want.len() == 0 { return [] }
+    let out: Vec<Lit> = []
+    let looks: Map<u32, (Color, Option<Color>)> = Map.new()
+    for s in spots(l, f, field, field, want) {
+        let (from, to): (u64, u64) = want.get(s.node) ?? (0, 0)
+        let Some2 { a, b } = picked_part(s, from, to)
+        let t: view TextStyle = f.look(s.frame).text
+        if b < a || t.unpicked || t.visibility != "visible" { continue }
+        let owner: u32 = f.frames[(if field == NO_NODE { s.frame } else { field }).to_u64()].node
+        if !looks.contains(owner) { let made: (Color, Option<Color>) = picked_look(l, mut f, owner, s.frame, field != NO_NODE); looks.insert(owner, made) }
+        let (back, ink): (Color, Option<Color>) = looks.get(owner) ?? (PICKED_BACK, .None)
+        let z: LineBox = f.frames[s.home.to_u64()].lines[s.line]
+        let n: u64 = out.len()
+        // What stands between two texts of a line is behind the same colour.
+        if n > 0 && !z.both && out[n - 1].home == s.home && out[n - 1].line == s.line && out[n - 1].back == back && out[n - 1].ink == ink { out[n - 1].lo = std.f64.min(out[n - 1].lo, a); out[n - 1].hi = std.f64.max(out[n - 1].hi, b); out[n - 1].ends = s.ends; out[n - 1].text = s.frame; continue }
+        out.push(Lit { home: s.home, line: s.line, lo: a, hi: b, y: z.y, h: z.h, back, ink, ends: s.ends, text: s.frame })
+    }
+    // Where it goes on after the end of a line that was not broken for want of room, that end is shown as a space.
+    for n in 0..out.len() {
+        let x: Lit = out[n]
+        let one: view Frame = f.frames[x.home.to_u64()]
+        let z: LineBox = one.lines[x.line]
+        if x.ends { out[n].hi += letter_width(f, x.text, ' '); continue }
+        if n + 1 == out.len() || field != NO_NODE || z.both || (x.line + 1 < one.lines.len() && one.cells[z.to - 1].kind != .Newline) { continue }
+        let far: f64 = -1e30
+        for q in z.from..z.to { if !one.cells[q].gone { far = std.f64.max(far, one.cells[q].x + one.cells[q].w) } }
+        if (far - x.hi).abs() < 0.01 { out[n].hi += letter_width(f, x.text, ' ') }
+    }
+    out
+}
+
+/// The texts between two places of the tree, and what of each.
+priv fn texts_between(d: Doc, c: Chosen) -> Map<u32, (u64, u64)> {
+    let out: Map<u32, (u64, u64)> = Map.new()
+    let at: u32 = if d.sort(c.a) == .Text { c.a } else { let k: u32 = nth_kid(d, c.a, c.i); if k == NO_NODE { d.after(0, c.a, false) } else { k } }
+    if d.sort(c.a) != .Text && nth_kid(d, c.a, c.i) == NO_NODE { let last: u32 = d.knots[c.a.to_u64()].last; at = d.after(0, if last == NO_NODE { c.a } else { last }, false) }
+    let stop: u32 = if d.sort(c.b) == .Text { d.after(0, c.b, false) } else { let k: u32 = nth_kid(d, c.b, c.j); if k == NO_NODE { d.after(0, c.b, false) } else { k } }
+    while at != NO_NODE && at != stop {
+        if d.is(at, "br") { out.insert(at, (0, 0)) }
+        if d.sort(at) == .Text { out.insert(at, (if at == c.a { c.i } else { 0 }, if at == c.b { c.j } else { NOT_ASKED })) }
+        at = d.after(0, at, true)
+    }
+    out
+}
+priv fn nth_kid(d: Doc, k: u32, n: u64) -> u32 { let at: u32 = d.knots[k.to_u64()].first; let left: u64 = n; while at != NO_NODE && left > 0 { at = d.knots[at.to_u64()].next; left -= 1 }; at }
+
+/// The colours of what is picked, from `::selection` of the element around it or of the nearest further out that has one.
+priv fn picked_look(l: Live, mut f: Flow, owner: u32, text: u32, itself: bool) -> (Color, Option<Color>) {
+    let usual: (Color, Option<Color>) = (PICKED_BACK, .Some(Color { r: 1.0, g: 1.0, b: 1.0 }))
+    if owner == NO_NODE { return usual }
+    let at: u32 = if itself { owner } else { l.page.dom.nodes[owner.to_u64()].parent }
+    let around: Style = f.look(text).to_owned()
+    while at != NO_NODE {
+        if l.page.dom.nodes[at.to_u64()].tag != "" && f.css.speaks_of(l.page.dom, at, "selection", .None) {
+            let own: Color = around.text.color
+            let s: Style = f.css.style(l.page.dom, at, "selection", .Some(around), .None)
+            return (s.background, if s.text.color == own { .None } else { .Some(s.text.color) })
+        }
+        at = l.page.dom.nodes[at.to_u64()].parent
+    }
+    usual
+}
+
+// ── where someone types ─────────────────────────────────────────────────────────────────────
+
+/// A place between two letters: in the lines of `home`, as far down as a baseline, for the font of frame `text`.
+@derive(Copy)
+struct Between { home: u32, line: u64, x: f64, y: f64, text: u32 }
+
+/// Where place `k` of a text is, or of what is typed in a field. Where a line is broken a place is at two of them: `upper` asks for the end of the first.
+priv fn mark_at(l: Live, f: Flow, node: u32, field: u32, k: u64, upper: bool) -> Option<Between> {
+    let want: Map<u32, (u64, u64)> = Map.new()
+    want.insert(node, (0, NOT_ASKED))
+    if field != NO_NODE && value_of(l.doc, node) == "" { return .Some(empty_mark(f, field)) }
+    if field == NO_NODE && l.doc.sort(node) != .Text {
+        // In an element: at the text that comes there, or where its own would start.
+        let kid: u32 = nth_kid(l.doc, node, k)
+        if kid != NO_NODE && l.doc.sort(kid) == .Text { return mark_at(l, f, kid, field, 0, false) }
+        if k > 0 { let had: u32 = nth_kid(l.doc, node, k - 1); if l.doc.sort(had) == .Text { return mark_at(l, f, had, field, NOT_ASKED, false) } }
+        let id: u32 = frame_for(l, if kid != NO_NODE && frame_for(l, kid) != NO_NODE { kid } else { node })
+        return if id == NO_NODE { .None } else { .Some(empty_mark(f, id)) }
+    }
+    let all: Vec<Stand> = spots(l, f, field, field, want)
+    let past: Option<Stand> = .None
+    for s in all {
+        if k >= s.from && k < s.to && !(upper && past is .Some(p) && p.to == k && p.line != s.line && !p.ends) {
+            let far: f64 = s.w * (k - s.from).to_f64() / (s.to - s.from).to_f64()
+            return .Some(Between { home: s.home, line: s.line, x: if s.right { s.x + s.w - far } else { s.x + far }, y: s.y, text: s.frame })
+        }
+        if s.to <= k { past = .Some(s) }
+    }
+    let .Some(p) = past else { return .None }
+    let one: view Frame = f.frames[p.home.to_u64()]
+    if p.ends {
+        // After the last end of a line there is nothing yet.
+        let z: LineBox = one.lines[p.line]
+        let e: Edges = edges(f.look(p.home), one.w)
+        return .Some(Between { home: p.home, line: p.line + 1, x: if f.look(p.home).text.rtl { one.w - e.r } else { e.l }, y: p.y + z.h, text: p.frame })
+    }
+    .Some(Between { home: p.home, line: p.line, x: if p.right { p.x } else { p.x + p.w }, y: p.y, text: p.frame })
+}
+
+/// Where the first letter of a box would come.
+priv fn empty_mark(f: Flow, id: u32) -> Between {
+    let one: view Frame = f.frames[id.to_u64()]
+    let s: view Style = f.look(id)
+    let e: Edges = edges(s, one.w)
+    let room: f64 = one.w - e.l - e.r
+    let x: f64 = match s.text.align { "center" => e.l + room / 2.0, "right" => one.w - e.r, "end" => if s.text.rtl { e.l } else { one.w - e.r }, "left" => e.l, _ => if s.text.rtl { one.w - e.r } else { e.l } }
+    let (a, b, _): (f64, f64, f64) = font_reach(f, one.style)
+    let high: f64 = std.f64.max(line_height_of(s.text), 0.0)
+    // One line stands in the middle of a field.
+    let y: f64 = if one.control == "text" { e.t + (one.h - e.t - e.b - a - b) / 2.0 + a } else { e.t + (high - a - b) / 2.0 + a }
+    Between { home: id, line: 0, x, y, text: id }
+}
+
+priv fn mark_lit(l: Live, mut f: Flow, m: Between, node: u32) -> Vec<Lit> {
+    let (a, b, _): (f64, f64, f64) = font_reach(f, f.frames[m.text.to_u64()].style)
+    let color: Color = f.look(m.text).text.color
+    // The words shown while a field is empty have a colour of their own.
+    if f.frames[m.text.to_u64()].up == m.home && f.frames[m.home.to_u64()].control != "" { color = f.look(m.home).text.color }
+    let owner: u32 = f.frames[m.home.to_u64()].node
+    if owner != NO_NODE { if quiet_word(l.page.dom, mut f, owner, Style {}, "caret-color") is .Some(v) { if parse_color(v, Around { color }) is .Some(own) { color = own } } }
+    // At the end of a full field it is still inside.
+    let x: f64 = m.x
+    let home: view Frame = f.frames[m.home.to_u64()]
+    if home.control != "" { let end: f64 = home.w - edges(f.look(m.home), home.w).r; if x > end - 1.0 && x < end + 1.0 { x = end - 1.0 } }
+    let one: Lit = Lit { home: m.home, line: m.line, lo: x, hi: x + 1.0, y: m.y - a, h: a + b, back: color, ink: .None, mark: true, text: m.text }
+    [one]
+}
+
+// ── from a point to a letter ────────────────────────────────────────────────────────────────
+
+/// The place in a line nearest to `x`: a text and how far in it. Beside the line that is its start or its end, by the direction `rtl` of the block.
+priv fn nearest(all: Vec<Stand>, line: u64, x: f64, rtl: bool) -> Option<(u32, u64)> {
+    let (best, got): (f64, Option<(u32, u64)>) = (1e30, .None)
+    let (lo, hi, first, last): (f64, f64, Option<Stand>, Option<Stand>) = (1e30, -1e30, .None, .None)
+    for s in all {
+        if s.line != line { continue }
+        if s.ends { if got is .None { got = .Some((s.node, s.from)) }; continue }
+        lo = std.f64.min(lo, s.x); hi = std.f64.max(hi, s.x + s.w)
+        if first is .None { first = .Some(s) }
+        last = .Some(s)
+        let far: f64 = if x < s.x { s.x - x } else if x > s.x + s.w { x - s.x - s.w } else { 0.0 }
+        if far >= best { continue }
+        best = far
+        let part: f64 = if s.w > 0.0 { std.f64.clamp((x - s.x) / s.w, 0.0, 1.0) } else { 0.0 }
+        let along: f64 = if s.right { 1.0 - part } else { part }
+        got = .Some((s.node, s.from + std.f64.round(along * (s.to - s.from).to_f64()).to_u64()))
+    }
+    if x < lo || x > hi {
+        if (x < lo) != rtl { if first is .Some(s) { return .Some((s.node, s.from)) } } else if last is .Some(s) { return .Some((s.node, s.to)) }
+    }
+    got
+}
+
+/// The place nearest to a point in the blocks of a box. Between two blocks that is the start of the next, and after the last one its end.
+priv fn nearest_in(l: Live, f: Flow, within: u32, x: f64, y: f64) -> Option<(u32, u64)> {
+    let (beside, side): (u32, f64) = (NO_NODE, 1e30)
+    let (next, top): (u32, f64) = (NO_NODE, 1e30)
+    let past: u32 = NO_NODE
+    let itself: bool = f.frames[within.to_u64()].lines.len() > 0
+    let (lo, hi): (u64, u64) = if itself { (within.to_u64(), within.to_u64() + 1) } else { (0, f.frames.len()) }
+    for i in lo..hi {
+        let one: view Frame = f.frames[i]
+        if one.lines.len() == 0 || one.control != "" { continue }
+        let at: u32 = i.to_u32()
+        while at != NO_NODE && at != within { at = f.frames[at.to_u64()].up }
+        if at == NO_NODE { continue }
+        let words: bool = false
+        for z in one.lines { if has_words(l, f, one, z) { words = true; break } }
+        if !words { continue }
+        past = i.to_u32()
+        if itself || (y >= one.y && y < one.y + one.h) {
+            let across: f64 = std.f64.max(0.0, std.f64.max(one.x - x, x - one.x - one.w))
+            if across < side { side = across; beside = i.to_u32() }
+        } else if one.y > y && one.y < top { top = one.y; next = i.to_u32() }
+    }
+    if past == NO_NODE { return .None }
+    let home: u32 = if beside != NO_NODE { beside } else if next != NO_NODE { next } else { past }
+    let one: view Frame = f.frames[home.to_u64()]
+    let all: Vec<Stand> = [s for s in spots(l, f, home, NO_NODE, Map.new()) if !f.look(s.frame).text.unpicked && f.look(s.frame).text.visibility == "visible"]
+    if all.len() == 0 { return .None }
+    if beside == NO_NODE { let s: Stand = if next != NO_NODE { all[0] } else { all[all.len() - 1] }; return .Some((s.node, if next != NO_NODE { s.from } else { s.to })) }
+    let (line, best): (u64, f64) = (0, 1e30)
+    for s in all { let z: LineBox = one.lines[s.line]; let far: f64 = std.f64.max(0.0, std.f64.max(one.y + z.y - y, y - one.y - z.y - z.h)); if far < best || (far == best && y >= one.y + z.y) { best = far; line = s.line } }
+    nearest(all, line, x - one.x, f.look(home).text.rtl)
+}
+priv fn has_words(l: Live, f: Flow, one: Frame, z: LineBox) -> bool {
+    for q in z.from..z.to {
+        let c: Cell = one.cells[q]
+        if c.gone || !(c.kind is .Glyph | .Space | .Newline | .Tab) { continue }
+        let n: u32 = f.frames[c.frame.to_u64()].node
+        if n == NO_NODE || n.to_u64() >= l.from.len() || l.from[n.to_u64()] == NO_NODE || l.doc.sort(l.from[n.to_u64()]) != .Text { continue }
+        let t: view TextStyle = f.look(c.frame).text
+        if !t.unpicked && !t.shut && t.visibility == "visible" { return true }
+    }
+    false
+}
+
+/// The place in a text nearest to a point of the window: first in the block the point is in, then further out.
+fn letter_near(mut l: Live, x: f64, y: f64) -> Option<(u32, u64)> {
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return .None }
+    let (hit, at): (u32, [f64; 2]) = pick_place(l.page.dom, mut f, x, y + f.scroll)
+    let out: Option<(u32, u64)> = letter_in(l, f, hit, at)
+    l.page.flow = .Some(move f)
+    out
+}
+priv fn letter_in(l: Live, f: Flow, hit: u32, at: [f64; 2]) -> Option<(u32, u64)> {
+    let id: u32 = hit
+    while id != NO_NODE {
+        if nearest_in(l, f, id, at[0], at[1]) is .Some(got) { return .Some(got) }
+        id = f.frames[id.to_u64()].up
+    }
+    .None
+}
+
+/// The text and the place in it at a point, or null.
+/// app: .placeAt
+fn app_place_at(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (x, y): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 0))?, leech.js.to_number(mut e, e.arg(c, 1))?)
+    settle_page(mut e)?
+    let .Some((k, i)) = letter_near(mut e.host, x, y) else { return .Null }
+    let v: leech.js.Val = node_value_of(mut e, k)
+    e.array([v, .Num(i.to_f64())])
+}
+
+/// The letter of a field nearest to a point of the window, counted as scripts count them.
+/// app: .letterAt
+fn app_letter_at(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let (x, y): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 2))?)
+    settle_page(mut e)?
+    let id: u32 = frame_for(e.host, k)
+    if id == NO_NODE || value_of(e.host.doc, k) == "" { return .Num(0.0) }
+    let r: Rect = seen_rect(mut e.host, id)
+    let .Some(f) = e.host.page.flow else { return .Num(0.0) }
+    let one: view Frame = f.frames[id.to_u64()]
+    let one_rtl: bool = f.look(id).text.rtl
+    let (line, best): (u64, f64) = (0, 1e30)
+    for i in 0..one.lines.len() { let z: LineBox = one.lines[i]; let far: f64 = std.f64.max(0.0, std.f64.max(z.y - (y - r.y), y - r.y - z.y - z.h)); if far < best || (far == best && y - r.y >= z.y) { best = far; line = i } }
+    let all: Vec<Stand> = spots(e.host, f, id, id, Map.new())
+    // Below the last end of a line there may be nothing.
+    let n: u64 = all.len()
+    if n > 0 && all[n - 1].ends && best > 0.0 && y - r.y > one.lines[line].y { return .Num(all[n - 1].to.to_f64()) }
+    let .Some((_, i)) = nearest(all, line, x - r.x, one_rtl) else { return .Num(0.0) }
+    .Num(i.to_f64())
+}
+
+/// Where the arrows, Home and End bring someone in a field: from place `k` to the line above (-1) or below (1), or to the start (-2) or end (2) of its own.
+/// Going up and down keeps to the column someone started in, which is given and answered as the second number.
+/// app: .lineMove
+fn app_line_move(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let (at, way): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 2))?)
+    settle_page(mut e)?
+    let id: u32 = frame_for(e.host, k)
+    let .Some(f) = e.host.page.flow else { return moved_to(mut e, at.to_u64(), 0.0, false) }
+    if id == NO_NODE || value_of(e.host.doc, k) == "" { return moved_to(mut e, at.to_u64(), 0.0, false) }
+    let .Some(m) = mark_at(e.host, f, k, id, at.to_u64(), e.arg(c, 4) == .Bool(true)) else { return moved_to(mut e, at.to_u64(), 0.0, false) }
+    let all: Vec<Stand> = spots(e.host, f, id, id, Map.new())
+    if all.len() == 0 { return moved_to(mut e, at.to_u64(), 0.0, false) }
+    let long: u64 = all[all.len() - 1].to
+    if way.abs() > 1.5 {
+        let (lo, hi, last): (u64, u64, Option<Stand>) = (long, 0, .None)
+        for s in all { if s.line == m.line { lo = std.num.min(lo, s.from); hi = std.num.max(hi, if s.ends { s.from } else { s.to }); last = .Some(s) } }
+        let .Some(z) = last else { return moved_to(mut e, long, m.x, false) }
+        return moved_to(mut e, if way < 0.0 { lo } else { hi }, m.x, way > 0.0 && !z.ends && hi < long)
+    }
+    let x: f64 = match e.arg(c, 3) { .Num(had) => had, _ => m.x }
+    if way < 0.0 && m.line == 0 { return moved_to(mut e, 0, x, false) }
+    let to: u64 = if way < 0.0 { m.line - 1 } else { m.line + 1 }
+    let i: u64 = match nearest(all, to, x, f.look(id).text.rtl) { .Some((_, i)) => i, .None => if way < 0.0 { 0 } else { long } }
+    // The end of a line that goes on below is still on that line.
+    let end: bool = false
+    for s in all { if s.line == to && !s.ends && s.to == i && i < long { end = true }; if s.line == to && s.from <= i && i < s.to { end = false; break } }
+    moved_to(mut e, i, x, end)
+}
+priv fn moved_to(mut e: leech.js.Engine<Live>, to: u64, x: f64, upper: bool) -> leech.js.Val { e.array([.Num(to.to_f64()), .Num(x), .Bool(upper)]) }
+
+/// Scrolls a field so far that the place where someone types can be seen.
+/// app: .showCaret
+fn app_show_caret(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let i: f64 = leech.js.to_number(mut e, e.arg(c, 1))?
+    settle_page(mut e)?
+    let id: u32 = frame_for(e.host, k)
+    if id == NO_NODE { return .Undef }
+    let had: [f64; 2] = e.host.inner.get(k) ?? [0.0, 0.0]
+    let .Some(f) = e.host.page.flow else { return .Undef }
+    let most: [f64; 2] = room_to_scroll(f, id)
+    if had == [0.0, 0.0] && most == [0.0, 0.0] { return .Undef }
+    let .Some(m) = mark_at(e.host, f, k, id, if i > 0.0 { i.to_u64() } else { 0 }, e.arg(c, 2) == .Bool(true)) else { return .Undef }
+    let one: view Frame = f.frames[id.to_u64()]
+    let p: Edges = edges(f.look(id), one.w)
+    let (a, b, _): (f64, f64, f64) = font_reach(f, f.frames[m.text.to_u64()].style)
+    let (x, y): (f64, f64) = (had[0], had[1])
+    if m.x < p.l { x -= p.l - m.x } else if m.x + 1.0 > one.w - p.r { x += m.x + 1.0 - one.w + p.r }
+    if m.y - a < p.t { y -= p.t - m.y + a } else if m.y + b > one.h - p.b { y += m.y + b - one.h + p.b }
+    if [x, y] != had { let _ = scroll_inside(mut e.host, k, id, x, y) }
+    .Undef
+}
+
+/// What is picked from now on, for the painter: nothing without a node.
+/// app: .pickNow
+fn app_pick_now(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    if e.arg(c, 0) == .Null { e.host.chosen = .None; return .Undef }
+    let (a, b): (u32, u32) = (node_arg(mut e, e.arg(c, 0))?, node_arg(mut e, e.arg(c, 2))?)
+    let (i, j): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 3))?)
+    e.host.chosen = .Some(Chosen { a, i: i.to_u64(), b, j: j.to_u64(), field: e.arg(c, 4) == .Bool(true), upper: e.arg(c, 5) == .Bool(true) })
+    .Undef
+}
+
+/// Something may look different without the tree being another one.
+/// app: .redraw
+fn app_redraw(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c; e.host.doc.inked += 1; .Undef }
+
+/// Whether an element cannot be picked with the pointer.
+/// app: .unpicked
+fn app_unpicked(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    settle_page(mut e)?
+    let id: u32 = frame_for(e.host, k)
+    .Bool(match e.host.page.flow { .Some(f) => id != NO_NODE && f.look(id).text.unpicked, .None => false })
+}
+
+/// What is picked between two places of the page, as text the way it is shown.
+/// app: .pickedText
+fn app_picked_text(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (a, b): (u32, u32) = (node_arg(mut e, e.arg(c, 0))?, node_arg(mut e, e.arg(c, 2))?)
+    let (i, j): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 3))?)
+    settle_page(mut e)?
+    let top: u32 = first_element(e.host.doc, 0)
+    if top == NO_NODE || frame_for(e.host, top) == NO_NODE { return e.heap.text("") }
+    let only: Map<u32, (u64, u64)> = texts_between(e.host.doc, Chosen { a, i: i.to_u64(), b, j: j.to_u64(), field: false })
+    let s: str = shown_text(e.host, e.host.to[top.to_u64()], .Some(move only))
+    e.heap.text(s)
+}

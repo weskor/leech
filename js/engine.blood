@@ -93,6 +93,13 @@ pub struct Engine<H> {
     nested: u32 = 0,
     /// How many steps back and calls there may still be; the host sets it.
     pub fuel: u64 = 0xFFFFFFFFFFFFFFFF,
+    /// What was at work when that ran out.
+    pub spent: str = "",
+    /// How many bytes scripts may hold on to, about; and whether they were stopped for that.
+    pub most: u64 = 500_000_000,
+    /// How many bytes the scripts read so far take, about.
+    pub wrote: u64 = 0,
+    pub full: bool = false,
     pub modules: Vec<Module> = [],
     /// `import(..)`s that wait for a file: its name, and the promise.
     pub asks: Vec<(str, Val)> = [],
@@ -101,6 +108,9 @@ pub struct Engine<H> {
     /// What a generator hands out: true when it stopped at `yield` or `await`, not at its end.
     stopped: u8 = 0,
     regexes: Vec<Pattern> = [],
+    /// Places in `regexes` nothing stands at, and how many there may be before those nobody uses are given back.
+    regex_free: Vec<u32> = [],
+    regex_room: u64 = 2000,
     regex_known: Map<str, u32> = Map.new(),
     /// How many functions in Blood may wait for each other: each takes a piece of the real stack.
     pub deepest: u32 = 300,
@@ -148,6 +158,12 @@ pub fn Engine.type_error<H>(mut e: Engine<H>, why: str) -> Halt { e.error(.TypeE
 
 /// Writes down on an error where it was made: `stack`, as V8 has it but for its first line.
 pub fn Engine.trace<H>(mut e: Engine<H>, id: u32) {
+    let v: Val = e.heap.text(e.now_at())
+    e.heap.put_new(id, e.k.stack, WRITE | CHANGE, v, .Undef)
+}
+
+/// The functions that are at work, as they stand in `stack`.
+pub fn Engine.now_at<H>(mut e: Engine<H>) -> str {
     let out: str = ""
     let k: u64 = e.frames.len()
     let n: u64 = 0
@@ -160,8 +176,7 @@ pub fn Engine.trace<H>(mut e: Engine<H>, id: u32) {
         let file: str = e.program.sources[e.program.codes[code].source.to_u64()].name.clone()
         out.push(if name == "" { "\n    at $file:$line" } else { "\n    at $name ($file:$line)" })
     }
-    let v: Val = e.heap.text(out)
-    e.heap.put_new(id, e.k.stack, WRITE | CHANGE, v, .Undef)
+    out
 }
 
 pub fn line_at(c: Code, at: u64) -> u32 {
@@ -369,7 +384,8 @@ pub fn to_text<H: Host>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } {
         .Str(id) => return id,
         .Obj(_) => { let p: Val = to_plain(mut e, v, 2)?; return to_text(mut e, p)? },
         .Sym(_) => fail e.type_error("cannot turn a symbol into a text"),
-        .Undef | .Hole | .Cell(_) => "undefined", .Null => "null", .Bool(b) => if b { "true" } else { "false" }, .Num(n) => number_text(n), .Big(id) => big_text(e.heap.bigs[id.to_u64()], 10),
+        .Undef | .Hole | .Cell(_) => "undefined", .Null => "null", .Bool(b) => if b { "true" } else { "false" }, .Num(n) => number_text(n),
+        .Big(id) => { let n: u64 = std.bigint.BigInt.bit_len(e.heap.bigs[id.to_u64()]) / 64; e.heap.moved += n * n; big_text(e.heap.bigs[id.to_u64()], 10) },
     }
     if e.heap.text(s) is .Str(id) { id } else { 0 }
 }
@@ -428,13 +444,26 @@ pub fn Engine.ripen<H>(mut e: Engine<H>, id: u32) {
     e.heap.put_new(id, e.k.prototype, WRITE, .Obj(proto), .Undef)
 }
 
+/// Counts work that is done here and not in steps of a script, so that a list of four billion gaps can be stopped too.
+pub fn spend<H>(mut e: Engine<H>, n: u64) fails { Halt } {
+    if e.fuel <= n { e.fuel = 0; fail Halt.Stopped }
+    e.fuel -= n
+}
+/// What an item costs that has to be looked for, or that goes in a new list without being in an old one.
+const LOOKED: u64 = 4
+/// What a call costs. The rest is what `Heap.moved` came to, `A_STEP` items or letters to the step.
+const CALLED: u64 = 4
+const A_STEP: u64 = 64
+const MOST_MOVED: u64 = 100_000
+
 /// What an object itself has under `key`. Proxies are not asked here.
 pub fn own<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> Option<Prop> fails { Halt } {
     let i: u64 = id.to_u64()
     let kind: Kind = e.heap.things[i].kind
     if is_index(key) {
         if kind == .View { return if key.to_u64() < view_len(e, id) { let v: Val = view_item(mut e, id, key.to_u64()); .Some(Prop { flags: ALL, a: v }) } else { .None } }
-        if kind != .Closure && key.to_u64() < e.heap.things[i].items.len() {
+        // A list of the host may have others by now than those it had when it was asked last.
+        if kind != .Closure && !e.heap.things[i].hooked && key.to_u64() < e.heap.things[i].items.len() {
             let v: Val = e.heap.things[i].items[key.to_u64()]
             if v != .Hole { return .Some(Prop { a: v, flags: if e.heap.things[i].frozen { LIST } else if e.heap.things[i].sealed { WRITE | LIST } else { ALL } }) }
         }
@@ -642,7 +671,9 @@ pub fn keys_of<H: Host>(mut e: Engine<H>, id: u32) -> Vec<u32> fails { Halt } {
         .Boxed => if e.boxed_text(id) is .Some(t) { let out: Vec<u32> = [k.to_u32() for k in 0..e.heap.text_len(t)]; for k in e.heap.own_keys(id) { out.push(k) }; out.push(e.k.length); return out },
         _ => {},
     }
-    e.heap.own_keys(id)
+    let out: Vec<u32> = e.heap.own_keys(id)
+    e.heap.moved += 64 * out.len()
+    out
 }
 
 // ── making things ──────────────────────────────────────────────────────────────────────────

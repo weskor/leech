@@ -1,9 +1,11 @@
 #!/usr/bin/perl
 # Writes dom_natives.blood: what scripts can call in Blood, from the comments `/// dom: [get|set] PATH` and `/// app: PATH` above the
-# functions of live*.blood, and the scripts of dom/*.js as a text:
-#   perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood
+# functions of live*.blood. After a change in those or in dom/*.js:
+#   sh bench/dom.sh
 # A PATH of `Node.firstChild` goes on that class, with the node it is called on as the first argument; `.name` goes in the object `n` of the scripts.
 use strict; use warnings;
+# With `script` as its argument it gives the scripts of dom/*.js as one text instead.
+my $script = @ARGV && $ARGV[0] eq 'script';
 my (@rows, @waiting);
 for my $file (sort glob 'live*.blood') {
   next if $file =~ /_tests/;
@@ -25,6 +27,7 @@ my %named;
 for my $file (sort glob 'dom/*.js') { open my $f, '<', $file or die $file; while (<$f>) { while (/^(?:async )?(?:function\*?|class) (\w+)|^(?:const|let) (\w+)/g) { my $w = $1 // $2; die "$file: `$w` is in $named{$w} already" if $named{$w}; $named{$w} = $file } } }
 my %seen;
 for (@rows) { my $name = "$_->{how} $_->{path}"; die "twice: $name" if $seen{$name}++ }
+open my $null, '>', '/dev/null'; my $old = select($script ? $null : *STDOUT);
 print "// Made by bench/dom.pl from the comments in live*.blood and the scripts in dom/. Don't edit.\nnamespace leech\n\n";
 my (@calls, %arm, $k);
 $k = 0;
@@ -84,5 +87,5 @@ for my $file (sort glob 'dom/*.js') {
   }
   die "$file: what comes later has no end" if defined $later;
 }
-$src =~ s/([\\"])/\\$1/g; $src =~ s/\$/\$\$/g; $src =~ s/\n/\\n/g; $src =~ s/\t/\\t/g;
-print "/// The scripts of dom/*.js, one after the other.\nconst DOM_SCRIPT: str = \"$src\"\n";
+select($old);
+print $src if $script;

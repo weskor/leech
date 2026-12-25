@@ -283,7 +283,7 @@ class SVGElement extends Element {
   get style() { return styleOf(this); }
   set style(v) { this.setAttribute('style', v); }
   get dataset() { return Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset').get.call(this); }
-  get className() { const at = this; return { get baseVal() { return n.className(at); }, set baseVal(v) { n.setClassName(at, String(v)); }, get animVal() { return n.className(at); } }; }
+  get className() { const o = make(SVGAnimatedString.prototype); o[OF] = [this, 'class']; return o; }
   set className(v) {}
   get ownerSVGElement() { return this.parentElement ? this.parentElement.closest('svg') : null; }
   get viewportElement() { return this.ownerSVGElement; }
@@ -292,10 +292,11 @@ class SVGElement extends Element {
   blur() { if (focused === this) focusOn(null, false); }
 }
 listed(SVGElement);
+class SVGAnimatedString { get baseVal() { return this[OF][0].getAttribute(this[OF][1]) ?? ''; } set baseVal(v) { this[OF][0].setAttribute(this[OF][1], v); } get animVal() { return this.baseVal; } toString() { return '[object SVGAnimatedString]'; } }
 class SVGGraphicsElement extends SVGElement {
   getBBox() { const r = n.drawnBox(this); return r ? new DOMRect(...r) : new DOMRect(); }
-  getCTM() { n.missing('getCTM'); return new DOMMatrix(); }
-  getScreenCTM() { const r = this.getBoundingClientRect(); return new DOMMatrix([1, 0, 0, 1, r.x, r.y]); }
+  getCTM() { const m = this.getScreenCTM(); let top = this.ownerSVGElement; if (!top) return m; while (top.ownerSVGElement) top = top.ownerSVGElement; const r = top.getBoundingClientRect(); m.e -= r.x + top.clientLeft; m.f -= r.y + top.clientTop; return m; }
+  getScreenCTM() { const m = n.drawnWay(this); return m ? new DOMMatrix(m) : new DOMMatrix(); }
 }
 class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new DOMPoint(); } createSVGMatrix() { return new DOMMatrix(); } getElementById(id) { return this.querySelector('#' + CSS.escape(id)); } }
 class SVGGeometryElement extends SVGGraphicsElement { getTotalLength() { return n.pathLength(this); } getPointAtLength(at) { return new DOMPoint(...n.pathPoint(this, +at)); } }
@@ -321,5 +322,8 @@ class SVGLength {
 function lengthsOn(name, names, usual = '0') { for (const k of names.split(' ')) define(classes[name].prototype, k, { get() { const a = new SVGAnimatedLength(), v = new SVGLength(); v[OF] = { at: this, name: k, usual }; a[OF] = v; return a; }, enumerable: true, configurable: true }); }
 lengthsOn('SVGSVGElement', 'x y'); lengthsOn('SVGSVGElement', 'width height', '100%'); lengthsOn('SVGRectElement', 'x y width height rx ry'); lengthsOn('SVGCircleElement', 'cx cy r'); lengthsOn('SVGEllipseElement', 'cx cy rx ry'); lengthsOn('SVGLineElement', 'x1 y1 x2 y2'); lengthsOn('SVGUseElement', 'x y width height'); lengthsOn('SVGImageElement', 'x y width height'); lengthsOn('SVGForeignObjectElement', 'x y width height');
 define(SVGSVGElement.prototype, 'viewBox', { get() { const l = (this.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number), b = l.length === 4 && l.every(Number.isFinite) ? new DOMRect(...l) : new DOMRect(); return { baseVal: b, animVal: b }; }, enumerable: true, configurable: true });
-Object.assign(classes, { SVGAnimatedLength, SVGLength });
+// Those that are there for their names only, and for what every element can do.
+for (const k of 'LinearGradient RadialGradient Stop ClipPath Mask Pattern Marker Symbol Title Desc Metadata Style Script View Filter TextPath Animate AnimateMotion AnimateTransform Set MPath FEBlend FEColorMatrix FEComponentTransfer FEComposite FEConvolveMatrix FEDiffuseLighting FEDisplacementMap FEDistantLight FEDropShadow FEFlood FEFuncA FEFuncB FEFuncG FEFuncR FEGaussianBlur FEImage FEMerge FEMergeNode FEMorphology FEOffset FEPointLight FESpecularLighting FESpotLight FETile FETurbulence'.split(' ')) { const name = `SVG${k}Element`; classes[name] = { [name]: class extends (k === 'TextPath' ? SVGGraphicsElement : SVGElement) {} }[name]; n.proto('svg:' + k.toLowerCase(), classes[name].prototype); }
+for (const k of ['Use', 'Image', 'A', 'LinearGradient', 'RadialGradient', 'Pattern', 'TextPath', 'Script', 'FEImage', 'MPath']) define(classes[`SVG${k}Element`].prototype, 'href', { get() { const o = make(SVGAnimatedString.prototype); o[OF] = [this, this.hasAttribute('href') || !this.hasAttribute('xlink:href') ? 'href' : 'xlink:href']; return o; }, enumerable: true, configurable: true });
+Object.assign(classes, { SVGAnimatedLength, SVGLength, SVGAnimatedString });
 n.proto('#text', Text.prototype); n.proto('#comment', Comment.prototype); n.proto('#cdata', CDATASection.prototype); n.proto('#pi', ProcessingInstruction.prototype); n.proto('#doctype', DocumentType.prototype); n.proto('#piece', DocumentFragment.prototype); n.proto('#shadow', ShadowRoot.prototype);

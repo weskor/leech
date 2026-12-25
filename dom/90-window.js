@@ -57,20 +57,21 @@ function storage() { const all = new Map(), t = new Storage(WAIT); stores.set(t,
 // ── time ──
 
 // What is due, by time and then by number.
-let timers = [], serial = 0, soon = [], frames = [], idle = [], deep = 0;
+let timers = [], first = 0, serial = 0, soon = [], frames = [], idle = [], deep = 0;
 function timer(f, ms, again, args) {
   if (typeof f !== 'function') { const s = String(f); f = () => n.runScript('timer', s); }
   ms = +ms; ms = ms > 0 ? Math.min(Math.trunc(ms), 2147483647) : 0;
   // Those that make each other wait a little, so that there is an end to a turn.
   if (deep > 4 && ms < 4) ms = 4;
   const t = { id: ++serial, at: n.clock() + ms, ms, f, args, again, deep: deep + 1 };
-  let k = timers.length; while (k > 0 && timers[k - 1].at > t.at) k--;
-  timers.splice(k, 0, t);
+  putTimer(t);
   return t.id;
 }
+// Those before `first` are done with.
+function putTimer(t) { let k = timers.length; while (k > first && timers[k - 1].at > t.at) k--; if (k === timers.length) timers.push(t); else timers.splice(k, 0, t); }
 function setTimeout(f, ms, ...args) { return timer(f, ms, false, args); }
 function setInterval(f, ms, ...args) { return timer(f, ms, true, args); }
-function clearTimeout(id) { const k = timers.findIndex(t => t.id === id); if (k >= 0) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
+function clearTimeout(id) { const k = timers.findIndex(t => t?.id === id); if (k >= first) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
 let now = null;
 const later = f => { soon.push(f); };
 function requestAnimationFrame(f) { if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
@@ -87,12 +88,14 @@ function turn() {
   const t0 = n.clock();
   for (;;) {
     checkpoint();
+    // Also those of scripts that are no modules, and on a page that has none.
+    if (n.importsWait()) moreModules();
     if (soon.length) { const l = soon; soon = []; for (const f of l) { busy++; try { f(); } catch (e) { complain(e); } finally { busy--; checkpoint(); } } if (--left < 0) break; continue; }
-    if (timers.length && timers[0].at <= t0) {
-      const t = timers.shift(); now = t; deep = t.deep;
+    if (timers.length > first && timers[first].at <= t0) {
+      const t = timers[first]; timers[first++] = null; if (first === timers.length) { timers = []; first = 0; } else if (first > 1000 && first * 2 > timers.length) { timers.splice(0, first); first = 0; } now = t; deep = t.deep;
       out(t.f, G, ...t.args);
       deep = 0; now = null;
-      if (t.again) { t.at = n.clock() + Math.max(t.ms, t.deep > 4 ? 4 : 1); t.deep++; let k = timers.length; while (k > 0 && timers[k - 1].at > t.at) k--; timers.splice(k, 0, t); }
+      if (t.again) { t.at = n.clock() + Math.max(t.ms, t.deep > 4 ? 4 : 1); t.deep++; putTimer(t); }
       if (--left < 0) break;
       continue;
     }
@@ -112,7 +115,7 @@ function turn() {
   // What stands behind a script that has yet to come does not move before it did.
   if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
   if (soon.length || idle.length) return t0;
-  let next = timers.length ? timers[0].at : -1;
+  let next = timers.length > first ? timers[first].at : -1;
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
   const move = motion ? motion.due() : -1;
   if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
@@ -125,7 +128,7 @@ function stirs(t) { if (!motion) return false; const at = motion.due(); return a
 let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
-function runText(x, name, src) { const was = current; current = n.isShadow(n.root(x, false)) ? null : x; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; busy--; checkpoint(); } }
+function runText(x, name, src) { const was = current; current = n.isShadow(n.root(x, false)) ? null : x; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { busy--; checkpoint(); current = was; } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
@@ -171,6 +174,7 @@ const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
 function watchFile(x) {
   const tag = x.localName;
+  if (tag === 'link' && x.hasAttribute('disabled')) return;
   if (tag === 'link' && !/\b(stylesheet|preload|modulepreload|icon)\b/i.test(x.getAttribute('rel') ?? '')) return;
   const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
   if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
@@ -180,15 +184,26 @@ function watchFile(x) {
   files.set(x, true);
   later(lookAtFiles);
 }
-function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style', s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
-function filesCame() { lookAtFiles(); lookAtFonts(); }
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style', s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } if (unstyled) unstyled(); atEnd(); }
+// A script waits for the sheets that stand before it, and one that runs at the end for all of them.
+let unstyled = null;
+function whenStyled(x, go) {
+  const holding = f => f.localName === 'link' && f.isConnected && (!x || f.compareDocumentPosition(x) & 4) && (!f.media || matchMedia(f.media).matches);
+  const look = () => { for (const f of files.keys()) if (holding(f)) return; unstyled = null; go(); };
+  unstyled = look; look();
+}
+// Files come many at a time: one look for all of them.
+let came = false;
+function filesCame() { if (!came) { came = true; later(() => { came = false; lookAtFiles(); lookAtFonts(); }); } }
 
-function setState(s) { state = s; fire(document, 'readystatechange'); }
+// Scripts look at when something of this happened to know whether it did, so it is never 0 after it.
+function stamp(k) { const t = Math.max(n.clock(), .1); arrived()[OF][k] = t; performance.timing[k] = Math.ceil(n.born() + t); }
+function setState(s) { state = s; stamp(s === 'complete' ? 'domComplete' : 'domInteractive'); fire(document, 'readystatechange'); }
 function atEnd() {
   if (loaded || state === 'loading' || holds > 0) return;
   for (const x of files.keys()) if (x.isConnected && !(x.localName === 'img' && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
-  later(() => { setState('complete'); send(G, trust(new Event('load')), false); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
+  later(() => { setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin() {
@@ -197,26 +212,42 @@ function begin() {
   const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
-  const run = (l, end) => { const x = l.shift(); if (!x) return end(); start(x, () => run(l, end)); };
-  run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
+  const run = (l, end) => { const x = l.shift(); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => run(l, end))); };
+  run(first, () => { setState('interactive'); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──
 
 const crypto = { getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 4294967296); return a; }, randomUUID() { return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ Math.random() * 16 >> c / 4).toString(16)); }, get subtle() { n.missing('`crypto.subtle`'); return undefined; } };
-const entry = (name, kind, at, o) => ({ name, entryType: kind, startTime: at, duration: 0, detail: null, ...o, toJSON() { return { ...this }; } });
+class PerformanceEntry {} class PerformanceMark extends PerformanceEntry {} class PerformanceMeasure extends PerformanceEntry {} class PerformanceResourceTiming extends PerformanceEntry {} class PerformanceNavigationTiming extends PerformanceResourceTiming {}
+rows(PerformanceEntry, 'name entryType startTime duration'); rows(PerformanceMark, 'detail'); rows(PerformanceMeasure, 'detail');
+const TIMES = 'initiatorType nextHopProtocol workerStart redirectStart redirectEnd fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart requestStart responseStart responseEnd transferSize encodedBodySize decodedBodySize', LOADS = 'unloadEventStart unloadEventEnd domInteractive domContentLoadedEventStart domContentLoadedEventEnd domComplete loadEventStart loadEventEnd redirectCount';
+rows(PerformanceResourceTiming, TIMES); rows(PerformanceNavigationTiming, LOADS + ' type');
+const entry = (name, kind, at, o) => row(kind === 'mark' ? PerformanceMark : PerformanceMeasure, { name, entryType: kind, startTime: at, duration: 0, detail: null, ...o });
+// How the page came. The host knows how long that took and does not say, so all of it was there at once.
+let arrival = null;
+const arrived = () => arrival ??= row(PerformanceNavigationTiming, { ...Object.fromEntries([...TIMES.split(' '), ...LOADS.split(' ')].map(k => [k, 0])), name: document.URL, entryType: 'navigation', startTime: 0, duration: 0, initiatorType: 'navigation', nextHopProtocol: '', type: 'navigate' });
 let marks = [];
-const performance = Object.assign(new EventTarget(), {
+class Performance extends EventTarget {}
+const performance = Object.assign(new Performance(), {
   now: () => n.clock(), timeOrigin: n.born(),
   mark(name, o) { const m = entry(String(name), 'mark', o?.startTime ?? n.clock(), { detail: o?.detail ?? null }); marks.push(m); return m; },
   measure(name, a, b) { const at = x => typeof x === 'number' ? x : marks.findLast(m => m.name === x)?.startTime, o = typeof a === 'object' && a ? a : { start: a, end: b }, s = o.start === undefined ? 0 : at(o.start) ?? 0, m = entry(String(name), 'measure', s, { duration: (o.end === undefined ? n.clock() : at(o.end) ?? n.clock()) - s, detail: o.detail ?? null }); marks.push(m); return m; },
   clearMarks(name) { marks = marks.filter(m => m.entryType !== 'mark' || (name !== undefined && m.name !== name)); }, clearMeasures(name) { marks = marks.filter(m => m.entryType !== 'measure' || (name !== undefined && m.name !== name)); }, clearResourceTimings() {},
-  getEntries: () => [...marks], getEntriesByType: k => marks.filter(m => m.entryType === k), getEntriesByName: (k, t) => marks.filter(m => m.name === k && (!t || m.entryType === t)),
-  timing: { navigationStart: n.born(), domContentLoadedEventEnd: 0, loadEventEnd: 0 }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
+  getEntries: () => [arrived(), ...marks], getEntriesByType: k => performance.getEntries().filter(m => m.entryType === k), getEntriesByName: (k, t) => performance.getEntries().filter(m => m.name === k && (!t || m.entryType === t)),
+  timing: { navigationStart: n.born(), ...Object.fromEntries([...TIMES.split(' ').slice(5, 14), 'domLoading'].map(k => [k, n.born()])), ...Object.fromEntries(['redirectStart', 'redirectEnd', ...LOADS.split(' ').slice(0, 8)].map(k => [k, 0])) }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
 });
 class Navigator {}
-const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false });
-const screen = { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, get availWidth() { return G.innerWidth; }, get availHeight() { return G.innerHeight; }, colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0, orientation: { get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }, angle: 0, addEventListener() {}, removeEventListener() {} } };
+const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false,
+  // Nobody is asked anything here, so what is not allowed now stays that way.
+  permissions: { query(o) { if (!o || o.name === undefined) return Promise.reject(new TypeError('`query` takes the name of a permission')); return Promise.resolve(Object.assign(new EventTarget(), { name: String(o.name), state: o.name === 'clipboard-write' ? 'granted' : 'denied', onchange: null })); } } });
+class Screen {}
+const screen = Object.assign(make(Screen.prototype), {}); for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors({ get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, get availWidth() { return G.innerWidth; }, get availHeight() { return G.innerHeight; }, colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0, orientation: { get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }, angle: 0, addEventListener() {}, removeEventListener() {} } }))) define(screen, k, d);
+// Work in pieces: what is asked for first goes first, within what counts as urgent.
+const scheduler = {
+  postTask(f, o = {}) { return new Promise((ok, no) => { if (o.signal?.aborted) return no(o.signal.reason); const id = setTimeout(() => { try { ok(f()); } catch (e) { no(e); } }, Math.max(o.delay ?? 0, o.priority === 'background' ? 1 : 0)); o.signal?.addEventListener('abort', () => { clearTimeout(id); no(o.signal.reason); }); }); },
+  yield() { return new Promise(ok => setTimeout(ok, 0)); },
+};
 const counts = new Map(), clocks = new Map(); let indent = '';
 const say = (kind, list) => n.say(kind, indent + (list.length && typeof list[0] === 'string' && list[0].includes('%') ? filled(list) : list.map(v => n.show(v)).join(' ')));
 function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === '%') return '%'; if (!rest.length) return all; const v = rest.shift(); return k === 'c' ? '' : k === 's' ? (typeof v === 'object' ? n.show(v) : String(v)) : k === 'd' || k === 'i' ? String(Math.trunc(+v)) : k === 'f' ? String(+v) : n.show(v); }); return [t, ...rest.map(v => n.show(v))].join(' '); }
@@ -236,13 +267,14 @@ const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { valu
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
+  WebKitMutationObserver: MutationObserver, TextEncoderStream, WritableStream, WritableStreamDefaultWriter, CountQueuingStrategy, ByteLengthQueuingStrategy, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 hang(shown);
 hang({
-  window: G, self: G, frames: G, parent: G, top: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage(), sessionStorage: storage(), opener: null, frameElement: null, name: '', status: '', closed: false, length: 0, origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  scheduler, clientInformation: navigator, window: G, self: G, frames: G, parent: G, top: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage(), sessionStorage: storage(), opener: null, frameElement: null, name: '', status: '', closed: false, length: 0, origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
@@ -251,6 +283,7 @@ hang({
     if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();
   }); },
+  moveBy() {}, resizeBy() {},
   scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); G.scrollTo(n.scrollX() + x, n.scrollY() + y); }); },
   reportError(e) { complain(e); }, postMessage(v, to) { const data = structuredClone(v); later(() => fire(G, 'message', { data, origin: location.origin, source: G }, kinds.MessageEvent)); },
 }, true);
@@ -267,4 +300,4 @@ G.origin = location.origin;
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };

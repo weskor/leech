@@ -139,7 +139,7 @@ function picked(at, a, b, way) {
   b = Math.min(b, len); a = Math.min(a, b);
   way = way === 'forward' || way === 'backward' ? way : 'none';
   if (way === 'none') aimless(at); else at[QUIET] = way;
-  n.setCaret(at, a, b);
+  n.setCaret(at, a, b); n.redraw(); upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
   later(() => fire(at, 'select', { bubbles: true }));
   pickedSoon(at);
@@ -322,7 +322,7 @@ element('Select', 'select', 'disabled? multiple? name required? size#+0', class 
   namedItem(s) { s = String(s); return (s && n.options(this).find(x => x.id === s || x.getAttribute('name') === s)) || null; }
   add(x, before = null) { const at = typeof before === 'number' ? n.options(this)[before] ?? null : before; (at ? at.parentNode : this).insertBefore(x, at); }
   remove(k) { if (arguments.length === 0) { this.parentNode?.removeChild(this); return; } n.options(this)[k]?.remove(); }
-  showPicker() { n.missing('`showPicker`'); }
+  showPicker() { if (n.off(this)) bad('this list cannot be used', 'InvalidStateError'); if (n.clock() - actedAt > 5000) bad('only what someone does can open a list', 'NotAllowedError'); if (!this.multiple && !(this.size > 1)) n.openMenu(this); }
   [Symbol.iterator]() { return n.options(this).values(); }
 });
 // `options[k] = x`, `options.length = k` and `select[k] = x`; Blood sends them here, with -1 for the length.

@@ -84,11 +84,11 @@ class Document extends Node {
   getElementsByName(name) { name = String(name); return n.list(() => n.find(this, '[name]').filter(x => x.getAttribute('name') === name), NodeList.prototype); }
   elementFromPoint(x, y) { return pointed(this, x, y); }
   elementsFromPoint(x, y) { return allPointed(this, x, y); }
-  caretRangeFromPoint() { return null; }
-  caretPositionFromPoint() { return null; }
+  caretRangeFromPoint(x, y) { const p = placeFrom(x, y); if (!p) return null; const r = new Range(); r.setStart(p[0], p[1]); r.collapse(true); return r; }
+  caretPositionFromPoint(x, y) { const p = placeFrom(x, y); return p && new CaretPosition(WAIT, p); }
   getSelection() { return selection; }
   getAnimations() { return motionsOf(this); }
-  execCommand(name) { n.missing(`execCommand('${name}')`); return false; }
+  execCommand(name) { const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); if (k === 'selectall') { pickAll(); return true; } n.missing(`execCommand('${name}')`); return false; }
   queryCommandSupported() { return false; }
   queryCommandEnabled() { return false; }
   exitFullscreen() { return Promise.resolve(); }

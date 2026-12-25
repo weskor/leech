@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p bench/out
 # What is made from comments has to be made again after a change.
-perl bench/dom.pl | cmp - dom_natives.blood
+sh bench/dom.sh check
 perl bench/natives.pl | cmp - js/natives.blood
 blood check
 blood test
@@ -29,6 +29,10 @@ blood test --seeds 500 --engine native -k "damaged live pages" & lived=$!
 blood test --seeds 300 --engine native -k "damaged drawings on a canvas" & inked=$!
 blood test --seeds 1500 --engine native -k "damaged motion" & shaken=$!
 blood test --seeds 200 --engine native -k "frames that only paint" & tinted=$!
+# Styles that are shared, and pages that scripts change, beside the same worked out from nothing.
+blood test --seeds 1000 --engine native -k "styles that are shared" & shared=$!
+blood test --seeds 200 --engine native -k "a page changed by scripts" & changed=$!
+blood test --seeds 200 --engine native -k "a changed page has nothing" & left=$!
 blood build -o leech
 # The library, called from C: the header has to say what the library has, and host.c checks what it promises.
 blood build cabi --emit cdylib --rt-prefix leech --emit-header bench/out/generated.h -o bench/out/libleech.so
@@ -46,4 +50,4 @@ pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
 # Text in both directions has nothing to report.
 ./leech check bench/more/directions.html 1200 900 bench/fonts
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $lived $inked $shaken $tinted; do wait "$job"; done
+for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $lived $inked $shared $changed $left $shaken $tinted; do wait "$job"; done

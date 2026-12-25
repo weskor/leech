@@ -44,6 +44,9 @@ priv fn note_one(mut f: Facts, one: Simple, lists: Vec<Vec<Selector>>) {
         .Nth { a, b, last, of_type } => { let x: (i64, i64, bool, bool) = (a, b, last, of_type); if !f.nth.contains(x) { f.nth.push(x) } },
         .State(v) => { let s: State = v; if !(s is .Hover | .Active | .Focused | .FocusSeen | .FocusIn | .Aimed | .Modal | .Popped | .Link | .Open | .Required | .Optional | .Checked) && !f.states.contains(s) { f.states.push(s) } },
         .Lang(_) => { f.langs = true },
+        .Slotted(l) => note_facts(mut f, l, lists),
+        // What is asked of everything a host stands in, changes what is in the shadow of that host.
+        .Host { list, around } => { note_facts(mut f, list, lists); if around { for i in 0..list.len() { let k: u64 = list[i].parts.len() - 1; add_part(mut f, list[i].parts[k].simples) } } },
         _ => {},
     }
 }
@@ -53,18 +56,35 @@ priv fn note_one(mut f: Facts, one: Simple, lists: Vec<Vec<Selector>>) {
 priv enum Same { Good, Own, Whole }
 
 /// Whether a part of a selector that stands before the last says something else of an element than it did.
-priv fn seen_apart(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32) -> bool {
+priv fn seen_apart(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32, inner: u32) -> bool {
     let (a, b): (view Node, view Node) = (od.nodes[o.to_u64()], nd.nodes[n.to_u64()])
     let keys: Vec<str> = ["*", b.tag.clone()]
     for c in a.classes { keys.push(".$c") }
     for c in b.classes { let k: str = ".$c"; if !keys.contains(k) { keys.push(k) } }
     if a.attr("id") is .Some(id) { keys.push("#$id") }
     if b.attr("id") is .Some(id) { let k: str = "#$id"; if !keys.contains(k) { keys.push(k) } }
-    for key in keys {
-        let .Some(all) = f.above.get_view_str(key) else { continue }
-        for c in all.view_of() { if match_simples(od, op, c.simples, o, 0, NO_NODE) != match_simples(nd, np, c.simples, n, 0, NO_NODE) { return true } }
+    // A host is looked at from inside its shadow too, and what it passes on of its parts counts for all that is in there.
+    if inner != 0 { if a.attr("exportparts") != b.attr("exportparts") || f.above.contains_str(":part") { return true }; keys.push(":host") }
+    if f.above.contains_str(":slotted") { return true }
+    for tree in [nd.tree_of(n), inner] {
+        if tree == 0 && nd.tree_of(n) != 0 { continue }
+        for key in keys {
+            let .Some(all) = f.above.get_view_str(key) else { continue }
+            for c in all.view_of() { if match_simples(od, op, c.simples, o, tree, NO_NODE) != match_simples(nd, np, c.simples, n, tree, NO_NODE) { return true } }
+        }
+        if inner == 0 { break }
     }
     false
+}
+
+/// Whether the trees of two pages have the same hosts by the same numbers, so that a rule of one stands where it stood.
+priv fn same_trees(od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u32>) -> bool {
+    for s in nd.css {
+        if s.within == 0 { continue }
+        let (a, b): (u32, u32) = (od.host_of(s.within), nd.host_of(s.within))
+        if a == NO_NODE || b == NO_NODE || was[a.to_u64()] != now[b.to_u64()] || now[b.to_u64()] == NO_NODE { return false }
+    }
+    true
 }
 
 priv fn same_attrs(a: Vec<Attr>, b: Vec<Attr>) -> bool {
@@ -79,10 +99,13 @@ priv fn fits_nth(s: Spot, a: i64, b: i64, last: bool, of_type: bool) -> bool {
 }
 
 /// What an element is itself, and how rules see it by what is around it.
-priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32) -> bool {
+priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32, placed: bool) -> bool {
     let (i, k): (u64, u64) = (o.to_u64(), n.to_u64())
     let (a, b): (view Node, view Node) = (od.nodes[i], nd.nodes[k])
     if a.bits != b.bits || a.full != b.full || a.line != b.line || a.marks != b.marks || (a.kids.len() == 0) != (b.kids.len() == 0) || !same_attrs(a.attrs, b.attrs) { return false }
+    if nd.split() && (od.kids_of(o).len() == 0) != (nd.kids_of(n).len() == 0) { return false }
+    // `sibling-index()` and `sibling-count()`.
+    if placed && op.among[i] != np.among[k] { return false }
     for r in f.nth { if fits_nth(op.spots[i], r.0, r.1, r.2, r.3) != fits_nth(np.spots[k], r.0, r.1, r.2, r.3) { return false } }
     for s in f.states { if in_state(od, a, o, s) != in_state(nd, b, n, s) { return false } }
     for j in 0..np.known.len() { if op.known[j][i] != np.known[j][k] { return false } }
@@ -92,8 +115,14 @@ priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32,
     !(b.tag == "bdi" || b.attr("dir") == .Some("auto") || (b.tag == "img" && nd.nodes[b.parent.to_u64()].tag == "picture"))
 }
 
+/// Whether an element stands where it stood in the tree as it is written, and has a shadow when it had one.
+priv fn same_owner(od: Dom, was: Vec<u32>, o: u32, nd: Dom, now: Vec<u32>, n: u32) -> bool {
+    let (a, b): (u32, u32) = (od.owner_of(o), nd.owner_of(n))
+    (if a == NO_NODE || b == NO_NODE { a == b } else { was[a.to_u64()] == now[b.to_u64()] }) && od.written.kids.contains(o) == nd.written.kids.contains(n)
+}
+
 /// Goes through the new page. The answer has the old element for each new one, and how much of it is as it was; nothing when all has to be styled again.
-priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: Vec<u32>, now: Vec<u32>) -> Option<Vec<Same>> {
+priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: Vec<u32>, now: Vec<u32>, placed: bool) -> Option<Vec<Same>> {
     let most: u32 = 0
     for k in was { if k != NO_NODE && k > most { most = k } }
     let old: Vec<u32> = Vec.filled<u32>(most.to_u64() + 1, NO_NODE)
@@ -101,18 +130,23 @@ priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: V
     let out: Vec<Same> = Vec.filled<Same>(nd.nodes.len(), .Whole)
     // Those behind which the elements beside them have to be looked at too.
     let pushes: Vec<bool> = if f.next { Vec.filled<bool>(out.len(), false) } else { [] }
+    // By element, the shadow it is the host of.
+    let hosted: Vec<u32> = if nd.split() { Vec.filled<u32>(out.len(), 0) } else { [] }
+    if nd.split() { let t: u32 = 1; loop { let h: u32 = nd.host_of(t); if h == NO_NODE { break }; hosted[h.to_u64()] = t; t += 1 } }
     for i in 1..out.len() {
         let n: view Node = nd.nodes[i]
         if n.tag == "" { continue }
         let k: u32 = i.to_u32()
         let o: u32 = if now[i] == NO_NODE || now[i] > most { NO_NODE } else { old[now[i].to_u64()] }
         let kept: bool = o != NO_NODE && od.nodes[o.to_u64()].tag == n.tag && was[od.nodes[o.to_u64()].parent.to_u64()] == now[n.parent.to_u64()]
-        let how: Same = if !kept || (n.parent != 0 && out[n.parent.to_u64()] == .Whole) { .Whole } else if alike_itself(od, op, nd, np, f, o, k) { .Good } else { .Own }
+        if kept && nd.split() { kept = same_owner(od, was, o, nd, now, k) }
+        let how: Same = if !kept || (n.parent != 0 && out[n.parent.to_u64()] == .Whole) { .Whole } else if alike_itself(od, op, nd, np, f, o, k, placed) { .Good } else { .Own }
         if n.parent == 0 && how != .Good { return .None }
-        if how == .Own && (seen_apart(od, op, nd, np, f, o, k) || (f.langs && od.nodes[o.to_u64()].attr("lang") != n.attr("lang"))) { how = .Whole }
+        if how == .Own && (seen_apart(od, op, nd, np, f, o, k, if nd.split() { hosted[i] } else { 0 }) || (f.langs && od.nodes[o.to_u64()].attr("lang") != n.attr("lang"))) { how = .Whole }
         if f.next {
             let (a, b): (u32, u32) = (if kept { op.spots[o.to_u64()].before } else { NO_NODE }, np.spots[i].before)
-            let changed: bool = kept && (if a == NO_NODE || b == NO_NODE { a != b } else { was[a.to_u64()] != now[b.to_u64()] || pushes[b.to_u64()] })
+            // What a slot shows can stand before what is written before it.
+            let changed: bool = kept && (if a == NO_NODE || b == NO_NODE { a != b } else if b.to_u64() > i { true } else { was[a.to_u64()] != now[b.to_u64()] || pushes[b.to_u64()] })
             if changed { how = .Whole }
             pushes[i] = how == .Whole
         }
@@ -123,7 +157,7 @@ priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: V
 
 /// The same cascade for the page as it is now: `was` and `now` say which element is which, by numbers that stay.
 fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u32>) -> Cascade {
-    let plain: bool = me.lasting && !od.split() && !nd.split() && me.sheet.zones.len() == 0 && !me.by_place && was.len() == od.nodes.len() && now.len() == nd.nodes.len() && me.scopes.len() < 20_000 + 4 * nd.nodes.len() && me.marks.len() < 10_000 && me.twins.len() < MOST_TWINS
+    let plain: bool = me.lasting && same_trees(od, was, nd, now) && me.sheet.zones.len() == 0 && was.len() == od.nodes.len() && now.len() == nd.nodes.len() && me.scopes.len() < 20_000 + 4 * nd.nodes.len() && me.marks.len() < 10_000 && me.twins.len() < MOST_TWINS
     let flags: [bool; 3] = [me.by_font, me.by_place, me.zooms]
     let (rem, rlh): (f64, f64) = (me.around.rem, me.around.rlh)
     let places: Places = std.mem.replace(mut me.places, Places { spots: [] })
@@ -156,7 +190,7 @@ fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u
         new.read.facts = .Some(move f)
     }
     let .Some(facts) = std.mem.replace(mut new.read.facts, .None) else { return move new }
-    let all: Option<Vec<Same>> = compare_pages(od, places, nd, new.places, facts, was, now)
+    let all: Option<Vec<Same>> = compare_pages(od, places, nd, new.places, facts, was, now, new.by_place)
     new.read.facts = .Some(move facts)
     let .Some(how) = move all else { return move new }
     // What is gone, and what has to be made again as a whole.
