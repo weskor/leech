@@ -90,6 +90,7 @@ kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure
 kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() { return []; };
 kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+for (const [k, v] of [['PIXEL', 0], ['LINE', 1], ['PAGE', 2]]) for (const o of [kinds.WheelEvent, kinds.WheelEvent.prototype]) define(o, 'DOM_DELTA_' + k, { value: v, enumerable: true });
 kind('DragEvent', 'MouseEvent', { dataTransfer: null });
 kind('KeyboardEvent', 'UIEvent', { key: '', code: '', location: 0, ...MODS, repeat: false, isComposing: false, charCode: 0, keyCode: 0 });
 withKeys('KeyboardEvent');

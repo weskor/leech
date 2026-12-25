@@ -154,6 +154,8 @@ function changed(came, went, set, changes) {
 // ── what is seen ──
 
 const lookers = new Set();
+class ResizeObserverEntry {} class IntersectionObserverEntry {}
+rows(ResizeObserverEntry, 'target contentRect contentBoxSize borderBoxSize devicePixelContentBoxSize'); rows(IntersectionObserverEntry, 'target isIntersecting intersectionRatio boundingClientRect intersectionRect rootBounds time');
 class ResizeObserver {
   constructor(f) { this[OF] = f; this[IN] = new Map(); }
   observe(at, o) { this[IN].set(at, { was: null, box: o?.box }); lookers.add(this); soonFrame(); }
@@ -166,7 +168,7 @@ class ResizeObserver {
       if (now === (o.was ?? '0 0')) continue;
       o.was = now;
       const size = (a, b) => [{ inlineSize: a, blockSize: b }];
-      list.push({ target: at, contentRect: new DOMRect(pl, pt, w, h), contentBoxSize: size(w, h), borderBoxSize: size(bw, bh), devicePixelContentBoxSize: size(w, h) });
+      list.push(row(ResizeObserverEntry, { target: at, contentRect: new DOMRect(pl, pt, w, h), contentBoxSize: size(w, h), borderBoxSize: size(bw, bh), devicePixelContentBoxSize: size(w, h) }));
     }
     if (list.length) out(this[OF], this, list, this);
   }
@@ -192,7 +194,7 @@ class IntersectionObserver {
       const now = meets ? k + 1 : 0;
       if (now === was) continue;
       this[IN].set(at, now);
-      list.push({ target: at, isIntersecting: meets && (k > 0), intersectionRatio: part, boundingClientRect: b, intersectionRect: meets ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect(), rootBounds: r, time: n.clock() });
+      list.push(row(IntersectionObserverEntry, { target: at, isIntersecting: meets && (k > 0), intersectionRatio: part, boundingClientRect: b, intersectionRect: meets ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect(), rootBounds: r, time: n.clock() }));
     }
     if (list.length) out(this[OF], this, list, this);
   }

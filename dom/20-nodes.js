@@ -195,6 +195,7 @@ class Element extends Node {
   scroll(...to) { this.scrollTo(...to); }
   scrollBy(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }; this.scrollTo(this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0)); }
   scrollIntoView(o) { intoView(this, o); }
+  scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
   checkVisibility() { return this.isConnected && n.measure(this, 6) === 1; }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
   setPointerCapture(id) { captured = this; }

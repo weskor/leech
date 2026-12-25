@@ -62,6 +62,9 @@ fn app_wanted_modules(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.j
 fn app_run_module(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let name: str = text_arg(mut e, e.arg(c, 0))?; leech.js.run_module(mut e, name)? ?? .Null }
 /// app: .answerImports
 fn app_answer_imports(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Bool(leech.js.answer_imports(mut e)?) }
+/// Whether some `import(..)` has no answer yet.
+/// app: .importsWait
+fn app_imports_wait(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Bool(leech.js.imports_wait(e)) }
 /// Takes names and addresses in turn.
 /// app: .importMap
 fn app_import_map(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
@@ -415,16 +418,28 @@ fn settle_page(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
     if is_owed(mut e.host) { let _ = tell(mut e, "writeSheets", [])?; e.host.judged = e.host.doc.seen }
     laid(mut e.host)
 }
+/// The same without a layout, for what goes by the tree and the sheets only.
+fn settle_tree(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
+    if is_owed(mut e.host) { let _ = tell(mut e, "writeSheets", [])?; e.host.judged = e.host.doc.seen }
+    treed(mut e.host)
+}
 
-fn laid(mut l: Live) {
+fn treed(mut l: Live) {
     if l.doc.seen != l.made {
         let Shown { dom, to, from } = dom_of(l.doc)
         l.page.changed()
+        l.page.needs = .None
         l.page.dom = move dom
         l.to = move to
         l.from = move from
         l.made = l.doc.seen
+        l.frame_of = []
+        l.shown = []
     }
+}
+
+fn laid(mut l: Live) {
+    treed(mut l)
     if l.page.flow is .Some(_) { return }
     l.frame_of = []
     l.shown = []
@@ -532,9 +547,51 @@ fn app_rect(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fail
         return number_list(mut e, [r.x, r.y, r.w, r.h])
     }
     let id: u32 = frame_for(e.host, k)
-    if id == NO_NODE { return .Null }
+    if id == NO_NODE { let .Some(r) = spot_rect(mut e.host, k) else { return .Null }; return number_list(mut e, [r.x, r.y, r.w, r.h]) }
     let r: Rect = seen_rect(mut e.host, id)
     number_list(mut e, [r.x, r.y, r.w, r.h])
+}
+
+/// Where a part of a drawing is, with its way to the pixels of the window; nothing for what is not in an SVG that is shown.
+priv fn spot_for(mut l: Live, k: u32) -> Option<Held> {
+    if l.doc.sort(k) != .Element || l.doc.knots[k.to_u64()].space != DRAWING || k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { return .None }
+    let way: Vec<u32> = [l.to[k.to_u64()]]
+    let host: u32 = l.frame_of[way[0].to_u64()]
+    while host == NO_NODE {
+        let up: u32 = l.page.dom.nodes[way[way.len() - 1].to_u64()].parent
+        if up == NO_NODE { return .None }
+        way.push(up)
+        host = l.frame_of[up.to_u64()]
+    }
+    let root: u32 = way[way.len() - 1]
+    if l.page.dom.nodes[root.to_u64()].tag != "svg" { return .None }
+    let seen: Rect = seen_rect(mut l, host)
+    let .Some(f) = move l.page.take_flow() else { return .None }
+    let own: Rect = frame_rect(f, host)
+    let e: Edges = edges(f.look(host), 0.0)
+    let got: Option<Held> = spot_in_drawing(l.page.dom, mut f, way, own.w - e.l - e.r, own.h - e.t - e.b)
+    l.page.flow = .Some(move f)
+    let .Some(s) = got else { return .None }
+    // An SVG that is itself turned gives the box around it only, so what is in it is off then.
+    let (x, y): (f64, f64) = (if own.w > 0.0 { seen.w / own.w } else { 1.0 }, if own.h > 0.0 { seen.h / own.h } else { 1.0 })
+    s.tf = svg.tf_mul(svg.Transform { a: x, b: 0.0, c: 0.0, d: y, e: seen.x + e.l * x, f: seen.y + e.t * y }, s.tf)
+    .Some(s)
+}
+priv fn spot_rect(mut l: Live, k: u32) -> Option<Rect> {
+    let .Some(s) = spot_for(mut l, k) else { return .None }
+    let r: Rect = bounds(s.tf, s.box)
+    if s.shown && (r.x + r.y + r.w + r.h).is_finite() { .Some(r) } else { .None }
+}
+
+/// The way from the measures of a part of a drawing to the window, as six numbers.
+/// app: .drawnWay
+fn app_drawn_way(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    settle_page(mut e)?
+    let .Some(s) = spot_for(mut e.host, k) else { return .Null }
+    let t: svg.Transform = s.tf
+    if !(t.a + t.b + t.c + t.d + t.e + t.f).is_finite() { return .Null }
+    number_list(mut e, [t.a, t.b, t.c, t.d, t.e, t.f])
 }
 
 /// One box for every line a text is on.
@@ -647,7 +704,7 @@ fn app_rects(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fai
     let out: Vec<f64> = []
     let id: u32 = frame_for(e.host, k)
     if e.host.doc.sort(k) == .Text { for r in text_rects(e.host, k) { for v in [r.x, r.y, r.w, r.h] { out.push(v) } }; return number_list(mut e, out) }
-    if id == NO_NODE { return number_list(mut e, []) }
+    if id == NO_NODE { let .Some(r) = spot_rect(mut e.host, k) else { return number_list(mut e, []) }; return number_list(mut e, [r.x, r.y, r.w, r.h]) }
     if e.host.page.flow is .Some(f) && f.frames[id.to_u64()].what == .Inline {
         let home: u32 = f.frames[id.to_u64()].up
         while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
@@ -848,6 +905,9 @@ fn app_shown_text(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
 priv fn shown_text(l: Live, top: u32) -> str {
     let out: str = ""
     let .Some(f) = l.page.flow else { return out }
+    // A text with a frame is shown, also when the elements around it have none, as with `display: contents`.
+    let words: Vec<u32> = Vec.filled<u32>(l.page.dom.nodes.len(), NO_NODE)
+    for k in 0..f.frames.len() { let one: view Frame = f.frames[k]; if one.what == .Text && one.node != NO_NODE && words[one.node.to_u64()] == NO_NODE { words[one.node.to_u64()] = k.to_u32() } }
     // How many ends of lines are due, and whether a space is.
     let (due, space): (u64, bool) = (0, false)
     let todo: Vec<(u32, u64)> = [(top, 0)]
@@ -857,20 +917,33 @@ priv fn shown_text(l: Live, top: u32) -> str {
         if after > 0 { due = std.num.max(due, after - 1); if after > 1 { space = false }; continue }
         let x: view Node = l.page.dom.nodes[n.to_u64()]
         if x.tag == "" {
-            let up: u32 = l.frame_of[x.parent.to_u64()]
-            if up == NO_NODE || f.look(up).text.visibility != "visible" { continue }
-            let t: view TextStyle = f.look(up).text
+            let own: u32 = words[n.to_u64()]
+            if own == NO_NODE { if l.frame_of[x.parent.to_u64()] != NO_NODE && x.text.trim() == "" { space = true }; continue }
+            let t: view TextStyle = f.look(own).text
+            if t.visibility != "visible" { continue }
+            let first: bool = true
             for ch in x.text.chars() {
+                let new: bool = first || space
+                first = false
                 if t.space == "collapse" && ch is 32 | 10 | 9 | 13 | 12 { space = true; continue }
                 if due > 0 { if out != "" { for _ in 0..due { out.push("\n") } }; due = 0; space = false }
                 if space { if out != "" && !out.ends_with("\n") { out.push(" ") }; space = false }
-                out.push_char(std.text.Char(if t.transform == "uppercase" { ascii_up(ch) } else if t.transform == "lowercase" { ascii_low(ch) } else { ch }))
+                out.push_char(std.text.Char(if t.transform == "uppercase" { ascii_up(ch) } else if t.transform == "lowercase" { ascii_low(ch) } else if t.transform == "capitalize" && new { ascii_up(ch) } else { ch }))
             }
             continue
         }
-        if x.tag == "br" { if due > 0 { if out != "" { for _ in 0..due { out.push("\n") } }; due = 0 }; out.push("\n"); space = false; continue }
+        if x.tag == "textarea" || (x.tag == "select" && l.frame_of[n.to_u64()] == NO_NODE) { continue }
+        if x.tag == "option" {
+            if f.look(l.frame_of[top.to_u64()]).text.visibility != "visible" { continue }
+            if out != "" && !out.ends_with("\n") { out.push("\n") }
+            for i in x.kids { let t: view Node = l.page.dom.nodes[i.to_u64()]; if t.tag == "" { out.push(std.text.join(words_of(t.text), " ")) } }
+            due = 1
+            space = false
+            continue
+        }
+        if x.tag == "br" { if l.frame_of[n.to_u64()] == NO_NODE { continue }; if due > 0 { if out != "" { for _ in 0..due { out.push("\n") } }; due = 0 }; out.push("\n"); space = false; continue }
         let id: u32 = l.frame_of[n.to_u64()]
-        if id == NO_NODE && x.tag != "slot" { continue }
+        // An SVG has no frames for what is in it; elsewhere the texts below say whether there is anything.
         let show: str = if id == NO_NODE { "contents" } else { f.look(id).display.clone() }
         let ends: u64 = if x.tag == "p" { 2 } else if show.starts_with("inline") || show is "contents" | "table-cell" { 0 } else { 1 }
         if n == top { ends = 0 }
@@ -909,7 +982,7 @@ priv fn size_of_file(l: Live, name: str) -> Option<[f64; 2]> {
 /// app: .fileState
 fn app_file_state(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_tree(mut e)?
     let name: str = file_of(e.host, k)
     if name == "" { return .Num(2.0) }
     if e.host.page.gone.contains(name) { return .Num(2.0) }
@@ -946,6 +1019,8 @@ priv fn drawn_outline(d: Doc, k: u32) -> Option<svg.PathBuf> {
 /// app: .drawnBox
 fn app_drawn_box(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    settle_page(mut e)?
+    if spot_for(mut e.host, k) is .Some(s) { return number_list(mut e, [s.box.x, s.box.y, s.box.w, s.box.h]) }
     let (lo, hi, odd): ([f64; 2], [f64; 2], bool) = ([1e30, 1e30], [-1e30, -1e30], false)
     let at: u32 = k
     while at != NO_NODE {
@@ -957,7 +1032,7 @@ fn app_drawn_box(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
         }
         at = e.host.doc.after(k, at, true)
     }
-    if odd { miss(mut e.host, "`getBBox` of text, pictures and shapes with a transform") }
+    if odd { miss(mut e.host, "`getBBox` of text, pictures and shapes with a transform in a drawing that is not shown") }
     if lo[0] > hi[0] { return .Null }
     number_list(mut e, [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]])
 }
