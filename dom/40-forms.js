@@ -197,7 +197,7 @@ element('Input', 'input', 'accept alt autocomplete defaultValue defaultChecked? 
   get width() { return sideOf(this, 'width'); } set width(v) { this.setAttribute('width', toInt(v, 32) >>> 0); } get height() { return sideOf(this, 'height'); } set height(v) { this.setAttribute('height', toInt(v, 32) >>> 0); }
   stepUp(k = 1) { stepBy(this, k); } stepDown(k = 1) { stepBy(this, -k); }
   showPicker() { n.missing('`showPicker`'); }
-  get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { this[IN] = x; }
+  get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { setRef(this, 'popovertarget', x); }
 });
 const sideOf = (at, k) => n.type(at) !== 'image' ? 0 : n.measure(at, 6) ? n.measure(at, k === 'width' ? 2 : 3) : Math.max(0, wholeIn(at.getAttribute(k)) || 0);
 class FileList { item(k) { return this[k >>> 0] ?? null; } }
@@ -221,6 +221,7 @@ function stepBy(at, k) {
 }
 // Ticks a box; of radio buttons that go together only one is.
 function tick(at, yes) { if (yes && n.type(at) === 'radio') for (const x of n.group(at)) if (x !== at && n.ticked(x)) n.setTicked(x, false); n.setTicked(at, yes); }
+const setRef = (at, name, x) => { if (x === null || x === undefined) { at.removeAttribute(name); at[IN] = null; } else { at.setAttribute(name, ''); at[IN] = x; } };
 const byRef = (at, name) => at[IN] instanceof Element ? at[IN] : at.hasAttribute(name) ? n.root(at, false).getElementById(at.getAttribute(name)) : null;
 
 element('TextArea', 'textarea', 'autocomplete cols#~20 dirName disabled? maxLength#! minLength#! name placeholder readOnly? required? rows#~2 wrap', class extends HTMLElement {

@@ -16,11 +16,12 @@ function lit(x, on, seen) {
   n.setBit(x, 4, on); n.setBit(x, 8, on && seen);
   for (let at = x; at; at = at.nodeType === 11 ? at.host : at.parentNode) if (at.nodeType === 1) n.setBit(at, 16, on);
 }
-function focusOn(x, keys) {
+// `always` is for a dialog, which takes the focus when nothing in it does. False when the element cannot have it.
+function focusOn(x, keys, o, always) {
   if (x) {
-    const s = !canFocus(x) && n.shadowOf(x);
-    if (s && s[IN] && s[IN].focus) x = n.find(s, '*').find(canFocus) ?? null;
-    if (!canFocus(x) || !n.measure(x, 6) || x.closest('[inert]')) return;
+    const s = !canFocus(x) && !always && n.shadowOf(x);
+    if (s && s[IN] && s[IN].focus) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); }
+    if (!(always || canFocus(x)) || !n.measure(x, 6) || shutOut(x)) return false;
   }
   const old = focused;
   if (old === x) return;
@@ -31,7 +32,6 @@ function focusOn(x, keys) {
   if (x && focused === x) { fire(x, 'focus', { composed: true, relatedTarget: old, view: G }, FocusEvent); if (focused === x) fire(x, 'focusin', { bubbles: true, composed: true, relatedTarget: old, view: G }, FocusEvent); }
 }
 function lostFocus() { const x = focused; focused = null; lit(x, false); }
-function focusIn(top) { focusOn(n.find(top, '[autofocus]').find(canFocus) ?? n.find(top, '*').find(canFocus) ?? null, false); }
 // A field that someone typed in says so when it is left.
 const typedAt = new WeakMap();
 function changedLast(x) { if (typedAt.has(x)) { const was = typedAt.get(x); typedAt.delete(x); if (x.value !== was) n.setBit(x, 2048, true); if (x.value !== was) fire(x, 'change', { bubbles: true }); } }
@@ -48,21 +48,14 @@ function startAction(way) {
       const t = n.type(at);
       if (t === 'checkbox') { const was = at.checked, half = at.indeterminate; tick(at, !was); at.indeterminate = false; return ev => { if (ev.defaultPrevented) { tick(at, was); at.indeterminate = half; } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
       if (t === 'radio') { const was = n.group(at).find(x => x.checked); if (was === at) return () => {}; tick(at, true); return ev => { if (ev.defaultPrevented) { tick(at, false); if (was) tick(was, true); } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
-      if (t === 'submit' || t === 'image' || t === 'reset') return ev => { at[NOW] = [Math.round(ev.offsetX) || 0, Math.round(ev.offsetY) || 0]; const f = n.form(at); if (f && !ev.defaultPrevented && !n.off(at)) t === 'reset' ? resetForm(f) : submitForm(f, at); };
-      return () => {};
+      if (t === 'submit' || t === 'image' || t === 'reset') return ev => { at[NOW] = [Math.round(ev.offsetX) || 0, Math.round(ev.offsetY) || 0]; const f = n.form(at); if (f && !ev.defaultPrevented && !n.off(at)) t === 'reset' ? resetForm(f) : submitForm(f, at); else if (!f && !ev.defaultPrevented && !n.off(at)) pressButton(at, 'button', ev.target); };
+      return ev => { if (!ev.defaultPrevented && t === 'button' && !n.off(at)) pressButton(at, t, ev.target); };
     }
     if (tag === 'button') return ev => {
-      if (ev.defaultPrevented || n.off(at)) return;
-      const f = n.form(at), t = at.type;
-      if (f && t === 'submit' && !at.hasAttribute('commandfor')) { submitForm(f, at); return; }
-      if (f && t === 'reset') { resetForm(f); return; }
-      const to = at.commandForElement, how = at.getAttribute('command');
-      if (to && how) { if (!fire(to, 'command', { cancelable: true, source: at, command: how }, kinds.CommandEvent)) return; if (how === 'show-modal') { if (!to.open) to.showModal(); } else if (how === 'close') to.close?.(at.value || undefined); else if (how === 'request-close') to.requestClose?.(at.value || undefined); else if (how === 'toggle-popover') to.togglePopover(); else if (how === 'show-popover') { if (!n.bit(to, 128)) to.showPopover(); } else if (how === 'hide-popover') { if (n.bit(to, 128)) to.hidePopover(); } return; }
-      const p = at.popoverTargetElement;
-      if (p && p.popover) { const on = n.bit(p, 128), want = at.getAttribute('popovertargetaction'); if (want === 'show' ? !on : want === 'hide' ? on : true) togglePopover(p, !on, false, at); }
+      if (!ev.defaultPrevented && !n.off(at)) pressButton(at, at.type, ev.target);
     };
     if ((tag === 'a' || tag === 'area') && at.hasAttribute('href')) return ev => { if (!ev.defaultPrevented) follow(at, ev); };
-    if (tag === 'summary' && at.parentNode?.localName === 'details' && at.parentNode.querySelector('summary') === at) return ev => { if (!ev.defaultPrevented) at.parentNode.open = !at.parentNode.open; };
+    if (tag === 'summary' && at.parentNode?.localName === 'details' && firstSummary(at.parentNode) === at) return ev => { if (!ev.defaultPrevented) at.parentNode.open = !at.parentNode.open; };
     if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(x => x.nodeType === 1 && x.matches(BUSY))) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) { focusOn(to, false); send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G }))); } }; }
   }
   return null;
@@ -74,17 +67,6 @@ function follow(a, ev) {
   if ((where && !/^_(self|parent|top)$/i.test(where)) || ev.ctrlKey || ev.metaKey || ev.shiftKey || a.hasAttribute('download')) { n.go(to, a.hasAttribute('download') ? 'download' : 'open', ''); return; }
   G.location.href = to;
 }
-function togglePopover(p, on, strict, source = null) {
-  const kind = p.popover;
-  if (kind === null) bad('the element is not a popover', 'NotSupportedError');
-  if (n.bit(p, 128) === on) { if (strict && on) bad('the popover is open already', 'InvalidStateError'); return; }
-  const o = { oldState: on ? 'closed' : 'open', newState: on ? 'open' : 'closed', source };
-  if (!fire(p, 'beforetoggle', { ...o, cancelable: on }, kinds.ToggleEvent)) return;
-  if (on) { if (kind !== 'manual') for (const x of [...topmost].reverse()) if (x.popover && x.popover !== 'manual' && !x.contains(p) && !(source && x.contains(source))) togglePopover(x, false); topmost.push(p); p[WAIT] = focused; const f = n.find(p, '[autofocus]').find(canFocus); n.setBit(p, 128, true); if (f) focusOn(f, false); }
-  else { n.setBit(p, 128, false); drop(topmost, p); const back = p[WAIT]; p[WAIT] = null; if (back && back.isConnected && focused && p.contains(focused)) focusOn(back, false); }
-  later(() => fire(p, 'toggle', o, kinds.ToggleEvent));
-}
-
 // ── the pointer ──
 
 let over = [], pressed = null, lastClick = null, last = { x: -1, y: -1, buttons: 0, mods: {} };
@@ -121,8 +103,6 @@ function pointer(kind, x, y, button, mods) {
     pressed = { at: found, count: again, button };
     for (const y of upFrom(found)) n.setBit(y, 2, true);
     if (goes ? !n.off(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) return;
-    // Outside of an open popover that closes it.
-    for (const p of [...topmost].reverse()) if (p.popover && p.popover !== 'manual' && !upFrom(found).includes(p)) togglePopover(p, false);
     const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z)?.[IN]?.focus));
     const label = !to && found.closest?.('label')?.control;
     if (!label) focusOn(to ?? null, false);
@@ -136,6 +116,7 @@ function pointer(kind, x, y, button, mods) {
   mouse(at, 'pointerup', { ...o, ...POINTER, button }, PointerEvent);
   if (!n.off(at)) mouse(at, 'mouseup', { ...o, button, detail: p ? p.count : 1 });
   captured = null;
+  if (p && p.button === 0 && (topmost.length || document.querySelector('dialog[open]'))) pressedOutside(p.at, found, x, y);
   if (p && typedAt.has(p.at) && p.at.localName === 'input' && n.type(p.at) === 'range') changedLast(p.at);
   if (!p || p.button !== button) return;
   const ups = upFrom(p.at), both = upFrom(found).find(z => ups.includes(z));
@@ -173,7 +154,7 @@ const isButton = x => x.localName === 'button' || x.localName === 'summary' || (
 function doKey(at, k, m, text) {
   const tag = at.localName, types = n.canType(at), type = tag === 'input' ? n.type(at) : tag;
   if (k === 'Tab') { nextFocus(m.shiftKey); return true; }
-  if (k === 'Escape') { const p = topmost.at(-1); if (p) { if (p.localName === 'dialog') p.requestClose(); else if (p.popover !== 'manual') togglePopover(p, false); return true; } return false; }
+  if (k === 'Escape') return closeTop();
   if (types && (tag === 'textarea' || TEXTS[type] || type === 'number')) {
     if (m.ctrlKey || m.metaKey) { if (k.toLowerCase() === 'a') { at.select(); return true; } return false; }
     if (text) { type_in(at, k, 'insertText'); return true; }
@@ -228,7 +209,7 @@ function choose(at, k) { at.selectedIndex = k; fire(at, 'input', { bubbles: true
 // More text than a key gives: pasted, or from what puts characters together.
 function text(s) { const at = focused; if (!at) return false; if (n.canType(at)) { type_in(at, s, 'insertText'); return true; } if (n.edited(at)) { for (const c of s) editRich(at, c === '\n' ? 'Enter' : c); return true; } return false; }
 function nextFocus(back) {
-  const modal = topmost.findLast(x => x.localName === 'dialog'), from = modal ?? document, list = [];
+  const modal = topmost.findLast(x => n.bit(x, 64)), from = modal ?? document, list = [];
   const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if (canFocus(x) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && !(x.localName === 'input' && n.type(x) === 'radio' && !x.checked && n.group(x).some(y => y.checked))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
   go(from);
   const order = list.map((x, i) => [Math.max(0, parseInt(x.getAttribute('tabindex'), 10) || 0) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);

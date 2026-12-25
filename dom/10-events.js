@@ -63,7 +63,7 @@ function asField(k, was, v) {
 function kind(name, up, rest) {
   const keys = Object.keys(rest).sort();
   const C = { [name]: class extends kinds[up] {
-    constructor(type, o) { super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); }
+    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); }
   } }[name];
   for (const k of Object.keys(rest)) define(C.prototype, k, { get: { get [k]() { return this[OF][k]; } }.__lookupGetter__(k), enumerable: true, configurable: true });
   define(C, 'length', { value: 1 });

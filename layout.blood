@@ -272,6 +272,10 @@ pub struct Flow {
     scaled: Map<u32, Scaled> = Map.new(),
     /// The frame of each `<foreignObject>`.
     guests: Map<u32, u32> = Map.new(),
+    /// What goes on top of the page (`Dom.tops`), found on the way: the style around it and its container. Then the one being put there, and the frame of each `::backdrop` with its element.
+    raised: Map<u32, (u32, Option<u32>)> = Map.new(),
+    raising: u32 = NO_NODE,
+    backs: Vec<(u32, u32)> = [],
     /// Table cells whose text was put at their top because they go on in another column, and how far it moved.
     lifted: Vec<(u32, f64)> = [],
     /// How boxes are parted over columns, and the lines in the gaps of boxes.
@@ -324,6 +328,7 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     let _ = lay(d, mut f, root, vw, .Some(vh), Room { cb: vw })
     settle(d, mut f, root, 0.0, 0.0, Part { frame: root, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true }, vw, vh)
     tie_all(d, mut f, vw, vh)
+    if d.tops.len() > 0 { raise_tops(d, mut f, vw, vh); tie_all(d, mut f, vw, vh) }
     lay_guests(d, mut f, vw, vh)
     tie_all(d, mut f, vw, vh)
     if f.regrown > 0 { drop_old(mut f) }
@@ -335,6 +340,63 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     f.page_low = ends[1]
     scroll_to(mut f, 0.0)
     f
+}
+
+/// Lays out what stands on top of the page, each with its `::backdrop` in a layer of its own that comes after all else.
+priv fn raise_tops(d: Dom, mut f: Flow, vw: f64, vh: f64) {
+    let done: Vec<bool> = Vec.filled<bool>(d.tops.len(), false)
+    let more: bool = true
+    // One can stand in another, and is found when that is laid out.
+    while more {
+        more = false
+        for i in 0..d.tops.len() {
+            if done[i] { continue }
+            let known: Option<(u32, Option<u32>)> = try f.raised.get(d.tops[i])
+            let .Some((style, container)) = known else { continue }
+            done[i] = true
+            more = true
+            raise_top(d, mut f, d.tops[i], style, container, i.to_i64(), vw, vh)
+        }
+    }
+    f.raising = NO_NODE
+}
+
+@inline(never)
+priv fn raise_top(d: Dom, mut f: Flow, node: u32, style: u32, container: Option<u32>, nth: i64, vw: f64, vh: f64) {
+    let look: Style = plain_box("block", TextStyle {})
+    look.isolation = "isolate"
+    look.text.deaf = true
+    look.z = .Some(4_000_000_000_000 + nth)
+    let layer: u32 = add_frame(mut f, NO_NODE, .Block, add_style(mut f, move look), 0)
+    f.raising = node
+    let kids: Vec<u32> = []
+    let kid: u32 = match add_one(d, mut f, layer, node, style, container) { .Nothing | .Through(_) => return, .Done(k) => k, .Into(k) => { grow(d, mut f, k, container); k } }
+    if f.css.speaks_of(d, node, "backdrop", container) {
+        let around: Style = f.look(kid).to_owned()
+        let s: Style = f.css.style(d, node, "backdrop", .Some(around), container)
+        if s.display != "none" {
+            loosen(mut s)
+            let back: u32 = add_frame(mut f, NO_NODE, .Block, add_style(mut f, move s), layer)
+            f.frames[back.to_u64()].out = true
+            f.outs += 1
+            f.backs.push((back, node))
+            kids.push(back)
+        }
+    }
+    kids.push(kid)
+    f.frames[layer.to_u64()].kids = move kids
+    f.frames[0].kids.push(layer)
+    let _ = lay(d, mut f, layer, vw, .Some(vh), Room { cb: vw })
+    settle(d, mut f, layer, 0.0, 0.0, Part { frame: 0, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true }, vw, vh)
+}
+
+/// What is on top of the page is out of the flow, and one above the other in the order of opening.
+priv fn loosen(mut s: Style) {
+    if !(s.position is "absolute" | "fixed") { s.position = "absolute" }
+    s.float = "none"
+    s.text.shut = false
+    s.z = .Some(0)
+    s.display = match s.display { "inline" | "inline-block" | "contents" => "block", "inline-flex" => "flex", "inline-grid" => "grid", "inline-table" => "table", _ => s.display.clone() }
 }
 
 // ── frames ──────────────────────────────────────────────────────────────────────────────────
@@ -716,6 +778,11 @@ priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Opt
     }
     let s: Style = f.css.style(d, k, "", .Some(f.styles[style.to_u64()]), container)
     if s.display == "none" { return .Nothing }
+    if d.tops.len() > 0 && d.tops.contains(k) {
+        if f.raising != k { let _ = f.raised.insert(k, (style, container)); return .Nothing }
+        loosen(mut s)
+        s.text.shut = n.attr("inert") is .Some(_)
+    }
     report_missing(mut f, n, s)
     if (n.tag == "html" || (n.tag == "body" && f.page_overflow[0] == "visible" && f.page_overflow[1] == "visible")) && s.overflow[0] != "visible" { f.page_overflow = s.overflow.clone(); s.overflow = ["visible", "visible"] }
     // Everything is drawn, but `content-visibility: auto` still contains what is in it, as in a box that is in sight.
@@ -1792,7 +1859,7 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
 /// would fill the memory with what is left behind. What is not at the end of the list, or has something pointing at it, waits for `drop_old`.
 @inline(never)
 priv fn let_go(mut f: Flow, id: u32, from: [u64; 2]) {
-    if f.stuck.len() + f.late.len() + f.pinned.len() + f.anchors.len() + f.places.len() + f.guests.len() > 0 { return }
+    if f.stuck.len() + f.late.len() + f.pinned.len() + f.anchors.len() + f.places.len() + f.guests.len() + f.raised.len() > 0 { return }
     for k in from[0]..f.frames.len() { let up: u32 = f.frames[k].up; if up != id && (up == NO_NODE || up.to_u64() < from[0]) { return } }
     let one: view Frame = f.frames[id.to_u64()]
     if (one.mark != NO_NODE && one.mark.to_u64() >= from[1]) || (one.mark_box != NO_NODE && one.mark_box.to_u64() >= from[0]) || (one.legend != NO_NODE && one.legend.to_u64() >= from[0]) { return }

@@ -26,7 +26,7 @@ function toPlace(scroll) {
   if (id === '') { if (scroll) G.scrollTo(0, 0); return; }
   let x = document.getElementById(id);
   if (!x) try { x = document.getElementById(decodeURIComponent(id)); } catch (_) {}
-  if (x) { aimed = x; n.setBit(x, 32, true); x.scrollIntoView(); } else if (id === 'top' && scroll) G.scrollTo(0, 0);
+  if (x) { aimed = x; n.setBit(x, 32, true); openAround(x); x.scrollIntoView(); } else if (id === 'top' && scroll) G.scrollTo(0, 0);
 }
 let steps = [], step = 0;
 class History {
@@ -98,11 +98,12 @@ function turn() {
     }
     break;
   }
-  const seen = n.seen(), wants = frames.length > 0 || (lookers.size > 0 && (looks || seen !== lastSeen));
+  const seen = n.seen(), wants = frames.length > 0 || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
   if (wants && t0 - lastFrame >= 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
     const l = frames; frames = [];
     for (const x of l) out(x.f, G, t0);
+    if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
   }
   if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
@@ -188,7 +189,7 @@ function begin() {
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
   const run = (l, end) => { const x = l.shift(); if (!x) return end(); start(x, () => run(l, end)); };
-  run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused) focusOn(f, false); later(atEnd); }); });
+  run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──

@@ -45,9 +45,9 @@ class HTMLElement extends Element {
   focus(o) { focusOn(this, false, o); }
   blur() { if (focused === this) focusOn(null, false); }
   attachInternals() { const d = this[MAKES]; if (!d) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
-  showPopover(o) { togglePopover(this, true, true, o && o.source); }
-  hidePopover() { togglePopover(this, false, true); }
-  togglePopover(want) { const on = n.bit(this, 128), yes = typeof want === 'object' && want ? want.force ?? !on : want ?? !on; if (yes !== on) togglePopover(this, yes, true); return yes; }
+  showPopover(o) { showPopover(this, true, o?.source ?? null); }
+  hidePopover() { hidePopover(this, true, true, true); }
+  togglePopover(o) { const on = n.bit(this, 128), want = o !== null && typeof o === 'object' ? o.force : o; if (on && !want) hidePopover(this, true, true, true); else if (!on && want !== false) showPopover(this, true, o?.source ?? null); else mayToggle(this, on, true); return n.bit(this, 128); }
 }
 listed(HTMLElement);
 
@@ -221,10 +221,12 @@ element('Details', 'details', 'name', class extends HTMLElement { get open() { r
 element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get returnValue() { return this[OF] ?? ''; }
   set returnValue(v) { this[OF] = String(v); }
-  show() { if (this.open) return; this[WAIT] = focused; this.open = true; focusIn(this); }
-  showModal() { if (this.open) { if (n.bit(this, 64)) return; bad('the dialog is open already', 'InvalidStateError'); } if (!this.isConnected) bad('the dialog is not on the page', 'InvalidStateError'); this[WAIT] = focused; this.open = true; n.setBit(this, 64, true); topmost.push(this); focusIn(this); }
-  close(v) { if (!this.open) return; if (v !== undefined) this.returnValue = v; this.open = false; n.setBit(this, 64, false); drop(topmost, this); const back = this[WAIT]; this[WAIT] = null; if (back && back.isConnected) focusOn(back, false); later(() => fire(this, 'close')); }
-  requestClose(v) { if (this.open && fire(this, 'cancel', { cancelable: true })) this.close(v); }
+  show() { openDialog(this, false); }
+  showModal() { openDialog(this, true); }
+  close(v) { closeDialog(this, v); }
+  requestClose(v) { askToClose(this, v); }
+  get closedBy() { return closedBy(this); }
+  set closedBy(v) { this.setAttribute('closedby', v); }
 });
 element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });

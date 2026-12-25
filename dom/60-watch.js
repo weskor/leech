@@ -128,19 +128,22 @@ const settleObservers = () => false;
 function changed(came, went, set, changes) {
   for (let i = 0; i < changes.length; i += 9) { followChange(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 7], changes[i + 8]); if (watchers.length) record(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 6], changes[i + 7]); }
   if (shaded) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && (changes[i + 6] === 'slot' || changes[i + 6] === 'name'))) slotsAround(changes[i + 1], changes[i] === 1);
-  for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); react(x, 'disconnectedCallback'); }
+  for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); leftPage(x); react(x, 'disconnectedCallback'); }
   for (const x of came) {
     if (!x.isConnected) continue;
     const tag = x.localName;
     if (tag === 'script') runWritten(x);
     else if (tag === 'img') watchFile(x);
     else if (tag === 'link') watchFile(x);
+    else if (tag === 'details') detailsCame(x);
     else if (tag === 'style') later(() => fire(x, 'load'));
     else { const d = customs.get(tag); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
   }
   for (let i = 0; i < set.length; i += 4) {
     const x = set[i], k = set[i + 1], d = x[MAKES];
     if (d) { if (d.watches.has(k)) react(x, 'attributeChangedCallback', k, set[i + 2], set[i + 3], null); }
+    else if (k === 'popover') { if (n.bit(x, 128) && (set[i + 3] === null || x.popover !== x[PATH])) { if (x.popover === null) { hideFrom(x, true, true); soonToggle(x, 'open', 'closed'); letDown(x); } else hidePopover(x, true, true, false); } }
+    else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
     else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);
     else if ((k === 'src' || k === 'srcset') && x.localName === 'img') watchFile(x);
     else if ((k === 'href' || k === 'rel') && x.localName === 'link' && x.isConnected) watchFile(x);
