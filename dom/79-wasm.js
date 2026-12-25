@@ -2,7 +2,7 @@
 // later: n refuse tagged listed define make Response
 function makeWasm() {
   const ID = Symbol(), STACK = Symbol(), known = new Map(), KINDS = ['function', 'table', 'memory', 'global', 'tag'], FUNC = 0xC0000070, EXTERN = 0xC000006F;
-  const TYPES = { i32: 127, i64: 126, f32: 125, f64: 124, anyfunc: FUNC, funcref: FUNC, externref: EXTERN };
+  const TYPES = { i32: 127, i64: 126, f32: 125, f64: 124, v128: 123, anyfunc: FUNC, funcref: FUNC, externref: EXTERN };
   const wrongs = {};
   for (const name of ['CompileError', 'LinkError', 'RuntimeError']) {
     const C = { [name]: function (message, options) { const e = Reflect.construct(Error, message === undefined ? [] : [message, options], new.target ?? C); return e; } }[name];
@@ -49,7 +49,7 @@ function makeWasm() {
     if (least > most || top > most) throw new RangeError('that is more than there can be');
     return [least, top, far];
   };
-  const typeOf = v => { const s = `${v}`; if (s === 'v128') n.missing('`v128` in WebAssembly'); return Object.hasOwn(TYPES, s) ? TYPES[s] : refuse(`\`${s}\` is no type of a value`); };
+  const typeOf = v => { const s = `${v}`; return Object.hasOwn(TYPES, s) ? TYPES[s] : refuse(`\`${s}\` is no type of a value`); };
   const read = (b, only) => { const m = n.wasmRead(b, only); if (typeof m === 'string') throw new CompileError(m); return m; };
   class Module {
     constructor(bytes) { if (!arguments.length) refuse('a module needs its bytes'); born(Module, this, read(bytes)); }

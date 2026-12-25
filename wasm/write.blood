@@ -56,10 +56,18 @@ pub enum Do {
     AddFS, SubFS, MulFS, DivFS, MinFS, MaxFS, SignFS, SameFS, OtherFS, LessFS, UptoFS, AbsFS, NegFS, CeilFS, FloorFS, TruncFS, NearFS, SqrtFS,
     /// Between the kinds; `c` says which.
     Turn, TurnOr,
+    // For values of 16 bytes, see `side.blood`; `how` says which operation it is. The step after one with three values has the third in `a`.
+    CopyV, SelectV, ConstV, GlobalGetV, GlobalSetV, LoadV, StoreV,
+    /// By how many values they take. `ShiftV` takes how far from `c`, `SumV` gives one number, `ShuffleV` has the lanes in the two steps after it.
+    OneV, TwoV, ThreeV, ShiftV, SumV, ShuffleV, FillV,
+    /// One lane out, or in: which one is in `c`, or in `a` of the step after it.
+    LaneOut, LaneIn,
+    /// As `Load` with `how`; to and from one lane with a step after them that says which value and which lane.
+    LoadHow, LoadLane, StoreLane,
 }
 
 @derive(Copy)
-pub struct Ins { pub does: Do, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0 }
+pub struct Ins { pub does: Do, pub how: u16 = 0, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0 }
 
 /// A value on the stack: in its own place `at`, in a variable, or a constant.
 @derive(Copy)
@@ -95,10 +103,14 @@ fn Writer.dead(w: Writer) -> bool { w.open[w.open.len() - 1].dead }
 /// The first place above everything that is on the stack.
 fn Writer.top(w: Writer) -> u32 { let n: u64 = w.stack.len(); if n == 0 { w.wide } else { w.stack[n - 1].at + cells_of(w.stack[n - 1].kind) } }
 /// How many places a value takes.
-pub fn cells_of(kind: u32) -> u32 { let _ = kind; 1 }
+pub fn cells_of(kind: u32) -> u32 { if kind == V128 { 2 } else { 1 } }
 pub fn cells(kinds: [u32]) -> u32 { let n: u32 = 0; for k in kinds { n += cells_of(k) }; n }
 /// Sees to it that the function has places up to here.
 fn Writer.need(mut w: Writer, n: u32) { if n.to_u64() > w.places { w.places = n.to_u64() } }
+
+fn Writer.carry(mut w: Writer, to: u32, from: u32, kind: u32) { w.put(if kind == V128 { .CopyV } else { .Copy }, to, from, 0) }
+/// A step for values of 16 bytes.
+fn Writer.put_how(mut w: Writer, does: Do, how: u32, a: u32, b: u32, c: u32) { if !w.dead() { w.all.push(Ins { does, how: how.to_u16(), a, b, c }) } }
 
 /// Puts a value on the stack that the next step makes, and says where.
 fn Writer.push(mut w: Writer, kind: u32) -> u32 {
@@ -132,7 +144,7 @@ fn Writer.fixed(mut w: Writer, a: u32, v: u64) { w.put(.Const, a, (v & 0xFFFFFFF
 fn Writer.settle(mut w: Writer, k: u64) {
     let e: Ent = w.stack[k]
     if e.held == PLACE { return }
-    if e.held == LOCAL { w.put(.Copy, e.at, w.homes[e.v], 0); w.loose -= 1 } else { w.fixed(e.at, e.v) }
+    if e.held == LOCAL { let from: u32 = w.homes[e.v]; w.carry(e.at, from, e.kind); w.loose -= 1 } else { w.fixed(e.at, e.v) }
     w.stack[k].held = PLACE
 }
 fn Writer.settle_all(mut w: Writer) { for k in std.num.min(w.low, w.stack.len())..w.stack.len() { w.settle(k) }; w.low = w.stack.len() }
@@ -187,7 +199,7 @@ fn Writer.bring(mut w: Writer, from: u64, first: u32) {
     let to: u32 = first
     for j in from..w.stack.len() {
         let e: Ent = w.stack[j]
-        if e.held == FIXED { w.fixed(to, e.v) } else { let b: u32 = if e.held == LOCAL { w.homes[e.v] } else { e.at }; if b != to { w.put(.Copy, to, b, 0) } }
+        if e.held == FIXED { w.fixed(to, e.v) } else { let b: u32 = if e.held == LOCAL { w.homes[e.v] } else { e.at }; if b != to { w.carry(to, b, e.kind) } }
         to += cells_of(e.kind)
     }
 }
@@ -492,7 +504,7 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
             if kind == ANY { kind = if q.kind == ANY { p.kind } else { q.kind }; if kind & REF != 0 { r.wrong("a choice between references without their type") } }
             let (i, j, k): (u32, u32, u32) = (w.reads(p), w.reads(q), w.reads(c))
             let to: u32 = w.push(kind)
-            w.put(.Select, to, i, j)
+            w.put(if kind == V128 { .SelectV } else { .Select }, to, i, j)
             w.put(.Nothing, k, 0, 0)
         },
         0x20 | 0x21 | 0x22 => write_local(mut w, mut r, b, x),
@@ -500,11 +512,11 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
             let g: u32 = r.num(b)
             if g.to_u64() >= m.globals.len() { r.wrong("a global with a number that is not there"); return }
             let (kind, changes): (u32, bool) = m.globals[g.to_u64()]
-            if x == 0x23 { let to: u32 = w.push(kind); w.put(.GlobalGet, to, g, 0); return }
+            if x == 0x23 { let to: u32 = w.push(kind); w.put(if kind == V128 { .GlobalGetV } else { .GlobalGet }, to, g, 0); return }
             if !changes { r.wrong("a global that does not change is given a value") }
             let e: Ent = w.pop(mut r, kind)
             let v: u32 = w.reads(e)
-            w.put(.GlobalSet, v, g, 0)
+            w.put(if kind == V128 { .GlobalSetV } else { .GlobalSet }, v, g, 0)
         },
         0x25 => { let t: u32 = r.num(b); let kind: u32 = m.table_there(mut r, t); w.one(mut r, m.table_address(t), kind, .TableGet, t) },
         0x26 => { let t: u32 = r.num(b); let kind: u32 = m.table_there(mut r, t); let y: Ent = w.pop(mut r, kind); let e: Ent = w.pop(mut r, m.table_address(t)); let (i, j): (u32, u32) = (w.reads(e), w.reads(y)); w.put(.TableSet, i, j, t) },
@@ -559,7 +571,7 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
             w.put(.FuncAt, to, f, 0)
         },
         0xFC => write_more(m, mut w, mut r, b),
-        0xFD => r.lacks("numbers side by side (v128)"),
+        0xFD => write_wide(m, mut w, mut r, b),
         0xFE => r.lacks("steps for memory that is shared"),
         0x07 | 0x08 | 0x09 | 0x0A | 0x18 | 0x19 | 0x1F => write_throws(m, mut w, mut r, b, x),
         0x14 | 0x15 | 0xD3 | 0xD4 | 0xD5 | 0xD6 | 0xFB => r.lacks("references of other kinds"),
@@ -763,17 +775,18 @@ fn write_local(mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
     if dead { if x == 0x22 { let _ = w.push(kind) }; return }
     let (last, home): (u64, u32) = (w.all.len(), w.homes[at])
     let moved: bool = w.settle_local(at)
-    if e.held == FIXED { w.fixed(home, e.v) } else if e.held == LOCAL { if e.v != at { w.put(.Copy, home, w.homes[e.v], 0) } } else {
+    if e.held == FIXED { w.fixed(home, e.v) } else if e.held == LOCAL { if e.v != at { let from: u32 = w.homes[e.v]; w.carry(home, from, kind) } } else {
         let from: u32 = e.at
         // The step that made it can put it there itself.
-        let k: u64 = if last > 0 && w.all[last - 1].does == .Nothing { last - 1 } else { last }
-        if !moved && k > 0 && last != w.landed && w.all[k - 1].a == from && makes(w.all[k - 1].does) { w.all[k - 1].a = home } else { w.put(.Copy, home, from, 0) }
+        let k: u64 = last
+        while k > 0 && w.all[k - 1].does == .Nothing { k -= 1 }
+        if !moved && k > 0 && last != w.landed && w.all[k - 1].a == from && makes(w.all[k - 1].does) { w.all[k - 1].a = home } else { w.carry(home, from, kind) }
     }
     if x == 0x22 { w.stack.push(Ent { kind, held: LOCAL, at: w.top(), v: at }); w.loose += 1; w.need(w.top()) }
 }
 
 /// Whether a step puts its answer in `a` and reads nothing there after that.
-fn makes(d: Do) -> bool { !(goes(d) || d is .Nothing | .Table | .Return | .Call | .CallAt | .TailCall | .TailCallAt | .Stop | .GlobalSet | .Store8 | .Store16 | .Store32 | .Store64 | .MemoryInit | .DataDrop | .MemoryCopy | .MemoryFill | .TableInit | .ElementDrop | .TableCopy | .TableFill | .TableSet | .TableGrow | .Throw | .ThrowRef) }
+fn makes(d: Do) -> bool { !(goes(d) || d is .Nothing | .Table | .Return | .Call | .CallAt | .TailCall | .TailCallAt | .Stop | .GlobalSet | .Store8 | .Store16 | .Store32 | .Store64 | .MemoryInit | .DataDrop | .MemoryCopy | .MemoryFill | .TableInit | .ElementDrop | .TableCopy | .TableFill | .TableSet | .TableGrow | .Throw | .ThrowRef | .GlobalSetV | .StoreV | .StoreLane) }
 
 /// The steps behind 0xFC.
 fn write_more(m: Module, mut w: Writer, mut r: Bytes, b: [u8]) {
@@ -888,6 +901,86 @@ const SINGLE_ONE: [Do; 7] = [.AbsFS, .NegFS, .CeilFS, .FloorFS, .TruncFS, .NearF
 const SINGLE_TWO: [Do; 7] = [.AddFS, .SubFS, .MulFS, .DivFS, .MinFS, .MaxFS, .SignFS]
 const DOUBLE_ONE: [Do; 7] = [.AbsF, .NegF, .CeilF, .FloorF, .TruncF, .NearF, .SqrtF]
 const DOUBLE_TWO: [Do; 7] = [.AddF, .SubF, .MulF, .DivF, .MinF, .MaxF, .SignF]
+
+/// The steps behind 0xFD, for values of 16 bytes.
+fn write_wide(m: Module, mut w: Writer, mut r: Bytes, b: [u8]) {
+    let x: u32 = r.num(b)
+    match x {
+        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 0x5C | 0x5D => {
+            let c: u32 = memory_at(m, mut r, b, match x { 0 => 4, 7 => 0, 8 => 1, 9 | 0x5C => 2, _ => 3 })
+            let e: Ent = w.pop(mut r, m.address())
+            let (from, more): (u32, u32) = if m.long_memory() { (w.reach(e, c), 0) } else { (w.reads(e), c) }
+            let to: u32 = w.push(V128)
+            w.put_how(if x == 0 { .LoadV } else { .LoadHow }, x, to, from, more)
+        },
+        0x0B | 0x54 | 0x55 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5A | 0x5B => {
+            let size: u32 = if x == 0x0B { 4 } else { x & 3 }
+            let c: u32 = memory_at(m, mut r, b, size)
+            let k: u32 = if x == 0x0B { 0 } else { r.lane_of(b, 16 >> size) }
+            let y: Ent = w.pop(mut r, V128)
+            let e: Ent = w.pop(mut r, m.address())
+            let (to, more): (u32, u32) = if m.long_memory() { (w.reach(e, c), 0) } else { (w.reads(e), c) }
+            let v: u32 = w.reads(y)
+            if x == 0x0B { w.put(.StoreV, to, v, more); return }
+            if x > 0x57 { w.put_how(.StoreLane, x, to, k, more) } else { let a: u32 = w.push(V128); w.put_how(.LoadLane, x, a, to, more) }
+            w.put(.Nothing, v, k, 0)
+        },
+        0x0C => {
+            let (p, q): (u64, u64) = (r.raw(b, 8), r.raw(b, 8))
+            let to: u32 = w.push(V128)
+            w.put(.ConstV, to, (p & 0xFFFFFFFF).to_u32(), (p >> 32).to_u32())
+            w.put(.Nothing, (q & 0xFFFFFFFF).to_u32(), (q >> 32).to_u32(), 0)
+        },
+        0x0D => {
+            let lanes: [u32; 4] = [0; 4]
+            for k in 0..16u64 { lanes[k / 4] |= r.lane_of(b, 32) << (8 * (k % 4)).to_u32() }
+            let y: Ent = w.pop(mut r, V128)
+            let e: Ent = w.pop(mut r, V128)
+            let (i, j): (u32, u32) = (w.reads(e), w.reads(y))
+            let to: u32 = w.push(V128)
+            w.put(.ShuffleV, to, i, j)
+            w.put(.Nothing, lanes[0], lanes[1], 0)
+            w.put(.Nothing, lanes[2], lanes[3], 0)
+        },
+        0x0F | 0x10 | 0x11 | 0x12 | 0x13 | 0x14 => w.wide(mut r, [match x { 0x12 => I64, 0x13 => F32, 0x14 => F64, _ => I32 }], V128, .FillV, x),
+        0x15 | 0x16 | 0x18 | 0x19 | 0x1B | 0x1D | 0x1F | 0x21 => {
+            let k: u32 = r.lane_of(b, (128 / lane_bits(x)).to_u32())
+            let e: Ent = w.pop(mut r, V128)
+            let i: u32 = w.reads(e)
+            let to: u32 = w.push(match x { 0x1D => I64, 0x1F => F32, 0x21 => F64, _ => I32 })
+            w.put_how(.LaneOut, x, to, i, k)
+        },
+        0x17 | 0x1A | 0x1C | 0x1E | 0x20 | 0x22 => {
+            let k: u32 = r.lane_of(b, (128 / lane_bits(x)).to_u32())
+            w.wide(mut r, [V128, match x { 0x1E => I64, 0x20 => F32, 0x22 => F64, _ => I32 }], V128, .LaneIn, x)
+            w.put(.Nothing, k, 0, 0)
+        },
+        0x52 | 0x105 | 0x106 | 0x107 | 0x108 | 0x109 | 0x10A | 0x10B | 0x10C | 0x113 => {
+            let z: Ent = w.pop(mut r, V128)
+            let k: u32 = w.reads(z)
+            w.wide(mut r, [V128, V128], V128, .ThreeV, x)
+            w.put(.Nothing, k, 0, 0)
+        },
+        0x53 | 0x63 | 0x64 | 0x83 | 0x84 | 0xA3 | 0xA4 | 0xC3 | 0xC4 => w.wide(mut r, [V128], I32, .SumV, x),
+        0x6B | 0x6C | 0x6D | 0x8B | 0x8C | 0x8D | 0xAB | 0xAC | 0xAD | 0xCB | 0xCC | 0xCD => w.wide(mut r, [V128, I32], V128, .ShiftV, x),
+        0x4D | 0x5E | 0x5F | 0x60 | 0x61 | 0x62 | 0x67 | 0x68 | 0x69 | 0x6A | 0x74 | 0x75 | 0x7A | 0x94 | 0x7C | 0x7D | 0x7E | 0x7F | 0x80 | 0x81 | 0x87 | 0x88 | 0x89 | 0x8A | 0xA0 | 0xA1 | 0xA7 | 0xA8 | 0xA9 | 0xAA
+            | 0xC0 | 0xC1 | 0xC7 | 0xC8 | 0xC9 | 0xCA | 0xE0 | 0xE1 | 0xE3 | 0xEC | 0xED | 0xEF | 0xF8 | 0xF9 | 0xFA | 0xFB | 0xFC | 0xFD | 0xFE | 0xFF | 0x101 | 0x102 | 0x103 | 0x104 => w.wide(mut r, [V128], V128, .OneV, x),
+        // What is left up to here takes two, but for a few numbers nothing has.
+        0x9A | 0xA2 | 0xA5 | 0xA6 | 0xAF | 0xB0 | 0xB2 | 0xB3 | 0xB4 | 0xBB | 0xC2 | 0xC5 | 0xC6 | 0xCF | 0xD0 | 0xD2 | 0xD3 | 0xD4 | 0xE2 | 0xEE => r.wrong("a step with the unknown number 253 $x"),
+        _ => if x <= 0x112 { w.wide(mut r, [V128, V128], V128, .TwoV, x) } else { r.wrong("a step with the unknown number 253 $x") },
+    }
+}
+/// The number of a lane, of which there are `n`.
+fn Bytes.lane_of(mut r: Bytes, b: [u8], n: u32) -> u32 { let k: u32 = r.byte(b).to_u32(); if k >= n { r.wrong("a lane that is not there"); return 0 }; k }
+/// One or two values in, one out.
+fn Writer.wide(mut w: Writer, mut r: Bytes, takes: [u32], gives: u32, does: Do, how: u32) {
+    let y: Ent = if takes.len > 1 { w.pop(mut r, takes[1]) } else { Ent { kind: ANY } }
+    let x: Ent = w.pop(mut r, takes[0])
+    let i: u32 = w.reads(x)
+    let j: u32 = if takes.len > 1 { w.reads(y) } else { 0 }
+    let to: u32 = w.push(gives)
+    w.put_how(does, how, to, i, j)
+}
 
 /// What the steps between the kinds take and give.
 fn turns(x: u8) -> (u32, u32) {
