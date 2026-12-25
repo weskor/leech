@@ -110,6 +110,8 @@ pub struct Parser {
     labels: Vec<str> = [],
     /// The body of a loop, where even loose code cannot declare a function.
     no_func: bool = false,
+    /// Straight in a `case`, where no `using` may stand.
+    no_using: bool = false,
     /// Right at the start of a statement of the file itself, where `import` and `export` can stand.
     at_top: bool = false,
     /// Between the parentheses of a function, where `await` and `yield` have no place.
@@ -243,6 +245,8 @@ fn statement(mut p: Parser, b: [u8], whole: bool) -> u32 {
 fn statement_in(mut p: Parser, b: [u8], whole: bool) -> u32 {
     let barred: bool = p.no_func
     p.no_func = false
+    let straight: bool = p.no_using
+    p.no_using = false
     let outer: bool = p.at_top
     p.at_top = false
     let line: u32 = p.tok.line
@@ -255,6 +259,16 @@ fn statement_in(mut p: Parser, b: [u8], whole: bool) -> u32 {
         match word {
             "var" | "const" => { if word == "const" && !whole { return unexpected(mut p, b) }; let out: u32 = declaration(mut p, b, word); finish(mut p, b); return out },
             "let" => { if starts_let(p, b) { if !whole { return unexpected(mut p, b) }; let out: u32 = declaration(mut p, b, "let"); finish(mut p, b); return out } },
+            "using" | "await" => {
+                let how: u32 = starts_using(p, b)
+                if how != 0 {
+                    // Not loose in a script, nor straight in a `case`: there it would never end.
+                    if !whole || straight || (outer && !p.module) { return unexpected(mut p, b) }
+                    let out: u32 = declaration(mut p, b, if how == 2 { "await using" } else { "using" })
+                    finish(mut p, b)
+                    return out
+                }
+            },
             "function" => { if !whole && (p.strict || barred || is_star(peek(p, b))) { return unexpected(mut p, b) }; return function_from(mut p, b, 0, .FuncDecl) },
             "async" => { let next: Token = peek(p, b); if next.kind == .Name && next.name == "function" && !next.fresh { if !whole { return unexpected(mut p, b) }; step(mut p, b); return function_from(mut p, b, ASYNC, .FuncDecl) } },
             "class" => { if !whole { return unexpected(mut p, b) }; return class_from(mut p, b, .ClassDecl) },
@@ -326,8 +340,23 @@ fn statement_in(mut p: Parser, b: [u8], whole: bool) -> u32 {
 /// `let` is a name of its own outside strict code, unless a name or pattern follows.
 fn starts_let(p: Parser, b: [u8]) -> bool {
     let next: Token = peek(p, b)
-    if next.kind == .Name { return !(next.name is "in" | "instanceof" | "of") || p.strict }
+    if next.kind == .Name { return !(next.name is "in" | "instanceof") || p.strict }
     next.kind == .Punct && (next.punct == sign("[") || next.punct == sign("{"))
+}
+
+/// 1 when a `using` starts here, 2 when an `await using` does. Both are plain names where no other name follows on the line.
+fn starts_using(p: Parser, b: [u8]) -> u32 {
+    let l: Lexer = Lexer { at: p.lexer.at, line: p.lexer.line }
+    let next: Token = next_token(b, mut l)
+    let waits: bool = at_word(p, "await")
+    if waits {
+        if !p.in_async || next.kind != .Name || next.name != "using" || next.escaped || next.fresh { return 0 }
+        next = next_token(b, mut l)
+    } else if !at_word(p, "using") { return 0 }
+    if next.kind != .Name || next.fresh || next.name is "in" | "instanceof" { return 0 }
+    // In a `for` it is `using` itself that is given the values.
+    if p.no_in && next.name == "of" && !waits { let more: Token = next_token(b, mut l); if !(more.kind == .Punct && more.punct == sign("=")) { return 0 } }
+    if waits { 2 } else { 1 }
 }
 
 fn block(mut p: Parser, b: [u8]) -> u32 {
@@ -349,19 +378,21 @@ fn loop_body(mut p: Parser, b: [u8]) -> u32 { p.loops += 1; p.no_func = true; le
 fn declaration(mut p: Parser, b: [u8], word: str) -> u32 {
     let line: u32 = p.tok.line
     step(mut p, b)
+    let using: u32 = if word == "using" { 1 } else if word == "await using" { step(mut p, b); 2 } else { 0 }
     let list: Vec<u32> = []
     loop {
         let at: u32 = p.tok.line
+        if using != 0 && p.tok.kind != .Name { return unexpected(mut p, b) }
         if word != "var" && at_word(p, "let") { return unexpected(mut p, b) }
         let a: u32 = target(mut p, b)
         let c: u32 = if take_sign(mut p, b, "=") { assignment(mut p, b) } else { 0 }
         // In the head of a `for` the value comes from what is gone over.
         let given: bool = p.no_in && (at_word(p, "of") || at_word(p, "in"))
-        if c == 0 && !given && p.why == "" && (word == "const" || p.leaves[a.to_u64()].op != .Name) { spoil(mut p, "a `$word` without a value") }
+        if c == 0 && !given && p.why == "" && (word == "const" || using != 0 || p.leaves[a.to_u64()].op != .Name) { spoil(mut p, "a `$word` without a value") }
         list.push(add(mut p, Leaf { op: .Declare, line: at, a, b: c }))
         if !take_sign(mut p, b, ",") { break }
     }
-    add(mut p, Leaf { op: match word { "var" => .Var, "let" => .Let, _ => .Const }, line, list: move list })
+    add(mut p, Leaf { op: match word { "var" => .Var, "let" => .Let, _ => .Const }, line, flag: using, list: move list })
 }
 
 fn if_from(mut p: Parser, b: [u8]) -> u32 {
@@ -397,6 +428,10 @@ fn for_from(mut p: Parser, b: [u8]) -> u32 {
         let word: str = p.tok.name.clone()
         first = declaration(mut p, b, word)
         declared = true
+    } else if starts_using(p, b) != 0 {
+        first = declaration(mut p, b, if at_word(p, "await") { "await using" } else { "using" })
+        declared = true
+        if at_word(p, "in") { return unexpected(mut p, b) }
     } else if !at_sign(p, ";") { first = expression_loose(mut p, b) }
     p.no_in = false
     let over: bool = at_word(p, "of")
@@ -475,7 +510,7 @@ fn switch_from(mut p: Parser, b: [u8]) -> u32 {
         }
         need_sign(mut p, b, ":")
         let body: Vec<u32> = []
-        while !at_sign(p, "}") && !at_word(p, "case") && !at_word(p, "default") && p.tok.kind != .End { body.push(statement(mut p, b, true)) }
+        while !at_sign(p, "}") && !at_word(p, "case") && !at_word(p, "default") && p.tok.kind != .End { p.no_using = true; body.push(statement(mut p, b, true)); p.no_using = false }
         list.push(add(mut p, Leaf { op: .Case, line: at, a: cond, flag, list: move body }))
     }
     p.switches -= 1

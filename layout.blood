@@ -148,6 +148,8 @@ pub struct Frame {
     /// its place before `settle` turned that into one on the page. See `reuse.blood`, where `aged` is explained as well.
     ends: u32 = 0,
     aged: u8 = 0,
+    /// Whether its lines were cut through beside a float, which was reported.
+    sliced: bool = false,
     held: u64 = 0,
     rest: [f64; 2] = [0.0, 0.0],
 }
@@ -257,6 +259,8 @@ pub struct Flow {
     pub pictures: Vec<Picture>,
     pub frames: Vec<Frame> = [],
     pub styles: Vec<Style> = [],
+    /// Where the page has no background there is what lies behind it: it is in a frame.
+    over: bool = false,
     /// Some font is for part of the letters only, so the first font of a style need not be the first to look in.
     parted: bool = false,
     /// How many pixels lines went down along shapes to find room.
@@ -315,6 +319,8 @@ pub struct Flow {
     reach: Vec<Extent> = [],
     /// The layout before this one, while that has something to take over; and how many styles there were when nothing was.
     old: Vec<Old> = [],
+    /// The empty list in which the next layout puts its frames: two lists take turns, as they are large.
+    spare: Vec<Frame> = [],
     first: u64 = 0,
     /// How many frames were taken over.
     taken: u64 = 0,
@@ -351,7 +357,7 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
 fn lay_over(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move spent: Option<Spent>) -> Flow {
     let f: Flow = Flow { css: move css, fonts: move fonts, pictures: move pictures }
     let there: Set<str> = take_up(mut f, d, mut spent)
-    for name in all_pictures(d, f.css) {
+    for name in all_pictures(d, f.css, []) {
         if !is_data(name) || there.contains(name) { continue }
         if move data_bytes(name) is .Some(data) { if move read_picture(name, move data) is .Some(p) { f.pictures.push(move p) } }
     }
@@ -1661,10 +1667,22 @@ priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 @inline(never)
 priv fn text_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let i: u64 = id.to_u64()
+    shape_once(d, mut f, id)
+    let any: bool = false
+    for c in f.frames[i].cells { if c.carry > 0 { any = true; break } }
+    if !any { return cell_spans(d, mut f, id) }
+    // The lines that were laid out go by the ends that are repeated, and they may stay.
+    let whole: Vec<Cell> = f.frames[i].cells.clone()
+    drop_repeats(mut f.frames[i].cells)
+    let out: (f64, f64) = cell_spans(d, mut f, id)
+    f.frames[i].cells = move whole
+    out
+}
+
+priv fn cell_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
+    let i: u64 = id.to_u64()
     let lo: f64 = 0.0
     let hi: f64 = 0.0
-    shape_once(d, mut f, id)
-    drop_repeats(mut f.frames[i].cells)
     let line: f64 = px_or(f.look(id).text.indent, 0.0, 0.0)
     let word: f64 = line
     // Spaces only count once something follows them on the line, unless they are kept.
@@ -1961,6 +1979,8 @@ priv fn is_known(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room) -> bo
     let i: u64 = id.to_u64()
     if f.frames[i].asked_w != w || f.frames[i].asked_for != key_of(h, room) { return false }
     let ask: f64 = h ?? -1.0
+    // Measured anew it would be left with the height it has by itself, which may be a little off this one.
+    if f.frames[i].asked_h == ask && (f.frames[i].aged & 6) == 6 && f.frames[i].seen.h != ask && as_measured(mut f, id, w, h, room) { return false }
     if f.frames[i].asked_h == ask { f.frames[i].aged = f.frames[i].aged | ((f.frames[i].aged >> 2) & 1); return true }
     if (f.frames[i].aged & 5) == 4 { return false }
     // Being told the height it has anyway changes nothing, unless something inside refers to it.
@@ -2439,6 +2459,8 @@ priv fn hugs(d: Dom, f: Flow, id: u32) -> bool { let n: u32 = f.frames[id.to_u64
 
 /// The source line of a frame, or of the nearest one around it that has a node.
 priv fn line_of(f: Flow, d: Dom, id: u32) -> u32 { let k: u32 = node_over(f, id); if k == NO_NODE { 0 } else { d.nodes[k.to_u64()].line } }
+
+fn say_sliced(d: Dom, mut f: Flow, id: u32) { let line: u32 = line_of(f, d, id); f.css.say(line, "`box-decoration-break: clone` beside a float is drawn as `slice`") }
 
 /// The element or text of a frame, or that around it.
 priv fn node_over(f: Flow, id: u32) -> u32 {
@@ -2937,7 +2959,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let (near, filled): (Vec<RowAt>, f64) = if among { rows_among(d, mut f, id, e, cw, mut cells, indent) } else { ([], 0.0) }
     if among { rows = [(q.from, q.to) for q in near] } else { rows = break_lines(mut cells, cw, indent, true) }
     let twice: Option<Map<u32, [f64; 2]>> = if rows.len() > 1 { ends_repeated(f, cells) } else { .None }
-    if twice is .Some(ends) { if among { let line: u32 = line_of(f, d, id); f.css.who = node_over(f, id); f.css.say(line, "`box-decoration-break: clone` beside a float is drawn as `slice`"); f.css.who = NO_NODE } else { rows = rows_repeated(mut cells, ends, cw, indent) } }
+    f.frames[me].sliced = among && twice is .Some(_)
+    if twice is .Some(ends) { if among { say_sliced(d, mut f, id) } else { rows = rows_repeated(mut cells, ends, cw, indent) } }
     // What a line that ends in a hyphen costs, fitted to 500 paragraphs of Chromium.
     let dear: f64 = 2.0 * f.look(id).text.size * cw
     if f.look(id).text.wrap == "balance" && !among && twice is .None && rows.len() > 1 { even_lines(mut cells, mut rows, cw, indent, dear) }

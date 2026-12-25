@@ -1,0 +1,144 @@
+namespace leech.js
+
+// Realms: several global objects over one heap, each with its own library, as the pages in the frames of a page have them. An `Array` of
+// one is not that of another, but objects go from one to the other as they are.
+//
+// One realm is at work. What it has is in the engine itself, so a script on a page without frames pays nothing; what the others have waits
+// in `Engine.realms`, and `turn_realm` swaps the two. Every thing knows the realm it was made in (`Thing.realm`), and only calls look at it:
+// a function of another realm runs in a round of its own (`across`), with that realm at work until it is done. What spots in the code
+// remember goes along with the realm, so code that all of them run, as that of the library, is read and kept once.
+
+pub struct Realm {
+    /// Its page is still there. One that is closed is kept for as long as something can call a function of it.
+    pub open: bool = false,
+    used: bool = false,
+    kept: bool = false,
+    global: u32 = 0,
+    me: Val = .Undef,
+    core: Vec<u32> = [],
+    view_protos: Vec<u32> = [],
+    walks: [u32; 4] = [0, 0, 0, 0],
+    lets: Map<u32, (u32, bool)> = Map.new(),
+    modules: Vec<Module> = [],
+    asks: Vec<(str, Val)> = [],
+    found: Vec<Found> = [],
+}
+
+/// The realm at work.
+pub fn Engine.realm<H>(e: Engine<H>) -> u16 { e.heap.realm }
+
+/// Whether there is something in realm `r`.
+pub fn Engine.has_realm<H>(e: Engine<H>, r: u16) -> bool { r == e.heap.realm || (r.to_u64() < e.realms.len() && e.realms[r.to_u64()].used) }
+
+fn Engine.trade<H>(mut e: Engine<H>, k: u64) {
+    std.mem.swap(mut e.core, mut e.realms[k].core)
+    std.mem.swap(mut e.view_protos, mut e.realms[k].view_protos)
+    std.mem.swap(mut e.lets, mut e.realms[k].lets)
+    std.mem.swap(mut e.modules, mut e.realms[k].modules)
+    std.mem.swap(mut e.asks, mut e.realms[k].asks)
+    std.mem.swap(mut e.program.found, mut e.realms[k].found)
+    let (global, me, walks): (u32, Val, [u32; 4]) = (e.realms[k].global, e.realms[k].me, e.realms[k].walks)
+    e.realms[k].global = e.global
+    e.realms[k].me = e.me
+    e.realms[k].walks = [e.map_walk, e.set_walk, e.text_walk, e.regex_walk]
+    e.global = global
+    e.me = me
+    e.map_walk = walks[0]
+    e.set_walk = walks[1]
+    e.text_walk = walks[2]
+    e.regex_walk = walks[3]
+}
+
+/// Puts realm `to` to work, which has to be there.
+@inline(never)
+pub fn turn_realm<H>(mut e: Engine<H>, to: u16) {
+    if to == e.heap.realm || to.to_u64() >= e.realms.len() { return }
+    let spots: u64 = e.program.found.len()
+    e.trade(e.heap.realm.to_u64())
+    e.trade(to.to_u64())
+    e.heap.realm = to
+    // Code that was read since has spots this one does not know yet.
+    if e.program.found.len() < spots { e.program.found.reserve(spots - e.program.found.len()); while e.program.found.len() < spots { e.program.found.push(Found {}) } }
+}
+
+/// Keeps a number for a realm: the first one that is free, and none past `most`. There is nothing in it until `fill_realm`.
+pub fn book_realm<H>(mut e: Engine<H>, most: u64) -> Option<u16> {
+    if e.realms.len() == 0 { e.realms.push(Realm { open: true, used: true }) }
+    let k: u64 = 1
+    while k < e.realms.len() && e.realms[k].used { k += 1 }
+    if k > most { return .None }
+    if k == e.realms.len() { e.realms.push(Realm {}) }
+    e.realms[k] = Realm { open: true, used: true }
+    .Some(k.to_u16())
+}
+
+/// Puts realm `r` to work, with everything of the language in it.
+pub fn fill_realm<H: Host>(mut e: Engine<H>, r: u16) {
+    turn_realm(mut e, r)
+    if e.core.len() == 0 { furnish(mut e) }
+}
+
+/// Whether something can still call what is in realm `r`. Only while everything is gone over.
+pub fn Engine.keeps_realm<H>(e: Engine<H>, r: u16) -> bool { r.to_u64() < e.realms.len() && e.realms[r.to_u64()].kept }
+
+/// Has scripts see `v` as the global object of the realm at work.
+pub fn show_as<H>(mut e: Engine<H>, v: Val) { e.me = v; let (g, k): (u32, u32) = (e.global, e.heap.key("globalThis")); e.heap.put_over(g, k, HIDDEN, v, .Undef) }
+
+/// Something that stands for `target` everywhere and can be pointed at another object later, by `aim`.
+pub fn stand_in<H>(mut e: Engine<H>, target: Val) -> Val { let more: u32 = e.heap.add_more(.Proxy { target, handler: .Undef, calls: false }); .Obj(e.heap.add(Thing { kind: .Proxy, more })) }
+pub fn aim<H>(mut e: Engine<H>, v: Val, target: Val) { if v is .Obj(id) { let k: u64 = e.heap.things[id.to_u64()].more.to_u64(); e.heap.more[k] = .Proxy { target, handler: .Undef, calls: false } } }
+
+/// The realm of the function that called the one at work, or its own.
+pub fn caller_realm<H>(e: Engine<H>) -> u16 { let n: u64 = e.frames.len(); if n < 2 { e.heap.realm } else { e.heap.things[e.frames[n - 2].func.to_u64()].realm } }
+
+/// The page of realm `r` is gone. The first one stays.
+pub fn close_realm<H>(mut e: Engine<H>, r: u16) { if r != 0 && r.to_u64() < e.realms.len() { e.realms[r.to_u64()].open = false } }
+
+/// Calls or makes what stands at `floor`, a function of another realm.
+@inline(never)
+fn across<H: Host>(mut e: Engine<H>, realm: u16, floor: u64, n: u64, target: Val, makes: bool) -> Val fails { Halt } {
+    let from: u16 = e.heap.realm
+    turn_realm(mut e, realm)
+    let out: Val = call_here(mut e, floor, n, target, makes) catch {
+        Halt.Thrown(v) => { turn_realm(mut e, from); fail Halt.Thrown(v) },
+        Halt.Stopped => { turn_realm(mut e, from); fail Halt.Stopped },
+    }
+    turn_realm(mut e, from)
+    out
+}
+
+/// The prototype realm `r` has for a kind of thing.
+fn Engine.core_of<H>(e: Engine<H>, r: u16, c: Core) -> u32 { if r == e.heap.realm || r.to_u64() >= e.realms.len() || e.realms[r.to_u64()].core.len() == 0 { e.core_id(c) } else { e.realms[r.to_u64()].core[core_at(c)] } }
+
+/// Marks what the realms that are not at work hold on to: those that are closed only with `closed`, and then only when something still
+/// belongs to them. True when that found more.
+fn mark_realms<H>(mut e: Engine<H>, mut m: Marker, closed: bool) -> bool {
+    if e.realms.len() < 2 { return false }
+    let live: Vec<bool> = [e.realms[k].open || k == e.heap.realm.to_u64() for k in 0..e.realms.len()]
+    if closed {
+        let any: bool = false
+        for k in 0..live.len() { if e.realms[k].used && !live[k] && !e.realms[k].kept { any = true } }
+        if !any { return false }
+        for t in e.heap.things { if t.mark && (t.kind == .Closure || t.kind == .Func) { live[t.realm.to_u64()] = true } }
+    }
+    let more: bool = false
+    for k in 0..live.len() {
+        if !live[k] || !e.realms[k].used || e.realms[k].kept { continue }
+        e.realms[k].kept = true
+        if k == e.heap.realm.to_u64() { continue }
+        if e.realms[k].core.len() == 0 { continue }
+        more = true
+        for id in e.realms[k].core { if id != 0 || e.heap.things.len() > 0 { e.heap.mark(mut m, .Obj(id)) } }
+        e.heap.mark(mut m, .Obj(e.realms[k].global))
+        e.heap.mark(mut m, e.realms[k].me)
+        for x in e.realms[k].modules { mark_module(mut e.heap, mut m, x) }
+        for a in e.realms[k].asks { e.heap.mark(mut m, a.1) }
+        let cells: Vec<u32> = []
+        e.realms[k].lets.for_each { _, v => cells.push(v.0) }
+        for c in cells { e.heap.mark_cell(mut m, c) }
+    }
+    more
+}
+
+/// Realms nothing points into any more are gone, and their numbers free.
+fn drop_realms<H>(mut e: Engine<H>) { for k in 0..e.realms.len() { if e.realms[k].used && !e.realms[k].kept { e.realms[k] = Realm {} }; e.realms[k].kept = false } }

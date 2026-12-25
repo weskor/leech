@@ -156,6 +156,8 @@ Done:
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
   window. Boxes with `overflow: auto` always show their beginning.
 - `snap.blood`: `scroll-snap`, after layout and when scripts or the wheel scroll: the nearest place, `proximity` up to a third of the box, and what is larger than the box may rest at its ends too. On the page itself it is reported. Of 540 random boxes about 10 are off.
+- `ArrayBuffer.transfer` leaves the old buffer `Gone` in `Heap.more` and all views of it without a length. A view is asked for its length again after anything that can run a script.
+- A picture with `loading="lazy"` is asked for once it is within 1,250 pixels of the window (`put_off`), as in Chromium, so a host asks again after scrolling.
 - What a script may take: what Blood does for it costs steps as well (`Heap.moved`, `Doc.work`, `Slate.work`, `spend`), and what it holds on to has a weight (`Doc.grown`, `bulk_of`, `Engine.most`). Past that it is stopped and `App.stopped` says why. A new call that goes over something long has to be charged.
 - A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
 - `Page.apart` and `Cascade.apart` work every style out by itself, for tests only. `sturdy_tests.blood` holds shared styles against single ones, and pages changed by scripts against their own markup loaded afresh: sweep them with `--seeds --release` after changes in the cascade or in `dom/`.
@@ -176,7 +178,7 @@ Done:
   `textLength`, `paint-order`, gradients, both directions, and `<textPath>` with `path`, `side`, `startOffset` and `pathLength`: letters are placed as on one line and then brought to
   the path by their middle (`set_on_roads`). What follows starts at the end of the path, as in Chromium. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
 - `media.blood`: `<video>`, `<audio>`, `<iframe>`, `<object>`, `<embed>` and `<canvas>` as boxes of their own (`medium_of`), with posters, pictures in an `<object>` or `<embed>`, fallback, and controls as
-  Chromium draws them: dim without a source. Pages in frames and films are reported, and a `<canvas>` when the page is drawn without its scripts.
+  Chromium draws them: dim without a source. Films are reported, a frame for which no page came, and a `<canvas>` when the page is drawn without its scripts.
 - `smil.blood`: animations in drawings, put in the tree at the end of `read_markup`, before styling: `fill="freeze"` leaves the value at the end, the rest goes back, what never ends is left out with a report. Times that
   hang on another animation are settled in rounds; those that wait for each other in a circle never end. At most 10,000 a page. On purpose different: `rotate` also works with `values` and as a number, and `none` is a
   value of `fill` and `stroke`. Of 1,500 random drawings, some of which were used to fix things, 6 have more than 8 pixels off by over 60 of 255.
@@ -233,6 +235,7 @@ Done:
 - `canvas.blood`: what a `<canvas>` can do, without anything of scripts: `Slate` is one with its pixels, pen, path and clips. A plain colour goes straight onto it, all else by way of a layer (`Slate.ink`). Text is shaped by a frame made for the moment
   (`shape_words`). A page gets 100 million pixels of layers (`MOST_INKED`), then a report. `live_canvas.blood` has what scripts call, and `dom/74-canvas.js` the classes: `2d` and `bitmaprenderer`, `Path2D`, `ImageData`, `ImageBitmap`, `OffscreenCanvas`. While a page is
   drawn its canvases hang in `Flow.pictures` with their pixels (`hang_slates`). `Doc.inked` counts drawings, so that the host knows there is something new without a new layout. No WebGL, no colours beyond sRGB, no `url()` in a `filter`.
+- `secret.blood`, `live_crypto.blood`, `dom/78-crypto.js`: `crypto.subtle` with digests, HMAC, AES-GCM, HKDF and PBKDF2, by published cases and web-platform-tests; keys with two halves (RSA, ECDSA, Ed25519 ..) and other kinds of AES are reported. Not `std.crypto`: it was not tried whether that needs native code.
 - `dom/54-fonts.js`: `document.fonts` and `FontFace`. Fonts only a canvas or a script asks for go by `Page.also` and `signs`. What a script adds stands as a rule behind the sheets the page adopted.
 - `dom/26-ranges.js`: `Range`, `Selection`, `TreeWalker` and `NodeIterator`, which go along with every change of the tree. `dom/28-xml.js`: XML read and written. A form is asked for its fields by name in Blood
   (`field_called` in `live_page.blood`), and a field may be called `reset` or `elements`: nothing in `dom/*.js` may ask a form for something by a name.
@@ -257,14 +260,23 @@ Done:
   Where a step has its values and puts its answer is told at `Ins` in `code.blood`. What a spot remembers (`Found`) has to be given up when `Heap.turns` moves, and `plain_above` says whether a property may be added without asking. The stack is `Pile`,
   and arguments stay on it. A loop in Blood over a length that a script says goes through `key_at` or `count_step`, and a list made in memory through `not_too_long`. A module has code of its own that makes its functions (`Links.first`), run for all
   modules before the first one starts.
-  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
+  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `SharedArrayBuffer` and `Atomics`, buffers that change size, decorators, `\q{}` in patterns.
+- `wasm/`: a WebAssembly machine by itself, a package that knows nothing of scripts. `read` takes a module apart, `write` checks its functions and rewrites them in one go: every value has a place of its own behind the variables, a step says where it reads and where it writes, and variables
+  and constants are only moved when they have to be (`Ent`, `settle`). `step` is the loop, `run` all it leaves to others: calls out of the module, growing, whole pieces of memory. When a function of the host is asked for `Store.call` gives `Host`, and `answer` goes on. A step is about 1 ns, so 16 of them count as one of a script.
+  There: all of version 2 but SIMD, and from version 3 last calls and memories and tables with addresses of 64 bits. Reported: SIMD, exceptions, references of other kinds and objects (GC), more than one memory, shared memory. Nothing a module makes is given back before the page goes, and all of it together may be 1 GB (`Store.most`).
+- `live_frames.blood`: pages in `<iframe>`s on a live page. Every window is a `WinPane` with a realm of the engine (`js/realm.blood`); its number is that of the realm, and 0 is the page. What belongs to one window of `Live` is in `Side`, and `trade` puts it in place when `turn_to` goes to another window: a new field of
+  `Live` that is of one window has to go in both. Public calls of `App` begin and end with window 0. `Knot.home` is the window of a node. Say that something changed with `Doc.saw(k)` or `saw_all()` and ask with `seen_here()`, never by `seen` itself. Never take knot 0 for the root: ask `Live.root()`. The scripts of `dom/` are unpacked once
+  (`Live.dom_code`) and run for every window; `n.pair`, `n.listed`, `n.lend`, `n.hang` and `n.tag` define many properties at once, for whatever runs at the start. A frame with scripts takes 5.4 to 5.9 ms and 5 MB. At most 50 frames, 6 deep and 40 million pixels, then a report.
+- `within.blood`: pages in frames of a page without scripts (`Page.seats`). The fonts of the host are lent to the page at work (`lend_fonts`), so ask what such a page wants through `seat_wants`. `Live.menu` is one for all windows, `out_of` turns a place in a frame into one of the page, and `lit_all` asks every window what is picked.
+- `live_wasm.blood`, `dom/79-wasm.js`: `WebAssembly` for scripts. The bytes of a memory a script has in hand are swapped (`swap_bytes`): the machine works on its own, scripts on those in the `ArrayBuffer`, which is empty once the memory has grown (`take_back`) and cannot be handed on (`Heap.tied`).
+- `js/coded.blood`: base64 and hex, `Math.sumPrecise`, and what `using` ends. A list of statements with a `using` in it stands in a `try` of its own (`using_open`); `DisposableStack` and the methods of iterators are JavaScript, in `ITERATORS` in `lib_list.blood`, read at every start (some 0.1 ms).
 - `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, `hyphens: auto` in other languages than English,
 vertical text inside an SVG, `<use>` from another file, `intersection` for lines in the gaps of a flex box. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
-what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
+what follows `auto`). `window.open` that opens a window, history inside frames, `loading="lazy"` on a frame. Without a report: a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
@@ -417,17 +429,21 @@ of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failu
 Of CFF and CFF2: 9,000 letters of Source Serif 4, Source Sans 3 and Source Han Sans (plain and variable) at seven places on their axes against the outlines fontTools gives, both drawn here: 2 differ, by a tenth of the
 scale. Chromium levels the strokes of two of these fonts to whole pixels even with hinting off, and this does not. After that 60,000 more damaged fonts: no failures.
 
-Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here), 3,242 pass, 158 fail and 688 are left out: `Intl`, what is still being drafted and what is named above. Of what fails a good part is
+Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here), 3,331 pass, 155 fail and 602 are left out: `Intl`, what is still being drafted and what is named above. Of what fails a good part is
 `eval` (and was `with`, which came after), the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Against Node without its compiler, calls take about as long, loops 1.2 to 1.7 times, objects and literals 1.7 to 1.8 times, callbacks of the library 2.5 times.
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
 Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements is the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
-Of 10 not seen before 9 came up at the first try. What is left: `Worker`, WebAssembly, WebGL, `crypto.subtle` and `Intl.DisplayNames`, which are reported, and pictures with `loading="lazy"`, which are asked for at once. The sites are not kept here.
+Of 10 not seen before 9 came up at the first try. What is left: `Worker`, WebGL and `Intl.DisplayNames`, which are reported. The sites are not kept here.
 
-Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,668 and 2,319, `dom/ranges` 40,272 and 47, `dom/traversal` 1,598 and 12,
-`selection` 33,523 and 156, `dom/events` 612 and 105, `html/dom` 56,253 and 6,487 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,260 and 572, `custom-elements` 2,717 and 1,925 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
-`shadow-dom` 8,677 and 124, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,480 and 409, `css/cssom-view` 983 and 740, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
+Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983 and 2,325, `dom/ranges` 40,772 and 46, `dom/traversal` 1,598 and 12,
+`selection` 33,591 and 147, `dom/events` 630 and 87, `html/dom` 56,256 and 6,484 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,354 and 513, `custom-elements` 2,918 and 1,862 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
+`shadow-dom` 8,731 and 70, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,510 and 387, `css/cssom-view` 1,069 and 752, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65, `the-iframe-element` 117 and 56, `browsers/windows` 20 and 44, `the-window-object` 96 and 91, `webmessaging` 87 and 45,
+`WebCryptoAPI` 5,797 and 28,988 (keys with two halves). Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
+
+Of WebAssembly, on 25 December 2026: of `wasm/core` in web-platform-tests 87,312 pass; the ones that wrap a result were given plain references in place of those of GC. Of what fails all but 976 are about SIMD, GC, exceptions and more than one memory, and most of those looked at in the rest need a type of GC.
+`wasm/jsapi` 881 and 76, `wasm/webapi` 247 and 23 (those need a server). leech built as WebAssembly and run on a page in leech drew three of the bench pages byte for byte as in Node, each in some 2 s, reading its 9.3 MB included. Six small programs by clang take 3 to 15 times as long as in Node, which makes code of them. 100,000 damaged modules: no failures.
 
 Of `Intl`: of `intl402` in test262, for the classes that are here, 664 pass, 196 fail and 65 are left out. Of 16,000 random cases beside Node 26 880 differ, most of them with a report.
 
@@ -510,6 +526,8 @@ and net, providers supplied by the host, a very fast cold start.
 - A loop with a recursive call in it goes in a function of its own: the compiler copies loop bodies, and the stack per level doubles.
 - A cell of kind `.Wall` can be the box itself: ask `marks_float`, not `floats`.
 - `Box` has no fields to reach: use a `Vec` of one.
+- In WebAssembly some 100 callbacks of the library in each other (`map` in `map`) run out of stack before `Engine.deepest` (300) stops them.
+- What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
 - Reports must be true: say what was measured, where, and what was not tried.

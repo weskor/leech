@@ -1,0 +1,282 @@
+namespace leech.js
+
+// Bytes as text and back: base64 and pairs of digits. And two things that are only about numbers and errors.
+
+const SIXTY_FOUR: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// The typed array of plain bytes this is.
+fn this_bytes<H>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } { if v is .Obj(id) && e.kind(v) == .View && view_of(e, id).3 == 1 { return id }; fail e.type_error("this is no `Uint8Array`") }
+
+fn bytes_there<H>(mut e: Engine<H>, id: u32) -> Vec<u8> fails { Halt } {
+    if is_gone(e, view_of(e, id).0) { fail e.type_error("the bytes of this typed array were handed on") }
+    let out: Vec<u8> = bytes_in(e, .Obj(id)) ?? []
+    e.heap.moved += 4 * out.len()
+    e.heap.fresh += 4 * out.len()
+    out
+}
+
+/// One of a few words out of the options; the first one when there is none.
+fn word_of<H: Host>(mut e: Engine<H>, o: Val, name: str, words: [str]) -> u64 fails { Halt } {
+    if o == .Undef { return 0 }
+    if !(o is .Obj(_)) { fail e.type_error("the options have to be an object") }
+    let v: Val = get_str(mut e, o, name)?
+    if v == .Undef { return 0 }
+    if v is .Str(t) { let s: str = e.heap.str_of(t); for k in 0..words.len { if words[k] == s { return k } } }
+    fail e.type_error("`$name` cannot be that")
+}
+
+/// js: Uint8Array.prototype.toBase64 0
+fn bytes_to_text<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_bytes(mut e, c.this)?
+    let o: Val = e.arg(c, 0)
+    let url: bool = word_of(mut e, o, "alphabet", ["base64", "base64url"])? == 1
+    let bare: bool = if o == .Undef { false } else { let v: Val = get_str(mut e, o, "omitPadding")?; truthy(e.heap, v) }
+    let b: Vec<u8> = bytes_there(mut e, id)?
+    let out: Vec<u16> = Vec.with_capacity<u16>(b.len() / 3 * 4 + 4)
+    let i: u64 = 0
+    while i < b.len() {
+        let n: u64 = std.num.min(3u64, b.len() - i)
+        let v: u32 = b[i].to_u32() << 16 | (if n > 1 { b[i + 1].to_u32() << 8 } else { 0 }) | (if n > 2 { b[i + 2].to_u32() } else { 0 })
+        for k in 0u32..4 {
+            if k.to_u64() > n { if !bare { out.push(61) }; continue }
+            let x: u16 = SIXTY_FOUR.byte((v >> (18 - 6 * k) & 63).to_u64()).to_u16()
+            out.push(if url && x == 43 { 45 } else if url && x == 47 { 95 } else { x })
+        }
+        i += 3
+    }
+    e.heap.text_of(out)
+}
+
+/// js: Uint8Array.prototype.toHex 0
+fn bytes_to_hex<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_bytes(mut e, c.this)?
+    let b: Vec<u8> = bytes_there(mut e, id)?
+    let out: Vec<u16> = Vec.with_capacity<u16>(2 * b.len())
+    for x in b { for d in [x >> 4, x & 15] { out.push(d.to_u16() + if d < 10 { 48 } else { 87 }) } }
+    e.heap.text_of(out)
+}
+
+/// What was read: up to where, the bytes, and what is wrong with the rest.
+struct Coded { read: u64 = 0, bytes: Vec<u8> = [], why: str = "" }
+
+fn from_sixty_four(u: [u16], url: bool, last: u64, most: u64) -> Coded {
+    let out: Coded = Coded {}
+    if most == 0 { return out }
+    // Up to four characters that wait for the rest: how many, and their bits.
+    let (n, v, i): (u64, u32, u64) = (0, 0, 0)
+    loop {
+        while i < u.len && u[i] is 9 | 10 | 12 | 13 | 32 { i += 1 }
+        let closed: bool = i < u.len && u[i] == 61
+        if i == u.len || closed {
+            if closed {
+                if n < 2 { out.why = "`=` in the middle"; return out }
+                i += 1
+                while i < u.len && u[i] is 9 | 10 | 12 | 13 | 32 { i += 1 }
+                if n == 2 {
+                    if i == u.len { if last != 2 { out.why = "one `=` where there have to be two" }; return out }
+                    if u[i] == 61 { i += 1; while i < u.len && u[i] is 9 | 10 | 12 | 13 | 32 { i += 1 } }
+                }
+                if i < u.len { out.why = "something behind the end"; return out }
+            } else if n > 0 {
+                if last == 2 { return out }
+                if last == 1 || n == 1 { out.why = "the text ends too early"; return out }
+            }
+            if n > 0 {
+                let bits: u32 = v << (6 * (4 - n).to_u32())
+                if last == 1 && bits & (if n == 2 { 0xFFFFu32 } else { 0xFF }) != 0 { out.why = "bits behind the last byte"; return out }
+                out.bytes.push((bits >> 16 & 255).to_u8())
+                if n == 3 { out.bytes.push((bits >> 8 & 255).to_u8()) }
+            }
+            out.read = u.len
+            return out
+        }
+        let c: u16 = u[i]
+        i += 1
+        let x: u32 = if c >= 65 && c <= 90 { c.to_u32() - 65 } else if c >= 97 && c <= 122 { c.to_u32() - 71 } else if c >= 48 && c <= 57 { c.to_u32() + 4 }
+            else if c == (if url { 45 } else { 43 }) { 62 } else if c == (if url { 95 } else { 47 }) { 63 } else { 64 }
+        if x == 64 { out.why = "a character that has no place there"; return out }
+        let room: u64 = most - out.bytes.len()
+        if (room == 1 && n == 2) || (room == 2 && n == 3) { return out }
+        v = v << 6 | x
+        n += 1
+        if n == 4 {
+            for k in [16u32, 8, 0] { out.bytes.push((v >> k & 255).to_u8()) }
+            n = 0
+            v = 0
+            out.read = i
+            if out.bytes.len() == most { return out }
+        }
+    }
+}
+
+fn from_pairs(u: [u16], most: u64) -> Coded {
+    let out: Coded = Coded {}
+    if u.len % 2 != 0 { out.why = "an odd number of digits"; return out }
+    while out.read < u.len && out.bytes.len() < most {
+        let v: u32 = 0
+        for k in 0u64..2 { let x: u16 = u[out.read + k]; let d: Option<u32> = if x < 128 { hex_of(x.to_u8()) } else { .None }; if d is .Some(h) { v = v * 16 + h } else { out.why = "a character that is no digit"; return out } }
+        out.bytes.push(v.to_u8())
+        out.read += 2
+    }
+    out
+}
+
+/// js: Uint8Array.fromBase64 1 = 0
+/// js: Uint8Array.fromHex 1 = 1
+/// js: Uint8Array.prototype.setFromBase64 1 = 2
+/// js: Uint8Array.prototype.setFromHex 1 = 3
+fn bytes_from_text<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let how: u32 = if c.a is .Num(n) { n.to_u32() } else { 0 }
+    let id: u32 = if how >= 2 { this_bytes(mut e, c.this)? } else { 0 }
+    let .Str(t) = e.arg(c, 0) else { fail e.type_error("bytes can only be read from a text") }
+    let (url, last): (bool, u64) = (false, 0)
+    if how is 0 | 2 {
+        url = word_of(mut e, e.arg(c, 1), "alphabet", ["base64", "base64url"])? == 1
+        last = word_of(mut e, e.arg(c, 1), "lastChunkHandling", ["loose", "strict", "stop-before-partial"])?
+    }
+    if how >= 2 && is_gone(e, view_of(e, id).0) { fail e.type_error("the bytes of this typed array were handed on") }
+    let u: Vec<u16> = e.heap.units(t)
+    e.heap.moved += 2 * u.len()
+    e.heap.fresh += u.len()
+    let most: u64 = if how >= 2 { view_len(e, id) } else { u.len() + 1 }
+    let got: Coded = if how is 0 | 2 { from_sixty_four(u, url, last, most) } else { from_pairs(u, most) }
+    if how >= 2 {
+        // What came before the mistake is written all the same.
+        let (buffer, from, _, _): (u32, u64, u64, u8) = view_of(e, id)
+        let b: u64 = e.heap.pool(buffer)
+        for k in 0..got.bytes.len() { e.heap.bytes[b][from + k] = got.bytes[k] }
+    }
+    if got.why != "" { fail e.error(.SyntaxError, "this text holds no bytes: ${got.why}") }
+    if how < 2 { return bytes_view(mut e, got.bytes.clone()) }
+    let o: u32 = e.plain()
+    e.put_str(o, "read", .Num(got.read.to_f64()))
+    e.put_str(o, "written", .Num(got.bytes.len().to_f64()))
+    .Obj(o)
+}
+
+// ── sums without a loss ────────────────────────────────────────────────────────────────────
+
+/// js: Math.sumPrecise 1
+fn math_sum<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let list: Val = held(mut e, e.array([]))
+    each_into(mut e, e.arg(c, 0), 6, list, .Undef, .Undef)?
+    let .Obj(id) = list else { return .Undef }
+    // A number is a whole one of 53 bits, so far up: all are added up in pieces of 32 bits, with room to spare in each.
+    let parts: Vec<i64> = Vec.filled<i64>(70, 0)
+    let (up, down, any): (bool, bool, bool) = (false, false, false)
+    for v in e.heap.things[id.to_u64()].items {
+        let n: f64 = if v is .Num(x) { x } else { 0.0 }
+        if n != n { return .Num(std.f64.NAN) }
+        if n.abs() == std.f64.INFINITY { if n > 0.0 { up = true } else { down = true }; continue }
+        let bits: u64 = std.f64.to_bits(n)
+        if bits != 1u64 << 63 { any = true }
+        let power: u64 = bits >> 52 & 2047
+        let whole: u64 = (bits & 0xF_FFFF_FFFF_FFFF) | (if power > 0 { 1u64 << 52 } else { 0 })
+        let at: u64 = if power > 0 { power - 1 } else { 0 }
+        let (k, by): (u64, u64) = (at / 32, at % 32)
+        let low: u64 = (whole & 0xFFFF_FFFF) << by
+        let high: u64 = (whole >> 32) << by
+        let sign: i64 = if bits >> 63 == 1 { -1 } else { 1 }
+        parts[k] += sign * (low & 0xFFFF_FFFF).to_i64()
+        parts[k + 1] += sign * ((low >> 32) + (high & 0xFFFF_FFFF)).to_i64()
+        parts[k + 2] += sign * (high >> 32).to_i64()
+    }
+    if up && down { return .Num(std.f64.NAN) }
+    if up { return .Num(std.f64.INFINITY) }
+    if down { return .Num(-std.f64.INFINITY) }
+    if !any { return .Num(-0.0) }
+    let less: bool = carried(mut parts)
+    if less { for k in 0..parts.len() { parts[k] = 0 - parts[k] }; let _ = carried(mut parts) }
+    let top: u64 = parts.len()
+    while top > 0 && parts[top - 1] == 0 { top -= 1 }
+    if top == 0 { return .Num(0.0) }
+    // The place of the highest bit.
+    let high: u64 = (top - 1) * 32
+    { let x: i64 = parts[top - 1]; while x > 1 { x = x >> 1; high += 1 } }
+    let out: u64 = 0
+    if high < 53 { out = parts[0].to_u64() | parts[1].to_u64() << 32 } else {
+        let low: u64 = high - 52
+        for k in 0u64..53 { if bit_at(parts, low + k) { out |= 1u64 << k } }
+        let rest: bool = false
+        for k in 0..low - 1 { if bit_at(parts, k) { rest = true; break } }
+        if bit_at(parts, low - 1) && (rest || out & 1 == 1) { out += 1 }
+        // Rounded up to the next power it comes out right by itself.
+        if low + 1 >= 2047 { return .Num(if less { -std.f64.INFINITY } else { std.f64.INFINITY }) }
+        out += low << 52
+    }
+    .Num(std.f64.from_bits(out | if less { 1u64 << 63 } else { 0 }))
+}
+
+/// Brings every piece between 0 and 32 bits. True when all together are below zero.
+fn carried(mut parts: Vec<i64>) -> bool {
+    let over: i64 = 0
+    for k in 0..parts.len() - 1 { let x: i64 = parts[k] + over; over = x >> 32; parts[k] = x - (over << 32) }
+    parts[parts.len() - 1] += over
+    parts[parts.len() - 1] < 0
+}
+fn bit_at(parts: Vec<i64>, at: u64) -> bool { parts[at / 32] >> (at % 32).to_i64() & 1 == 1 }
+
+/// js: Error.isError 1
+fn error_is<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { .Bool(e.kind(e.arg(c, 0)) == .Error) }
+
+// ── what has to be ended ───────────────────────────────────────────────────────────────────
+
+/// Puts what `using` was given on a list: the thing, how it is ended, and whether that is waited for (1), or was not made for it (2).
+fn use_one<H: Host>(mut e: Engine<H>, list: u32, v: Val, waits: bool) fails { Halt } {
+    let (f, how): (Val, f64) = (.Undef, if waits { 1.0 } else { 0.0 })
+    if is_missing(v) { if !waits { return } } else {
+        if !(v is .Obj(_)) { fail e.type_error("`using` takes an object, `null` or `undefined`") }
+        if waits { f = get_of(mut e, v, e.k.later_end)? }
+        if is_missing(f) { f = get_of(mut e, v, e.k.end)?; if waits { how = 2.0 } }
+        if !e.is_callable(f) { fail e.type_error("`using` with something that has no `[Symbol.dispose]`") }
+    }
+    let i: u64 = list.to_u64()
+    for x in [v, f, Val.Num(how)] { e.heap.things[i].items.push(x) }
+    e.heap.things[i].len = e.heap.things[i].items.len().to_u32()
+    e.heap.fresh += 48
+}
+
+/// Whether one on the list has to be waited for.
+fn any_waits<H>(e: Engine<H>, list: Val) -> bool { if list is .Obj(o) { for k in 0..e.heap.things[o.to_u64()].items.len() / 3 { if e.heap.things[o.to_u64()].items[3 * k + 2] != .Num(0.0) { return true } } }; false }
+
+/// Ends all on a list, the last one first. What goes wrong there, and what went wrong before, is thrown when all is done.
+fn end_all<H: Host>(mut e: Engine<H>, list: Val, thrown: bool, move why: Val) fails { Halt } {
+    let wrong: bool = thrown
+    let _ = held(mut e, why)
+    if list is .Obj(o) {
+        let all: Vec<Val> = std.mem.take(mut e.heap.things[o.to_u64()].items)
+        e.heap.things[o.to_u64()].len = 0
+        for v in all { let _ = held(mut e, v) }
+        let k: u64 = all.len() / 3
+        while k > 0 {
+            k -= 1
+            let _ = call(mut e, all[3 * k + 1], all[3 * k], []) catch { Halt.Thrown(v) => { why = if wrong { held(mut e, both_wrong(mut e, v, why)) } else { held(mut e, v) }; wrong = true; .Undef }, Halt.Stopped => fail Halt.Stopped }
+        }
+    }
+    if wrong { fail Halt.Thrown(why) }
+}
+
+/// The error that says that `v` went wrong after `old` had.
+fn both_wrong<H>(mut e: Engine<H>, v: Val, old: Val) -> Val {
+    let id: u32 = e.heap.thing(.Error, e.core_id(.Suppressed))
+    let _ = held(mut e, .Obj(id))
+    e.trace(id)
+    for (name, x) in [("error", v), ("suppressed", old)] { let k: u32 = e.heap.key(name); e.heap.put_new(id, k, WRITE | CHANGE, x, .Undef) }
+    .Obj(id)
+}
+
+/// js: SuppressedError 3 maker
+fn both_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let up: u32 = proto_for(mut e, c.target, .Suppressed)?
+    let id: u32 = e.heap.thing(.Error, up)
+    let _ = held(mut e, .Obj(id))
+    e.trace(id)
+    if e.arg(c, 2) != .Undef { let s: u32 = to_text(mut e, e.arg(c, 2))?; e.heap.put_new(id, e.k.message, WRITE | CHANGE, .Str(s), .Undef) }
+    for (name, k) in [("error", 0u64), ("suppressed", 1)] { let key: u32 = e.heap.key(name); e.heap.put_new(id, key, WRITE | CHANGE, e.arg(c, k), .Undef) }
+    .Obj(id)
+}
+
+/// js: %end_keep 3
+fn end_keep<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if e.arg(c, 0) is .Obj(l) { use_one(mut e, l, e.arg(c, 1), e.arg(c, 2) == .Bool(true))? }; e.arg(c, 1) }
+/// js: %end_list 1
+fn end_list<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { end_all(mut e, e.arg(c, 0), false, .Undef)?; .Undef }
