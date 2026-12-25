@@ -1,0 +1,144 @@
+// ── windows in frames ──
+
+// Windows go by numbers, 0 is that of the page itself. `live_frames.blood` tells what each of them has to itself.
+const GOES = hidden('goes');
+const isWindow = x => x !== null && typeof x === 'object' && (x === G || outsides.has(x) || n.isWindow(x));
+
+// What scripts here see of window `w`: the window itself, or when it is of another origin only what anybody may use of it.
+function windowOf(w) {
+  if (w < 0) return null;
+  if (n.isNear(w)) return n.frameWindow(w);
+  for (const [x, k] of outsides) if (k === w) return x;
+  const x = outside(w);
+  outsides.set(x, w);
+  return x;
+}
+const outsides = new Map();
+const FOR_ALL = ['window', 'self', 'location', 'close', 'closed', 'focus', 'blur', 'frames', 'length', 'top', 'opener', 'parent', 'postMessage'];
+const stays = f => Object.freeze({ get: () => { f(); }, set() { f(); }, has() { f(); }, getPrototypeOf: () => null, setPrototypeOf: (_, p) => p === null, isExtensible: () => true, preventExtensions: () => false, defineProperty() { f(); }, deleteProperty() { f(); } });
+const shut = () => bad('that window is of another origin', 'SecurityError');
+const quiet = k => k === 'then' || k === Symbol.toStringTag || k === Symbol.hasInstance || k === Symbol.isConcatSpreadable;
+const listOf = (o, k) => o[k] === undefined && quiet(k) ? { value: undefined, writable: false, enumerable: false, configurable: true } : Object.hasOwn(o, k) ? { ...Object.getOwnPropertyDescriptor(o, k), enumerable: false, configurable: true } : shut();
+function outside(w) {
+  const to = v => { const u = address(String(v)); if (u === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); sendWindow(w, u, false); };
+  const place = { replace(v) { const u = address(String(v)); if (u === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); sendWindow(w, u, true); }, set href(v) { to(v); } };
+  const at = new Proxy(place, { ...stays(shut), get(o, k) { return k === 'replace' ? o.replace : quiet(k) ? undefined : shut(); }, set(o, k, v) { if (k !== 'href') shut(); to(v); return true; }, has: (o, k) => k in o || quiet(k) || shut(), getOwnPropertyDescriptor: listOf, ownKeys: () => ['replace', 'href', 'then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable] });
+  const own = {
+    get window() { return me; }, get self() { return me; }, get frames() { return me; }, get location() { return at; }, set location(v) { to(v); }, get closed() { return !n.isOpen(w); }, get length() { return n.frames(w).length; },
+    get top() { return n.isOpen(w) ? windowOf(0) : null; }, get parent() { return windowOf(n.frameAround(w)); }, opener: null, close() {}, focus() {}, blur() {}, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(w, list, n.thisFrame()); },
+  };
+  const kid = k => { const l = n.frames(w); return typeof k !== 'string' ? undefined : /^\d+$/.test(k) ? l[k] : l.find(x => n.frameName(x) === k && k !== ''); };
+  const me = new Proxy(own, {
+    ...stays(shut),
+    get(o, k) { if (FOR_ALL.includes(k)) return o[k]; const x = kid(k); return x !== undefined ? windowOf(x) : quiet(k) ? undefined : shut(); },
+    set(o, k, v) { if (k !== 'location') shut(); to(v); return true; },
+    has: (o, k) => FOR_ALL.includes(k) || quiet(k) || kid(k) !== undefined || shut(),
+    getOwnPropertyDescriptor(o, k) { const x = kid(k); return x !== undefined && !FOR_ALL.includes(k) ? { value: windowOf(x), writable: false, enumerable: false, configurable: true } : listOf(o, k); },
+    ownKeys: () => [...n.frames(w).keys()].map(String).concat(FOR_ALL, 'then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable),
+  });
+  return me;
+}
+
+// ── what a frame shows ──
+
+// Frames that are still to load, which the load of this page waits for.
+const coming = new Set();
+const isBlank = s => /^about:blank([?#]|$)/i.test(s);
+const isLazy = x => x.getAttribute('loading')?.toLowerCase() === 'lazy';
+function frameCame(x) {
+  if (n.openFrame(x) < 0) return;
+  const s = x.getAttribute('srcdoc'), src = x.getAttribute('src')?.trim() ?? '';
+  // An empty page is there at once, and so is its `load`.
+  if (s === null && (src === '' || isBlank(src))) { if (x.hasAttribute('onload')) { coming.add(x); later(() => frameLoaded(x)); } else fire(x, 'load'); return; }
+  loadFrame(x);
+}
+function frameWent(x) { coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; n.closeFrame(x); later(atEnd); }
+function loadFrame(x) {
+  const src = x.getAttribute('src')?.trim() ?? '';
+  if (x.hasAttribute('srcdoc')) goFrame(x, 'about:srcdoc');
+  else goFrame(x, src === '' ? 'about:blank' : address(src) ?? 'about:blank');
+}
+// The page in frame `x` goes to another address. `from` is the window that wants it, whose origin an empty page has.
+function goFrame(x, to, how = 'get', body = '', kind = null, from = -1) {
+  const turn = x[GOES] = (x[GOES] ?? 0) + 1, still = () => x[GOES] === turn && n.frameOf(x) >= 0;
+  if (/^javascript:/i.test(to)) { later(() => { if (still()) { const s = n.tellFrame(n.frameOf(x), 'runAddress', to); if (typeof s === 'string') fillFrame(x, s, 'about:blank', from); else if (!loaded) frameLoaded(x); } }); return; }
+  coming.add(x);
+  if (/^about:/i.test(to)) { later(() => { if (still()) fillFrame(x, /^about:srcdoc/i.test(to) ? x.getAttribute('srcdoc') ?? '' : '', to, from); }); return; }
+  const done = (status, headers, got, url) => { if (!still()) return; if (status === 0) n.say('error', `the page \`${to}\` of an \`<iframe>\` did not come`); fillFrame(x, status === 0 ? '' : markupOf(headers, got, url || to), status === 0 ? to : url || to, from); };
+  const near = atHand(to);
+  if (near) { later(() => done(...near, to)); return; }
+  ask('frame', to, how === 'post' ? 'POST' : 'GET', kind ? `content-type: ${kind}` : '', typeof body === 'string' ? body === '' ? null : n.encode(body) : body, done);
+}
+function fillFrame(x, markup, url, from) { if (n.fillFrame(x, markup, url, from)) return; files.set(x, true); later(lookAtFiles); }
+const plainly = s => s.replace(/[&<"]/g, c => ({ '&': '&amp;', '<': '&lt;', '"': '&quot;' })[c]);
+// What came is a page, or a picture or text that gets one around it.
+function markupOf(headers, body, url) {
+  const type = /^content-type:\s*([^;\r\n]*)/im.exec(headers)?.[1].trim().toLowerCase() ?? '';
+  if (type.startsWith('image/') || (type === '' && /\.(png|jpe?g|gif|webp|bmp|svg)([?#]|$)/i.test(url))) return `<!DOCTYPE html><body style="margin: 0"><img src="${plainly(url)}">`;
+  const text = new TextDecoder().decode(body);
+  if (type === '' || type === 'text/html' || type === 'application/xhtml+xml') return text;
+  if (type.startsWith('text/') || /\b(json|javascript|xml)$/.test(type)) return `<!DOCTYPE html><body><pre style="white-space: pre-wrap">${plainly(text)}</pre>`;
+  n.missing(`\`${type}\` in an \`<iframe>\``);
+  return '';
+}
+// What the frames themselves say to the page around them, by their element.
+function frameLoaded(x) { coming.delete(x); if (n.frameOf(x) >= 0) fire(x, 'load'); atEnd(); }
+function frameGoes(x, to, how, body, kind, from) { goFrame(x, how === 'reload' && /^about:srcdoc/i.test(to) ? 'about:srcdoc' : to, how, body, kind, from); }
+function frameFocus(x) { if (focused !== x) focusOn(x, false, WAIT, true); }
+
+// This window goes somewhere: a frame by the one around it, the page itself by the host.
+function travel(to, how, body = '', kind = null) { const w = n.thisFrame(); if (w === 0) n.go(to, how, body, kind); else if (w > 0) n.tellHolder(w, 'frameGoes', to, how, body, kind, w); }
+// Which window a `target` means: -1 for a new one.
+function aimAt(name) { name = name ?? document.querySelector('base[target]')?.getAttribute('target') ?? ''; const k = name.toLowerCase(); return k === '' || k === '_self' ? n.thisFrame() : k === '_parent' ? n.frameAround() : k === '_top' ? 0 : k[0] === '_' ? -1 : n.frameNamed(name); }
+function sendWindow(w, to, instead) {
+  if (/^javascript:/i.test(to) && !n.isNear(w)) return;
+  if (w === 0) n.tellFrame(0, 'goTo', to, instead); else if (w > 0) { if (to.includes('#') && n.isNear(w)) n.tellFrame(w, 'goTo', to, instead); else n.tellHolder(w, 'frameGoes', to, instead ? 'replace' : 'get', '', null, n.thisFrame()); }
+}
+function runAddress(to) { if (n.isMute()) return; try { return n.runScript('javascript:', plus(to.slice(11).replace(/\+/g, '%2B'))); } catch (e) { complain(e); } }
+
+// ── messages ──
+
+const seenOrigin = s => s === 'file://' ? 'null' : s;
+// The origin a message is meant for; `null` for anyone.
+function meantFor(to, from) { to = to === undefined ? '/' : String(to); if (to === '*') return null; if (to === '/') return n.origin(from); const u = URL.parse(to); if (!u) bad(`\`${to}\` is no origin`, 'SyntaxError'); return u.protocol === 'file:' ? 'file://' : u.origin; }
+function post(w, [v, o, moved], from) {
+  const some = o !== null && typeof o === 'object';
+  // It is copied by the window that gets it, so that what comes out is of its own classes.
+  if (n.isOpen(w)) n.tellFrame(w, 'message', v, meantFor(some ? o.targetOrigin : o === undefined && arguments[1].length < 2 ? undefined : o, from), some ? o.transfer : moved, from); else copied(v, moved);
+}
+function message(v, to, moved, from) {
+  const [data, ports] = copied(v, moved), origin = seenOrigin(n.origin(from)), source = windowOf(from);
+  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } fire(G, 'message', { data, origin, source, ports }, kinds.MessageEvent); });
+}
+// A copy of `v` and the ports that go along.
+function copied(v, moved) {
+  const list = moved === undefined || moved === null ? [] : [...moved], went = new Map();
+  if (new Set(list).size !== list.length) bad('something is handed over twice', 'DataCloneError');
+  for (const x of list) if (kindIn(x) === 'MessagePort' ? !x[OF] : kindIn(x) !== 'ArrayBuffer' && kindIn(x) !== 'ImageBitmap') bad('this cannot be handed over', 'DataCloneError');
+  for (const x of list) if (kindIn(x) === 'MessagePort') went.set(x, null);
+  const data = cloned(v, went);
+  for (const x of list) if (kindIn(x) === 'ArrayBuffer') n.empty(x);
+  return [data, fixed(list.filter(x => went.has(x)).map(x => went.get(x) ?? movedPort(x)))];
+}
+
+// ── keys ──
+
+// Keys go to this window from now on, and the frames it is in have the focus in theirs.
+function takeKeys() {
+  const me = n.thisFrame(), was = n.takeKeys();
+  if (was === me || me < 0) return;
+  if (was >= 0) n.tellFrame(was, 'keysWent');
+  for (let w = me; w > 0; w = n.frameAround(w)) n.tellHolder(w, 'frameFocus');
+  fire(G, 'focus');
+}
+function keysWent() { fire(G, 'blur'); }
+function leave() { fire(G, 'pagehide', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() < 0) return; fire(G, 'unload'); for (const x of n.tagged(document, 'iframe')) n.closeFrame(x); timers = []; frames = []; idle = []; soon = []; lookers.clear(); }
+// Tab at the end of what is in a frame goes on in the page around it.
+function tabOn(x, back) { focused = x; takeKeys(); nextFocus(back); }
+function tabIn(back) { takeKeys(); if (focused) focusOn(null, true); nextFocus(back); }
+const ofFrame = (name, get, set) => define(G, name, { get, set: set ?? function (v) { define(G, name, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
+function hangFrames() {
+  ofFrame('length', () => n.frames().length); ofFrame('parent', () => windowOf(n.frameAround()));
+  define(G, 'top', { get: () => n.thisFrame() < 0 ? null : windowOf(0), enumerable: true, configurable: true });
+  ofFrame('frameElement', () => n.frameHolder()); ofFrame('closed', () => n.thisFrame() < 0, () => {}); ofFrame('name', () => n.frameName(), v => { n.frameName(null, String(v)); });
+}

@@ -230,7 +230,7 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get closedBy() { return closedBy(this); }
   set closedBy(v) { this.setAttribute('closedby', v); }
 });
-element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
+element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height');
 class HTMLMediaElement extends HTMLElement {

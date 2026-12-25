@@ -399,11 +399,12 @@ function sendForm(form, by) {
   if (form[LISTS]?.busy) return;
   const data = new FormData(form, by && by.nodeType ? by : null), to = URL.parse(own('action', '') || n.address(), document.baseURI);
   if (!to) return;
+  const w = aimAt(own('target', undefined)), send = (at, how, body, kind) => w === n.thisFrame() || w < 0 ? travel(at, how, body, kind) : w === 0 ? n.tellFrame(0, 'travel', at, how, body, kind) : n.tellHolder(w, 'frameGoes', at, how, body, kind, n.thisFrame());
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
-  if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); n.go(to.href, 'get', ''); }
-  else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); n.go(to.href, 'post', body, type); }
-  else if (kind === 'text/plain') n.go(to.href, 'post', pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind);
-  else n.go(to.href, 'post', new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded');
+  if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); send(to.href, 'get', ''); }
+  else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); send(to.href, 'post', body, type); }
+  else if (kind === 'text/plain') send(to.href, 'post', pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind);
+  else send(to.href, 'post', new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded');
 }
 class FormData {
   constructor(form, by) {

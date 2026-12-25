@@ -64,7 +64,7 @@ function asField(k, was, v) {
   if (typeof was === 'number') return REALS.has(k) ? +v : k === 'button' ? toInt(v, 16) : k === 'code' ? (+v & 0xFFFF) : toInt(v, 32);
   if (typeof was === 'string') return String(v);
   if (typeof was === 'boolean') return !!v;
-  if (v !== null && (k === 'view' ? v !== G : k === 'relatedTarget' ? !(v instanceof EventTarget) && v !== G : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
+  if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
   return v;
 }
 function kind(name, up, rest) {
@@ -143,7 +143,7 @@ class EventTarget {
     if (arguments.length < 2) refuse('`addEventListener` takes a type and a function');
     if (f !== null && f !== undefined && typeof f !== 'object' && typeof f !== 'function') refuse('that cannot hear an event');
     const me = this ?? G, some = o !== null && (typeof o === 'object' || typeof o === 'function'), capture = some ? !!o.capture : !!o, once = some && !!o.once, asked = some ? o.passive : undefined, signal = some ? o.signal : undefined;
-    if (signal !== undefined && !(signal instanceof AbortSignal)) refuse('`signal` takes an `AbortSignal`');
+    if (signal !== undefined && (signal === null || typeof signal !== 'object' || typeof signal[OF]?.aborted !== 'boolean')) refuse('`signal` takes an `AbortSignal`');
     if (f === null || f === undefined || (signal && signal.aborted)) return;
     const all = me[HEARS] || (me[HEARS] = make(null));
     type = String(type);
@@ -159,7 +159,7 @@ class EventTarget {
     for (let i = 0; i < list.length; i++) if (list[i].f === f && list[i].capture === capture && !list[i].on) { list[i].gone = true; me[HEARS][type] = list.toSpliced(i, 1); return; }
   }
   dispatchEvent(ev) {
-    if (!(ev instanceof Event)) refuse('`dispatchEvent` takes an event');
+    if (ev === null || typeof ev !== 'object' || ev[STOP] === undefined) refuse('`dispatchEvent` takes an event');
     if (ev[PATH]) bad('the event is on its way already', 'InvalidStateError');
     if (!ev[OF].ready) bad('the event was never given a type', 'InvalidStateError');
     ev[OF].trusted = false;
@@ -168,7 +168,7 @@ class EventTarget {
 }
 tagged(listed(EventTarget));
 
-const isNode = x => x instanceof Node;
+const isNode = n.isNode;
 // Whether `at` is in the tree of `r`, or in a shadow in it.
 function within(at, r) { for (let k = n.root(at, false); ; k = n.root(k.host, false)) { if (k === r) return true; if (!n.isShadow(k)) return false; } }
 // What `x` looks like from `at`: the host, when it stands in a shadow that `at` is not in.
@@ -210,7 +210,7 @@ function send(target, ev, act) {
   const { list, aims, others } = way, last = list.length;
   ev[PATH] = list; ev[SPACED] = way.doors;
   // What a click does is known before anyone hears of it, as a box is ticked by then.
-  const acts = act !== false && s.type === 'click' && ev instanceof MouseEvent ? startAction(s.bubbles ? list : [target]) : null;
+  const acts = act !== false && s.type === 'click' && s.button !== undefined ? startAction(s.bubbles ? list : [target]) : null;
   const other = s.relatedTarget;
   let aim = null;
   const seen = aims.map(x => aim = x ?? aim);
@@ -256,7 +256,7 @@ function hearWith(ev) { const f = this.handleEvent; if (typeof f !== 'function')
 
 function callHandler(f, at, ev) {
   if (typeof f !== 'function') return;
-  if (ev.type === 'error' && ev instanceof ErrorEvent && at === G) { if (out(f, at, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) === true) ev.preventDefault(); return; }
+  if (ev.type === 'error' && ev[OF].lineno !== undefined && at === G) { if (out(f, at, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) === true) ev.preventDefault(); return; }
   if (out(f, at, ev) === false) ev.preventDefault();
 }
 
@@ -283,6 +283,7 @@ function handlers(proto, names) {
 
 const compiled = new Map();
 function writtenHandler(at, type) {
+  if (n.isMute()) return null;
   let from = at;
   if (at === G) { if (!ofWindow.has(type)) return null; from = document.body; if (!from) return null; }
   else if (!isNode(at) || at.nodeType !== 1 || (ofWindow.has(type) && at === document.body)) return null;

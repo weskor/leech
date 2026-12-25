@@ -8,18 +8,18 @@ class Document extends Node {
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(); }
   get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
   get documentURI() { return this.URL; }
-  get baseURI() { const b = this.querySelector('base[href]'); return (b && URL.parse(b.getAttribute('href'), n.address())?.href) || n.address(); }
+  get baseURI() { const b = this.querySelector('base[href]'); return (b && URL.parse(b.getAttribute('href'), n.near())?.href) || n.near(); }
   get compatMode() { return 'CSS1Compat'; }
   get characterSet() { return 'UTF-8'; }
   get charset() { return 'UTF-8'; }
   get inputEncoding() { return 'UTF-8'; }
   get contentType() { return this[IN]?.type ?? 'text/html'; }
   get doctype() { return n.kids(this).find(x => x.nodeType === 10) ?? null; }
-  get referrer() { return ''; }
+  get referrer() { return this === document ? n.referrer() : ''; }
   get domain() { return G.location.hostname; }
   get lastModified() { return new Date(0).toLocaleString(); }
   get readyState() { return this === document ? state : 'complete'; }
-  get defaultView() { return this === document ? G : null; }
+  get defaultView() { return this === document && n.thisFrame() >= 0 ? G : null; }
   get location() { return this === document ? G.location : null; }
   set location(v) { G.location.href = v; }
   get head() { return n.part(this, 'head'); }
@@ -45,7 +45,7 @@ class Document extends Node {
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
   get designMode() { return 'off'; }
-  get cookie() { return [...cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
+  get cookie() { return [...S.cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
   set cookie(s) { setCookie(String(s)); }
   get fonts() { return fontSet; }
   get styleSheets() { return sheetsIn(this); }

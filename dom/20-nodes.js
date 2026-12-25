@@ -9,7 +9,7 @@ function together(list) {
   for (const x of list) p.appendChild(nodeOf(x));
   return p;
 }
-const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : document; };
+const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : n.homeOf(x); };
 
 class Node extends EventTarget {
   constructor() { refuse('Illegal constructor'); }

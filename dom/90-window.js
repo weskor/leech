@@ -5,7 +5,7 @@ handlers(Window.prototype, HANDLERS); handlers(Window.prototype, WINDOWS);
 class Location { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
 const here = () => new URL(n.address());
 for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } u[k] = v; goTo(u.href, false); }, enumerable: true, configurable: true });
-Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { n.go(n.address(), 'reload', ''); }, toString() { return this.href; } });
+Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { travel(n.address(), 'reload'); }, toString() { return this.href; } });
 const location = new Location(WAIT);
 const bareOf = s => s.replace(/#.*$/s, '');
 function goTo(to, instead) {
@@ -17,7 +17,8 @@ function goTo(to, instead) {
     if (to !== from) later(() => { fire(G, 'popstate', { state: null }, kinds.PopStateEvent); fire(G, 'hashchange', { oldURL: from, newURL: to }, kinds.HashChangeEvent); });
     return;
   }
-  n.go(to, instead ? 'replace' : 'get', '');
+  if (/^javascript:/i.test(to)) { later(() => runAddress(to)); return; }
+  travel(to, instead ? 'replace' : 'get');
 }
 let aimed = null;
 function toPlace(scroll) {
@@ -35,12 +36,12 @@ class History {
   get state() { return steps[step][1]; }
   pushState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps.length = step + 1; steps.push([u, structuredClone(s)]); step++; n.setAddress(u); }
   replaceState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps[step] = [u, structuredClone(s)]; n.setAddress(u); }
-  go(k = 0) { if (k === 0) { n.go(n.address(), 'reload', ''); return; } const to = step + k; if (to < 0 || to >= steps.length) { if (k < 0) n.go('', 'back', ''); return; } later(() => { const from = n.address(); step = to; n.setAddress(steps[to][0]); fire(G, 'popstate', { state: steps[to][1] }, kinds.PopStateEvent); if (from !== n.address() && bareOf(from) === bareOf(n.address())) { toPlace(true); fire(G, 'hashchange', { oldURL: from, newURL: n.address() }, kinds.HashChangeEvent); } }); }
+  go(k = 0) { if (k === 0) { travel(n.address(), 'reload'); return; } const to = step + k; if (to < 0 || to >= steps.length) { if (k < 0) { if (n.thisFrame() === 0) n.go('', 'back', ''); else n.missing('going back to another page in an `<iframe>`'); } return; } later(() => { const from = n.address(); step = to; n.setAddress(steps[to][0]); fire(G, 'popstate', { state: steps[to][1] }, kinds.PopStateEvent); if (from !== n.address() && bareOf(from) === bareOf(n.address())) { toPlace(true); fire(G, 'hashchange', { oldURL: from, newURL: n.address() }, kinds.HashChangeEvent); } }); }
   back() { this.go(-1); }
   forward() { this.go(1); }
 }
-const cookies = new Map();
-function setCookie(s) { const [first, ...rest] = s.split(';').map(x => x.trim()), k = first.indexOf('='), name = k < 0 ? '' : first.slice(0, k).trim(), v = k < 0 ? first : first.slice(k + 1).trim(), o = Object.fromEntries(rest.map(x => { const i = x.indexOf('='); return [(i < 0 ? x : x.slice(0, i)).toLowerCase(), i < 0 ? '' : x.slice(i + 1)]; })); if ((o['max-age'] !== undefined && +o['max-age'] <= 0) || (o['max-age'] === undefined && o.expires && Date.parse(o.expires) <= Date.now())) cookies.delete(name); else cookies.set(name, v); }
+S.cookies ??= new Map();
+function setCookie(s) { const [first, ...rest] = s.split(';').map(x => x.trim()), k = first.indexOf('='), name = k < 0 ? '' : first.slice(0, k).trim(), v = k < 0 ? first : first.slice(k + 1).trim(), o = Object.fromEntries(rest.map(x => { const i = x.indexOf('='); return [(i < 0 ? x : x.slice(0, i)).toLowerCase(), i < 0 ? '' : x.slice(i + 1)]; })); if ((o['max-age'] !== undefined && +o['max-age'] <= 0) || (o['max-age'] === undefined && o.expires && Date.parse(o.expires) <= Date.now())) S.cookies.delete(name); else S.cookies.set(name, v); }
 
 class Storage {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); }
@@ -52,7 +53,8 @@ class Storage {
   clear() { stores.get(this).clear(); }
 }
 const stores = new Map();
-function storage() { const all = new Map(), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+// The windows of one origin have the same.
+function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (who === 'null' || !kept.has(who)) kept.set(who, new Map()); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
 
 // ── time ──
 
@@ -87,7 +89,7 @@ function turn() {
   const t0 = n.clock();
   for (;;) {
     checkpoint();
-    if (soon.length) { const l = soon; soon = []; for (const f of l) { busy++; try { f(); } catch (e) { complain(e); } finally { busy--; checkpoint(); } } if (--left < 0) break; continue; }
+    if (soon.length) { const l = soon; soon = []; for (const f of l) { S.busy++; try { f(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); } } if (--left < 0) break; continue; }
     if (timers.length && timers[0].at <= t0) {
       const t = timers.shift(); now = t; deep = t.deep;
       out(t.f, G, ...t.args);
@@ -118,12 +120,12 @@ function turn() {
 let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
-function runText(x, name, src) { const was = current; current = n.isShadow(n.root(x, false)) ? null : x; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; busy--; checkpoint(); } }
+function runText(x, name, src) { if (n.isMute()) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; S.busy--; checkpoint(); } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
   const kind = kindOf(x);
-  if (kind === null || n.ran(x) || (kind === 'classic' && x.hasAttribute('nomodule'))) return next && next();
+  if (n.isMute() || kind === null || n.ran(x) || (kind === 'classic' && x.hasAttribute('nomodule'))) return next && next();
   const src = x.getAttribute('src'), text = x.textContent;
   if (src === null && text === '') return next && next();
   n.setRan(x, true);
@@ -152,8 +154,8 @@ let modules = [];
 function moreModules() {
   fetchModules();
   let again = true;
-  while (again) { again = false; for (const m of modules) { let p; busy++; try { p = n.runModule(m[0]); } catch (e) { complain(e); p = undefined; } finally { busy--; checkpoint(); } if (p === null) continue; drop(modules, m); if (p) p.then(() => m[1](true), e => { complain(e); m[1](false); }); else m[1](false); again = true; break; } }
-  busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { busy--; checkpoint(); }
+  while (again) { again = false; for (const m of modules) { let p; S.busy++; try { p = n.runModule(m[0]); } catch (e) { complain(e); p = undefined; } finally { S.busy--; checkpoint(); } if (p === null) continue; drop(modules, m); if (p) p.then(() => m[1](true), e => { complain(e); m[1](false); }); else m[1](false); again = true; break; } }
+  S.busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
   fetchModules();
 }
 function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, new TextDecoder().decode(body)); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
@@ -173,23 +175,27 @@ function watchFile(x) {
   files.set(x, true);
   later(lookAtFiles);
 }
-function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style', s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if (x.localName === 'iframe' && !x.isConnected) { files.delete(x); continue; } const s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; coming.delete(x); fire(x, x[WAIT]); } atEnd(); }
 function filesCame() { lookAtFiles(); lookAtFonts(); }
 
 function setState(s) { state = s; fire(document, 'readystatechange'); }
 function atEnd() {
   if (loaded || state === 'loading' || holds > 0) return;
-  for (const x of files.keys()) if (x.isConnected && !(x.localName === 'img' && x.getAttribute('loading') === 'lazy')) return;
+  for (const x of coming) if (x.isConnected && !isLazy(x)) return;
+  for (const x of files.keys()) if (x.isConnected && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
-  later(() => { setState('complete'); send(G, trust(new Event('load')), false); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
+  later(() => { setState('complete'); send(G, trust(new Event('load')), false); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
-function begin() {
+function begin(still) {
   steps = [[n.address(), null]]; step = 0;
   seeShades(document, true);
+  // A page in a frame that had nothing to run was there before anyone looked into it.
+  if (still) { loaded = true; state = 'complete'; return; }
   const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
+  for (const x of n.tagged(document, 'iframe')) frameCame(x);
   const run = (l, end) => { const x = l.shift(); if (!x) return end(); start(x, () => run(l, end)); };
   run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
@@ -235,19 +241,20 @@ const shown = {
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 hang(shown);
 hang({
-  window: G, self: G, frames: G, parent: G, top: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage(), sessionStorage: storage(), opener: null, frameElement: null, name: '', status: '', closed: false, length: 0, origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage('local'), sessionStorage: storage('session'), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
-  alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '') { to = String(to); const at = to === '' ? '' : address(to); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
+  alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => {
     if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();
   }); },
   scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); G.scrollTo(n.scrollX() + x, n.scrollY() + y); }); },
-  reportError(e) { complain(e); }, postMessage(v, to) { const data = structuredClone(v); later(() => fire(G, 'message', { data, origin: location.origin, source: G }, kinds.MessageEvent)); },
+  reportError(e) { complain(e); }, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(n.thisFrame(), list, n.callingFrame()); },
 }, true);
 G.scroll = G.scrollTo;
+hangFrames();
 for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => n.scrollX()], ['scrollY', () => n.scrollY()], ['pageXOffset', () => n.scrollX()], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 G.visualViewport = Object.assign(new EventTarget(), { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, scale: 1, offsetLeft: 0, offsetTop: 0, get pageLeft() { return G.scrollX; }, get pageTop() { return G.scrollY; } });
 define(G, 'location', { get: () => location, set(v) { location.href = v; }, enumerable: true, configurable: true });
@@ -256,8 +263,8 @@ Object.setPrototypeOf(Window.prototype, n.names(EventTarget.prototype));
 Object.setPrototypeOf(G, Window.prototype);
 define(Window, Symbol.hasInstance, { value: x => x === G });
 tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navigator);
-G.origin = location.origin;
+G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
