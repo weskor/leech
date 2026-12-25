@@ -192,6 +192,12 @@ Done:
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
   a box out of the flow goes free of what it does not go by. Dashes and dots go around round corners as in Chromium, by the middle of the border (`bent_dashes`). `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
+- The sides of a border (`border_side`) meet along the line from the outer corner to the inner one. Sides of one colour are drawn as one, and where two colours share a pixel their shares add up to one, so nothing shines through. Of 480 random boxes with four different sides 82
+  are off, those looked at by a few pixels or by where dashes start.
+- Percentages in padding and margins go by the block around it, also when painting: `Frame.refer` keeps that width, and `pads(f, id)`, `refer_of` and `settled_style` answer with it. Use those, never `edges(s, 0.0)`. `columns.blood` and `gap.blood` do not yet.
+- Text is painted line by line, in each line first the boxes of its inline elements (`parts_shown`, `paint_piece`), so a line lies over the one before it. A line with a box that can reach back over the text before it (`leans_back`) is painted box by box (`paint_leaning`).
+- `z-index` counts for boxes with a `position` and for items of flex boxes and grids only. `contain: paint` cuts off as `overflow: clip` does. `contain: style` keeps counters, quotation marks and the numbers of lists to itself (`Made.fence`).
+- A box that begins at its right or bottom (`goes_back` in `snap.blood`: `dir=rtl`, `row-reverse`, `column-reverse`, `wrap-reverse`) is scrolled by numbers below 0. Ask `scroll_span` for from where to where, and never hold against 0. 160 random ones gave the numbers of Chromium.
 - `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
   `image-set()` is settled by `from_set` in `style.blood`, for one pixel of the screen per pixel of the page.
   `edge.blood`: `border-image`. Of 480 random ones about 110 have more than 40 pixels off by a quarter of the scale; those looked at were cuts between
@@ -602,5 +608,6 @@ and net, providers supplied by the host, a very fast cold start.
 - What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
+- `./check.sh` starts some 25 test builds at once. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
 - `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
 - Reports must be true: say what was measured, where, and what was not tried.
