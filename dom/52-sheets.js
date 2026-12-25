@@ -107,7 +107,7 @@ function dropRule(list, at) { at = at >>> 0; if (at >= list.length) bad('there i
 // Out of its sheet, with all that is in it.
 const loose = r => { r[SPACED] = null; for (const x of r[LISTS] ?? []) loose(x); };
 const hasSpace = s => !!s && listIn(s).some(r => r instanceof CSSNamespaceRule && !r.prefix);
-const goodPick = (s, inside) => { s = s.trim().replace(/(^|[\s>+~(,])\*\|(?=[\w*])/g, '$1'); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&/g, '*').replace(/\*(?=[a-z])/gi, '')).join(','); n.find(document, s); };
+const goodPick = (s, inside) => { s = s.trim().replace(/(^|[\s>+~(,])\*\|(?=[\w*])/g, '$1'); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&(?=[a-z])/gi, '').replace(/&/g, ':is(*)')).join(','); n.find(document, s); };
 
 class CSSGroupingRule extends CSSRule {
   get cssRules() { return rulesOf(this); }
