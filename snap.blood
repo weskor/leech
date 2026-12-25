@@ -76,7 +76,6 @@ priv fn snapped_once(f: Flow, id: u32, at: [f64; 2], most: [f64; 2]) -> [f64; 2]
     let pad: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     for k in 0u64..4 { if snap.pad[k] is .Some(z) { pad[k] = px_of(z, .Some(if k % 2 == 1 { port.w } else { port.h })) ?? 0.0 } }
     let seen: Rect = inset(port, pad)
-    let least: f64 = 0.0
     let turned: bool = false
     let next: Vec<u32> = f.frames[id.to_u64()].kids.clone()
     let areas: Vec<(Rect, [str; 2])> = []
@@ -91,15 +90,13 @@ priv fn snapped_once(f: Flow, id: u32, at: [f64; 2], most: [f64; 2]) -> [f64; 2]
         let r: Rect = frame_rect(f, k)
         let up: u32 = k
         while turned && up != id && up != NO_NODE { if f.frames[up.to_u64()].what != .Inline && moved(f.look(up)) { r = seen_outside(f, up, r) }; up = f.frames[up.to_u64()].up }
-        // From right to left there is room on the other side.
-        if s.text.rtl { least = std.f64.min(least, r.x - port.x) }
         if one.share_of == NO_NODE && one.node != NO_NODE && z.snap.len() > 0 && z.snap[0].align != ["none", "none"] {
             let m: [f64; 4] = z.snap[0].margin
             areas.push((Rect { x: r.x - m[3], y: r.y - m[0], w: r.w + m[1] + m[3], h: r.h + m[0] + m[2] }, z.snap[0].align.clone()))
         }
         if !(z.overflow[0] is "auto" | "scroll" | "hidden") || one.what == .Inline { for j in 0..one.kids.len() { next.push(one.kids[one.kids.len() - 1 - j]) } }
     }
-    let range: [[f64; 2]; 2] = [[least, std.f64.max(least, most[0])], [0.0, most[1]]]
+    let range: [[f64; 2]; 2] = scroll_span(f, id, most)
     let one: [Option<Resting>; 2] = [.None, .None]
     for k in 0u64..2 { if snap.along[k] { one[k] = nearest_rest(areas, seen, k, at, at[1 - k], range[k], snap.always) } }
     if one[0] is .Some(x) && one[1] is .Some(y) {
@@ -179,29 +176,64 @@ priv fn rest_page(d: Dom, mut f: Flow, id: u32) {
 }
 
 /// How far everything reaches in a box, from the corner inside its borders, and no less than the box itself. Only right before it is scrolled.
-fn inner_reach(f: Flow, id: u32) -> [f64; 2] {
+fn inner_reach(f: Flow, id: u32) -> [f64; 2] { reach_from(f, id, [0.0, 0.0]) }
+
+/// The same for a box that is scrolled `gone` far already.
+fn reach_from(f: Flow, id: u32, gone: [f64; 2]) -> [f64; 2] {
     let me: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.look(id)
-    let e: Edges = edges(s, me.w)
+    let e: Edges = pads(f, id)
     let out: [f64; 2] = [me.x + s.border[3], me.y + s.border[0]]
-    let corner: [f64; 2] = out
+    let low: [f64; 2] = [me.x + me.w - s.border[1], me.y + me.h - s.border[2]]
+    let (corner, other): ([f64; 2], [f64; 2]) = (out, low)
+    let back: [bool; 2] = goes_back(f, id)
     let next: Vec<u32> = [id]
     while next.len() > 0 {
         let k: u32 = next[next.len() - 1]
         next.truncate(next.len() - 1)
         let at: view Frame = f.frames[k.to_u64()]
-        for z in at.lines { out = [std.f64.max(out[0], at.x + z.x + z.w + (if k == id { e.r - s.border[1] } else { 0.0 })), std.f64.max(out[1], at.y + z.y + z.h + (if k == id { e.b - s.border[2] } else { 0.0 }))] }
+        for z in at.lines {
+            out = [std.f64.max(out[0], at.x + z.x + z.w + (if k == id { e.r - s.border[1] } else { 0.0 })), std.f64.max(out[1], at.y + z.y + z.h + (if k == id { e.b - s.border[2] } else { 0.0 }))]
+            if back[0] { low[0] = std.f64.min(low[0], at.x + z.x - (if k == id { e.l - s.border[3] } else { 0.0 })) }
+        }
         for z in at.kids {
             let one: view Frame = f.frames[z.to_u64()]
             if !(one.what is .Block | .Atom | .Inline) || gets_out(f, z, id) { continue }
-            let m: Edges = edges(f.look(z), at.w)
+            let m: Edges = pads(f, z)
             let after: bool = k == id && !one.out && one.what == .Block
             let r: Rect = if one.what != .Inline && moved(f.look(z)) { seen_outside(f, z, frame_rect(f, z)) } else { frame_rect(f, z) }
+            // One that sticks counts where it would be if it did not.
+            if f.look(z).position == "sticky" { for x in f.stuck { if x.id == z { r = Rect { x: r.x - x.x, y: r.y - x.y, ..r } } } }
+            // The room around it goes by its place in the flow, not by where `position: relative` puts it.
+            let (dx, dy): (f64, f64) = if after && f.look(z).position == "relative" { shift_of(f, z) } else { (0.0, 0.0) }
+            if dx != 0.0 || dy != 0.0 {
+                out = [std.f64.max(out[0], r.x + r.w), std.f64.max(out[1], r.y + r.h)]
+                if back[0] || back[1] { low = [std.f64.min(low[0], r.x), std.f64.min(low[1], r.y)] }
+                r = Rect { x: r.x - dx, y: r.y - dy, ..r }
+            }
             out = [std.f64.max(out[0], r.x + r.w + (if after { m.mr + e.r - s.border[1] } else { 0.0 })), std.f64.max(out[1], r.y + r.h + (if after { m.mb + e.b - s.border[2] } else { 0.0 }))]
+            if back[0] || back[1] { low = [std.f64.min(low[0], r.x - (if after { m.ml + e.l - s.border[3] } else { 0.0 })), std.f64.min(low[1], r.y - (if after { m.mt + e.t - s.border[0] } else { 0.0 }))] }
             if !clips(f.look(z)) { next.push(z) }
         }
     }
-    [std.f64.max(out[0] - corner[0], me.w - s.border[1] - s.border[3]), std.f64.max(out[1] - corner[1], me.h - s.border[0] - s.border[2])]
+    let far: [f64; 2] = [me.w - s.border[1] - s.border[3], me.h - s.border[0] - s.border[2]]
+    for k in 0u64..2 { far[k] = std.f64.max(far[k], if back[k] { other[k] - low[k] - gone[k] } else { out[k] - corner[k] + gone[k] }) }
+    far
+}
+
+/// Whether a box begins at its right or its bottom, so that it is scrolled to the left or up from there and says so by numbers below 0.
+fn goes_back(f: Flow, id: u32) -> [bool; 2] {
+    let s: view Style = f.look(id)
+    if f.frames[id.to_u64()].control != "" || !(f.frames[id.to_u64()].what is .Block | .Atom) { return [false, false] }
+    if !(s.display is "flex" | "inline-flex") { return [s.text.rtl, false] }
+    let (turned, crossed): (bool, bool) = (s.direction.ends_with("reverse"), s.flex_wrap == "wrap-reverse")
+    if s.direction.starts_with("column") { [s.text.rtl != crossed, turned] } else { [s.text.rtl != turned, crossed] }
+}
+
+/// From where to where `most` lets a box be scrolled.
+fn scroll_span(f: Flow, id: u32, most: [f64; 2]) -> [[f64; 2]; 2] {
+    let back: [bool; 2] = goes_back(f, id)
+    [if back[0] { [-most[0], 0.0] } else { [0.0, most[0]] }, if back[1] { [-most[1], 0.0] } else { [0.0, most[1]] }]
 }
 
 priv fn room_to_scroll(f: Flow, id: u32) -> [f64; 2] {
@@ -215,6 +247,8 @@ priv fn room_to_scroll(f: Flow, id: u32) -> [f64; 2] {
 priv fn slide(mut f: Flow, id: u32, x: f64, y: f64) {
     if x == 0.0 && y == 0.0 { return }
     let i: u64 = id.to_u64()
+    let before: [f64; 2] = f.moved_in.get(id) ?? [0.0, 0.0]
+    f.moved_in.insert(id, [before[0] + x, before[1] + y])
     for k in 0..f.frames[i].cells.len() { f.frames[i].cells[k].x += x; f.frames[i].cells[k].y += y }
     for k in 0..f.frames[i].lines.len() { f.frames[i].lines[k].x += x; f.frames[i].lines[k].y += y; f.frames[i].lines[k].base += y }
     for k in 0..f.frames[i].parts.len() { f.frames[i].parts[k].x += x; f.frames[i].parts[k].y += y }

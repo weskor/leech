@@ -20,6 +20,8 @@ blood test --seeds 5000 --engine native -k "damaged substitutions" & shaped=$!
 blood test --seeds 5000 --engine native -k "damaged places" & placed=$!
 blood test --seeds 5000 --engine native -k "damaged fonts" & fonts=$!
 blood test --seeds 5000 --engine native -k "damaged Brotli" & brotli=$!
+# In two groups: all at once they take over 14 GB of memory.
+for job in $fuzz $values $sweep $drawn $labels $seen $shaped $placed $fonts $brotli; do wait "$job"; done
 blood test --seeds 5000 --engine native -k "damaged markup" & markup=$!
 blood test --seeds 1000 --engine native -k "damaged shadows" & shadows=$!
 moved=
@@ -52,4 +54,4 @@ pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
 # Text in both directions has nothing to report.
 ./leech check bench/more/directions.html 1200 900 bench/fonts
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $modules $lived $hired $inked $shared $changed $left $shaken $tinted; do wait "$job"; done
+for job in $pages $markup $shadows $moved $scripts $modules $lived $hired $inked $shared $changed $left $shaken $tinted; do wait "$job"; done

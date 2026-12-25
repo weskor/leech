@@ -205,7 +205,7 @@ class CSSKeyframesRule extends CSSRule {
 }
 for (let i = 0; i < 40; i++) define(CSSKeyframesRule.prototype, i, { get() { return readRule(this)[LISTS][i]; }, configurable: true });
 const said = (r, k) => { const m = new RegExp(`(?:^|;)\\s*${k}\\s*:([^;]*)`, 'i').exec(readRule(r)[STOP] ?? ''); return m ? m[1].trim() : ''; };
-class CSSPropertyRule extends CSSRule { get name() { return headless(this).trim(); } get syntax() { return unquoted(said(this, 'syntax')); } get inherits() { return said(this, 'inherits') === 'true'; } get initialValue() { return said(this, 'initial-value') || null; } }
+class CSSPropertyRule extends CSSRule { get name() { return headless(this).trim(); } get syntax() { const s = said(this, 'syntax'), t = /^['"]/.test(s) ? unquoted(s) : ''; return n.typed(t, undefined) ? t : '*'; } get inherits() { return said(this, 'inherits') !== 'false'; } get initialValue() { return said(this, 'initial-value') || null; } }
 class CSSCounterStyleRule extends CSSRule { get name() { return headless(this).trim(); } }
 for (const k of ['system', 'symbols', 'additive-symbols', 'negative', 'prefix', 'suffix', 'range', 'pad', 'speak-as', 'fallback']) define(CSSCounterStyleRule.prototype, k.replace(/-(.)/g, (m, c) => c.toUpperCase()), { get() { return said(this, k); }, enumerable: true, configurable: true });
 class CSSFontFeatureValuesRule extends CSSRule { get fontFamily() { return headless(this).trim(); } set fontFamily(v) { readRule(this)[MAKES] = `@font-feature-values ${v}`; touched(this); } }
@@ -308,7 +308,19 @@ const adopted = new WeakMap(), adoptedFor = r => adopted.get(r) || (adopted.set(
 function mayAdopt(r, s) { if (!(s instanceof CSSStyleSheet)) refuse('`adoptedStyleSheets` takes sheets'); if (!isMade(s)) bad('only sheets made by a script can be adopted', 'NotAllowedError'); if (!s[IN].includes(r)) s[IN].push(r); return s; }
 const watchedList = (r, list) => new Proxy(list, { set(t, k, v) { if (k !== 'length' && /^\d+$/.test(String(k))) mayAdopt(r, v); t[k] = v; putAdopted(r, t); return true; }, deleteProperty(t, k) { delete t[k]; putAdopted(r, t); return true; } });
 function adopt(r, list) { list = [...list]; for (const s of list) mayAdopt(r, s); const now = adoptedFor(r); now.length = 0; if (list.length) now.push(...list); else putAdopted(r, list); }
-function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n') + (r === document ? madeFaces() : '')); }
+// Properties that scripts gave a type stand as rules behind all sheets, as they go before `@property`.
+const ownTyped = new Set(); let ownRules = '';
+function registerOwn(o) {
+  if (o === null || typeof o !== 'object' || o.name === undefined) refuse('`registerProperty` takes an object with a `name`');
+  const name = String(o.name), syntax = o.syntax === undefined ? '*' : String(o.syntax), first = o.initialValue === undefined ? null : String(o.initialValue).replace(/\/\*[^]*?(\*\/|$)/g, ''), down = o.inherits === undefined || !!o.inherits;
+  if (!/^--./s.test(name)) bad(`\`${name}\` does not begin with \`--\``, 'SyntaxError');
+  if (ownTyped.has(name)) bad(`\`${name}\` has a type already`, 'InvalidModificationError');
+  if (!n.typed(syntax, first === null ? undefined : first)) bad(`\`${first}\` and \`${syntax}\` do not go together`, 'SyntaxError');
+  ownTyped.add(name);
+  ownRules += `\n@property ${CSS.escape(name)}{syntax:"${syntax.replace(/["\\\n]/g, c => '\\' + c.charCodeAt(0).toString(16) + ' ')}";inherits:${down}${first === null ? '' : `;initial-value:${first}`}}`;
+  putAdopted(document);
+}
+function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n') + (r === document ? madeFaces() + ownRules : '')); }
 const sheets = new WeakMap();
 // The sheet of a `<style>` or `<link>`: a new one when its text is another.
 // Whether something it brings in is still on its way.

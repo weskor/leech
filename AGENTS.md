@@ -49,8 +49,8 @@ Done:
 - `unicode.blood`, `unicode_data.blood`: what a character is. `perl bench/unicode.pl > unicode_data.blood` writes the tables.
 - `bidi.blood`: the order of text that runs both ways. `lines.blood`: from the text of a block to glyphs in order: fonts,
   directions, scripts, shaping across elements without edges, and the pieces of inline boxes in such a line.
-  Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character, and a second one for
-  `word-break: break-all`. Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
+  Where a line may end comes from `break_data.blood`: what Chromium does with every character but those of rare scripts, put in groups. `python3 bench/breaks.py > break_data.blood` writes it.
+  Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
 - Soft hyphens: `Cell.shy` is the width of the hyphen, which is there only when the line ends at it. The widest line, the narrowest width and evened-out lines count it.
 - `hyphen.blood`, `hyphen_data.blood`: `hyphens: auto` for English by TeX's American patterns (`python3 bench/hyphen.py .../hyphen.en > hyphen_data.blood`) and some 110 common words by themselves. Words with
   a capital, digit or apostrophe stay whole, and the last word of a block goes to the next line first, as in Chromium. `Cell.parted` marks such places. `boxes.py` can't check this: the Chromium of this machine has
@@ -88,6 +88,7 @@ Done:
   in do not change it; and what is styled before the layout, for counters and fonts, is kept for it (`Kept`, `Cascade.keeping`). Rules are filed by pseudo-element and by class, `id`, kind or that of the parent (`keys_of`), and a condition that
   stands in many rules, as `:where(.dark, .dark *)`, is worked out for the whole page at once (`Known`). On 25 December 2026, in processor time: a change on a page of 2,000 rows of four elements went from 110 to 34 ms, one on the saved front
   page of Tailwind (2,500 elements, 5,800 selectors) from 155 to 77, and to open that one live, with its 52 pictures, from 8.9 s to 0.23 s.
+- Custom properties of an element that come to the same are kept once (`Cascade.scope_at`, and `scope_by` for the same rules at the same place). Past 40 MB of them all is styled again (`MOST_SCOPED`). A box with a `container-name` has a `Scope` of its own.
 - `Ready` in `style.blood` holds what follows from the rules alone and goes from one cascade to the next. A page is styled for its counters only when a rule with one is for something on it (`Cascade.reaches`).
 - `renew.blood`: on a live page styles stay from one layout to the next. The new `Dom` is held against the old one, element by element (`compare_pages`, by the numbers of the `Knot`s): what the element is itself, and what rules can see of what
   is around it (`Facts`). An element that changed is styled again by itself, and all in it and behind it only when a part of a selector before the last says something else of it. What an element hands down has a number (`Kept.look`); its kids are
@@ -104,6 +105,8 @@ Done:
 - `anchor.blood`: boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center`, `@position-try` and the ways to flip, `position-try-order`, `position-visibility`. Such a box waits
   in `Flow.late` until all else has its place (`tie_all`). Then `worked_out` fills in its style for the box it goes by, once for everything there is to try, and `place_out` says whether it fits. A declaration with
   `anchor()` is kept as text in `Ties.calls`. A fixed box tied to one of the page scrolls along with it. `anchors-valid` works here, and not in Chromium. A name that is nowhere is reported.
+  Without a name a popover goes by what opened it (`Dom.openers`), and `::before` and the like by their own element (`unnamed_for`). When the box it goes by is scrolled or sticks, a tied box follows (`Flow.roped`, `follow_all`, called at the end of `pull_all`), and is hidden while that is out of sight. What there is to try is chosen
+  for the page unscrolled only: Chromium chooses again while scrolling. That goes without a report.
 - `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
   along a line. A page gets 100,000 steps of a pixel for lines along shapes (`slides`), then a report. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
@@ -124,14 +127,29 @@ Done:
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
-- `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used. `scroll()` animations stand at their beginning, with a report; `view()` is left out.
+  What counts in a list is what is drawn as an item, whatever element it is, as in Chromium (`count_items`), so that asks for the styles of a list before its boxes are there. A marker stands beside the first line, so it moves with floats before the item (`pushed_by_floats`). `::before` and `::after` can be items, with the number 0.
+  Without a report: `counter-increment` and the like on `list-item` do not change the numbers of markers.
+- `<wbr>` is a zero-width space from the browser sheet. 
+- `typed.blood`: custom properties with a type, from `@property` or `CSS.registerProperty`: every syntax (`syntax_of`), what a value comes to (`typed_text`), and between two values part by part (`custom_between`). What goes by the font or the colour of the element waits until those are known (`comes_late`, `settle_typed`). What scripts register stands as a
+  rule behind the sheets the page adopted (`ownRules` in `dom/52-sheets.js`). Without a report: `composite: add` on these does as `replace`, a circle through `font-size` is not seen, and a `url()` keeps the address as it is written.
 - Whole pixels as in Chromium: a baseline is rounded in two steps (`settled`, `has_box`), a solid or double line under text by itself. Transforms that only move keep the fraction (`only_moves`); other ones, `contain: paint`,
   `contain: layout style`, `content-visibility: auto` and `will-change: transform` put the box on a whole pixel first (`stands_whole`). An inline SVG starts on a whole pixel.
+- What is written with `currentcolor` is passed down as written: `Style.ground_word` for a background, `Shadow.plain` for shadows. The colours of the system are those of Chromium on Linux, light and dark, the old names too (`color_in`).
+- `background-attachment: local` moves along by `Flow.moved_in`. `fixed` does as `scroll` in a box that is transformed. The background of the page waits for the layer of the root when that has an effect (`Ground`), so filters, masks and clips on `<html>` work on it. Filters on the root do not hold what is fixed (`keeps_in`). Where shared borders of a table meet, the wider one goes on (`join_corners`).
 - `position: relative` takes percentages from the block around it (`shift_of`), or its part of the grid (`Frame.area`). `Frame.known` is the height percentages refer to, -1 when open.
 - A blurred box that goes past the canvas is drawn on a larger one (`paint_wide`), so strips come out as the whole does. Not with a `backdrop-filter`, a spread over 2,000 pixels, or more than four deep.
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
 - `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
+- White space at the end of a line: `Cell.kept` marks spaces that stay (`pre-wrap` lets them hang, `break-spaces` does not). Tabs count from the edge of the block, and `tab-size` may be a length. `Cell.gaps` says where `text-align: justify` may put room, by `text-justify` (`TextStyle.spread`).
+- `first_line.blood`: `::first-line`. The inline elements and the text of a block get twins with the look of the first line, in one frame (`Frame.first`) that stands for the pseudo-element. The text is shaped twice: the first line is broken on the cells of the twins, and what follows goes on with the plain
+  ones from the same character (`Cell.at`, `joined_at`). `Frame.own` leads from a twin to the real frame, so whatever compares the `frame` of a `Cell` or `Part` with an element has to ask `own_of`. The narrowest and widest width count all text as if it stood on the first line, as in Chromium. What does nothing there is reported
+  (`for_first_line`), and so is `text-wrap: balance` or `pretty` next to it. Without a report: first text in a container of queries.
+- `vertical-align` on an inline element goes by everything in it (`lifts_of`, `Frame.lifts`, `raised`), `top` and `bottom` too. Not right yet: `top` and `bottom` inside a box that is itself raised.
+- Lines under text that come from an element around the block go by the size of the block's own text (`underline`), as in Chromium.
+- Elements with `display: contents` count nothing themselves and let counters through. `list-style-type: ""` gives no marker. A font name without quotes has to be made of identifiers: `Font Awesome 5 Free` is not valid.
+- `system-ui`, `sans-serif` and the like are the host's first family that is not of one width (`host_family`), so names after them are not tried, and a `@font-face` of that name is not taken for it. An instance of a variable font knows its size and whether it was made for slanted text (`Font.size`, `Font.leans`).
+- Which letter stands where (`spots_in` in `live_pick.blood`) goes word by word: glyphs are shared out over the letters that show, and cells for hyphens (`is_written`) and characters nothing is drawn for (`is_unseen`) are passed over.
 - `casing.blood`: `text-transform`: a word starts after anything but letters and digits (`hello-world` becomes `Hello-World`, as in Chromium), also over the edges of inline elements, and by the capitals of all of Unicode. Rules for single languages are not there.
 - `told_height` is `asked_height` with limits that ask for the height of the content (`min-height: max-content`): use it wherever there is a `Dom`. On a flex box or grid with a height of its own Chromium takes that height for the content's, and this does not. `safe` and `unsafe` stay in the style as written: ask `align_of` and `justify_of`, and `safely` for the room.
 - Percentages for heights in a cell go by its height only when the cell or the table has a height of its own (`TableWork.set`), as in Chromium; `Room.base` tells the cell what they refer to. `max-width` on a cell holds back what its column asks for.
@@ -144,7 +162,12 @@ Done:
   The marks per language were asked of Chromium for every code of two or three letters, and for all regions of those of two.
 - `motion.blood`, for still pages only: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `dom/56-motion.js`: transitions, animations and the Web Animations API on live pages: times, order and events. The values are in Blood: `between.blood` (between two values), `apart.blood` (values taken apart), `ease.blood`, `moves.blood` (what moves and from where, `Moving`, `Watch`)
-  and `live_moves.blood` (what scripts call). `App.motion(false)`, `leech_live_motion` and the step `motion off` put everything at its end. Animations on `display: contents` and `::marker` are reported, and so are `scroll()` and `view()`. Without a report: `transition` on `display: contents` and `animation-range`.
+  and `live_moves.blood` (what scripts call). `App.motion(false)`, `leech_live_motion` and the step `motion off` put everything at its end. Animations on `display: contents` and `::marker` are reported, and so is `transition` on `display: contents`.
+- `along.blood`: animations that go by scrolling: `scroll()`, `view()`, names, ranges and steps by stretch. `Course` has where it is scrolled to and both ends of the seven stretches, in pixels; `goes_by` finds what a name leads to (a later one on the page counts, `timeline-scope`
+  keeps it in). A page without scripts is laid out, measured (`stands_along`) and laid out again until that settles, at most ten times (`Page.along`). `live_along.blood` has what scripts ask. In `dom/56-motion.js` `tick` measures all timelines once per frame and `again` once more after a
+  layout; `restOf` says which animations scrolling cannot change, so that they are passed over. What newly changes such an animation has to go through `put` or `aim`. Different from Chromium on purpose: names without a `timeline-scope`, ranges that end before they begin, sticky boxes with
+  margins. Not right yet: axes from right to left. Animations by where a part of a drawing is are reported. After changes sweep "stands as a live one" with `--seeds --release` (of 3,000 seeds 2 differed: 5772 and 7201).
+- `dom/57-units.js`: `CSSUnitValue`, sums of them and `CSS.px()`, as far as timelines need them. No `attributeStyleMap`.
 - `repaint.blood`: a frame that changes only what is painted goes without a layout (`settle_owed`, `tint_all`). Not where text next to a marker, `::first-letter` or `::first-line` changes colour. The test "frames that only paint" holds such frames against a new layout: sweep it with `--seeds --release` after
   changes in the cascade or in painting. With boxes tied to others or cut into columns it only gives up when one moves that something goes by, or that is in columns or has them in it. After a layout `Page.aged` says that something may have to set off (`set_off`, `seen_moves`): whoever lays out by another way has to see to that too. `Live.watch` and `Live.owed` belong to one window, `Live.still` to all; `Doc.left` is one list with the window of each node.
 - `Faced.names`: fonts made for one layout serve the next, so an animated `font-weight` shows every weight. Every new weight costs a second layout.
@@ -160,6 +183,12 @@ Done:
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF, unless `image-orientation: none` asks otherwise (`find_shot` keeps a second `Picture`). `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
+- `::first-letter` is looked for in the boxes in it (`first_text`), with all marks beside it and accents on it. For `::first-line` see `first_line.blood`.
+- `@supports` (`supports_holds`) answers by what is there; what nobody knows but is written well is false without a report. `supports_loose` is for where a declaration may stand without brackets.
+- Custom properties that need each other in a circle have no value (`open` in `resolve_custom`); names are kept without their escapes.
+- `Picture.told` says which sides an SVG gives itself. One without a shape is laid out as 300 by 150 but drawn as large as its place. `file.svg#name` shows that `<view>` (`show_view`).
+- How wide a flex box wants to be goes by `item_spans`, `stretched` (the height an item will get, for its ratio) and `beside_spans` (columns that wrap). Items start from their size without its limits (`free_height`).
+- The height asked for of a table leaves out its captions, that of its frame has them in it (`captions_high` in `told_height`). Percentages of columns don't count where a cell, grid or flex box sizes itself by the table (`passes_parts`).
 - `source.blood`: which file an `<img>` shows, from `srcset`, `sizes` and `<picture>`, as Chromium chooses with nothing in its cache and one
   pixel of the screen for each of the page. `wanted_pictures` names only that one, so it depends on the window.
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
@@ -175,6 +204,12 @@ Done:
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
   a box out of the flow goes free of what it does not go by. Dashes and dots go around round corners as in Chromium, by the middle of the border (`bent_dashes`). `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
+- The sides of a border (`border_side`) meet along the line from the outer corner to the inner one. Sides of one colour are drawn as one, and where two colours share a pixel their shares add up to one, so nothing shines through. Of 480 random boxes with four different sides 82
+  are off, those looked at by a few pixels or by where dashes start.
+- Percentages in padding and margins go by the block around it, also when painting: `Frame.refer` keeps that width, and `pads(f, id)`, `refer_of` and `settled_style` answer with it. Use those, never `edges(s, 0.0)`. `columns.blood` and `gap.blood` do not yet.
+- Text is painted line by line, in each line first the boxes of its inline elements (`parts_shown`, `paint_piece`), so a line lies over the one before it. A line with a box that can reach back over the text before it (`leans_back`) is painted box by box (`paint_leaning`).
+- `z-index` counts for boxes with a `position` and for items of flex boxes and grids only. `contain: paint` cuts off as `overflow: clip` does. `contain: style` keeps counters, quotation marks and the numbers of lists to itself (`Made.fence`).
+- A box that begins at its right or bottom (`goes_back` in `snap.blood`: `dir=rtl`, `row-reverse`, `column-reverse`, `wrap-reverse`) is scrolled by numbers below 0. Ask `scroll_span` for from where to where, and never hold against 0. 160 random ones gave the numbers of Chromium.
 - `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
   `image-set()` is settled by `from_set` in `style.blood`, for one pixel of the screen per pixel of the page.
   `edge.blood`: `border-image`. Of 480 random ones about 110 have more than 40 pixels off by a quarter of the scale; those looked at were cuts between
@@ -195,6 +230,7 @@ Done:
   value of `fill` and `stroke`. Of 1,500 random drawings, some of which were used to fix things, 6 have more than 8 pixels off by over 60 of 255.
 - `tint.blood`: colours of pictures turned into sRGB while unpacking: ICC profiles with curves and a matrix, and `cICP`, `gAMA` and `cHRM` of a PNG, in that order. `Picture.odd` holds what `find_picture` reports about a
   file, such as a second frame. 48 colours in eight RGB profiles are within 1 of 255 of Chromium's. Profiles with tables only and those for ink are reported.
+- `filter`, `clip-path` and `mask` with something from another file or a `data:` URL work on boxes of the page (`open_file`, `close_file` in `drawing.blood`), filters in drawings too; clips and masks there are reported. A `backdrop-filter` goes over what is there, so `opacity()` in it does next to nothing.
 - `stencil.blood`: `<clipPath>`, `<mask>` and `<pattern>`, on parts of a drawing and (the first two) on boxes of the page, and what CSS does to a part of a drawing as a whole:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
@@ -279,8 +315,12 @@ Done:
 - `dom/62-tasks.js`: `scheduler`. `dom/63-keepers.js`: locks, caches, clipboard, permissions, `userActivation`; nobody is ever asked anything. `dom/64-trust.js`: trusted types, not enforced, with a report. Databases, streams, patterns, caches and locks work in workers, so they may not touch `document` or `window`.
 - One clipboard, that of the host: out by the errand `copy` (text in `url`, HTML in `body`), in by `App.hand`, followed by `App.paste` when someone pastes or by `App.answer(id, 200)` when a script asked with the errand `paste` (403 when it may not).
 - `dom/31-drawings.js`: the interfaces of SVG. Which attribute is what stands in `DRAWN_PARTS` in `live_page.blood`, hung on by `n.drawnParts`.
-- `dom/76-intl.js`: `Intl` and the `toLocale…` functions: English in full; of Dutch, German, French, Spanish, Italian and Portuguese numbers, money, dates, lists and plurals; Greenwich and fixed offsets only. What else is asked for is
+- `dom/76-intl.js`: `Intl` and the `toLocale…` functions: English in full; of Dutch, German, French, Spanish, Italian and Portuguese numbers, money, dates, lists and plurals; every time zone. What else is asked for is
   said. `dom/77-names.js` has the English names for `Intl.DisplayNames`, 30 KB, read when a page first asks: `node bench/names.mjs > dom/77-names.js` writes it. A comment `// later: NAMES` above a function in `dom/*.js` has `bench/dom.pl` pack its body as a text that is read at the first call; NAMES are what it takes from the shared scope.
+- `js/zone.blood`, `js/zone_data.blood`: time zones from 1970 on, with the rules that go on for ever; before 1970 a zone has the time it had at the start of 1970. `node bench/zones.mjs > js/zone_data.blood` writes the tables (33 KB) from the tzdata of the machine and the English names of the ICU in Node. The zone the clocks are in
+  belongs to the engine (`Engine.zone`), so pages, frames and workers share it: Greenwich unless the host calls `App.zone("Europe/Amsterdam")` before `load`, `leech_live_zone` in C, the step `zone NAME` of `leech live`, `leech-js run --zone NAME FILE`. A zone goes by the name browsers give it (`Asia/Calcutta`).
+  `live_zone.blood` is what `dom/76-intl.js` asks. Names of zones are those of ICU, by its rules for `shortGeneric` and the like (`Engine.zone_words`). In other languages than English only those of Europe, the four large ones of North America and Greenwich are there; for all else the English name stands there, with a report.
+  Without a report: `Etc/GMT0`, `Greenwich` and the like are named as UTC. Different from Node on purpose: a range of times keeps an offset that was asked for.
 - `js/`: a JavaScript engine by itself, a package that knows nothing of pages. `lex` and `parse` give leaves, `code` finds what belongs to which scope, `emit` writes steps for a machine with a stack, `run` runs them, `quick` runs the steps plain code takes nearly always, with all it needs in local variables, and gives back to `run` whatever is not easy (it cannot throw, clean up or call the host), `flow` has what
   stops half way (generators, `await`, promises), `module` scripts and modules, `heap` all values with their hidden shapes and the cleaning up. Values are numbers of places in the heap (`Val`), so whatever is in the hands of
   Blood code while a script can run has to be on the stack or `held`. The library is in `lib_*`, `regex`, `letters`, `big`, `view` and `proxy`: a comment `/// js: PATH LENGTH` right above a function declares it, and
@@ -290,7 +330,9 @@ Done:
   modules before the first one starts.
   Buffers that change size are `Elastic` in `heap.blood`, with the views that follow them; ask `is_open` before using a view after anything that can run a script. `Iterator.zip` and the like are JavaScript in `ZIPPERS` in `lib_list.blood`, read at the first call.
   `RegExp.$1` and what goes with it is there (`Engine.lately`), as libraries go by it; one for all realms.
-  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `SharedArrayBuffer` and `Atomics`, decorators, `\q{}` in patterns.
+  An object that gets many properties by names that are worked out has a layout of its own (`named_by_script`), or every word in a list would leave a shape behind. The site of Svelte took 980 MB before that, and 140 after.
+  Search in a text as it is kept (`place_in`), not in a copy: `lastIndexOf` in a file of 7 MB copied it every time. An arrow function has the method that its `super` goes by in a cell, and the step says in which (`Maker.above`).
+  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, `SharedArrayBuffer` and `Atomics`, decorators, `\q{}` in patterns.
 - `wasm/`: a WebAssembly machine by itself, a package that knows nothing of scripts. `read` takes a module apart, `write` checks its functions and rewrites them in one go: every value has a place of its own behind the variables, a step says where it reads and where it writes, and variables
   and constants are only moved when they have to be (`Ent`, `settle`). `step` is the loop, `run` all it leaves to others: calls out of the module, growing, whole pieces of memory. When a function of the host is asked for `Store.call` gives `Host`, and `answer` goes on. A step is about 1 ns, so 16 of them count as one of a script.
   There: all of version 3 and the relaxed steps of SIMD. Reported: shared memory. NaNs are always the canonical one. `side.blood` has the steps for 16 bytes, which take two places each. A step goes by the first memory of its module; around one for another memory stands `UseMemory`. `pool.blood` has exceptions, structs and arrays: one row of
@@ -409,7 +451,7 @@ and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxe
 Of more sites, on 25 December 2026: these 20 and 120 others, over their full height at 390, 820 and 1200 wide. Share of boxes within a pixel, and of pixels off by more than 60 of 255: the 20 at 390 went from 81.2% and 1.93% to 87.8% and 0.94%,
 at 1200 from 92.8% and 0.35% to 94.3% and 0.23% (below the top 6,000 pixels 98.3% and 0.13%). The 120 were looked at while fixing, so they say little about pages not seen: the last 23 of them had 95.4%, 94.6% and 93.7% of their boxes
 right when first tried, and 96.7%, 99.2% and 99.2% after. Besides what is named above, what is left: letters of icon fonts and emoji, `width`, `align` and `cellspacing` as attributes (nginx, curl, numpy), animations by
-scrolling (CSS-Tricks, LibreOffice, Linear), films and their posters (Ruby on Rails, Deno). Subgrids in subgrids: of 400 wild random ones 114 are off. A `<select>` stands half a pixel lower than in Chromium at some sizes of text.
+scrolling (CSS-Tricks, LibreOffice; not tried again since these are there), films and their posters (Ruby on Rails, Deno). Subgrids in subgrids: of 400 wild random ones 114 are off. A `<select>` stands half a pixel lower than in Chromium at some sizes of text.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.
@@ -417,6 +459,9 @@ size as in Chromium, but for one that has no file at all and `sizes: auto`. File
 Of what lies over what: 1,200 random stacks of coloured boxes of 120 by 120 with every `position`, `z-index`, `overflow`, floats, opacity and some
 transforms, scrolled 0 to 90, against Chromium's pixels: 5 have more than 30 pixels off by over 40 of 255. Boxes in the flow inside a sticky box
 that is moved count for the height of the page as if it were not, as in Chromium. `contain` is done, but for `style`.
+
+Of text in web-platform-tests, on 25 December 2026, reference tests passed and failed, of those the Chromium of this machine passes or not: `css-text` 1,097 and 427, `css-pseudo` 151 and 109, `css-inline` 99 and 60, `css-fonts` 243 and 125, `css-text-decor` 128 and 120, `css-content` 60 and 8, `css-lists` 90 and 112, `css-counter-styles` 48 and 371, and of `CSS2` `text` 339 and 70, `selectors` 465 and 14,
+`fonts` 140 and 20, `linebox` 109 and 2, `lists` 145 and 11, `generated-content` 207 and 19. Of `::first-line`: 13 of 400 random paragraphs have a box off, of `vertical-align` on nested inline boxes 36 of 400.
 
 After that, 7,500 damaged layouts with a wider list of properties, and 24,000 more with floats, fixed and sticky boxes, scrolled: no failures.
 
@@ -484,10 +529,10 @@ Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983
 `shadow-dom` 8,731 and 70, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,510 and 387, `css/cssom-view` 1,069 and 752, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65, `the-iframe-element` 122 and 51, `intersection-observer` 299 and 83 (most of those about `trackVisibility`, which is reported), `browsers/windows` 20 and 44, `the-window-object` 96 and 91, `webmessaging` 87 and 45, `workers` 960 and 277 with 46 files that do not end (many need a server; its `.any.js` files run both in a page and in a worker),
 `WebCryptoAPI` 5,797 and 28,988 (keys with two halves). Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
-Of what stands beside the tree, on 25 December 2026, web-platform-tests passed and failed: `css-highlight-api` 141 and 3, `navigation-api` 354 and 258 (66 files do not end), `html/browsers/history` 196 and 206, `urlpattern` 752 and 0, `compression` 233 and 85, `streams` 2,362 and 143,
+Of what stands beside the tree, on 25 December 2026, web-platform-tests passed and failed: `css-highlight-api` 141 and 3, `navigation-api` 354 and 258 (66 files do not end), `html/browsers/history` 196 and 206, `urlpattern` 752 and 0, `compression` 233 and 85, `streams` 2,362 and 143, `css-properties-values-api` 778 and 240,
 `IndexedDB` 1,379 and 19, `webstorage` 1,204 and 85, `css/geometry` 829 and 3, `svg/types` 1,204 and 48, `web-locks` 87 and 10, `cache-storage` 129 and 19, `clipboard-apis` 47 and 1, `trusted-types` 1,162 and 1,362 (not enforced), `fetch/api` 814 and 1,065.
 
-Of motion, on 25 December 2026, web-platform-tests passed and failed: `css-transitions` 2,703 (278 before), `css-animations` 700 (484), `web-animations` 2,843 (295), `css-easing` 151 and 16. Of 600 random animations stopped half way 8 were off beside Chromium. A frame that changes only `opacity` or `transform` takes 0.03 to 0.2 ms
+Of motion, on 25 December 2026, web-platform-tests passed and failed: `css-transitions` 2,703 (278 before), `css-animations` 917 (484), `web-animations` 2,901 (295), `css-easing` 151 and 16; `scroll-animations` 1,122 and 116. Of animations by scrolling on 360 random pages 662 of 24,865 values were off. Of 600 random animations stopped half way 8 were off beside Chromium. A frame that changes only `opacity` or `transform` takes 0.03 to 0.2 ms
 before it is drawn. Tailwind's front page has an animation without an end, so 5 s of its time are some 313 frames.
 
 Of WebAssembly, on 25 December 2026: of web-platform-tests `wasm/core` 188,718 passed and 4 failed (tests with two right answers, which its harness compares as one), `wasm/jsapi` 923 and 163 (120 of those about `new.target` of another window), `wasm/webapi` 247 and 23 (those need a server). 8,000 random modules with all of it gave the same as in Node 26.
@@ -495,6 +540,10 @@ Of WebAssembly, on 25 December 2026: of web-platform-tests `wasm/core` 188,718 p
 
 Of `Intl`: of `intl402` in test262 1,006 pass, 266 fail and 2,164 are left out, nearly all of those for `Temporal`. Of 16,000 random cases beside Node 26 880 differ, most of them with a report. Of 13,000 others, of names, lengths of time and rounding, 284 do: Node leaves the
 standard in those looked at.
+
+Of time zones, on 25 December 2026, beside Node 26 with `TZ` set: in each of 418 zones 1,000 random moments from 1970 to 2040, 300 random local times, and the 21 quarters of an hour around every change of the clocks, 1,001,418 answers in all: 51 differ, all of `America/Havana`, for which the tzdata here is newer than that in Node.
+ Of 18,000 names of zones in English one differs, for the same reason, and of 12,000 dates in 22 zones and eight languages (ranges in English only) none. Of 12,000 names in the other six languages of zones in Europe and America 3,391 do, all but 3 of them English here. Chromium 159 has other names than Node here and there: 476 of those 18,000 differ from its.
+ Of test262 `Date` gives what it gave before there were zones. All of it makes the program 80 KB larger.
 
 Of canvases: 5,200 random scripts of 3 to 9 steps on 100 by 100, with every mode, clips, shadows, filters, gradients, patterns and text, against Chromium's pixels without hinting: 49 have more than 20 pixels off by over a quarter of the
 scale, allowing a shift of one pixel, 12 more than 100. Those looked at were Chromium leaving the standard: it draws nothing for an empty shape where `copy` and the like have to clear, goes on elsewhere after `closePath` on a single point, and puts a dot at a line that goes
@@ -584,5 +633,6 @@ and net, providers supplied by the host, a very fast cold start.
 - What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
+- `./check.sh` runs a dozen test builds side by side. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
 - `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
 - Reports must be true: say what was measured, where, and what was not tried.

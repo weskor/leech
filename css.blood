@@ -29,6 +29,8 @@ pub struct Sheet {
     pub rules: Vec<Rule> = [],
     pub layers: Vec<str> = [],
     pub props: Map<str, Registered> = Map.new(),
+    /// Some of those have a type.
+    typed: bool = false,
     /// `@keyframes` by name.
     pub moves: Map<str, Keyframes> = Map.new(),
     /// `@position-try` by name.
@@ -557,6 +559,7 @@ pub fn parse_css(mut sh: Sheet, text: str, first_line: u32, vw: f64, vh: f64) { 
 
 /// The same for a sheet in the file `base`, with the sheets it can ask for.
 priv fn read_css(mut sh: Sheet, given: Vec<Given>, text: str, first_line: u32, base: str, at: Place, vw: f64, vh: f64) {
+    if text.starts_with("\u{FEFF}") { read_css(mut sh, given, text[3..text.len()].clone(), first_line, base, at, vw, vh); return }
     let clean: std.bytes.Bytes = std.bytes.Bytes.new()
     let b: [u8] = text
     let starts: Vec<u64> = [0]
@@ -669,11 +672,13 @@ priv fn read_block(mut sh: Sheet, given: Vec<Given>, src: str, from: u64, to: u6
             }
         } else if head.starts_with("@container") {
             let odd: Vec<str> = []
-            let within: Vec<Asked> = at.within.clone()
-            let what: str = head[10..head.len()].clone()
-            within.push(want_of(what, vw, vh, mut odd))
+            // The rules stand there once for every condition of a list.
+            for what in split_top(head[10..head.len()], ',') {
+                let within: Vec<Asked> = at.within.clone()
+                within.push(want_of(what, vw, vh, mut odd))
+                read_block(mut sh, given, src, inner, stop, Place { parent: at.parent.clone(), layer: at.layer.clone(), within, zone: at.zone, start: at.start }, lines, vw, vh, depth + 1)
+            }
             for q in odd { note(mut sh, line, "unsupported container condition `$q`") }
-            read_block(mut sh, given, src, inner, stop, Place { parent: at.parent.clone(), layer: at.layer.clone(), within, zone: at.zone, start: at.start }, lines, vw, vh, depth + 1)
         } else if head.starts_with("@scope") {
             let what: str = head[6..head.len()].clone()
             match read_zone(mut sh, what, at, line) {
@@ -683,10 +688,17 @@ priv fn read_block(mut sh: Sheet, given: Vec<Given>, src: str, from: u64, to: u6
         } else if head.starts_with("@property") {
             let inside: Vec<Decl> = []
             for d in split_top(src[inner..stop], ';') { let _ = read_decl(mut inside, d, line) }
+            let name: str = unescape_ident(head[9..head.len()].trim())
+            if !name.starts_with("--") || name.len() < 3 { note(mut sh, line, "`$head` is no name for a property of your own"); continue }
             let reg: Registered = Registered { inherits: true, initial: .None }
-            for d in inside { if d.name == "inherits" { reg.inherits = d.value == "true" } else if d.name == "initial-value" { reg.initial = .Some(d.value.clone()) } else if d.name == "syntax" { reg.syntax = bare(d.value.trim()) } }
-            if reg.initial is .Some(v) { reg.initial = typed_text(reg.syntax, v) }
-            sh.props.insert(head[9..head.len()].trim().clone(), move reg)
+            for d in inside { if d.name == "inherits" { reg.inherits = d.value == "true" } else if d.name == "initial-value" { reg.initial = .Some(d.value.clone()) } else if d.name == "syntax" { let s: str = bare(d.value.trim()); if is_quoted(d.value.trim()) && is_syntax(s) { reg.syntax = if s.trim() == "*" { "*" } else { s } } else { note(mut sh, line, "`syntax: ${d.value}` is not understood") } } }
+            let first: Option<str> = reg.initial.clone()
+            if first is .Some(v) {
+                reg.initial = if v.contains("var(") || (reg.syntax != "*" && comes_late(v) && !lower(v).contains("currentcolor")) { .None } else { typed_text(reg.syntax, v, Around { vw, vh, cqw: vw, cqh: vh }, false) }
+                if reg.initial is .None { note(mut sh, line, "`initial-value: $v` is no value of `${reg.syntax}`"); continue }
+            }
+            if reg.syntax != "*" { sh.typed = true }
+            sh.props.insert(name, move reg)
         } else if head.starts_with("@keyframes") || head.starts_with("@-webkit-keyframes") {
             let from: u64 = if head.starts_with("@keyframes") { 10 } else { 18 }
             let name: str = bare(head[from..head.len()].trim())
@@ -788,28 +800,15 @@ priv fn read_decl(mut out: Vec<Decl>, s: str, line: u32) -> bool {
     for k in 0..value.len() { if value.byte(k) == '!' { mark = k } }
     let important: bool = mark < value.len() && lower(value[mark + 1..value.len()].trim()) == "important"
     if important { value = value[0..mark].trim().clone() }
-    if !name.starts_with("--") { name = lower(name); value = parted(value) }
-    if value.contains("var(") && !names_all(value) { return false }
+    if name.starts_with("--") { name = unescape_ident(name) } else { name = lower(name); value = parted(value) }
+    // With a `var()` that is none, as `var(-a)`, a declaration does not count at all.
+    if value.contains("var(") && fits_refs(value) == .Some(false) { return false }
     out.push(Decl { name, value, important, line })
     true
 }
 
-/// Whether every `var()` has a name in it; with one that has not, as `var(-a)`, a declaration does not count at all.
-priv fn names_all(s: str) -> bool {
-    let i: u64 = next_var(s, 0)
-    while i < s.len() {
-        let k: u64 = i + 4
-        while k < s.len() && is_space(s.byte(k)) { k += 1 }
-        if k + 2 >= s.len() || s.byte(k) != '-' || s.byte(k + 1) != '-' { return false }
-        let from: u64 = k
-        k = ident_end(s, k)
-        if k <= from + 2 { return false }
-        while k < s.len() && is_space(s.byte(k)) { k += 1 }
-        if k < s.len() && s.byte(k) != ')' && s.byte(k) != ',' { return false }
-        i = next_var(s, k)
-    }
-    true
-}
+/// Whether a quoted text comes next, after spaces.
+priv fn starts_quoted(b: [u8], from: u64) -> bool { let i: u64 = from; while i < b.len && is_space(b[i]) { i += 1 }; i < b.len && b[i] is '"' | '\'' }
 
 /// A value with spaces between words that need none to be apart, as in `url(a)right`, `"a"attr(b)` and `1px#fff`.
 priv fn parted(s: str) -> str {
@@ -838,7 +837,7 @@ priv fn parted(s: str) -> str {
             while i < b.len && b[i] != c { i += if b[i] == '\\' { 2 } else { 1 } }
             close = true
         }
-        if c == '(' && i >= 3 && (b[i - 3] | 32) == 'u' && (b[i - 2] | 32) == 'r' && (b[i - 1] | 32) == 'l' && !(i + 1 < b.len && b[i + 1] is '"' | '\'' | ' ') { i = std.num.max(past_close(b, i), i + 1) - 1; close = true }
+        if c == '(' && i >= 3 && (b[i - 3] | 32) == 'u' && (b[i - 2] | 32) == 'r' && (b[i - 1] | 32) == 'l' && !starts_quoted(b, i + 1) { i = std.num.max(past_close(b, i), i + 1) - 1; close = true }
         i += 1
         if close && i < b.len && (is_word(b[i]) || b[i] is '#' | '.' | '"' | '\'') && b[i] != '-' { out.push(s[done..i]); out.push(" "); done = i }
     }
@@ -912,39 +911,81 @@ priv fn media_holds(mut sh: Sheet, query: str, vw: f64, vh: f64, line: u32) -> b
 /// What `@supports at-rule()` holds for.
 priv const AT_RULES: str = "@charset @container @counter-style @font-face @font-feature-values @import @keyframes @layer @media @position-try @property @scope @supports"
 
-/// `@supports`: a declaration holds when `set` in `style.blood` takes it.
+/// `@supports`: a declaration holds when `set` in `style.blood` takes it. What has the right shape but is not known does not hold, so that `not` in front of it
+/// does; what has the wrong shape, such as `and` beside `or`, is no condition.
 priv fn supports_holds(cond: str, depth: u64) -> Option<bool> {
     if depth > MAX_DEPTH { return .None }
     let out: Option<bool> = .None
     let flip: bool = false
-    let either: bool = false
+    // The word between two conditions, which is the same one all along.
+    let joint: str = ""
+    let waits: bool = true
     for t in words_of(cond) {
-        if t == "not" { flip = true; continue }
-        if t == "and" { either = false; continue }
-        if t == "or" { either = true; continue }
-        let one: bool = false
-        if t.starts_with("selector(") && t.ends_with(")") { one = match parse_selectors(t[9..t.len() - 1]) { .Some(l) => l.len() == 1 && l[0].odd == "", .None => false }; if flip { one = !one; flip = false }; out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one }); continue }
-        if t.starts_with("at-rule(") && t.ends_with(")") { one = has_word(AT_RULES, t[8..t.len() - 1].trim()); if flip { one = !one; flip = false }; out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one }); continue }
-        if t.starts_with("font-") && t.ends_with(")") {
-            let what: str = lower(t[0..t.len() - 1])
-            let known: str = what[std.num.min(what.len(), (std.text.find(what, "(") ?? 0) + 1)..what.len()].trim().clone()
-            if !has_word("woff2 woff opentype truetype collection embedded-opentype svg variations features-opentype features-aat features-graphite color-colrv0 color-colrv1 color-svg color-sbix color-cbdt palettes incremental avar2", known) { return .None }
-            one = what is "font-format(woff2" | "font-format(woff" | "font-format(opentype" | "font-format(truetype" | "font-tech(variations" | "font-tech(features-opentype"
-            if flip { one = !one; flip = false }
-            out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one })
+        let low: str = if t.len() < 5 { lower(t) } else { "" }
+        if low == "not" { if out.is_some() || flip { return .None }; flip = true; continue }
+        if low is "and" | "or" { if waits || flip || (joint != "" && joint != low) { return .None }; joint = low; waits = true; continue }
+        if !waits { return .None }
+        waits = false
+        let .Some(one) = supports_one(t, depth) else { return .None }
+        out = .Some(match out { .Some(x) => if joint == "or" { x || one } else { x && one }, .None => one })
+    }
+    if waits { return .None }
+    match out { .Some(x) if flip => .Some(!x), _ => out }
+}
+
+/// The same where a declaration may stand without brackets of its own.
+fn supports_loose(cond: str, depth: u64) -> Option<bool> { match supports_holds(cond, depth) { .Some(x) => .Some(x), .None => supports_holds("($cond)", depth) } }
+
+/// One condition in brackets, or one with a name before them.
+priv fn supports_one(t: str, depth: u64) -> Option<bool> {
+    let b: [u8] = t
+    let at: u64 = std.bytes.find_byte(b, 0, b.len, '(')
+    if at >= b.len || b[b.len - 1] != ')' || past_close(b, at) != b.len { return .None }
+    let inner: str = t[at + 1..t.len() - 1].trim().clone()
+    let name: str = lower(t[0..at])
+    match name {
+        "" => {
+            if supports_holds(inner, depth + 1) is .Some(x) { return .Some(x) }
+            let d: Vec<Decl> = []
+            .Some(read_decl(mut d, inner, 0) && supports_decl(d[0].name, d[0].value))
+        },
+        "selector" => .Some(match parse_selectors(inner) { .Some(l) => l.len() == 1 && l[0].odd == "", .None => false }),
+        "at-rule" => .Some(has_word(AT_RULES, lower(unescape_ident(inner)))),
+        "font-format" => .Some(lower(inner) is "woff2" | "woff" | "opentype" | "truetype"),
+        "font-tech" => .Some(lower(inner) is "variations" | "features-opentype"),
+        _ => if ident_end(name, 0) == name.len() { .Some(false) } else { .None },
+    }
+}
+
+/// Whether a value with `var()` in it has the right shape: `.None` without one. What it comes to is known only on an element.
+fn fits_refs(value: str) -> Option<bool> {
+    let b: [u8] = value
+    let low: str = lower(value)
+    if !low.contains("var(") { return .None }
+    // Which of the open brackets are those of a `var()`.
+    let open: Vec<bool> = []
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' || c == '\'' { i += 1; while i < b.len && b[i] != c { if b[i] == '\\' { i += 1 }; i += 1 }; i += 1; continue }
+        if (c == ';' || c == '!') && (open.len() == 0 || open[open.len() - 1]) { return .Some(false) }
+        if c == '(' {
+            let mine: bool = i >= 3 && low[i - 3..i] == "var" && (i == 3 || !is_word(b[i - 4]))
+            open.push(mine)
+            i += 1
+            if !mine { continue }
+            while i < b.len && is_space(b[i]) { i += 1 }
+            let end: u64 = ident_end(b, i)
+            if end < i + 3 || b[i] != '-' || b[i + 1] != '-' { return .Some(false) }
+            i = end
+            while i < b.len && is_space(b[i]) { i += 1 }
+            if i >= b.len || !(b[i] == ',' || b[i] == ')') { return .Some(false) }
             continue
         }
-        if !t.starts_with("(") || !t.ends_with(")") { return .None }
-        let inner: str = t[1..t.len() - 1].trim().clone()
-        if inner.starts_with("(") || inner.starts_with("not ") {
-            match supports_holds(inner, depth + 1) { .Some(x) => { one = x }, .None => return .None }
-        } else {
-            let d: Vec<Decl> = []
-            if !read_decl(mut d, inner, 0) { return .None }
-            one = supports_decl(d[0].name, d[0].value)
-        }
-        if flip { one = !one; flip = false }
-        out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one })
+        if c == '[' || c == '{' { open.push(false) }
+        if (c == ')' || c == ']' || c == '}') { if open.len() == 0 { return .Some(false) }; open.truncate(open.len() - 1) }
+        i += 1
     }
-    out
+    .Some(open.len() == 0)
 }
