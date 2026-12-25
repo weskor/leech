@@ -11,7 +11,7 @@ struct Spent {
     priv frames: Vec<Frame>, priv spare: Vec<Frame>, styles: Vec<Style>, priv faces: Vec<u32>,
     /// The pictures behind those of the host.
     priv pictures: Vec<Picture>,
-    priv made: Map<u64, str>, priv scaled: Map<u32, Scaled>, priv marked: bool, priv first: u64,
+    priv made: Map<u64, str>, priv scaled: Map<u32, Scaled>, priv marked: bool, priv first: u64, priv overflow: [str; 2],
     priv movers: Vec<(u32, u32, u8)>, priv tinted: Set<u32>, priv sprites: Vec<(u32, Cascade)>,
     /// `Cascade.last`, `Cascade.whose` and the problems that those are the places of.
     priv last: Vec<[u64; 3]>, priv whose: Vec<[u32; 2]>, priv problems: Vec<Problem>,
@@ -28,8 +28,9 @@ priv struct Old {
     priv at: Vec<u32>, priv took: Vec<bool>,
     /// By element of the old page, which one it is now.
     priv to: Vec<u32>,
-    /// By element with a `::first-letter`: the frame from which to look on for the text it is in, or `NO_NODE` once that is there or there is no such rule.
-    priv letters: Map<u32, u32>,
+    /// By twice the number of an element, and one more for its `::first-line`: the frame from which to look on for the text its first letter or line is in, or
+    /// `NO_NODE` once that is there or there is no such rule.
+    priv firsts: Map<u64, u32>,
 }
 
 /// Drops the styles that no frame has any more, and none had at the last look at what moves (`Page.before`). The others stay in their order.
@@ -67,7 +68,7 @@ fn spent_of(d: Dom, mut f: Flow, given: u64, mut before: Option<Before>) -> Opti
     f.css.whose.truncate(f.laid)
     .Some(Spent {
         frames: std.mem.take(mut f.frames), spare: std.mem.take(mut f.spare), styles: std.mem.take(mut f.styles), faces: std.mem.take(mut f.faces), pictures: move more,
-        made: std.mem.replace(mut f.made, Map.new()), scaled: std.mem.replace(mut f.scaled, Map.new()), marked: f.marked, first: f.first,
+        made: std.mem.replace(mut f.made, Map.new()), scaled: std.mem.replace(mut f.scaled, Map.new()), marked: f.marked, first: f.first, overflow: f.page_overflow.clone(),
         movers: std.mem.take(mut f.movers), tinted: std.mem.replace(mut f.tinted, Set.new()), sprites: std.mem.take(mut f.sprites),
         last: std.mem.take(mut f.last), whose: std.mem.take(mut f.css.whose), problems: f.css.sheet.problems.clone(), fonts: f.fonts.len(),
     })
@@ -159,7 +160,7 @@ priv fn compare_old(d: Dom, mut f: Flow, move was: Spent) {
     }
     f.frames = std.mem.take(mut was.spare)
     if f.frames.cap() < was.frames.len() { f.frames.reserve(was.frames.len() + was.frames.len() / 16 + 100) }
-    f.old.push(Old { was: move was, at: move at, took: Vec.filled<bool>(n, false), to: move to, letters: Map.new() })
+    f.old.push(Old { was: move was, at: move at, took: Vec.filled<bool>(n, false), to: move to, firsts: Map.new() })
 }
 
 /// The number of a list item before there are any frames.
@@ -185,7 +186,7 @@ priv fn ended(mut f: Flow, kid: u32) { f.frames[kid.to_u64()].ends = f.frames.le
 @inline(never)
 priv fn take_over(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Option<u32>) -> u32 {
     let at: u32 = f.old[0].at[k.to_u64()]
-    if at == NO_NODE || !fits_here(f, id, at, container) || wants_letter(d, mut f, id) { return NO_NODE }
+    if at == NO_NODE || !fits_here(f, id, at, container) || wants_first(d, mut f, id) { return NO_NODE }
     let last: [u64; 3] = [u64.MAX, u64.MAX, 1]
     let node: u64 = f.old[0].was.frames[at.to_u64()].node.to_u64()
     if node < f.old[0].was.last.len() { last = f.old[0].was.last[node] }
@@ -201,33 +202,46 @@ priv fn take_over(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: O
     while lo < f.old[0].was.movers.len() && f.old[0].was.movers[lo].0 < end { let (m, node, code) = f.old[0].was.movers[lo]; f.movers.push((later(m, by), f.old[0].to[node.to_u64()], code)); lo += 1 }
     f.frames[kid.to_u64()].up = id
     f.marked = f.marked || f.old[0].was.marked
+    // Theirs works on the window, that of `<body>` unless `<html>` had its say. With `<html>` comes `<body>`.
+    if d.nodes[k.to_u64()].tag is "html" | "body" && f.page_overflow[0] == "visible" && f.page_overflow[1] == "visible" { f.page_overflow = f.old[0].was.overflow.clone() }
     part_from(mut f, kid)
     kid
 }
 
-/// Whether a box around what comes next still looks for its first letter, which could be in there.
+/// Whether a box around what comes next still looks for its first letter or its first line, which could be in there.
 @inline(never)
-priv fn wants_letter(d: Dom, mut f: Flow, id: u32) -> bool {
-    if !f.css.has_pseudo("first-letter") { return false }
-    let up: u32 = id
-    while up != NO_NODE {
-        let node: u32 = f.frames[up.to_u64()].node
-        if node != NO_NODE && node != 0 {
-            let from: u32 = f.old[0].letters.get(node) ?? (if f.css.speaks_of(d, node, "first-letter", holder_around(f, f.frames[up.to_u64()].up)) { up + 1 } else { NO_NODE })
-            while from != NO_NODE && from.to_u64() < f.frames.len() { from = if is_first(f, from, up) { NO_NODE } else { from + 1 } }
-            f.old[0].letters.insert(node, from)
-            if from != NO_NODE { return true }
+priv fn wants_first(d: Dom, mut f: Flow, id: u32) -> bool {
+    for line in [false, true] {
+        let what: str = if line { "first-line" } else { "first-letter" }
+        if !f.css.has_pseudo(what) { continue }
+        let up: u32 = id
+        while up != NO_NODE {
+            let node: u32 = f.frames[up.to_u64()].node
+            if node != NO_NODE && node != 0 {
+                let key: u64 = node.to_u64() * 2 + (if line { 1 } else { 0 })
+                let from: u32 = f.old[0].firsts.get(key) ?? (if f.css.speaks_of(d, node, what, holder_around(f, f.frames[up.to_u64()].up)) { up + 1 } else { NO_NODE })
+                while from != NO_NODE && from.to_u64() < f.frames.len() { from = if is_first(f, from, up, line) { NO_NODE } else { from + 1 } }
+                f.old[0].firsts.insert(key, from)
+                if from != NO_NODE { return true }
+            }
+            up = f.frames[up.to_u64()].up
         }
-        up = f.frames[up.to_u64()].up
     }
     false
 }
 
-/// Whether a frame is text in the flow of `top`.
-priv fn is_first(f: Flow, id: u32, top: u32) -> bool {
-    if f.frames[id.to_u64()].what != .Text || blank(f.frames[id.to_u64()].text) { return false }
+/// Whether a frame is text in the flow of `top`, or for a first line anything that makes one.
+priv fn is_first(f: Flow, id: u32, top: u32, line: bool) -> bool {
+    let what: What = f.frames[id.to_u64()].what
+    if !(what == .Text && !blank(f.frames[id.to_u64()].text)) && !(line && what is .Inline | .Atom) { return false }
     let k: u32 = id
-    while k != top && k != NO_NODE { if f.frames[k.to_u64()].out || floats(f, k) { return false }; k = f.frames[k.to_u64()].up }
+    while k != top && k != NO_NODE {
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.out || one.marker || one.marks_itself || one.own != NO_NODE || floats(f, k) { return false }
+        // The marker beside an item is in no line of it.
+        if one.up != NO_NODE && f.frames[one.up.to_u64()].mark_box == k { return false }
+        k = one.up
+    }
     true
 }
 
@@ -272,6 +286,9 @@ priv fn move_over(mut f: Flow, i: u64, by: i64) {
         if one.ends > 0 { one.ends = later(one.ends, by) }
         one.mark_box = later(one.mark_box, by)
         one.legend = later(one.legend, by)
+        one.first = later(one.first, by)
+        one.own = later(one.own, by)
+        for k in 0..one.lifts.len() { one.lifts[k].1 = later(one.lifts[k].1, by) }
         for k in 0..one.kids.len() { one.kids[k] = later(one.kids[k], by) }
         for k in 0..one.cells.len() { one.cells[k].frame = later(one.cells[k].frame, by) }
         for k in 0..one.parts.len() { one.parts[k].frame = later(one.parts[k].frame, by) }

@@ -49,8 +49,8 @@ Done:
 - `unicode.blood`, `unicode_data.blood`: what a character is. `perl bench/unicode.pl > unicode_data.blood` writes the tables.
 - `bidi.blood`: the order of text that runs both ways. `lines.blood`: from the text of a block to glyphs in order: fonts,
   directions, scripts, shaping across elements without edges, and the pieces of inline boxes in such a line.
-  Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character, and a second one for
-  `word-break: break-all`. Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
+  Where a line may end comes from `break_data.blood`: what Chromium does with every character but those of rare scripts, put in groups. `python3 bench/breaks.py > break_data.blood` writes it.
+  Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
 - Soft hyphens: `Cell.shy` is the width of the hyphen, which is there only when the line ends at it. The widest line, the narrowest width and evened-out lines count it.
 - `hyphen.blood`, `hyphen_data.blood`: `hyphens: auto` for English by TeX's American patterns (`python3 bench/hyphen.py .../hyphen.en > hyphen_data.blood`) and some 110 common words by themselves. Words with
   a capital, digit or apostrophe stay whole, and the last word of a block goes to the next line first, as in Chromium. `Cell.parted` marks such places. `boxes.py` can't check this: the Chromium of this machine has
@@ -93,6 +93,14 @@ Done:
   is around it (`Facts`). An element that changed is styled again by itself, and all in it and behind it only when a part of a selector before the last says something else of it. What an element hands down has a number (`Kept.look`); its kids are
   styled again when that is another one, and what is in a container when its size is (`Holder.mark`). Another window or other sheets, a change of `<html>`, or `@scope` anywhere on the page: all is styled again. With shadows an element is held against itself in the tree as it is shown and as it is written, and a host from inside its shadow too; a new shadow with a sheet still has everything styled again (`Reading.serves`). What a style newly comes to depend on has to go in
   `kept_for` as well. The test in `renew_tests.blood` holds changed pages against new ones: sweep it with `--seeds` after any change in the cascade. On the front page of Tailwind a change now takes 35 ms (77 before), of which 15 styles are made again in place of some 2,600.
+- `reuse.blood`: a new layout of a live page takes over the frames of elements in which nothing changed. `Page.unlay(true)` keeps the last layout (`Spent`), `compare_old` finds what is the same by `Cascade.since` and `Cascade.last`, `take_over` and `move_over` move the
+  frames, `wake` has one laid out from the inside after all, and `say_again` repeats its reports. `Frame.aged` is 4 for a frame that was taken over. The test "that takes over" holds such layouts against new ones: after changes in layout sweep
+  `blood test --seeds 0:5000 --engine native --release -k "that takes over"`.
+  A new field of `Frame` that holds the number of a frame has to go through `later` in `move_over`, one that holds the number of a style through `drop_styles`. What a frame remembers and goes by what is around it (floats, the height of the parent, `Frame.tall`) has to be refused in `stays_out`
+  or `fits_here`, or forgotten in `part_from`, `told_height` or `inner_spans`. What a layout newly takes from the `Dom` beside its nodes (as `Dom.parts`) is compared in `alike_itself`.
+  `Frame.shoved`: its own lines were moved by scrolling. `Frame.lent`: the first letter or the first line of a box further out is in it; `wants_first` keeps out what could come to hold one. `Page.before` holds places only while the styles stay in the layout (`save_before`).
+  Million instructions for a change, on 25 December 2026, before `::first-line` was merged, without taking over and with it: a text on the front page of Tailwind 326 and 88, GitHub 683 and 283, Nuxt 452 and 130, 2,000 rows 1,668 and 105, a grid 470 and 54.
+  Known: the last bit of a place can differ, so `shown` of a turned box may be 0.001 off from a new layout.
 - `layout.blood`: blocks with meeting margins, lines of text, flex, positioned boxes, `@container`
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
   controls, `aspect-ratio`, `align-content` on blocks. Boxes hang in one list of `Frame`s; `lay` answers with a height and
@@ -126,7 +134,7 @@ Done:
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
-  What counts in a list is what is drawn as an item, whatever element it is, as in Chromium (`count_items`), so that asks for the styles of a list before its boxes are there. A marker stands beside the first line, so it moves with floats before the item (`pushed_by_floats`). `::before` and `::after` can be items, with the number 0.
+  What counts in a list is what is drawn as an item, whatever element it is, as in Chromium (`count_items`), so that asks for the styles of a list before its boxes are there. Items without a list around them count by what they stand in (`list_of`), and only those with the same one. A marker stands beside the first line, so it moves with floats before the item (`pushed_by_floats`). `::before` and `::after` can be items, with the number 0.
   Without a report: `counter-increment` and the like on `list-item` do not change the numbers of markers.
 - `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used.
 - Whole pixels as in Chromium: a baseline is rounded in two steps (`settled`, `has_box`), a solid or double line under text by itself. Transforms that only move keep the fraction (`only_moves`); other ones, `contain: paint`,
@@ -138,6 +146,15 @@ Done:
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
 - `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
+- White space at the end of a line: `Cell.kept` marks spaces that stay (`pre-wrap` lets them hang, `break-spaces` does not). Tabs count from the edge of the block, and `tab-size` may be a length. `Cell.gaps` says where `text-align: justify` may put room, by `text-justify` (`TextStyle.spread`).
+- `first_line.blood`: `::first-line`. The inline elements and the text of a block get twins with the look of the first line, in one frame (`Frame.first`) that stands for the pseudo-element. The text is shaped twice: the first line is broken on the cells of the twins, and what follows goes on with the plain
+  ones from the same character (`Cell.at`, `joined_at`). `Frame.own` leads from a twin to the real frame, so whatever compares the `frame` of a `Cell` or `Part` with an element has to ask `own_of`. The narrowest and widest width count all text as if it stood on the first line, as in Chromium. What does nothing there is reported
+  (`for_first_line`), and so is `text-wrap: balance` or `pretty` next to it. Without a report: first text in a container of queries.
+- `vertical-align` on an inline element goes by everything in it (`lifts_of`, `Frame.lifts`, `raised`), `top` and `bottom` too. Not right yet: `top` and `bottom` inside a box that is itself raised.
+- Lines under text that come from an element around the block go by the size of the block's own text (`underline`), as in Chromium.
+- Elements with `display: contents` count nothing themselves and let counters through. `list-style-type: ""` gives no marker. A font name without quotes has to be made of identifiers: `Font Awesome 5 Free` is not valid.
+- `system-ui`, `sans-serif` and the like are the host's first family that is not of one width (`host_family`), so names after them are not tried, and a `@font-face` of that name is not taken for it. An instance of a variable font knows its size and whether it was made for slanted text (`Font.size`, `Font.leans`).
+- Which letter stands where (`spots_in` in `live_pick.blood`) goes word by word: glyphs are shared out over the letters that show, and cells for hyphens (`is_written`) and characters nothing is drawn for (`is_unseen`) are passed over.
 - `casing.blood`: `text-transform`: a word starts after anything but letters and digits (`hello-world` becomes `Hello-World`, as in Chromium), also over the edges of inline elements, and by the capitals of all of Unicode. Rules for single languages are not there.
 - `told_height` is `asked_height` with limits that ask for the height of the content (`min-height: max-content`): use it wherever there is a `Dom`. On a flex box or grid with a height of its own Chromium takes that height for the content's, and this does not. `safe` and `unsafe` stay in the style as written: ask `align_of` and `justify_of`, and `safely` for the room.
 - Percentages for heights in a cell go by its height only when the cell or the table has a height of its own (`TableWork.set`), as in Chromium; `Room.base` tells the cell what they refer to. `max-width` on a cell holds back what its column asks for.
@@ -158,6 +175,7 @@ Done:
 - `dom/57-units.js`: `CSSUnitValue`, sums of them and `CSS.px()`, as far as timelines need them. No `attributeStyleMap`.
 - `repaint.blood`: a frame that changes only what is painted goes without a layout (`settle_owed`, `tint_all`). Not where text next to a marker, `::first-letter` or `::first-line` changes colour. The test "frames that only paint" holds such frames against a new layout: sweep it with `--seeds --release` after
   changes in the cascade or in painting. With boxes tied to others or cut into columns it only gives up when one moves that something goes by, or that is in columns or has them in it. After a layout `Page.aged` says that something may have to set off (`set_off`, `seen_moves`): whoever lays out by another way has to see to that too. `Live.watch` and `Live.owed` belong to one window, `Live.still` to all; `Doc.left` is one list with the window of each node.
+  Such a frame brings `Flow.last` up to date (`Flow.tinted`), and `Roped.clear` too; `Page.stir` has the next layout look at an element again. `let_loose` puts sticky boxes, and what goes along with them, back where the flow has them.
 - `Faced.names`: fonts made for one layout serve the next, so an animated `font-weight` shows every weight. Every new weight costs a second layout.
 - `stretch` as a size is worked out in `fill_room` as `100%` less margins, borders and padding. `sibling-index()` and `sibling-count()` are numbers like any other (`Around.nth`), looked up only when the page uses them.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
@@ -171,7 +189,7 @@ Done:
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF, unless `image-orientation: none` asks otherwise (`find_shot` keeps a second `Picture`). `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
-- `::first-letter` is looked for in the boxes in it (`first_text`), with all marks beside it and accents on it. `::first-line` is reported.
+- `::first-letter` is looked for in the boxes in it (`first_text`), with all marks beside it and accents on it. For `::first-line` see `first_line.blood`.
 - `@supports` (`supports_holds`) answers by what is there; what nobody knows but is written well is false without a report. `supports_loose` is for where a declaration may stand without brackets.
 - Custom properties that need each other in a circle have no value (`open` in `resolve_custom`); names are kept without their escapes.
 - `Picture.told` says which sides an SVG gives itself. One without a shape is laid out as 300 by 150 but drawn as large as its place. `file.svg#name` shows that `<view>` (`show_view`).
@@ -262,7 +280,7 @@ Done:
 - `live_match.blood`: selectors on a `Doc`, for `querySelector` and the like. `live_tree.blood`: what `Node` and `Element` do with the tree; the comments `/// dom:` say under which name.
 - `live.blood`: `App`, a page with its scripts, for a host that has a clock, a pointer and keys: `load`, `run` (does what is due and says when there is something again), `asks` and `answer` for files, `fetch` and going
   elsewhere, `pointer`, `key`, `text`, `wheel`, `resize`, `said` (the console, and what a script asked for that is missing here), `draw`, `inspect`, `script`. Nothing happens by itself: same input, same page, so random numbers
-  come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too, unless the host gives another (`seed`). A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved, all of it.
+  come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too, unless the host gives another (`seed`). A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved; what did not change is taken over (`reuse.blood`).
 - `dom/*.js` is what is easier in JavaScript: classes, events, forms, timers, `fetch`, watchers. All files are one scope and go in the order of their names. What needs the tree or the layout is in Blood: a comment `/// dom: Class.name`
   or `/// dom: .name` (then it is `n.name` in the scripts) above a function that takes the `Doc` first, `/// app:` above one that takes the engine. After a change in either:
   `sh bench/dom.sh`, which writes `dom_natives.blood` and `dom_code.blood`: the scripts as steps, read when leech is built (`js/pack.blood`), so that a page does not have to. What is missing calls `n.missing`, so that it is said.
@@ -442,6 +460,9 @@ Of what lies over what: 1,200 random stacks of coloured boxes of 120 by 120 with
 transforms, scrolled 0 to 90, against Chromium's pixels: 5 have more than 30 pixels off by over 40 of 255. Boxes in the flow inside a sticky box
 that is moved count for the height of the page as if it were not, as in Chromium. `contain` is done, but for `style`.
 
+Of text in web-platform-tests, on 25 December 2026, reference tests passed and failed, of those the Chromium of this machine passes or not: `css-text` 1,097 and 427, `css-pseudo` 151 and 109, `css-inline` 99 and 60, `css-fonts` 243 and 125, `css-text-decor` 128 and 120, `css-content` 60 and 8, `css-lists` 90 and 112, `css-counter-styles` 48 and 371, and of `CSS2` `text` 339 and 70, `selectors` 465 and 14,
+`fonts` 140 and 20, `linebox` 109 and 2, `lists` 145 and 11, `generated-content` 207 and 19. Of `::first-line`: 13 of 400 random paragraphs have a box off, of `vertical-align` on nested inline boxes 36 of 400.
+
 After that, 7,500 damaged layouts with a wider list of properties, and 24,000 more with floats, fixed and sticky boxes, scrolled: no failures.
 
 Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<svg>`, linear gradients and inheritance, against Chromium's
@@ -608,6 +629,7 @@ and net, providers supplied by the host, a very fast cold start.
 - What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
-- `./check.sh` starts some 25 test builds at once. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
+- `./check.sh` runs a dozen test builds side by side. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
+- `check.sh` runs its tests in two groups and "that takes over" by itself at the end, as together they take more memory than there may be. A new sweep goes in a group that has room.
 - `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
 - Reports must be true: say what was measured, where, and what was not tried.

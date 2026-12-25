@@ -7,6 +7,8 @@ namespace leech
 priv struct Step {
     priv kind: CellKind,
     priv frame: u32,
+    /// Which character or element of the text it is, counted from 1.
+    priv at: u32 = 0,
     priv c: u32 = 0,
     /// What Unicode says of the character, and the bidi class it counts as.
     priv info: u64 = 0,
@@ -34,7 +36,11 @@ priv struct Row {
     priv both: bool = false,
     /// Some text in it has `hyphens: auto`.
     priv auto: bool = false,
+    priv at: u32 = 0,
 }
+
+/// Counts what was put in last.
+priv fn stamp(mut row: Row) { row.at += 1; let n: u64 = row.steps.len(); while n > 0 && row.steps[n - 1].at == 0 { n -= 1; row.steps[n].at = row.at } }
 
 priv fn add_ghost(mut row: Row, id: u32, way: u64) { row.steps.push(Step { kind: .Open, frame: id, way, ghost: true }); row.both = true }
 
@@ -63,6 +69,7 @@ priv fn end_paragraph(mut row: Row, id: u32) {
 priv fn gather(f: Flow, id: u32, mut row: Row) {
     let nowrap: bool = f.look(id).text.nowrap
     for k in f.frames[id.to_u64()].kids {
+        stamp(mut row)
         let one: view Frame = f.frames[k.to_u64()]
         // It takes no room, but where it is written counts, and for the direction it is a sign like any other.
         if one.out || floats(f, k) { row.steps.push(Step { kind: .Wall, frame: k, way: ON }); continue }
@@ -76,6 +83,7 @@ priv fn gather(f: Flow, id: u32, mut row: Row) {
                 let back: bool = f.look(k).text.rtl
                 row.steps.push(Step { kind: .Open, frame: k, way: BN, w: if back { e.mr + e.r } else { e.ml + e.l } })
                 gather(f, k, mut row)
+                stamp(mut row)
                 row.steps.push(Step { kind: .Close, frame: k, way: BN, w: if back { e.ml + e.l } else { e.mr + e.r } })
                 for z in 0..own.len() { add_ghost(mut row, id, close_of(own[own.len() - 1 - z])); row.open.truncate(row.open.len() - 1) }
             },
@@ -106,9 +114,11 @@ priv fn gather_text(f: Flow, id: u32, mut row: Row) {
     for raw in f.frames[id.to_u64()].text.chars() {
         let c: u32 = raw
         let white: bool = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12
+        stamp(mut row)
         if c == '\r' { continue }
         if c == '\n' && lines { end_paragraph(mut row, id); continue }
-        if white && !keep { if row.gap { continue }; c = ' ' }
+        // Where one is left out the line may end all the same.
+        if white && !keep { if row.gap { if !t.nowrap { step_split(mut row) }; continue }; c = ' ' }
         let info: u64 = kind_of(c)
         row.gap = white && !keep
         if c == 0x200B && !t.nowrap { step_split(mut row) }
@@ -119,10 +129,44 @@ priv fn gather_text(f: Flow, id: u32, mut row: Row) {
         if t.wide { c = full_width(c); info = kind_of(c) }
         let way: u64 = bidi_in(info)
         if way is R | AL | AN || (way >= LRE) { row.both = true }
-        row.steps.push(Step { kind: if c == '\t' { .Tab } else if c == ' ' { .Space } else { .Glyph }, frame: id, c, info, way, split: white && !t.nowrap, mask })
+        row.steps.push(Step { kind: if c == '\t' { .Tab } else if c == ' ' { .Space } else { .Glyph }, frame: id, c, info, way, split: (white || t.space == "break-spaces" && is_fixed_space(c)) && !t.nowrap, mask })
         for x in more[1..3] { if x != 0 { let v: u32 = if t.wide { full_width(x) } else { x }; let info: u64 = kind_of(v); row.steps.push(Step { kind: .Glyph, frame: id, c: v, info, way: bidi_in(info), mask }) } }
     }
 }
+
+/// Whether `text-align: justify` puts room on both sides of a character, as between words: Chinese and Japanese ones and what goes with them.
+priv fn fills_out(c: u32) -> bool {
+    c >= 0x2E80 && c <= 0x9FFF || c >= 0xF900 && c <= 0xFAFF || c >= 0xFE10 && c <= 0xFE6B || c >= 0xFF01 && c <= 0xFF9F || c >= 0xFFE0 && c <= 0xFFEE || c >= 0x20000 && c <= 0x3FFFF || c >= 0x1F100 && c <= 0x1F6FF || c >= 0x1F900 && c <= 0x1FAFF
+        || c >= 0x2460 && c <= 0x24FF || c is 0x203B | 0x2103 | 0x2109 | 0x2116
+}
+
+/// The room that `justify` gives a line: how much in how many places, and whether the last thing on the line had some behind it.
+@derive(Copy)
+priv struct Filling { priv by: f64 = 0.0, priv left: u64 = 0, priv behind: bool = true }
+
+/// The room before a cell and after it. Asked for all cells of a line in the order they are drawn, without room (`left` at its largest) to count.
+priv fn room_around(mut g: Filling, c: Cell) -> (f64, f64) {
+    if c.gaps == 0 { if !c.tied && c.kind is .Glyph | .Space | .Atom { g.behind = false }; return (0.0, 0.0) }
+    let lead: f64 = if c.gaps == 2 && !g.behind { take_room(mut g) } else { 0.0 }
+    g.behind = true
+    (lead, take_room(mut g))
+}
+
+priv fn take_room(mut g: Filling) -> f64 { if g.left == 0 { 0.0 } else { g.left -= 1; g.by } }
+
+/// How `free` is shared out over a line.
+priv fn filling_of(cells: Vec<Cell>, from: u64, end: u64, free: f64) -> Filling {
+    let g: Filling = Filling { left: MANY }
+    for i in from..end { let _ = room_around(mut g, cells[i]) }
+    let n: u64 = MANY - g.left
+    // Nothing goes behind the last one.
+    if g.behind && n > 0 { n -= 1 }
+    if n == 0 { Filling {} } else { Filling { by: free / n.to_f64(), left: n } }
+}
+priv const MANY: u64 = 1_000_000_000
+
+/// The spaces of a fixed width between which `break-spaces` ends a line.
+priv fn is_fixed_space(c: u32) -> bool { c == 0x3000 || c == 0x1680 || c == 0x205F || c >= 0x2000 && c <= 0x200A && c != 0x2007 }
 
 /// `text-transform: full-width`: as wide as a Chinese character.
 priv fn full_width(c: u32) -> u32 {
@@ -142,17 +186,28 @@ priv fn shape_once(d: Dom, mut f: Flow, id: u32) {
     if f.frames[id.to_u64()].shaped { return }
     let who: u32 = f.css.who
     f.css.who = node_over(f, id)
-    shape_now(d, mut f, id)
+    let cells: Vec<Cell> = shape_from(d, mut f, id, id)
+    let top: u32 = f.frames[id.to_u64()].first
+    if top != NO_NODE {
+        let head: Vec<Cell> = shape_from(d, mut f, id, top)
+        f.frames[top.to_u64()].cells = move head
+        f.frames[top.to_u64() + 1].cells = cells.clone()
+    }
+    f.frames[id.to_u64()].cells = move cells
+    f.frames[id.to_u64()].shaped = true
     f.css.who = who
 }
 
-@inline(never)
-priv fn shape_now(d: Dom, mut f: Flow, id: u32) {
+/// The cells for the text in block `id`, or for that in `from` when it stands for the first line of it.
+priv fn shape_from(d: Dom, mut f: Flow, id: u32, from: u32) -> Vec<Cell> {
     let row: Row = Row { gap: f.frames[id.to_u64()].control == "" }
+    if from != id { row.steps.push(Step { kind: .Open, frame: from, way: BN }) }
     // A block that turns its whole text around.
     let own: Vec<u64> = if f.look(id).bidi is "bidi-override" | "isolate-override" { [if f.look(id).text.rtl { RLO } else { LRO }] } else { [] }
     for way in own { add_ghost(mut row, id, way); row.open.push(way) }
-    gather(f, id, mut row)
+    gather(f, from, mut row)
+    stamp(mut row)
+    if from != id { row.steps.push(Step { kind: .Close, frame: from, way: BN, at: row.at }) }
     if f.look(id).text.rtl || f.look(id).bidi == "plaintext" { row.both = true }
     pick_fonts(f, mut row.steps)
     for x in row.steps {
@@ -168,8 +223,7 @@ priv fn shape_now(d: Dom, mut f: Flow, id: u32) {
     let cells: Vec<Cell> = shape_steps(d, mut f, row.steps)
     let last: u32 = NO_NODE
     for x in row.steps { if x.kind == .Glyph && x.frame != last { last = x.frame; check_text(mut f, d, last) } }
-    f.frames[id.to_u64()].cells = move cells
-    f.frames[id.to_u64()].shaped = true
+    cells
 }
 
 // ── fonts ───────────────────────────────────────────────────────────────────────────────────
@@ -321,7 +375,7 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
     let i: u64 = 0
     while i < steps.len() {
         let x: Step = steps[i]
-        if !is_text(x) { add_other(x, mut last, mut out); i += 1; continue }
+        if !is_text(x) { add_other(f, x, mut last, mut out); i += 1; continue }
         let run: Vec<Letter> = []
         let from: u64 = i
         let k: u64 = i
@@ -350,10 +404,10 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
         let next: u64 = from
         for q in 0..run.len() {
             let y: Letter = run[q]
-            while next < y.step.to_u64() { if steps[next].part && ends_glyph(steps, next, y.step.to_u64()) { add_hyphen(f, steps[next], mut out, if next >= end { 2 } else { 1 }) }; if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
+            while next < y.step.to_u64() { if steps[next].part && ends_glyph(steps, next, y.step.to_u64()) { add_hyphen(f, steps[next], mut out, if next >= end { 2 } else { 1 }) }; if !is_text(steps[next]) { add_other(f, steps[next], mut last, mut out) }; next += 1 }
             add_cell(f, steps[y.step.to_u64()], y, mut last, mut out)
         }
-        while next < i { if !is_text(steps[next]) { add_other(steps[next], mut last, mut out) }; next += 1 }
+        while next < i { if steps[next].part && next + 1 == i { add_hyphen(f, steps[next], mut out, if next >= end { 2 } else { 1 }) }; if !is_text(steps[next]) { add_other(f, steps[next], mut last, mut out) }; next += 1 }
     }
     settle_hyphens(mut out)
     out
@@ -377,10 +431,11 @@ priv fn same_type(f: Flow, a: u32, b: u32) -> bool {
     s.size == t.size && s.spacing == t.spacing && s.word_spacing == t.word_spacing && wishes(s) == wishes(t) && f.look(a).vertical == f.look(b).vertical
 }
 
-priv fn add_other(x: Step, mut last: u32, mut out: Vec<Cell>) {
-    if x.ghost { if x.split { may_split(mut out) }; if walls_off(x.way) { out.push(Cell { kind: .Wall, frame: x.frame, level: x.level }) }; return }
+priv fn add_other(f: Flow, x: Step, mut last: u32, mut out: Vec<Cell>) {
+    if x.ghost { if x.split { may_split(mut out) }; if walls_off(x.way) { out.push(Cell { kind: .Wall, frame: x.frame, at: x.at, level: x.level }) }; return }
     if !(x.kind is .Open | .Close | .Wall) { last = 0 }
-    out.push(Cell { kind: x.kind, frame: x.frame, w: x.w, split: x.split, level: x.level })
+    if x.kind == .Atom && wraps_after(f, out, f.frames[x.frame.to_u64()].up) { may_split(mut out) }
+    out.push(Cell { kind: x.kind, frame: x.frame, at: x.at, w: x.w, split: x.split, level: x.level, tied: x.kind == .Wall && f.frames[x.frame.to_u64()].out })
 }
 
 /// Whether nothing comes after a space but a forced break.
@@ -398,7 +453,7 @@ priv fn add_hyphen(f: Flow, x: Step, mut out: Vec<Cell>, parted: u8) {
     let all: f64 = 0.0
     for (_, _, w) in sign { all += w }
     let left: u64 = sign.len()
-    for (font, glyph, w) in sign { left -= 1; out.push(Cell { kind: .Hidden, frame: x.frame, font, glyph, split: left == 0, level: x.level, parted, shy: if left == 0 { all } else { -1.0 - std.f64.max(w, 0.001) } }) }
+    for (font, glyph, w) in sign { left -= 1; out.push(Cell { kind: .Hidden, frame: x.frame, at: x.at, font, glyph, split: left == 0, level: x.level, parted, shy: if left == 0 { all } else { -1.0 - std.f64.max(w, 0.001) } }) }
 }
 
 /// The hyphen that shows where a word is parted: the font, glyph and width of its letters.
@@ -420,7 +475,7 @@ priv fn settle_hyphens(mut cells: Vec<Cell>) {
         if cells[i].shy < 0.0 { continue }
         let k: u64 = i + 1
         while k < cells.len() && cells[k].kind is .Open | .Close | .Wall { k += 1 }
-        if k == i + 1 && k < cells.len() && cells[k].kind == .Space && cells[k].frame == cells[i].frame { cells[i].split = false } else if k == cells.len() || cells[k].kind is .Space | .Tab | .Newline { cells[i].shy = -1.0; cells[i].split = false }
+        if k == i + 1 && k < cells.len() && trails(cells[k]) && cells[k].frame == cells[i].frame { cells[i].split = false } else if k == cells.len() || cells[k].kind is .Space | .Tab | .Newline { cells[i].shy = -1.0; cells[i].split = false }
     }
 }
 
@@ -434,6 +489,15 @@ priv fn may_split(mut out: Vec<Cell>) {
     if n > 0 { out[n - 1].split = true }
 }
 
+/// Lets a line end before the quote that was put in last.
+priv fn split_quote(mut out: Vec<Cell>) {
+    let n: u64 = out.len()
+    while n > 0 && out[n - 1].kind != .Glyph { n -= 1 }
+    if n > 1 { let after: Vec<Cell> = out[n - 1..out.len()].to_vec(); out.truncate(n - 1); may_split(mut out); for c in after { out.push(c) } }
+}
+
+priv fn follows_atom(out: Vec<Cell>) -> bool { let n: u64 = out.len(); while n > 0 && out[n - 1].kind is .Open | .Close | .Wall { n -= 1 }; n > 0 && out[n - 1].kind == .Atom }
+
 /// Lets no line end at the last soft hyphen.
 priv fn shut_hyphen(mut out: Vec<Cell>) {
     let n: u64 = out.len()
@@ -446,7 +510,7 @@ priv fn shut_hyphen(mut out: Vec<Cell>) {
 priv fn wraps_after(f: Flow, out: Vec<Cell>, frame: u32) -> bool {
     let n: u64 = out.len()
     while n > 0 && out[n - 1].kind is .Open | .Close | .Wall { n -= 1 }
-    let one: u32 = if n > 0 { out[n - 1].frame } else { frame }
+    let one: u32 = if n > 0 { let c: Cell = out[n - 1]; if c.kind == .Atom { f.frames[c.frame.to_u64()].up } else { c.frame } } else { frame }
     if !f.look(one).text.nowrap { return true }
     if one == frame { return false }
     let around: Vec<u32> = []
@@ -454,6 +518,16 @@ priv fn wraps_after(f: Flow, out: Vec<Cell>, frame: u32) -> bool {
     let k: u32 = frame
     while k != NO_NODE && !around.contains(k) { k = f.frames[k.to_u64()].up }
     k != NO_NODE && !f.look(k).text.nowrap
+}
+
+/// How wide the spaces are that a tab stands for: those of the block it is in.
+priv fn tab_unit(f: Flow, id: u32, w: f64) -> f64 {
+    let k: u32 = id
+    while f.frames[k.to_u64()].up != NO_NODE && f.frames[k.to_u64()].what is .Inline | .Text { k = f.frames[k.to_u64()].up }
+    let t: view TextStyle = f.look(k).text
+    if f.fonts.len() == 0 { return w + t.word_spacing }
+    let one: view Font = f.fonts[f.faces[f.frames[k.to_u64()].style.to_u64()].to_u64()]
+    one.advance(one.glyph(' ')) * cut_size(t.size) / one.upem + t.spacing + t.word_spacing
 }
 
 /// Works out the width of a letter and whether a line may end around it.
@@ -470,10 +544,10 @@ priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>)
     if y.hidden || (f.fonts.len() == 0 && is_hidden(y.kind)) {
         if y.split { may_split(mut out); last = 0 }
         if y.c == 0x200D || y.c == 0x2060 || y.c == 0xFEFF { last = 0x2060 }
-        if walls_off(x.way) { out.push(Cell { kind: .Wall, frame: x.frame, level: x.level }) }
+        if walls_off(x.way) { out.push(Cell { kind: .Wall, frame: x.frame, at: x.at, level: x.level }) }
         // It counts where a line would be empty, between text that runs different ways, and after a space, which is
         // then not at the end of a line.
-        else { let n: u64 = out.len(); while n > 0 && out[n - 1].kind is .Open | .Close | .Wall { n -= 1 }; if n == 0 || out[n - 1].kind is .Space | .Newline || out[n - 1].level != x.level { out.push(Cell { kind: .Hidden, frame: x.frame, level: x.level }) } }
+        else { let n: u64 = out.len(); while n > 0 && out[n - 1].kind is .Open | .Close | .Wall { n -= 1 }; if n == 0 || out[n - 1].kind is .Space | .Newline || out[n - 1].level != x.level { out.push(Cell { kind: .Hidden, frame: x.frame, at: x.at, level: x.level }) } }
         return
     }
     // Part of what is before it, which no line and no space comes between.
@@ -487,11 +561,16 @@ priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>)
         if !white && !splits_between(0x65E5, y.c) { shut_hyphen(mut out) }
         last = 0
     }
-    if !tied && last != 0 && !white && splits_asked(t, last, y.c) && wraps_after(f, out, x.frame) { may_split(mut out) }
+    if !tied && !white && (if last == 0 { follows_atom(out) } else { splits_asked(t, last, y.c) }) && wraps_after(f, out, x.frame) { may_split(mut out) }
+    if last == OPEN_QUOTE && !tied && is_wide(y.c) && !t.nowrap { split_quote(mut out) }
     if y.c == ' ' || y.c == 0xA0 { w += t.word_spacing }
+    if white && t.line_break == "anywhere" && t.space == "break-spaces" && last != 0 && !t.nowrap { may_split(mut out) }
     if tied && y.split && !white { let n: u64 = out.len(); out[n - 1].split = false }
-    let kind: CellKind = if y.c == '\t' { .Tab } else if y.c == ' ' { .Space } else { .Glyph }
-    out.push(Cell { kind, frame: x.frame, font: x.font, glyph: y.glyph, w, dx: if kind == .Tab { t.tab * w } else { y.dx * k }, dy: if kind == .Tab { w / 2.0 } else { y.dy * k }, split: y.split, level: x.level, tied, loose: if t.nowrap { 0 } else if t.over_wrap == "anywhere" || t.word_break == "break-word" { 2 } else if t.over_wrap != "normal" { 1 } else { 0 } })
+    // The gap behind a letter is not between it and its accents.
+    let back: f64 = if tied && is_mark(y.kind) && x.level % 2 == 0 && !joins_letters(x.script) { t.spacing } else { 0.0 }
+    let kind: CellKind = if y.c == '\t' { .Tab } else if y.c == ' ' || y.c == 0x3000 { .Space } else { .Glyph }
+    let kept: u8 = if kind == .Glyph { 0 } else if (t.nowrap || t.space == "break-spaces") && (keeps_space(f, x.frame) || y.c == 0x3000) { 3 } else if y.c == 0x3000 { 1 } else if keeps_space(f, x.frame) { 2 } else { 0 }
+    out.push(Cell { kind, frame: x.frame, at: x.at, font: x.font, glyph: y.glyph, w, dx: if kind == .Tab { if t.tab < 0.0 { -t.tab } else { t.tab * tab_unit(f, x.frame, w) } } else { y.dx * k - back }, dy: if kind == .Tab { w / 2.0 } else { y.dy * k }, split: y.split, level: x.level, tied, kept, gaps: if tied || t.spread == "none" { 0 } else if white || y.c == 0xA0 || t.spread == "inter-character" { 1 } else if y.c > 0x203A && t.spread == "auto" && fills_out(y.c) { 2 } else { 0 }, loose: if t.nowrap { 0 } else if t.over_wrap == "anywhere" || t.word_break == "break-word" { 2 } else if t.over_wrap != "normal" { 1 } else { 0 } })
     if !is_mark(y.kind) { last = after_letter(last, y.last) }
 }
 
@@ -515,7 +594,7 @@ priv fn is_empty(f: Flow, cells: Vec<Cell>, at: u64, to: u64, end: u64) -> bool 
     for i in at + 1..to {
         let c: Cell = cells[i]
         if c.kind == .Close && c.frame == cells[at].frame { return true }
-        if !(c.kind is .Open | .Close | .Wall) && !(i >= end && c.kind == .Space && !keeps_space(f, c.frame)) { return false }
+        if !(c.kind is .Open | .Close | .Wall) && !(i >= end && c.kind == .Space && c.kept == 0) { return false }
     }
     false
 }
@@ -523,13 +602,17 @@ priv fn is_empty(f: Flow, cells: Vec<Cell>, at: u64, to: u64, end: u64) -> bool 
 /// Gives the cells from `from` to `to` their places from left to right, starting at `x`. From `end` on there
 /// are only spaces that hang out of the line. Answers with the cells in the order they are drawn.
 @inline(never)
-priv fn place_both_ways(mut f: Flow, home: u32, mut cells: Vec<Cell>, from: u64, to: u64, end: u64, own: u8, begin: f64, base: f64, spread: f64, cw: f64, mut parts: Vec<Part>) -> Vec<u64> {
+priv fn place_both_ways(mut f: Flow, home: u32, mut cells: Vec<Cell>, from: u64, to: u64, end: u64, own: u8, begin: f64, base: f64, filling: Filling, cw: f64, lifts: Vec<(u32, f64)>, mut parts: Vec<Part>) -> Vec<u64> {
     let x: f64 = begin
     let at: Vec<u64> = []
     let levels: Vec<u8> = []
     let pieces: Vec<Piece> = []
     // Spaces at the end that take no room.
     let loose: Vec<u64> = []
+    let bare: u64 = bare_from(cells, end, to)
+    // Spaces at the end go by the direction of the block, also where they are kept like letters.
+    let last: u64 = end
+    while last > from && cells[last - 1].kind is .Space | .Tab | .Open | .Close { last -= 1 }
     let found: Map<u32, u64> = Map.new()
     for i in from..to {
         let c: Cell = cells[i]
@@ -541,9 +624,9 @@ priv fn place_both_ways(mut f: Flow, home: u32, mut cells: Vec<Cell>, from: u64,
             if c.carry == 2 {} else if c.kind == .Open { pieces[n].starts = true } else { pieces[n].ends = true }
             if !empty { continue }
         }
-        if i >= end && c.kind == .Space && !keeps_space(f, c.frame) { loose.push(i); continue }
+        if i >= bare && c.kind == .Space { loose.push(i); continue }
         at.push(i)
-        levels.push(if (i >= end && !(c.kind == .Wall && f.frames[c.frame.to_u64()].out)) || c.kind is .Tab | .Newline { own } else { c.level })
+        levels.push(if (i >= last && !(c.kind == .Wall && f.frames[c.frame.to_u64()].out)) || c.kind is .Tab | .Newline { own } else { c.level })
         if c.kind == .Tab { let k: u64 = at.len() - 1; while k > 0 && cells[at[k - 1]].kind == .Space { k -= 1; levels[k] = own } }
     }
     let order: Vec<u64> = [at[k] for k in drawn_order(levels)]
@@ -559,6 +642,7 @@ priv fn place_both_ways(mut f: Flow, home: u32, mut cells: Vec<Cell>, from: u64,
         }
     }
     let open: Vec<Part> = []
+    let g: Filling = filling
     for k in 0..=order.len() {
         let kept: u64 = 0
         if k < order.len() { while kept < open.len() && kept < chains[k].len() && open[kept].frame == chains[k][kept] { kept += 1 } }
@@ -585,22 +669,23 @@ priv fn place_both_ways(mut f: Flow, home: u32, mut cells: Vec<Cell>, from: u64,
             pieces[n].done += 1
             let (a, b) = inline_reach(f, id)
             if first { x += m.ml }
-            open.push(Part { frame: id, x, y: base - raised(f, id, home) - a - m.t, w: 0.0, h: a + b + m.t + m.b, first, last: false })
+            open.push(Part { frame: id, x, y: base - raised(f, id, home, lifts) - a - m.t, w: 0.0, h: a + b + m.t + m.b, first, last: false })
             if first { x += m.l }
         }
         let i: u64 = order[k]
         let frame: u32 = cells[i].frame
         cells[i].x = x
-        cells[i].y = base - raised(f, frame, home)
+        cells[i].y = base - raised(f, frame, home, lifts)
         if cells[i].kind == .Open { continue }
         if cells[i].kind == .Atom {
             let m: Edges = edges(f.look(frame), cw)
-            let (a, _) = atom_reach(f, frame, home, cw)
+            let (a, _) = atom_reach(f, frame, home, cw, lifts)
             f.frames[frame.to_u64()].x = x + m.ml
             f.frames[frame.to_u64()].y = base - a + m.mt
         }
-        x += cells[i].w
-        if cells[i].kind == .Space && i < end { x += spread }
+        let (lead, behind): (f64, f64) = if i < end { room_around(mut g, cells[i]) } else { (0.0, 0.0) }
+        cells[i].x += lead
+        x += lead + cells[i].w + behind
     }
     for i in loose { cells[i].x = if own == 1 { begin } else { x }; cells[i].y = base }
     order
