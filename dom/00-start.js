@@ -16,8 +16,8 @@ const S = n.shared();
 S.busy ??= 0;
 const asJob = queueMicrotask;
 // What wants to run when the promises have had their turn.
-const tidy = { f: null };
-function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } if (tidy.f) tidy.f(); } }
+const tidy = { f: null, after: null };
+function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } if (tidy.f) tidy.f(); if (tidy.after) { const f = tidy.after; tidy.after = null; f(); } } }
 // Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
 function afterJobs() {
   if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 2) if (lonely(l[i + 1], l[i])) n.sayLonely(l[i + 1]); }

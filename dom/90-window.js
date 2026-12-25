@@ -80,8 +80,14 @@ let now = null;
 const later = f => { soon.push(f); };
 function requestAnimationFrame(f) { if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
 function cancelAnimationFrame(id) { frames = frames.filter(x => x.id !== id); }
-function requestIdleCallback(f, o) { idle.push({ id: ++serial, f }); return serial; }
-function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); }
+class IdleDeadline {
+  constructor(key, late) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = { late, end: n.clock() + 50 }; }
+  get didTimeout() { return this[OF].late; }
+  timeRemaining() { return this[OF].late ? 0 : Math.max(0, Math.min(this[OF].end, timers.length > first ? timers[first].at : Infinity, frames.length ? n.clock() + 16 : Infinity) - n.clock()); }
+}
+function requestIdleCallback(f, o) { if (typeof f !== 'function') refuse('`requestIdleCallback` takes a function'); const x = { id: ++serial, f, late: false }; idle.push(x); if (o?.timeout > 0) setTimeout(() => { if (!idle.includes(x)) return; cancelIdleCallback(x.id); x.late = true; out(f, G, new IdleDeadline(WAIT, true)); }, o.timeout); return x.id; }
+let idling = [];
+function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); for (const x of idling) if (x.id === id) x.gone = true; }
 let looks = false;
 function soonFrame() { looks = true; }
 let lastFrame = -100, lastSeen = -1;
@@ -117,7 +123,7 @@ function turn() {
     if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
   }
-  if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
+  if (idle.length && !soon.length) { const l = idling = idle; idle = []; for (const x of l) if (!x.gone) out(x.f, G, new IdleDeadline(WAIT, false)); }
   if (soon.length || idle.length) return t0;
   let next = timers.length > first ? timers[first].at : -1;
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
@@ -245,16 +251,10 @@ const performance = Object.assign(new Performance(), {
   timing: { navigationStart: n.born(), ...Object.fromEntries([...TIMES.split(' ').slice(5, 14), 'domLoading'].map(k => [k, n.born()])), ...Object.fromEntries(['redirectStart', 'redirectEnd', ...LOADS.split(' ').slice(0, 8)].map(k => [k, 0])) }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
 });
 class Navigator {}
-const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false,
-  // Nobody is asked anything here, so what is not allowed now stays that way.
-  permissions: { query(o) { if (!o || o.name === undefined) return Promise.reject(new TypeError('`query` takes the name of a permission')); return Promise.resolve(Object.assign(new EventTarget(), { name: String(o.name), state: o.name === 'clipboard-write' ? 'granted' : 'denied', onchange: null })); } } });
+for (const k of ['clipboard', 'permissions', 'locks', 'storage', 'userActivation']) n.pair(Navigator.prototype, k, function () { return inKeepers()[k]; });
+const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false });
 class Screen {}
 const screen = Object.assign(make(Screen.prototype), {}); for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors({ get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, get availWidth() { return G.innerWidth; }, get availHeight() { return G.innerHeight; }, colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0, orientation: { get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }, angle: 0, addEventListener() {}, removeEventListener() {} } }))) define(screen, k, d);
-// Work in pieces: what is asked for first goes first, within what counts as urgent.
-const scheduler = {
-  postTask(f, o = {}) { return new Promise((ok, no) => { if (o.signal?.aborted) return no(o.signal.reason); const id = setTimeout(() => { try { ok(f()); } catch (e) { no(e); } }, Math.max(o.delay ?? 0, o.priority === 'background' ? 1 : 0)); o.signal?.addEventListener('abort', () => { clearTimeout(id); no(o.signal.reason); }); }); },
-  yield() { return new Promise(ok => setTimeout(ok, 0)); },
-};
 const counts = new Map(), clocks = new Map(); let indent = '';
 const say = (kind, list) => n.say(kind, indent + (list.length && typeof list[0] === 'string' && list[0].includes('%') ? filled(list) : list.map(v => n.show(v)).join(' ')));
 function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === '%') return '%'; if (!rest.length) return all; const v = rest.shift(); return k === 'c' ? '' : k === 's' ? (typeof v === 'object' ? n.show(v) : String(v)) : k === 'd' || k === 'i' ? String(Math.trunc(+v)) : k === 'f' ? String(+v) : n.show(v); }); return [t, ...rest.map(v => n.show(v))].join(' '); }
@@ -275,13 +275,13 @@ const shown = {
   ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
   DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList, Animation, KeyframeEffect,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, Blob, File, FileReader, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
-  WebKitMutationObserver: MutationObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto,
+  WebKitMutationObserver: MutationObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 n.hang(shown);
 for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get: () => inSecret()[k], set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
 n.hang({
-  scheduler, clientInformation: navigator, window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  clientInformation: navigator, window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
@@ -309,4 +309,4 @@ G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { workFor, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, keepAll, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, keepAll, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

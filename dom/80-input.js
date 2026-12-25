@@ -1,5 +1,6 @@
 // ── focus ──
 
+const actedOf = () => actedAt;
 let actedAt = -1e9, focused = null, byKeys = true, captured = null;
 const topmost = [];
 const drop = (l, x) => { const k = l.indexOf(x); if (k >= 0) l.splice(k, 1); };

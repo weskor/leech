@@ -158,6 +158,7 @@ const bare = C => listed(C).prototype;
 class Element extends Node {
   get namespaceURI() { return this[SPACED] ?? SPACES[n.spaceOf(this)]; }
   get prefix() { const s = n.spaceOf(this) ? this.nodeName : '', k = s.indexOf(':'); return k > 0 ? s.slice(0, k) : null; }
+  get currentCSSZoom() { return n.zoomOf(this); }
   get className() { return n.className(this); }
   set className(v) { n.setClassName(this, String(v)); }
   get classList() { return wordsOf(this, 'class'); }

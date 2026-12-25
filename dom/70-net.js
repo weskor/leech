@@ -147,7 +147,7 @@ class Request extends Body {
   constructor(from, o = {}) {
     super();
     const old = from instanceof Request ? from : null;
-    this.url = old ? old.url : address(String(from)) ?? refuse(`\`${from}\` is not an address`);
+    this.url = old ? old.url : address(String(from)) ?? refuse(`\`${from}\` is not an address`); if (/^\w+:\/\/[^/?#]*@/.test(this.url)) refuse('an address with a name and password in it cannot be asked for');
     this.method = String(o.method ?? old?.method ?? 'GET').toUpperCase();
     this.headers = new Headers(o.headers ?? old?.headers);
     this.signal = o.signal ?? old?.signal ?? new AbortSignal(WAIT);

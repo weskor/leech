@@ -311,17 +311,19 @@ class AbortSignal extends EventTarget {
   throwIfAborted() { if (this.aborted) throw this.reason; }
   static abort(reason) { const s = new AbortSignal(WAIT); abort(s, reason); return s; }
   static timeout(ms) { const s = new AbortSignal(WAIT); setTimeout(() => abort(s, new DOMException('it took too long', 'TimeoutError')), ms); return s; }
-  static any(list) {
-    list = [...list];
-    for (const x of list) if (!(x instanceof AbortSignal)) refuse('`any` takes signals');
-    const s = new AbortSignal(WAIT), done = list.find(x => x.aborted);
-    s[OF].from = [];
-    if (done) { s[OF].aborted = true; s[OF].reason = done.reason; return s; }
-    for (const x of list) for (const y of x[OF].from ?? [x]) if (!s[OF].from.includes(y)) { s[OF].from.push(y); y[OF].after.push(s); }
-    return s;
-  }
+  static any(list) { return joinSignals(list, new AbortSignal(WAIT)); }
 }
 handlers(AbortSignal.prototype, ['abort']);
+// A signal that goes along with others.
+function joinSignals(list, s) {
+  list = [...list];
+  for (const x of list) if (!(x instanceof AbortSignal)) refuse('`any` takes signals');
+  const done = list.find(x => x.aborted);
+  s[OF].from = [];
+  if (done) { s[OF].aborted = true; s[OF].reason = done.reason; return s; }
+  for (const x of list) for (const y of x[OF].from ?? [x]) if (!s[OF].from.includes(y)) { s[OF].from.push(y); y[OF].after.push(s); }
+  return s;
+}
 const onAbort = (s, f) => { s[OF].then.push(f); };
 function abort(s, reason) {
   if (s.aborted) return;
