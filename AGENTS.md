@@ -156,6 +156,7 @@ Done:
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
   window. Boxes with `overflow: auto` always show their beginning.
 - `snap.blood`: `scroll-snap`, after layout and when scripts or the wheel scroll: the nearest place, `proximity` up to a third of the box, and what is larger than the box may rest at its ends too. On the page itself it is reported. Of 540 random boxes about 10 are off.
+- `ArrayBuffer.transfer` leaves the old buffer `Gone` in `Heap.more` and all views of it without a length. A view is asked for its length again after anything that can run a script.
 - A picture with `loading="lazy"` is asked for once it is within 1,250 pixels of the window (`put_off`), as in Chromium, so a host asks again after scrolling.
 - What a script may take: what Blood does for it costs steps as well (`Heap.moved`, `Doc.work`, `Slate.work`, `spend`), and what it holds on to has a weight (`Doc.grown`, `bulk_of`, `Engine.most`). Past that it is stopped and `App.stopped` says why. A new call that goes over something long has to be charged.
 - A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
@@ -234,6 +235,7 @@ Done:
 - `canvas.blood`: what a `<canvas>` can do, without anything of scripts: `Slate` is one with its pixels, pen, path and clips. A plain colour goes straight onto it, all else by way of a layer (`Slate.ink`). Text is shaped by a frame made for the moment
   (`shape_words`). A page gets 100 million pixels of layers (`MOST_INKED`), then a report. `live_canvas.blood` has what scripts call, and `dom/74-canvas.js` the classes: `2d` and `bitmaprenderer`, `Path2D`, `ImageData`, `ImageBitmap`, `OffscreenCanvas`. While a page is
   drawn its canvases hang in `Flow.pictures` with their pixels (`hang_slates`). `Doc.inked` counts drawings, so that the host knows there is something new without a new layout. No WebGL, no colours beyond sRGB, no `url()` in a `filter`.
+- `secret.blood`, `live_crypto.blood`, `dom/78-crypto.js`: `crypto.subtle` with digests, HMAC, AES-GCM, HKDF and PBKDF2, by published cases and web-platform-tests; keys with two halves (RSA, ECDSA, Ed25519 ..) and other kinds of AES are reported. Not `std.crypto`: it was not tried whether that needs native code.
 - `dom/54-fonts.js`: `document.fonts` and `FontFace`. Fonts only a canvas or a script asks for go by `Page.also` and `signs`. What a script adds stands as a rule behind the sheets the page adopted.
 - `dom/26-ranges.js`: `Range`, `Selection`, `TreeWalker` and `NodeIterator`, which go along with every change of the tree. `dom/28-xml.js`: XML read and written. A form is asked for its fields by name in Blood
   (`field_called` in `live_page.blood`), and a field may be called `reset` or `elements`: nothing in `dom/*.js` may ask a form for something by a name.
@@ -258,7 +260,8 @@ Done:
   Where a step has its values and puts its answer is told at `Ins` in `code.blood`. What a spot remembers (`Found`) has to be given up when `Heap.turns` moves, and `plain_above` says whether a property may be added without asking. The stack is `Pile`,
   and arguments stay on it. A loop in Blood over a length that a script says goes through `key_at` or `count_step`, and a list made in memory through `not_too_long`. A module has code of its own that makes its functions (`Links.first`), run for all
   modules before the first one starts.
-  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
+  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `SharedArrayBuffer` and `Atomics`, buffers that change size, decorators, `\q{}` in patterns.
+- `js/coded.blood`: base64 and hex, `Math.sumPrecise`, and what `using` ends. A list of statements with a `using` in it stands in a `try` of its own (`using_open`); `DisposableStack` and the methods of iterators are JavaScript, in `ITERATORS` in `lib_list.blood`, read at every start (some 0.1 ms).
 - `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
@@ -418,13 +421,13 @@ of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failu
 Of CFF and CFF2: 9,000 letters of Source Serif 4, Source Sans 3 and Source Han Sans (plain and variable) at seven places on their axes against the outlines fontTools gives, both drawn here: 2 differ, by a tenth of the
 scale. Chromium levels the strokes of two of these fonts to whole pixels even with hinting off, and this does not. After that 60,000 more damaged fonts: no failures.
 
-Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here), 3,242 pass, 158 fail and 688 are left out: `Intl`, what is still being drafted and what is named above. Of what fails a good part is
+Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here), 3,331 pass, 155 fail and 602 are left out: `Intl`, what is still being drafted and what is named above. Of what fails a good part is
 `eval` (and was `with`, which came after), the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Against Node without its compiler, calls take about as long, loops 1.2 to 1.7 times, objects and literals 1.7 to 1.8 times, callbacks of the library 2.5 times.
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
 Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements is the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
-Of 10 not seen before 9 came up at the first try. What is left: `Worker`, WebAssembly, WebGL, `crypto.subtle` and `Intl.DisplayNames`, which are reported. The sites are not kept here.
+Of 10 not seen before 9 came up at the first try. What is left: `Worker`, WebAssembly, WebGL and `Intl.DisplayNames`, which are reported. The sites are not kept here.
 
 Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,668 and 2,319, `dom/ranges` 40,272 and 47, `dom/traversal` 1,598 and 12,
 `selection` 33,523 and 156, `dom/events` 612 and 105, `html/dom` 56,253 and 6,487 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,260 and 572, `custom-elements` 2,717 and 1,925 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),

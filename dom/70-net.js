@@ -308,7 +308,8 @@ handlers(BroadcastChannel.prototype, ['message']);
 const channels = [];
 
 function structuredClone(v, o) {
-  const seen = new Map();
+  const seen = new Map(), moved = [...(Array.isArray(o) ? o : o?.transfer ?? [])];
+  for (const x of moved) if (!(x instanceof ArrayBuffer) || x.detached || moved.indexOf(x) !== moved.lastIndexOf(x)) bad('this cannot be handed on', 'DataCloneError');
   const go = x => {
     if (typeof x === 'symbol' || typeof x === 'function') bad('this cannot be cloned', 'DataCloneError');
     if (typeof x !== 'object' || x === null) return x;
@@ -320,13 +321,15 @@ function structuredClone(v, o) {
     if (x instanceof RegExp) return keep(new RegExp(x.source, x.flags));
     if (x instanceof Map) { y = keep(new Map()); for (const [k, w] of x) y.set(go(k), go(w)); return y; }
     if (x instanceof Set) { y = keep(new Set()); for (const w of x) y.add(go(w)); return y; }
-    if (x instanceof ArrayBuffer) return keep(x.slice(0));
-    if (ArrayBuffer.isView(x)) return keep(x instanceof DataView ? new DataView(go(x.buffer), x.byteOffset, x.byteLength) : new x.constructor(go(x.buffer), x.byteOffset, x.length));
+    if (x instanceof ArrayBuffer) return keep(moved.includes(x) ? x.transfer() : x.slice(0));
+    if (ArrayBuffer.isView(x)) { const at = x.byteOffset, len = x instanceof DataView ? x.byteLength : x.length; return keep(new x.constructor(go(x.buffer), at, len)); }
     if (x instanceof Error) { y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); return y; }
     if (x instanceof Boolean || x instanceof Number || x instanceof String) return keep(Object(x.valueOf()));
     if (x instanceof File) return keep(new File([x], x.name, x)); if (x instanceof Blob) return keep(new Blob([x], { type: x.type }));
     if (isNode(x) || x === G || x instanceof Promise || x instanceof WeakMap || x instanceof WeakSet || x instanceof Event) bad('this cannot be cloned', 'DataCloneError');
     y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;
   };
-  return go(v);
+  const out = go(v);
+  for (const x of moved) if (!x.detached) x.transfer();
+  return out;
 }
