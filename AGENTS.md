@@ -84,7 +84,10 @@ Done:
   width of the nearest container.
 - Elements with the same kind, rules, container and surroundings share a style (`Twin` in `style.blood`), and in the layout even the same place in `Flow.styles` (`Cascade.settle_at`, `add_same`). So nothing may change a style in
   `Flow.styles` that could be somebody else's: what does (tables with shared borders, tied boxes, controls) is kept out by `whole` in `add_one`. What a style newly comes to depend on has to go in `says_nothing`, `is_lonely` or `Twin`.
-  To draw 2,000 rows of four elements again after a change went from 110 to 40 ms of processor time on 25 December 2026.
+- What a layout does not have to do again: sheets are read once and kept (`Reading`, `Page.read`) until the text of one, the window or the base changes; what the page asks the host for is kept as well (`Page.needs`), as pictures and fonts that come
+  in do not change it; and what is styled before the layout, for counters and fonts, is kept for it (`Kept`, `Cascade.keeping`). Rules are filed by pseudo-element and by class, `id`, kind or that of the parent (`keys_of`), and a condition that
+  stands in many rules, as `:where(.dark, .dark *)`, is worked out for the whole page at once (`Known`). On 25 December 2026, in processor time: a change on a page of 2,000 rows of four elements went from 110 to 34 ms, one on the saved front
+  page of Tailwind (2,500 elements, 5,800 selectors) from 155 to 77, and to open that one live, with its 52 pictures, from 8.9 s to 0.23 s.
 - `layout.blood`: blocks with meeting margins, lines of text, flex, positioned boxes, `@container`
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
   controls, `aspect-ratio`, `align-content` on blocks. Boxes hang in one list of `Frame`s; `lay` answers with a height and

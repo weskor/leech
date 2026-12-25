@@ -511,7 +511,7 @@ priv struct Scope { priv up: u32, priv own: Map<str, Option<str>>, priv names: s
 priv struct Spot { priv nth: u32 = 0, priv last: u32 = 0, priv type_nth: u32 = 0, priv type_last: u32 = 0, priv before: u32 = NO_NODE }
 
 /// Where every element stands, and which ones each `:has()` of the page is true for.
-priv struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new(), priv nth: Map<str, Vec<[u32; 2]>> = Map.new(), priv roots: Vec<Vec<bool>> = [] }
+priv struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new(), priv nth: Map<str, Vec<[u32; 2]>> = Map.new(), priv known: Vec<Vec<bool>> = [], priv roots: Vec<Vec<bool>> = [] }
 
 /// A box with a `container-type` and the size it got; a height of -1 is not known. `up` is the one around it.
 priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h: f64, priv scope: u32, priv em: f64 = 16.0 }
@@ -519,6 +519,40 @@ priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h:
 /// A style with all it was made from: the element's kind, the rules that hold for it, and what it takes over. Rows of a list and the cells in them
 /// mostly have the same, so it is worked out once.
 priv struct Twin { priv tag: str, priv pseudo: str, priv hits: Vec<Hit>, priv room: [f64; 3], priv lends: bool, priv around: str, priv scope: u32, priv text: TextStyle, priv style: Style, priv next: u32, priv slot: u32 = NO_NODE }
+
+/// A style from before the layout, and what is around it that has to be the same in the layout.
+priv struct Kept { priv style: Style, priv twin: u32, priv lends: bool, priv around: str, priv scope: u32 }
+
+/// Whether the style of an element can go from before the layout to it. The layout changes the styles of controls and what is drawn, which others then take over.
+priv fn Cascade.lasts(me: Cascade, d: Dom, n: Node, pseudo: str) -> bool {
+    if me.by_font || me.watched || d.tops.len() > 0 || !(pseudo is "" | "before" | "after" | "marker") { return false }
+    if me.floor is .Some(_) { return false }
+    if n.parent == NO_NODE { return false }
+    let up: view Node = d.nodes[n.parent.to_u64()]
+    !(up.tag is "select" | "option" | "optgroup" | "button" | "input" | "textarea" | "foreignobject" | "img" | "object" | "video" | "audio") && !in_drawing(d, n)
+}
+
+priv fn kept_key(node: u32, pseudo: str) -> u64 { node.to_u64() * 4 + (match pseudo { "before" => 1u64, "after" => 2u64, "marker" => 3u64, _ => 0u64 }) }
+
+@inline(never)
+priv fn Cascade.keep(mut me: Cascade, key: u64, s: Style, base: Style) {
+    if s.waits { return }
+    let k: Kept = Kept { style: s.clone(), twin: me.twin, lends: base.lends, around: base.display.clone(), scope: base.scope }
+    me.kept.insert(key, move k)
+}
+
+/// Takes what was kept, if it is still right.
+priv fn Cascade.kept_for(mut me: Cascade, d: Dom, node: u32, pseudo: str, base: Style, share: bool) -> Option<Option<Style>> {
+    let key: u64 = kept_key(node, pseudo)
+    let .Some(had) = me.kept.get_view(key) else { return .None }
+    if d.nodes[node.to_u64()].parent != 0 && (had.lends != base.lends || had.around != base.display || had.scope != base.scope) { return .None }
+    me.twin = had.twin
+    if me.twin != NO_NODE && me.twin.to_u64() >= me.twins.len() { me.twin = NO_NODE }
+    if share && me.twin != NO_NODE && me.twins[me.twin.to_u64()].slot != NO_NODE { me.slot = me.twins[me.twin.to_u64()].slot; return .Some(.None) }
+    if me.keeping { return .Some(.Some(had.style.clone())) }
+    let out: Option<Kept> = me.kept.remove(key)
+    match move out { .Some(k) => { let Kept { style, .. } = move k; .Some(.Some(move style)) }, .None => .None }
+}
 
 /// How many styles are kept for others, and how many for one set of rules.
 priv const MOST_TWINS: u64 = 4_000
@@ -605,7 +639,10 @@ pub struct Cascade {
     /// Rules before this one are the browser's own.
     author: u64,
     /// Rules by the class, id or tag their last part needs; `*` holds the rest.
-    index: Map<str, Vec<(u32, u32)>>,
+    /// By pseudo-element, and then by what an element needs to have: a class, an `id`, a kind, or a parent with one of these (`^`).
+    index: Map<str, Map<str, Vec<(u32, u32)>>>,
+    /// What the sheets were read for; the sheets themselves are in `sheet` meanwhile.
+    read: Reading,
     places: Places,
     /// The containers that were laid out, and which element has which.
     holders: Vec<Holder> = [],
@@ -642,6 +679,10 @@ pub struct Cascade {
     /// Which twin the last style is or became, and where the layout has it.
     twin: u32 = NO_NODE,
     slot: u32 = NO_NODE,
+    /// Before the layout the page may be styled as a whole, for its counters and its fonts. While this is on, what comes out is kept for the layout.
+    keeping: bool = false,
+    odd_one: bool = false,
+    kept: Map<u64, Kept> = Map.new(),
     /// Values with several parts that were tried before, and whether all of their parts are valid.
     whole: Map<str, bool> = Map.new(),
     /// While the style below a layer is worked out, for `revert`: that layer, and the custom properties of the element.
@@ -664,13 +705,31 @@ priv const HINTS: u32 = 0xFFFF_FFFE
 pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade { Cascade.with(d, [], vw, vh) }
 
 /// The same with the style sheets the host gave.
-pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
+pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade { Cascade.over(d, read_all(d, given, vw, vh)) }
+
+/// The sheets of a page as they were read, and what they were read for: with the same page in the same window they serve again.
+struct Reading { sheet: Sheet, author: u64, css: Vec<StyleText>, base: str, window: [f64; 2], split: bool, told: u64, odd: u64 = 0 }
+
+fn Reading.serves(me: Reading, d: Dom, vw: f64, vh: f64) -> bool {
+    // Where a `@scope` without an element of its own starts, goes by the tree.
+    for z in me.sheet.zones { if z.bare { return false } }
+    me.window == [vw, vh] && me.split == d.split() && me.base == d.base && me.css == d.css
+}
+
+/// Gives the sheets back, without what was said about this one page.
+fn Cascade.reading(move me: Cascade) -> Reading {
+    let Cascade { read: out, sheet, .. } = move me
+    out.sheet = move sheet
+    let said: Vec<Problem> = std.mem.take(mut out.sheet.problems)
+    for k in out.odd..out.odd + out.told { out.sheet.problems.push(said[k].clone()) }
+    move out
+}
+
+fn read_all(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Reading {
     let sheet: Sheet = Sheet {}
     parse_css(mut sheet, BROWSER_CSS, 1, vw, vh)
     let author: u64 = sheet.rules.len()
     for r in mut sheet.rules { r.tree = ALL_TREES }
-    for one in d.odd { sheet.problems.push(Problem { kind: "html", node: NO_NODE, line: one.line, text: one.text.clone() }) }
-    if d.too_deep > 0 { sheet.problems.push(Problem { kind: "html", node: NO_NODE, line: d.too_deep, text: "elements go more than 512 deep; from here on they are put next to each other" }) }
     let top: Place = Place { parent: "", layer: "", within: [] }
     for s in d.css {
         if s.media != "" && !media_holds(mut sheet, lower(s.media), vw, vh, s.line) { continue }
@@ -683,17 +742,37 @@ pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
             if sheet.zones[i].bare && s.node != NO_NODE { sheet.zones[i].root = d.owner_of(s.node); if sheet.zones[i].root == NO_NODE && s.within != 0 { sheet.zones[i].root = d.host_of(s.within) } }
         }
     }
-    let index: Map<str, Vec<(u32, u32)>> = Map.new()
+    for i in 0..sheet.rules.len() { for k in 0..sheet.rules[i].decls.len() { modernize(mut sheet.rules[i].decls[k]) } }
+    let strange: Vec<(u32, str)> = []
+    for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if has_if(x.value) { odd_ifs(x.value, x.line, mut strange) } } }
+    for (line, q) in strange { sheet.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "unsupported condition `$q` in `if()`" }) }
+    let told: u64 = sheet.problems.len()
+    Reading { sheet: move sheet, author, css: d.css.clone(), base: d.base.clone(), window: [vw, vh], split: d.split(), told }
+}
+
+/// The cascade of a page over sheets that were read for it.
+fn Cascade.over(d: Dom, move read: Reading) -> Cascade {
+    let (vw, vh, author): (f64, f64, u64) = (read.window[0], read.window[1], read.author)
+    let sheet: Sheet = std.mem.replace(mut read.sheet, Sheet {})
+    let found: Vec<Problem> = std.mem.take(mut sheet.problems)
+    for one in d.odd { sheet.problems.push(Problem { kind: "html", node: NO_NODE, line: one.line, text: one.text.clone() }) }
+    if d.too_deep > 0 { sheet.problems.push(Problem { kind: "html", node: NO_NODE, line: d.too_deep, text: "elements go more than 512 deep; from here on they are put next to each other" }) }
+    read.odd = sheet.problems.len()
+    for x in found { sheet.problems.push(x.clone()) }
+    let index: Map<str, Map<str, Vec<(u32, u32)>>> = Map.new()
+    let there: Set<str> = Set.new()
+    if !d.split() { for n in d.nodes { for c in n.classes { let _ = there.insert(".$c") }; if n.attr("id") is .Some(id) { let _ = there.insert("#$id") } } }
     let pseudos: Set<str> = Set.new()
     for i in 0..sheet.rules.len() {
         for k in 0..sheet.rules[i].sels.len() {
             let sel: view Selector = sheet.rules[i].sels[k]
             if sel.pseudo != "" { let _ = pseudos.insert(sel.pseudo.clone()) }
-            let key: str = key_for(sel)
-            let at: u64 = index.ensure(move key, [])
-            index.push_at(at, (i.to_u32(), k.to_u32()))
+            let keys: Vec<str> = if d.split() { [key_for(sel)] } else { keys_of(sel, sel.parts.len() - 1, sheet.lists) }
+            if keys.contains("*") && !d.split() && !can_match(sel, there, sheet.lists) { continue }
+            let part: Map<str, Vec<(u32, u32)>> = index.remove(sel.pseudo) ?? Map.new()
+            for key in keys { let at: u64 = part.ensure(key.clone(), []); part.push_at(at, (i.to_u32(), k.to_u32())) }
+            index.insert(sel.pseudo.clone(), move part)
         }
-        for k in 0..sheet.rules[i].decls.len() { modernize(mut sheet.rules[i].decls[k]) }
     }
     let ranks: Vec<u32> = layer_ranks(sheet)
     let places: Places = Places { spots: spots_of(d) }
@@ -702,14 +781,12 @@ pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
     let zooms: bool = false
     for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if asks_font(x.value) { by_font = true }; if x.value.contains("sibling-") { by_place = true }; if x.name == "zoom" { zooms = true } } }
     let lonely: Vec<bool> = [any_lonely(r) for r in sheet.rules]
-    let strange: Vec<(u32, str)> = []
-    for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if has_if(x.value) { odd_ifs(x.value, x.line, mut strange) } } }
-    for (line, q) in strange { sheet.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "unsupported condition `$q` in `if()`" }) }
     for n in d.nodes { if n.attr("style") is .Some(s) && s.contains("sibling-") { by_place = true }; if n.attr("style") is .Some(s) && s.contains("zoom") { zooms = true }; if !by_font && n.attr("style") is .Some(s) && asks_font(s) { by_font = true } }
     find_has(mut places, d, sheet, author)
     count_nth(mut places, d, sheet, author)
     find_roots(mut places, d, sheet)
-    Cascade { base: d.base.clone(), sheet: move sheet, ranks, author, index: move index, places: move places, by_font, by_place, zooms, lonely, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh, cqw: vw, cqh: vh } }
+    find_known(mut places, d, mut sheet, author)
+    Cascade { read: move read, base: d.base.clone(), sheet: move sheet, ranks, author, index: move index, places: move places, by_font, by_place, zooms, lonely, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh, cqw: vw, cqh: vh } }
 }
 
 /// Whether a value may have a length that goes by the font: a digit with `ch`, `ex`, `lh` or `rlh` behind it.
@@ -751,10 +828,62 @@ priv fn Cascade.font_units(me: Cascade, t: TextStyle, mut c: Around) {
 }
 
 /// Works out every `:has()` of the page: from the elements that fit what stands in it, back to those that have them.
+/// How often a list of selectors has to be there to be worked out for the whole page at once, and how many such lists there can be.
+priv const OFTEN: u64 = 8
+priv const MOST_KNOWN: u64 = 64
+
+priv fn climbs(l: Vec<Selector>) -> bool { for s in l { if s.parts.len() > 1 { return true } }; false }
+
+/// `:where(.dark, .dark *)` and the like, which some sheets have in hundreds of rules.
+priv fn find_known(mut p: Places, d: Dom, mut sheet: Sheet, from: u64) {
+    // What a list is true for depends on the tree of the rule and on its `@scope`.
+    if d.split() { return }
+    if !sheet.listed { sheet.listed = true; list_known(mut sheet, from) }
+    for l in sheet.lists {
+        let set: Vec<bool> = []
+        for i in 0..d.nodes.len() { set.push(i > 0 && d.nodes[i].tag != "" && match_any(d, p, l, i.to_u32(), 0, NO_NODE)) }
+        p.known.push(move set)
+    }
+}
+
+/// Looks for lists that many rules have, and puts a `Known` in their place.
+priv fn list_known(mut sheet: Sheet, from: u64) {
+    let lists: Vec<Vec<Selector>> = []
+    let uses: Vec<u64> = []
+    for i in from..sheet.rules.len() {
+        if sheet.rules[i].zone != NO_NODE { continue }
+        for s in sheet.rules[i].sels { for part in s.parts { for one in part.simples { match one {
+            .Is(l) | .Not(l) => {
+                if !climbs(l) { continue }
+                let at: u64 = lists.len()
+                for k in 0..lists.len() { if lists[k] == l { at = k; break } }
+                if at < lists.len() { uses[at] += 1 } else if at < MOST_KNOWN { lists.push(l.clone()); uses.push(1) }
+            },
+            _ => {},
+        } } } }
+    }
+    let often: Vec<Vec<Selector>> = [lists[k].clone() for k in 0..lists.len() if uses[k] >= OFTEN]
+    if often.len() == 0 { return }
+    for i in from..sheet.rules.len() {
+        if sheet.rules[i].zone != NO_NODE { continue }
+        for s in mut sheet.rules[i].sels { for part in mut s.parts { for j in 0..part.simples.len() {
+            let known: Option<Simple> = .None
+            match part.simples[j] {
+                .Is(l) => { for k in 0..often.len() { if often[k] == l { known = .Some(.Known { at: k.to_u32(), not: false }) } } },
+                .Not(l) => { for k in 0..often.len() { if often[k] == l { known = .Some(.Known { at: k.to_u32(), not: true }) } } },
+                _ => {},
+            }
+            if move known is .Some(x) { part.simples[j] = move x }
+        } } }
+    }
+    sheet.lists = move often
+}
+
 priv fn find_has(mut p: Places, d: Dom, sheet: Sheet, from: u64) {
     let all: Map<str, u64> = Map.new()
     let lists: Vec<Vec<Selector>> = []
     for i in from..sheet.rules.len() { gather_has(sheet.rules[i].sels, mut all, mut lists) }
+    for l in sheet.lists { gather_has(l, mut all, mut lists) }
     if lists.len() == 0 { return }
     let by: Map<str, Vec<u32>> = Map.new()
     for i in 1..d.nodes.len() {
@@ -784,6 +913,7 @@ priv fn count_nth(mut p: Places, d: Dom, sheet: Sheet, from: u64) {
     let all: Map<str, u64> = Map.new()
     let lists: Vec<Vec<Selector>> = []
     for i in from..sheet.rules.len() { gather_nth(sheet.rules[i].sels, mut all, mut lists) }
+    for l in sheet.lists { gather_nth(l, mut all, mut lists) }
     for text in all.keys() {
         let which: u64 = all.get_cloned_str(text) ?? 0
         let set: Vec<[u32; 2]> = Vec.filled<[u32; 2]>(d.nodes.len(), [0, 0])
@@ -827,6 +957,36 @@ priv fn gather_has(sels: Vec<Selector>, mut all: Map<str, u64>, mut lists: Vec<V
 }
 
 /// The class, id or tag that the last part of a selector needs, or `*`.
+/// Whether all classes and `id`s a selector needs are somewhere on the page.
+priv fn can_match(sel: Selector, there: Set<str>, lists: Vec<Vec<Selector>>) -> bool {
+    for part in sel.parts { for one in part.simples { match one {
+        .Class(c) => { if !there.contains(".$c") { return false } },
+        .Id(c) => { if !there.contains("#$c") { return false } },
+        .Is(list) => { let some: bool = false; for x in list { if can_match(x, there, lists) { some = true; break } }; if !some { return false } },
+        .Known { at, not } => { let some: bool = not; for x in lists[at.to_u64()] { if can_match(x, there, lists) { some = true; break } }; if !some { return false } },
+        _ => {},
+    } } }
+    true
+}
+
+/// What an element needs to have for a selector to be able to match it: one of these, or `*` when nothing can be said. Not for pages with shadow trees.
+priv fn keys_of(sel: Selector, k: u64, lists: Vec<Vec<Selector>>) -> Vec<str> {
+    let own: str = key_for(Selector { parts: [Compound { simples: sel.parts[k].simples.clone(), comb: ' ' }], pseudo: "", spec: 0, odd: "" })
+    if own != "*" { return [own] }
+    for one in sel.parts[k].simples {
+        let list: Option<view Vec<Selector>> = match one { .Is(l) => .Some(l), .Known { at, not } => if not { .None } else { .Some(lists[at.to_u64()]) }, _ => .None }
+        if list is .Some(l) {
+            let all: Vec<str> = []
+            for i in 0..l.len() { for key in keys_of(l[i], l[i].parts.len() - 1, lists) { if !all.contains(key) { all.push(key.clone()) } } }
+            if all.len() > 0 && all.len() <= 8 && !all.contains("*") { return all }
+        }
+    }
+    if k == 0 || sel.parts[k].comb != '>' { return ["*"] }
+    let out: Vec<str> = []
+    for key in keys_of(sel, k - 1, lists) { if key == "*" || key.starts_with("^") || key.starts_with(":") { return ["*"] }; out.push("^$key") }
+    out
+}
+
 priv fn key_for(sel: Selector) -> str {
     let key: str = "*"
     for one in sel.parts[sel.parts.len() - 1].simples { match one { .Host { .. } => return ":host", .Slotted(_) => return ":slotted", .Part(_) => return ":part", _ => {} } }
@@ -956,11 +1116,7 @@ fn Cascade.speaks_of(me: Cascade, d: Dom, node: u32, pseudo: str, container: Opt
     let n: view Node = d.nodes[node.to_u64()]
     let hits: Vec<Hit> = []
     let waits: bool = false
-    find_hits(me, d, node, "*", pseudo, container, NO_NODE, mut hits, mut waits)
-    find_hits(me, d, node, n.tag, pseudo, container, NO_NODE, mut hits, mut waits)
-    for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, NO_NODE, mut hits, mut waits) }
-    if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, NO_NODE, mut hits, mut waits) }
-    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, NO_NODE, mut hits, mut waits) } }
+    all_hits(me, d, node, pseudo, container, NO_NODE, mut hits, mut waits)
     hits.len() > 0
 }
 
@@ -1026,17 +1182,25 @@ fn Cascade.style_or_slot(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent
     let first: Style = Style {}
     if parent is .Some(p) { if p.text.grown != 1.0 { first = p.to_owned(); first.text.regrow(1.0) } }
     let base: view Style = match parent { .Some(p) => if p.text.grown == 1.0 { p } else { first }, .None => first }
-    let hits: Vec<Hit> = []
-    let waits: bool = false
-    find_hits(me, d, node, "*", pseudo, container, base.scope, mut hits, mut waits)
-    find_hits(me, d, node, n.tag, pseudo, container, base.scope, mut hits, mut waits)
-    for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, base.scope, mut hits, mut waits) }
-    if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, base.scope, mut hits, mut waits) }
-    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, base.scope, mut hits, mut waits) } }
-    // The root settles what `rem` is, so nothing from before holds after it.
-    if n.parent == 0 && pseudo == "" { me.twins.clear(); me.twin_at = Map.new(); me.slots.clear() }
     me.twin = NO_NODE
     me.slot = NO_NODE
+    let lasts: bool = container is .None && base.text.grown == 1.0 && (me.keeping || me.kept.len() > 0) && me.lasts(d, n, pseudo)
+    if lasts { if move me.kept_for(d, node, pseudo, base, share) is .Some(got) { return move got } }
+    let out: Option<Style> = me.style_anew(d, node, pseudo, base, container, share)
+    if lasts && me.keeping && !me.odd_one { if out is .Some(s) { me.keep(kept_key(node, pseudo), s, base) } }
+    out
+}
+
+priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base: Style, container: Option<u32>, share: bool) -> Option<Style> {
+    let n: view Node = d.nodes[node.to_u64()]
+    let hits: Vec<Hit> = []
+    let waits: bool = false
+    all_hits(me, d, node, pseudo, container, base.scope, mut hits, mut waits)
+    // The root settles what `rem` is, so nothing from before holds after it.
+    if n.parent == 0 && pseudo == "" { me.twins.clear(); me.twin_at = Map.new(); me.slots.clear() }
+    // What is taken over from the style around it as a whole, and not from its text, may be something else in the layout.
+    me.odd_one = n.attr("style") is .Some(v) && v.contains("inherit")
+    for h in hits { if me.lonely[h.rule.to_u64()] { me.odd_one = true } }
     let alike: bool = me.floor is .None && !me.watched && !me.by_place && n.parent != 0 && says_nothing(d, n)
     let key: u64 = if alike { twin_key(n.tag, pseudo, hits) } else { 0 }
     let room: [f64; 3] = [-1.0, -1.0, 0.0]
@@ -1088,7 +1252,7 @@ fn Cascade.style_or_slot(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent
     }
     if me.floor is .Some((_, scope)) { out.scope = scope } else {
         me.set_custom(own, hints, order, mut out, base, n, container)
-        me.sink(d, node, pseudo, parent, container, own, hints, order, hits, out.scope)
+        me.sink(d, node, pseudo, .Some(base), container, own, hints, order, hits, out.scope)
     }
     let tried: Map<str, bool> = std.mem.take(mut me.whole)
     // What is passed down grows with `zoom`. A drawing grows as a whole, so in it a pixel is a pixel again.
@@ -1124,7 +1288,7 @@ fn Cascade.style_or_slot(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent
         if dec.name is "font" | "font-size" | "color" | "direction" | "all" || (me.by_font && dec.name is "font-family" | "font-weight" | "font-style" | "line-height") { let _ = me.take(mut out, base, around, dec, dec.name, n, rule, hits, mut tried) }
     }
     around.em = out.text.size
-    if me.floor is .None { if me.unders.len() > 0 { me.floor_em = out.text.size; me.sink(d, node, pseudo, parent, container, own, hints, order, hits, out.scope); me.floor_em = 0.0 } } else if me.floor_em > 0.0 { around.em = me.floor_em }
+    if me.floor is .None { if me.unders.len() > 0 { me.floor_em = out.text.size; me.sink(d, node, pseudo, .Some(base), container, own, hints, order, hits, out.scope); me.floor_em = 0.0 } } else if me.floor_em > 0.0 { around.em = me.floor_em }
     if n.parent == 0 && pseudo == "" { around.rem = out.text.size / out.text.zoom; me.around.rem = around.rem }
     if me.by_font { me.font_units(out.text, mut around); if n.parent == 0 && pseudo == "" { around.rlh = around.lh / out.text.zoom; me.around.rlh = around.rlh } }
     around.color = out.text.color
@@ -1252,13 +1416,28 @@ priv fn hit_key(h: Hit, strong: bool, author: u64) -> u64 {
     ((if ours == strong { 1u64 } else { 0u64 }) << 60) | ((if strong { deep } else { 255 - deep }) << 51) | (layer.to_u64() << 32) | h.spec.to_u64()
 }
 
+priv fn all_hits(me: Cascade, d: Dom, node: u32, pseudo: str, container: Option<u32>, scope: u32, mut hits: Vec<Hit>, mut waits: bool) {
+    if me.index.get_view_str(pseudo) is .None { return }
+    let n: view Node = d.nodes[node.to_u64()]
+    find_hits(me, d, node, "*", pseudo, container, scope, mut hits, mut waits)
+    find_hits(me, d, node, n.tag, pseudo, container, scope, mut hits, mut waits)
+    for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, scope, mut hits, mut waits) }
+    if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, scope, mut hits, mut waits) }
+    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, scope, mut hits, mut waits) }; return }
+    if n.parent == NO_NODE { return }
+    let up: view Node = d.nodes[n.parent.to_u64()]
+    find_hits(me, d, node, "^${up.tag}", pseudo, container, scope, mut hits, mut waits)
+    for c in up.classes { find_hits(me, d, node, "^.$c", pseudo, container, scope, mut hits, mut waits) }
+    if up.attr("id") is .Some(id) { find_hits(me, d, node, "^#$id", pseudo, container, scope, mut hits, mut waits) }
+}
+
 priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, container: Option<u32>, scope: u32, mut hits: Vec<Hit>, mut waits: bool) {
-    let .Some(list) = c.index.get_view_str(key) else { return }
+    let .Some(part) = c.index.get_view_str(pseudo) else { return }
+    let .Some(list) = part.get_view_str(key) else { return }
     for at in list.view_of() {
         let (rule, k): (u32, u32) = at
         let r: view Rule = c.sheet.rules[rule.to_u64()]
         let s: view Selector = r.sels[k.to_u64()]
-        if s.pseudo != pseudo { continue }
         let far: u32 = NO_NODE
         if r.zone == NO_NODE { if match_from(d, c.places, s, s.parts.len() - 1, node, r.tree, NO_NODE) != 0 { continue } } else { far = hops_of(d, c.places, c.sheet, r.zone, s, node, r.tree); if far == NO_NODE { continue } }
         if r.within.len() > 0 {
@@ -1395,6 +1574,7 @@ priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32
             .Empty => !n.full && (if d.split() { d.kids_of(node).len() == 0 } else { n.kids.len() == 0 }),
             .State(s) => in_state(d, n, node, s),
             .Never => false,
+            .Known { at, not } => p.known[at.to_u64()][node.to_u64()] != not,
         }
         if !ok { return false }
     }
