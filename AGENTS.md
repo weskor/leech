@@ -157,6 +157,7 @@ Done:
   window. Boxes with `overflow: auto` always show their beginning.
 - `snap.blood`: `scroll-snap`, after layout and when scripts or the wheel scroll: the nearest place, `proximity` up to a third of the box, and what is larger than the box may rest at its ends too. On the page itself it is reported. Of 540 random boxes about 10 are off.
 - `ArrayBuffer.transfer` leaves the old buffer `Gone` in `Heap.more` and all views of it without a length. A view is asked for its length again after anything that can run a script.
+- On a live page (`Page.lives`) an image whose file is still to come keeps its own size and shows no words (`is_awaited`); only once the host says that there is none does its `alt` stand there. So a layout depends on `Page.gone` too.
 - A picture with `loading="lazy"` is asked for once it is within 1,250 pixels of the window (`put_off`), as in Chromium, so a host asks again after scrolling.
 - What a script may take: what Blood does for it costs steps as well (`Heap.moved`, `Doc.work`, `Slate.work`, `spend`), and what it holds on to has a weight (`Doc.grown`, `bulk_of`, `Engine.most`). Past that it is stopped and `App.stopped` says why. A new call that goes over something long has to be charged.
 - A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
@@ -188,6 +189,7 @@ Done:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
   at most a billion pixels, then a report. CSS transforms work inside drawings; the attribute is made into a declaration first.
+  A `<use>` from another file (`draw_from_file`) is drawn by the rules of that file, with what it inherits from the page; the file comes in as a picture, and its rules are kept in `Flow.sprites`. A `url(#..)` it inherits is looked for in that file, not on the page.
   `x`, `y`, `cx`, `cy`, `r`, `rx`, `ry`, `d`, `width` and `height` from a rule go over the attributes (`placed`, from `Style.spots`), but as in Chromium not on an inner `<svg>` (reported), and on a `<use>`
   only `x` and `y`. What only points at a shape, as `<textPath>` and `offset-path` do, still sees its attributes.
 - `crisp.blood`: `shape-rendering` without soft edges: the outline becomes rectangles of whole pixels, which any paint can fill. A line thinner than a pixel is one pixel wide and fainter; Chromium makes it soft again
@@ -279,7 +281,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, `hyphens: auto` in other languages than English,
-vertical text inside an SVG, `<use>` from another file, `intersection` for lines in the gaps of a flex box. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+vertical text inside an SVG, `intersection` for lines in the gaps of a flex box. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). `window.open` that opens a window, history inside frames. Without a report: in the attributes of gradients, patterns and clips `vw` and `vh` count as 0 and `em` as 16 pixels, a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -438,8 +440,10 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
-Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements is the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
+Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements was the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
 Of 10 not seen before 9 came up at the first try. What was left then: `Worker`, and `Intl.DisplayNames`, which are there now, and WebGL, which is reported. The sites are not kept here.
+Of these and two more, later that day, with frames, workers and WebAssembly there: the elements are the same on 37 of 45, and on 43 less than 1% is off, as before but for Gatsby and mdBook. Reported as missing: WebGL, `transition`, and SIMD in WebAssembly. Boxes that are off were
+looked at on 11 of them: pictures that did not come, and arrows and code in fonts that are not here.
 
 Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983 and 2,325, `dom/ranges` 40,772 and 46, `dom/traversal` 1,598 and 12,
 `selection` 33,591 and 147, `dom/events` 630 and 87, `html/dom` 56,256 and 6,484 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,354 and 513, `custom-elements` 2,918 and 1,862 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),

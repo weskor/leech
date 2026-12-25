@@ -187,7 +187,19 @@ function detailsCame(x) {
   if (name && n.find(n.root(x, false), 'details[open][name]').some(y => y !== x && seenOpen.has(y) && y.getAttribute('name') === name)) x.open = false; else soonToggle(x, 'closed', 'open');
 }
 // Opens the `<details>` around what somebody goes to.
-function openAround(x) { for (let at = x; at; at = upFlat(at)) { const d = at.parentNode; if (d?.localName === 'details' && !d.open && firstSummary(d) !== at) d.open = true; } }
+// What hides `x` is opened, all of it found first, as somebody who hears of it may change the page.
+function openAround(x) {
+  const all = [];
+  for (let at = x; at; at = upFlat(at)) { if (at.nodeType === 1 && isUntilFound(at.getAttribute('hidden'))) all.push([at, true]); const d = at.parentNode; if (d?.localName === 'details' && !d.open && firstSummary(d) !== at) all.push([d, false]); }
+  for (const [at, hidden] of all) {
+    if (!at.isConnected || !at.contains(x)) return;
+    if (!hidden) { if (at.open) return; at.open = true; continue; }
+    if (!isUntilFound(at.getAttribute('hidden'))) return;
+    fire(at, 'beforematch', { bubbles: true });
+    if (!at.isConnected || !isUntilFound(at.getAttribute('hidden'))) return;
+    at.removeAttribute('hidden');
+  }
+}
 const firstSummary = d => n.kidElements(d).find(x => x.localName === 'summary');
 
 // ── buttons that open and close ──
