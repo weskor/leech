@@ -89,6 +89,8 @@ function turn() {
   let left = 10000;
   const t0 = n.clock();
   for (;;) {
+    // A worker that has closed itself.
+    if (leaving) { soon = []; timers = []; first = 0; frames = []; idle = []; return -1; }
     checkpoint();
     // Also those of scripts that are no modules, and on a page that has none.
     if (n.importsWait()) moreModules();
@@ -103,20 +105,27 @@ function turn() {
     }
     break;
   }
-  const seen = n.seen(), wants = frames.length > 0 || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
+  const seen = n.seen(), wants = frames.length > 0 || stirs(t0) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
   if (wants && t0 - lastFrame >= 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
+    if (motion) motion.step(t0);
     const l = frames; frames = [];
     for (const x of l) out(x.f, G, t0);
     if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
   }
   if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
+  // What changed sets off, and gets its time.
+  // What stands behind a script that has yet to come does not move before it did.
+  if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
   if (soon.length || idle.length) return t0;
   let next = timers.length > first ? timers[first].at : -1;
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
+  const move = motion ? motion.due() : -1;
+  if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
   return next < 0 ? -1 : Math.max(next, t0);
 }
+function stirs(t) { if (!motion) return false; const at = motion.due(); return at >= 0 && at <= t; }
 
 // ── scripts of the page ──
 
@@ -152,12 +161,12 @@ function start(x, next) {
 }
 // Modules ask for each other: all are there before the first of them runs.
 const asked = new Set();
-function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, new TextDecoder().decode(body)); } catch (e) { complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
+function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, new TextDecoder().decode(body)); } catch (e) { if (hired && held) n.report(e); else complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
 let modules = [];
 function moreModules() {
   fetchModules();
   let again = true;
-  while (again) { again = false; for (const m of modules) { let p; S.busy++; try { p = n.runModule(m[0]); } catch (e) { complain(e); p = undefined; } finally { S.busy--; checkpoint(); } if (p === null) continue; drop(modules, m); if (p) p.then(() => m[1](true), e => { complain(e); m[1](false); }); else m[1](false); again = true; break; } }
+  while (again) { again = false; for (const m of modules) { let p; S.busy++; try { p = n.runModule(m[0]); } catch (e) { if (hired && held) n.report(e); else complain(e); p = undefined; } finally { S.busy--; checkpoint(); } if (p === null) continue; drop(modules, m); if (p) p.then(() => m[1](true), e => { complain(e); m[1](false); }); else m[1](null); again = true; break; } }
   S.busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
   fetchModules();
 }
@@ -199,7 +208,8 @@ function atEnd() {
   for (const x of coming) if (x.isConnected && !isLazy(x) && n.homeOf(x) === document) return;
   for (const x of files.keys()) if (x.isConnected && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
-  later(() => { setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
+  // Whoever looks at the page saw it before this.
+  later(() => { n.settleMoves(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin(still) {
@@ -239,7 +249,7 @@ const performance = Object.assign(new Performance(), {
   timing: { navigationStart: n.born(), ...Object.fromEntries([...TIMES.split(' ').slice(5, 14), 'domLoading'].map(k => [k, n.born()])), ...Object.fromEntries(['redirectStart', 'redirectEnd', ...LOADS.split(' ').slice(0, 8)].map(k => [k, 0])) }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
 });
 class Navigator {}
-const navigator = Object.assign(make(Navigator.prototype), { userActivation: { get isActive() { return isActing(); }, get hasBeenActive() { return everActed; } }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false,
+const navigator = Object.assign(make(Navigator.prototype), { userActivation: { get isActive() { return isActing(); }, get hasBeenActive() { return everActed; } }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false,
   // Nobody is asked anything here, so what is not allowed now stays that way.
   permissions: { query(o) { if (!o || o.name === undefined) return Promise.reject(new TypeError('`query` takes the name of a permission')); return Promise.resolve(Object.assign(new EventTarget(), { name: String(o.name), state: o.name === 'clipboard-write' ? 'granted' : 'denied', onchange: null })); } } });
 class Screen {}
@@ -267,9 +277,9 @@ const history = new History(WAIT);
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList, Animation, KeyframeEffect,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
-  WebKitMutationObserver: MutationObserver, TextEncoderStream, WritableStream, WritableStreamDefaultWriter, CountQueuingStrategy, ByteLengthQueuingStrategy, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, Crypto,
+  WebKitMutationObserver: MutationObserver, TextEncoderStream, WritableStream, WritableStreamDefaultWriter, CountQueuingStrategy, ByteLengthQueuingStrategy, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 n.hang(shown);
@@ -303,4 +313,4 @@ G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { workFor, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

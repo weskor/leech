@@ -35,18 +35,3 @@ let medias = [];
 function matchMedia(q) { const m = new MediaQueryList(WAIT, String(q)); medias.push(new WeakRef(m)); return m; }
 function resized() { fire(G, 'resize'); medias = medias.filter(r => r.deref()); for (const r of medias) { const m = r.deref(), now = m.matches; if (now !== m[OF]) { m[OF] = now; fire(m, 'change', { media: m.media, matches: now }, kinds.MediaQueryListEvent); } } }
 
-// Everything that moves has got where it was going, as on the page that is drawn.
-class KeyframeEffect { constructor(target, frames, o) { this.target = target; this[OF] = frames; this[IN] = typeof o === 'number' ? { duration: o } : o || {}; } getKeyframes() { return []; } getTiming() { return this[IN]; } getComputedTiming() { return { ...this[IN], progress: 1 }; } }
-class Animation extends EventTarget {
-  constructor(effect) {
-    super(); this.effect = effect; this.id = ''; this.playState = 'running'; this.currentTime = 0; this.playbackRate = 1; this.startTime = n.clock();
-    const o = effect ? effect[IN] : {};
-    this.finished = new Promise((ok, no) => { this[WAIT] = [ok, no]; }); this.finished.catch(() => {}); this.ready = Promise.resolve(this);
-    if (o.iterations !== Infinity) later(() => this.finish());
-  }
-  finish() { if (this.playState === 'finished' || this.playState === 'idle') return; this.playState = 'finished'; const o = this.effect ? this.effect[IN] : {}; this.currentTime = (+o.duration || 0) * (o.iterations ?? 1) + (+o.delay || 0); if ((o.fill === 'forwards' || o.fill === 'both') && this.effect) this.commitStyles(); this[WAIT][0](this); fire(this, 'finish'); }
-  commitStyles() { const f = this.effect[OF], last = Array.isArray(f) ? f.at(-1) : f && Object.fromEntries(Object.entries(f).map(([k, v]) => [k, Array.isArray(v) ? v.at(-1) : v])); if (last && this.effect.target.style) for (const [k, v] of Object.entries(last)) if (!['offset', 'easing', 'composite'].includes(k)) this.effect.target.style.setProperty(k.startsWith('--') ? k : kebab(k), v); }
-  cancel() { if (this.playState === 'idle' || this.playState === 'finished') { this.playState = 'idle'; return; } this.playState = 'idle'; this[WAIT][1](new DOMException('it was cancelled', 'AbortError')); fire(this, 'cancel'); }
-  play() {} pause() { this.playState = 'paused'; } reverse() {} persist() {} updatePlaybackRate() {}
-}
-handlers(Animation.prototype, ['finish', 'cancel', 'remove']);

@@ -130,10 +130,10 @@ function hover(x, o, between) {
 }
 // `kind` is `move`, `down`, `up` or `leave`, `button` 0 to 2 as in `MouseEvent`, `mods` 1 for control, 2 shift, 4 alt, 8 meta.
 function pointer(kind, x, y, button, mods) {
-  const was = held.get(1).at;
+  const was = holders.get(1).at;
   byPointer(kind, x, y, button, mods);
   // Whoever held it has let it go, and it is over what is there again.
-  if (was && !held.get(1).at && kind === 'up') hover(n.at(x, y) ?? document.documentElement, { clientX: x, clientY: y, screenX: x, screenY: y, buttons: last.buttons, button, ...modsOf(mods) });
+  if (was && !holders.get(1).at && kind === 'up') hover(n.at(x, y) ?? document.documentElement, { clientX: x, clientY: y, screenX: x, screenY: y, buttons: last.buttons, button, ...modsOf(mods) });
 }
 function byPointer(kind, x, y, button, mods) {
   const m = modsOf(mods), bit = [1, 4, 2][button] ?? 0;
@@ -196,7 +196,7 @@ function byPointer(kind, x, y, button, mods) {
   if (!n.off(at) && !tap?.quiet && !mute) mouse(at, 'mouseup', { ...o, button, detail: p ? p.count : 1 });
   if (!last.buttons) mute = false;
   const holder = isHeld(1);
-  if (!tap && !last.buttons) { held.get(1).wants = null; settleHold(1, { ...o, ...POINTER, button }); }
+  if (!tap && !last.buttons) { holders.get(1).wants = null; settleHold(1, { ...o, ...POINTER, button }); }
   if (p && p.button === 0 && (topmost.length || document.querySelector('dialog[open]'))) pressedOutside(p.at, found, x, y);
   if (p && typedAt.has(p.at) && p.at.localName === 'input' && n.type(p.at) === 'range') changedLast(p.at);
   if (!p || p.button !== button) return;
@@ -248,7 +248,7 @@ function pickTo(x, y) {
   if (picking.words && isText(node)) { const w = wordAt(node.data, k); k = back ? w[0] : w[1]; }
   if (selection.focusNode !== node || selection.focusOffset !== k || selection.anchorNode !== from[0] || selection.anchorOffset !== from[1]) selection.setBaseAndExtent(from[0], from[1], node, k);
 }
-function pickAll() { const at = focused; if (at && n.canType(at)) picked(at, 0, at.value.length); else { const h = at && n.edited(at) ? edits().hostOf(at) : null; if (h) edits().pickAll(h); else selection.selectAllChildren(document.body ?? document.documentElement); } }
+function pickAll() { const at = focused; if (isDated(at)) return; if (at && n.canType(at)) picked(at, 0, at.value.length); else { const h = at && n.edited(at) ? edits().hostOf(at) : null; if (h) edits().pickAll(h); else selection.selectAllChildren(document.body ?? document.documentElement); } }
 // Hands what is picked to the host, unless a script has something else to hand over. False when there is nothing.
 function copyOut(cut) {
   const at = focused && n.canType(focused) ? focused : null, to = at ?? (selection.rangeCount ? selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentNode : document.body), all = new DataTransfer();

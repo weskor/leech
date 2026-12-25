@@ -105,6 +105,10 @@ bool leech_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
    leech_live_load. They are not fit for keys and secrets. */
 bool leech_live_seed(uint64_t handle, uint64_t seed);
 
+/* Whether transitions and animations move with the time, as they do unless this says otherwise; then leech_live_run asks to
+   be called again every 16 ms while something moves. Without motion the page is told so (`prefers-reduced-motion: reduce`),
+   and all that would move stands where it ends. Stays that way for the pages that follow. */
+bool leech_live_motion(uint64_t handle, bool on);
 /* What time it is when the page is opened, in milliseconds since 1970, for `Date`. Without it that is the start of
    25 December 2025. Before leech_live_load. */
 bool leech_live_starts(uint64_t handle, double date);

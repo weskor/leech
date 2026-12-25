@@ -162,6 +162,15 @@ static void check_live(Bytes font) {
     MUST(says(l, LEECH_ADDRESS, "https://a.test/x/") && says(l, LEECH_MARKUP, "<button") && says(l, LEECH_BOXES, "button") && leech_live_height(l) > 60);
     MUST(leech_live_resize(l, 90, 60) && !leech_live_draw(l, 0, 60, px, sizeof px));
     MUST(leech_live_wheel(l, 60, 50, 0, 30, 0) && leech_live_top(l) == 30 && leech_live_scroll(l, 10) == 10);
+    /* What moves is halfway in the middle, and at its end at once when the host wants no motion. */
+    MUST(leech_live_script(l, TEXT("b.style.cssText='transition:margin-left 1s linear'; b.offsetTop; b.style.marginLeft='10px'")));
+    double from = leech_live_run(l, 100);
+    MUST(from >= 100 && from <= 116);
+    leech_live_run(l, from);
+    MUST(leech_live_run(l, from + 500) <= from + 516 && leech_live_script(l, TEXT("Math.round(parseFloat(getComputedStyle(b).marginLeft))")) && says(l, LEECH_RESULT, "5"));
+    MUST(leech_live_motion(l, false) && leech_live_script(l, TEXT("b.style.marginLeft='30px'; getComputedStyle(b).marginLeft + matchMedia('(prefers-reduced-motion)').matches")));
+    leech_live_run(l, from + 516);
+    MUST(leech_live_script(l, TEXT("getComputedStyle(b).marginLeft + matchMedia('(prefers-reduced-motion)').matches")) && says(l, LEECH_RESULT, "30pxtrue"));
     /* The two kinds of handles do not go together. */
     MUST(!leech_height(l) && !leech_close(l) && leech_live_close(l) && !leech_live_close(l) && leech_live_run(l, 1) == -2);
     MUST(leech_last_trap_code() == 0);

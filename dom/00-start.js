@@ -31,13 +31,15 @@ function out(f, self, ...args) {
 let complaining = false;
 function complain(e) {
   let quiet = false;
-  if (!complaining) {
+  const again = complaining;
+  if (!again || hired) {
     complaining = true;
     try {
-      const said = e !== null && typeof e === 'object' && 'message' in e ? String(e.message) : String(e);
-      const ev = new ErrorEvent('error', { message: 'Uncaught ' + (e && e.name ? e.name + ': ' : '') + said, error: e, cancelable: true });
-      if (G[HEARS]) { G.dispatchEvent(ev); quiet = ev.defaultPrevented; }
-    } catch (_) {} finally { complaining = false; }
+      const said = e !== null && typeof e === 'object' && 'message' in e ? String(e.message) : String(e), at = typeof e?.stack === 'string' ? /^    at (?:.* \()?(.+?):(\d+)(?::(\d+))?\)?$/m.exec(e.stack) : null;
+      const o = { message: 'Uncaught ' + (e && e.name ? e.name + ': ' : '') + said, filename: at ? at[1] : hired ? hired.to : document.URL, lineno: at ? +at[2] : 0, colno: +(at?.[3] ?? 0) };
+      if (G[HEARS] && !again) { const ev = trust(new ErrorEvent('error', { ...o, error: e, cancelable: true })); send(G, ev, false); quiet = ev.defaultPrevented; }
+      if (!quiet && hired) { hired.failed(o, () => n.report(e)); quiet = true; }
+    } catch (_) {} finally { complaining = again; }
   }
   if (!quiet) n.report(e);
 }

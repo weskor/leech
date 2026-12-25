@@ -90,7 +90,7 @@ function makeDates() {
     if (names) {
       const t = n.clock(), c = k.toLowerCase(); s.typed = t - s.at < 1000 ? s.typed + c : c; s.at = t;
       // The same letter again goes on to the next one.
-      const same = [...s.typed].every(x => x === c), from = (was ?? 0) - (!same && was !== undefined ? 1 : 0), got = names.map((x, i) => names[(from + i) % names.length]).find(x => x.toLowerCase().startsWith(same ? c : s.typed));
+      const same = [...s.typed].every(x => x === c), from = (was ?? 0) - (!same && was !== undefined ? 1 : 0), l = names.map((x, i) => names[(from + i) % names.length]), begins = z => l.find(x => x.toLowerCase().startsWith(z)), got = begins(same ? c : s.typed) ?? (names === HALVES ? begins(c) : undefined);
       if (got) put(at, s, part, names.indexOf(got) + 1);
       return true;
     }

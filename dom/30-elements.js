@@ -30,8 +30,8 @@ class HTMLElement extends Element {
   set tabIndex(v) { this.setAttribute('tabindex', toInt(v, 32)); }
   get nonce() { return this[LISTS]?.nonce ?? this.getAttribute('nonce') ?? ''; }
   set nonce(v) { (this[LISTS] || (this[LISTS] = make(null))).nonce = String(v); }
-  get hidden() { return this.getAttribute('hidden') === 'until-found' ? 'until-found' : this.hasAttribute('hidden'); }
-  set hidden(v) { if (v) this.setAttribute('hidden', v === 'until-found' ? v : ''); else this.removeAttribute('hidden'); }
+  get hidden() { return isUntilFound(this.getAttribute('hidden')) ? 'until-found' : this.hasAttribute('hidden'); }
+  set hidden(v) { if (v) this.setAttribute('hidden', isUntilFound(v) ? 'until-found' : ''); else this.removeAttribute('hidden'); }
   get draggable() { const v = lowered(this.getAttribute('draggable') ?? ''); return v === 'true' || (v !== 'false' && (this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href')))); }
   set draggable(v) { this.setAttribute('draggable', String(!!v)); }
   get spellcheck() { return this.getAttribute('spellcheck') !== 'false'; }
@@ -182,6 +182,7 @@ define(classes.HTMLBaseElement.prototype, 'href', { get() { return address(this.
 define(classes.HTMLTimeElement.prototype, 'dateTime', { get() { return this.getAttribute('datetime') ?? ''; }, set(v) { this.setAttribute('datetime', v); }, enumerable: true, configurable: true });
 
 // The parts of an address, on what has an `href`.
+const isUntilFound = v => typeof v === 'string' && v.toLowerCase() === 'until-found';
 const PARTS = ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
 function links(C) {
   define(C.prototype, 'origin', { get() { const u = URL.parse(this.href); return u ? u.origin : ''; }, enumerable: true, configurable: true });

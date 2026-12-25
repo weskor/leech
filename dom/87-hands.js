@@ -3,15 +3,15 @@
 // ── a pointer that belongs to an element ──
 
 // By the number of a pointer: what holds it, and what wants to from the next event on. Number 1 is the mouse, and the others are fingers.
-const held = new Map([[1, { at: null, wants: null }]]);
-const isHeld = id => { const h = held.get(1); return id === 1 ? h.at?.isConnected ? h.at : null : held.get(id)?.at ?? null; };
-const holdOf = id => held.get(+id) ?? bad('there is no pointer with this number', 'NotFoundError');
+const holders = new Map([[1, { at: null, wants: null }]]);
+const isHeld = id => { const h = holders.get(1); return id === 1 ? h.at?.isConnected ? h.at : null : holders.get(id)?.at ?? null; };
+const holdOf = id => holders.get(+id) ?? bad('there is no pointer with this number', 'NotFoundError');
 function holdOn(at, id) { const h = holdOf(id); if (!at.isConnected) bad('only what is on the page can hold a pointer', 'InvalidStateError'); if (+id !== 1 || last.buttons) h.wants = at; }
-function letGo(at, id) { const h = holdOf(id); if (h.wants === at) h.wants = null; }
-const isHolding = (at, id) => !!at && held.get(+id)?.wants === at;
+function letGoOf(at, id) { const h = holdOf(id); if (h.wants === at) h.wants = null; }
+const isHolding = (at, id) => !!at && holders.get(+id)?.wants === at;
 // Who has it from now on is told right before the next event of the pointer.
 function settleHold(id, o) {
-  const h = held.get(id), was = h.at;
+  const h = holders.get(id), was = h.at;
   if (h.wants && !h.wants.isConnected) h.wants = null;
   if (was === h.wants) return;
   h.at = null;
@@ -95,10 +95,10 @@ function takeFinger(f, o) {
 function endFinger(f, how, e) {
   clearTimeout(f.wait); settleHold(f.pid, e);
   for (const y of upFrom(f.at)) n.setBit(y, 2, false);
-  const at = held.get(f.pid).at ?? f.at;
+  const at = holders.get(f.pid).at ?? f.at;
   mouse(at, how, { ...e, cancelable: how === 'pointerup' }, PointerEvent);
-  const h = held.get(f.pid), c = crossing(h.over, null);
-  h.wants = null; settleHold(f.pid, e); held.delete(f.pid);
+  const h = holders.get(f.pid), c = crossing(h.over, null);
+  h.wants = null; settleHold(f.pid, e); holders.delete(f.pid);
   if (c) boundary(c, e, 'pointer', PointerEvent);
 }
 // `kind` is `down`, `move`, `up`, or `leave` when it is lost; `id` is the host's number for the finger.
@@ -115,9 +115,9 @@ function touch(kind, id, x, y, mods) {
     f.touches = true;
     f.look = { pointerId: f.pid, pointerType: 'touch', isPrimary: f.first };
     const e = { ...f.look, clientX: x, clientY: y, screenX: x, screenY: y, ...m, button: 0, buttons: 1, pressure: 1 };
-    held.set(f.pid, { at: null, wants: null, over: upFrom(f.at) });
+    holders.set(f.pid, { at: null, wants: null, over: upFrom(f.at) });
     boundary(crossing([], f.at), e, 'pointer', PointerEvent);
-    held.get(f.pid).wants = f.at;
+    holders.get(f.pid).wants = f.at;
     f.goes = mouse(f.at, 'pointerdown', e, PointerEvent);
     for (const z of upFrom(f.at)) n.setBit(z, 2, true);
     f.still = !touchEvent(f, 'touchstart', m);
@@ -137,7 +137,7 @@ function touch(kind, id, x, y, mods) {
   }
   const e = { ...f.look, clientX: x, clientY: y, screenX: x, screenY: y, ...m, button: 0, buttons: 0 };
   if (kind === 'move') {
-    if (!f.taken) { settleHold(f.pid, { ...e, button: -1, buttons: 1, pressure: 1 }); mouse(held.get(f.pid).at ?? n.at(x, y) ?? document.documentElement, 'pointermove', { ...e, button: -1, buttons: 1, pressure: 1, movementX: -dx, movementY: -dy }, PointerEvent); }
+    if (!f.taken) { settleHold(f.pid, { ...e, button: -1, buttons: 1, pressure: 1 }); mouse(holders.get(f.pid).at ?? n.at(x, y) ?? document.documentElement, 'pointermove', { ...e, button: -1, buttons: 1, pressure: 1, movementX: -dx, movementY: -dy }, PointerEvent); }
     if (!touchEvent(f, 'touchmove', m, !f.panned)) f.still = true;
     if (f.panned) { panBy(f.at, dx, dy); return; }
     if (!f.far || f.still || f.taken || fingers.size > 1) return;

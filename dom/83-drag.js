@@ -52,7 +52,7 @@ function lift(g, mods, now) {
   const from = had ?? now;
   if (from.isConnected) for (const t of ['pointercancel', 'pointerout']) mouse(from, t, { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false }, PointerEvent);
   for (const z of upFrom(from)) mouse(z, 'pointerleave', { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false, bubbles: false }, PointerEvent);
-  held.get(1).wants = null; settleHold(1, { ...POINTER, clientX: g.x, clientY: g.y });
+  holders.get(1).wants = null; settleHold(1, { ...POINTER, clientX: g.x, clientY: g.y });
   return true;
 }
 

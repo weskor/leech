@@ -222,10 +222,10 @@ class Element extends Node {
   }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
   setPointerCapture(id) { holdOn(this, id); }
-  releasePointerCapture(id) { letGo(this, id); }
+  releasePointerCapture(id) { letGoOf(this, id); }
   hasPointerCapture(id) { return isHolding(this, id); }
-  animate(frames, o) { return new Animation(new KeyframeEffect(this, frames, o)); }
-  getAnimations() { return []; }
+  animate(frames, o) { return inMotion().animate(this, frames, o); }
+  getAnimations(o) { return motionsOf(this, o); }
   computedStyleMap() { n.missing('computedStyleMap'); return new Map(); }
 }
 listed(Element);
@@ -295,7 +295,7 @@ class ShadowRoot extends DocumentFragment {
   get styleSheets() { return sheetsIn(this); }
   elementFromPoint(x, y) { return pointed(this, x, y); }
   elementsFromPoint(x, y) { return allPointed(this, x, y); }
-  getAnimations() { return []; }
+  getAnimations() { return motionsOf(this); }
 }
 listed(ShadowRoot);
 handlers(ShadowRoot.prototype, ['slotchange']);
