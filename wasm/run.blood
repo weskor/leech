@@ -5,17 +5,17 @@ namespace leech.wasm
 /// A function somebody can call. `host` is a number the host knows it by, or `NOTHING` when it is one of a module.
 @derive(Copy)
 pub struct Func { pub sig: u32, pub inst: u32 = 0, pub host: u32 = NOTHING, pub code: Code = Code {}, pub no: u32 = 0 }
-pub struct Table { pub kind: u8, pub most: u64, pub long: bool = false, pub items: Vec<u64> = [] }
+pub struct Table { pub kind: u32, pub most: u64, pub long: bool = false, pub items: Vec<u64> = [] }
 /// A memory. While nothing runs the host may hold the bytes itself: see `Store.lend`.
 pub struct Memory { pub bytes: Vec<u8> = [], pub most: u64 = PAGES, pub limited: bool = false, pub long: bool = false, pub grown: u64 = 0 }
 @derive(Copy)
-pub struct Global { pub kind: u8, pub changes: bool, pub v: u64 }
+pub struct Global { pub kind: u32, pub changes: bool, pub v: u64, pub more: u64 = 0 }
 
 /// What a module takes, as the numbers those things have in the store.
 @derive(Copy)
-pub enum Given { Func(u32), Table(u32), Memory(u32), Global(u32) }
+pub enum Given { Func(u32), Table(u32), Memory(u32), Global(u32), Tag(u32) }
 
-pub struct Inst { pub module: u32, id: u32, pub funcs: Vec<u32> = [], pub tables: Vec<u32> = [], pub memory: u32 = NOTHING, pub globals: Vec<u32> = [], sigs: Vec<u32> = [], elements: Vec<Vec<u64>> = [], data: Vec<Vec<u8>> = [] }
+pub struct Inst { pub module: u32, id: u32, pub funcs: Vec<u32> = [], pub tables: Vec<u32> = [], pub memory: u32 = NOTHING, pub memories: Vec<u32> = [], pub globals: Vec<u32> = [], pub tags: Vec<u32> = [], sigs: Vec<u32> = [], elements: Vec<Vec<u64>> = [], kinds: Vec<u32> = [], data: Vec<Vec<u8>> = [] }
 
 /// Where to go on when a function is done. With `stop` the host called it, and gets its answer.
 @derive(Copy)
@@ -32,13 +32,18 @@ pub enum Rest {
     Host(u32),
     /// Nothing is left of what it may take.
     Spent,
+    /// Nobody caught this exception.
+    Thrown(u64),
 }
 
 pub struct Store {
-    pub modules: Vec<Module> = [], pub sigs: Vec<Sig> = [], pub funcs: Vec<Func> = [], pub tables: Vec<Table> = [], pub memories: Vec<Memory> = [], pub globals: Vec<Global> = [], pub insts: Vec<Inst> = [],
+    pub modules: Vec<Module> = [], pub sigs: Vec<Sig> = [], pub funcs: Vec<Func> = [], pub tables: Vec<Table> = [], pub memories: Vec<Memory> = [],
+    /// The kinds of exceptions: what goes with each.
+    pub tags: Vec<u32> = [],
+    pub insts: Vec<Inst> = [],
     /// What the functions of the host take and give, by the host's numbers.
     asked: Vec<u32> = [],
-    sig_of: Map<str, u32> = Map.new(),
+    type_of: Map<str, u32> = Map.new(),
     stack: Vec<u64> = [], frames: Vec<Frame> = [], nothing: Vec<u8> = [],
     /// What runs now: the next step, the first place of the function, and whose it is.
     at: u64 = 0, base: u64 = 0, inst: u32 = 0,
@@ -50,27 +55,61 @@ pub struct Store {
     /// How many bytes all memories and tables together may have.
     pub most: u64 = 1073741824,
     pub held: u64 = 0,
+    pub pool: Pool = Pool {},
+    /// Which memory of its module the function at work has at hand, by number.
+    other: u32 = 0,
+    /// A module comes to life.
+    starts: bool = false,
 }
 
 const DEEPEST: u64 = 20000
 const HIGHEST: u64 = 2000000
 
-/// The number of a type: the same for all modules.
-pub fn Store.sig(mut s: Store, sig: Sig) -> u32 {
-    let key: str = ""
-    for k in sig.takes { key.push_char(std.text.Char(k.to_u32())) }
-    key.push(">")
-    for k in sig.gives { key.push_char(std.text.Char(k.to_u32())) }
-    let there: Option<u32> = try s.sig_of.get(key)
+/// The number of a type of functions: the same for all modules.
+pub fn Store.sig(mut s: Store, sig: Sig) -> u32 { s.types([sig.twin()], NOTHING, []) }
+
+/// The number of the first of some types that were written as one. In them a type is named by its number in the module, where they start at `first`, and `ids` says what
+/// the others are here.
+fn Store.types(mut s: Store, list: [Sig], first: u32, ids: [u32]) -> u32 {
+    let key: str = group_key(list, first, ids)
+    let there: Option<u32> = try s.type_of.get(key)
     if there is .Some(k) { return k }
-    s.sigs.push(Sig { takes: sig.takes.clone(), gives: sig.gives.clone() })
-    s.sig_of.insert(key, (s.sigs.len() - 1).to_u32())
-    (s.sigs.len() - 1).to_u32()
+    let new: u32 = s.sigs.len().to_u32()
+    for one in list {
+        let sig: Sig = one.twin()
+        for k in 0..sig.takes.len() { sig.takes[k] = here(sig.takes[k], first, list.len, new, ids) }
+        for k in 0..sig.gives.len() { sig.gives[k] = here(sig.gives[k], first, list.len, new, ids) }
+        if sig.up != NOTHING { sig.up = here(REF | (TYPED + sig.up), first, list.len, new, ids) - REF - TYPED }
+        s.pool.up.push(sig.up)
+        s.pool.form.push(sig.form)
+        let shape: Shape = Shape {}
+        if sig.form == A_RECORD { for kind in sig.takes { if kind & REF != 0 { shape.refs.push(shape.cells) }; shape.cells += cells_of(kind) } }
+        if sig.form == A_LIST { shape.size = size_in(sig.takes[0]); shape.holds = sig.takes[0] & REF != 0 }
+        s.pool.shapes.push(move shape)
+        s.sigs.push(move sig)
+    }
+    s.type_of.insert(key, new)
+    // Functions are no things: nobody has to look for those.
+    for t in new.to_u64()..s.sigs.len() {
+        if s.sigs[t].form == A_LIST && s.of_func(s.sigs[t].takes[0]) { s.pool.shapes[t].holds = false }
+    }
+    new
+}
+fn here(kind: u32, first: u32, n: u64, new: u32, ids: [u32]) -> u32 {
+    if kind & REF == 0 || kind & HEAP < TYPED { return kind }
+    let t: u32 = (kind & HEAP) - TYPED
+    (kind & 0xC0000000) | (TYPED + if t >= first && (t - first).to_u64() < n { new + (t - first) } else { id_in(ids, t) })
 }
 
 /// Takes a module in, when there is room for it.
 pub fn Store.add_module(mut s: Store, move m: Module) -> Option<u32> {
     if !s.room(m.size * 8 + 1000) { return .None }
+    let ids: Vec<u32> = Vec.filled<u32>(m.sigs.len(), NOTHING)
+    for (first, n) in m.groups {
+        let new: u32 = s.types(m.sigs[first.to_u64()..(first + n).to_u64()], first, ids)
+        for k in 0..n { ids[(first + k).to_u64()] = new + k }
+    }
+    m.ids = move ids
     s.modules.push(move m)
     .Some((s.modules.len() - 1).to_u32())
 }
@@ -80,27 +119,41 @@ pub fn Store.add_memory(mut s: Store, size: Limits) -> Option<u32> {
     s.memories.push(Memory { bytes: Vec.filled<u8>(size.least * 65536, 0), most: size.most, limited: size.most != NULL, long: size.long })
     .Some((s.memories.len() - 1).to_u32())
 }
-pub fn Store.add_table(mut s: Store, kind: u8, size: Limits, v: u64) -> Option<u32> {
+pub fn Store.add_table(mut s: Store, kind: u32, size: Limits, v: u64) -> Option<u32> {
     if size.least > 10_000_000 || !s.room(size.least * 8) { return .None }
     s.tables.push(Table { kind, most: size.most, long: size.long, items: Vec.filled<u64>(size.least, v) })
     .Some((s.tables.len() - 1).to_u32())
 }
-pub fn Store.add_global(mut s: Store, kind: u8, changes: bool, v: u64) -> u32 { s.globals.push(Global { kind, changes, v }); (s.globals.len() - 1).to_u32() }
+pub fn Store.add_global(mut s: Store, kind: u32, changes: bool, v: u64) -> u32 { s.pool.globals.push(Global { kind, changes, v }); (s.pool.globals.len() - 1).to_u32() }
 /// A function of the host that takes and gives what import `which` of a module says.
 pub fn Store.add_import(mut s: Store, module: u64, which: u64, host: u32) -> u32 {
-    let t: u64 = s.modules[module].imports[which].at.to_u64()
-    let sig: Sig = Sig { takes: s.modules[module].sigs[t].takes.clone(), gives: s.modules[module].sigs[t].gives.clone() }
-    let k: u32 = s.sig(sig)
+    let k: u32 = s.modules[module].ids[s.modules[module].imports[which].at.to_u64()]
     s.add_host(k, host)
 }
-pub fn Store.host_sig(s: Store, host: u32) -> u32 { s.asked[host.to_u64()] }
-/// Which of these references of the host still stand somewhere.
-pub fn Store.each_ref(s: Store, these: Set<u64>, mut out: Set<u64>) {
-    for t in s.tables { if t.kind == EXTERN { for v in t.items { if these.contains(v) { let _ = out.insert(v) } } } }
-    for g in s.globals { if g.kind == EXTERN && these.contains(g.v) { let _ = out.insert(g.v) } }
-    for i in s.insts { for l in i.elements { for v in l { if these.contains(v) { let _ = out.insert(v) } } } }
-    for k in 0..std.num.min(s.top, s.stack.len()) { if these.contains(s.stack[k]) { let _ = out.insert(s.stack[k]) } }
+/// A new kind of exception that goes with what import `which` of a module says; `add_tag` takes the number of a type.
+pub fn Store.add_tag_for(mut s: Store, module: u64, which: u64) -> u32 {
+    let k: u32 = s.modules[module].ids[s.modules[module].imports[which].at.to_u64()]
+    s.add_tag(k)
 }
+pub fn Store.add_tag(mut s: Store, sig: u32) -> u32 { s.tags.push(sig); (s.tags.len() - 1).to_u32() }
+/// An exception with this tag, and with the cells of its values. Nothing when there is no room left.
+pub fn Store.add_thrown(mut s: Store, tag: u32, v: [u64]) -> Option<u64> { let top: u64 = s.top; s.new_thrown(tag, v, top) }
+fn Store.new_thrown(mut s: Store, tag: u32, v: [u64], top: u64) -> Option<u64> {
+    if !s.space(v.len + 1, top) { return .None }
+    let x: u64 = s.pool.make(THROWN, v.len + 1, 0)
+    let at: u64 = s.pool.at(x)
+    s.pool.cells[at] = tag.to_u64()
+    for k in 0..v.len { s.pool.cells[at + 1 + k] = v[k] }
+    .Some(x)
+}
+pub fn Store.is_thrown(s: Store, x: u64) -> bool { s.pool.has(x) && s.pool.spots[x & 0xFFFFFFFF].sort == THROWN }
+/// What an exception is: its tag, and the cells of its values.
+pub fn Store.thrown(s: Store, x: u64) -> (u32, Vec<u64>) {
+    let at: u64 = s.pool.at(x)
+    let tag: u64 = s.pool.cells[at]
+    (tag.to_u32(), [s.pool.cells[at + 1 + k] for k in 0..cells(s.sigs[s.tags[tag].to_u64()].takes).to_u64()])
+}
+pub fn Store.host_sig(s: Store, host: u32) -> u32 { s.asked[host.to_u64()] }
 pub fn Store.add_host(mut s: Store, sig: u32, host: u32) -> u32 {
     while s.asked.len() <= host.to_u64() { s.asked.push(sig) }
     s.asked[host.to_u64()] = sig
@@ -132,67 +185,128 @@ pub fn Store.grow_table(mut s: Store, t: u32, by: u64, v: u64) -> Option<u64> {
     .Some(old)
 }
 
+/// A kind as a module says it, with the number its type has here.
+pub fn Store.kind_of(s: Store, module: u32, kind: u32) -> u32 { here(kind, NOTHING, 0, 0, s.modules[module.to_u64()].ids) }
+
 /// Whether what is given can stand where a module asks for something; otherwise what is wrong.
 pub fn Store.fits(s: Store, module: u32, which: u64, one: Given) -> bool {
     let want: view Import = s.modules[module.to_u64()].imports[which]
+    let kind: u32 = s.kind_of(module, want.kind)
+    let id: u32 = if want.sort is .Func | .Tag { s.modules[module.to_u64()].ids[want.at.to_u64()] } else { 0 }
     match one {
-        .Func(f) => want.sort == .Func && s.sigs[s.funcs[f.to_u64()].sig.to_u64()] == s.modules[module.to_u64()].sigs[want.at.to_u64()],
-        .Global(g) => want.sort == .Global && s.globals[g.to_u64()].kind == want.kind && s.globals[g.to_u64()].changes == want.changes,
-        .Table(t) => want.sort == .Table && s.tables[t.to_u64()].kind == want.kind && s.tables[t.to_u64()].long == want.size.long && inside(s.tables[t.to_u64()].items.len(), s.tables[t.to_u64()].most, want.size),
+        .Func(f) => want.sort == .Func && is_kind_of(s.funcs[f.to_u64()].sig, id, s.pool.up),
+        .Tag(t) => want.sort == .Tag && s.tags[t.to_u64()] == id,
+        .Global(g) => want.sort == .Global && s.pool.globals[g.to_u64()].changes == want.changes && (s.pool.globals[g.to_u64()].kind == kind || (!want.changes && s.below(s.pool.globals[g.to_u64()].kind, kind))),
+        .Table(t) => want.sort == .Table && s.tables[t.to_u64()].kind == kind && s.tables[t.to_u64()].long == want.size.long && inside(s.tables[t.to_u64()].items.len(), s.tables[t.to_u64()].most, want.size),
         .Memory(m) => want.sort == .Memory && s.memories[m.to_u64()].long == want.size.long && inside(s.memories[m.to_u64()].bytes.len() / 65536, if s.memories[m.to_u64()].limited { s.memories[m.to_u64()].most } else { NULL }, want.size),
     }
 }
 fn inside(now: u64, most: u64, want: Limits) -> bool { now >= want.least && (want.most == NULL || (most != NULL && most <= want.most)) }
 
-fn Store.value_of(s: Store, inst: Inst, steps: [Known]) -> u64 {
+/// A value that is known beforehand: its cells. Nothing when there is no room for an object.
+fn Store.value_of(mut s: Store, inst: Inst, steps: [Known], mut why: str) -> (u64, u64) {
     let v: Vec<u64> = []
     for x in steps {
         let n: u64 = v.len()
         match x {
             .Value(q) => v.push(q),
-            .Global(g) => v.push(s.globals[inst.globals[g.to_u64()].to_u64()].v),
+            .Wide(p, q) => { v.push(p); v.push(q) },
+            .Global(g) => { let one: Global = s.pool.globals[inst.globals[g.to_u64()].to_u64()]; v.push(one.v); if one.kind == V128 { v.push(one.more) } },
             .Func(f) => v.push(inst.funcs[f.to_u64()].to_u64()),
             .Add(long) => { v[n - 2] = cut(v[n - 2].wrapping_add(v[n - 1]), long); v.truncate(n - 1) },
             .Sub(long) => { v[n - 2] = cut(v[n - 2].wrapping_sub(v[n - 1]), long); v.truncate(n - 1) },
             .Mul(long) => { v[n - 2] = cut(v[n - 2].wrapping_mul(v[n - 1]), long); v.truncate(n - 1) },
+            .Small => v[n - 1] = TINY | (v[n - 1] & 0x7FFFFFFF),
+            .Record(t) | .Blank(t) => {
+                let id: u32 = inst.sigs[t.to_u64()]
+                let c: u64 = s.pool.shapes[id.to_u64()].cells.to_u64()
+                s.charge(c / 8)
+                if !s.space(c, 0) { why = NO_ROOM; return (0, 0) }
+                let y: u64 = s.pool.make(id, c, 0)
+                let k: u64 = s.pool.at(y)
+                let from: u64 = if x is .Record(_) { n - c } else { n }
+                for j in 0..c { s.pool.cells[k + j] = if from < n { v[from + j] } else { 0 } }
+                if from == n { s.blank(id, k) }
+                v.truncate(from)
+                v.push(y)
+            },
+            .Filled(t) | .Zeros(t) | .List(t, _) => {
+                let id: u32 = inst.sigs[t.to_u64()]
+                let kind: u32 = s.sigs[id.to_u64()].takes[0]
+                let (size, w): (u64, u64) = (size_in(kind), cells_of(kind).to_u64())
+                let many: u64 = if x is .List(_, l) { l.to_u64() } else { v[n - 1] }
+                let c: u64 = cells_for(many, size)
+                s.charge(c / 8)
+                if many > MOST_ITEMS || !s.space(c, 0) { why = NO_ROOM; return (0, 0) }
+                let y: u64 = s.pool.make(id, c, many.to_u32())
+                let k: u64 = s.pool.at(y)
+                let from: u64 = match x {
+                    .Filled(_) => { s.pool.fill(k, 0, many, size, v[n - 1 - w], v[n - 2]); n - 1 - w },
+                    .Zeros(_) => { s.pool.fill(k, 0, many, size, if kind & REF != 0 { NULL } else { 0 }, 0); n - 1 },
+                    _ => { let at: u64 = n - many * w; for j in 0..many { if w == 2 { s.pool.cells[k + 2 * j] = v[at + 2 * j]; s.pool.cells[k + 2 * j + 1] = v[at + 2 * j + 1] } else { s.pool.put_item(k, j, size, v[at + j]) } }; at },
+                }
+                v.truncate(from)
+                v.push(y)
+            },
         }
     }
-    if v.len() > 0 { v[0] } else { 0 }
+    (if v.len() > 0 { v[0] } else { 0 }, if v.len() > 1 { v[1] } else { 0 })
 }
 fn cut(v: u64, long: bool) -> u64 { if long { v } else { v & 0xFFFFFFFF } }
 
 /// Brings a module to life with what it asked for, which `fits`. What is wrong comes back as a text: with the elements or data that do not fit, all that came before them stays written.
 pub fn Store.start(mut s: Store, module: u32, given: [Given], mut why: str) -> u32 {
+    s.starts = true
+    let id: u32 = s.start_it(module, given, mut why)
+    s.starts = false
+    id
+}
+fn Store.start_it(mut s: Store, module: u32, given: [Given], mut why: str) -> u32 {
     let k: u64 = module.to_u64()
     let id: u32 = s.insts.len().to_u32()
     if !s.room(s.modules[k].size * 4 + 1000) { why = "a module that is too large"; return NOTHING }
     let one: Inst = Inst { module, id }
-    for g in given { match g { .Func(f) => one.funcs.push(f), .Table(t) => one.tables.push(t), .Memory(m) => one.memory = m, .Global(g) => one.globals.push(g) } }
-    for j in 0..s.modules[k].sigs.len() { let sig: Sig = Sig { takes: s.modules[k].sigs[j].takes.clone(), gives: s.modules[k].sigs[j].gives.clone() }; one.sigs.push(s.sig(sig)) }
+    for g in given { match g { .Func(f) => one.funcs.push(f), .Table(t) => one.tables.push(t), .Memory(m) => one.memories.push(m), .Global(g) => one.globals.push(g), .Tag(t) => one.tags.push(t) } }
+    one.sigs = s.modules[k].ids.clone()
     for j in 0..s.modules[k].codes.len() {
         let t: u32 = s.modules[k].funcs[s.modules[k].outer_funcs + j]
         s.funcs.push(Func { sig: one.sigs[t.to_u64()], inst: id, code: s.modules[k].codes[j], no: (s.modules[k].outer_funcs + j).to_u32() })
         one.funcs.push((s.funcs.len() - 1).to_u32())
     }
+    for j in s.modules[k].outer_tags..s.modules[k].tags.len() { let t: u64 = s.modules[k].tags[j].to_u64(); s.tags.push(one.sigs[t]); one.tags.push((s.tags.len() - 1).to_u32()) }
     for j in 0..s.modules[k].own_globals.len() {
-        let v: u64 = s.value_of(one, s.modules[k].own_globals[j].start)
-        let (kind, changes): (u8, bool) = (s.modules[k].own_globals[j].kind, s.modules[k].own_globals[j].changes)
+        let (kind, changes): (u32, bool) = (s.kind_of(module, s.modules[k].own_globals[j].kind), s.modules[k].own_globals[j].changes)
+        let known: Vec<Known> = s.modules[k].own_globals[j].start.clone()
+        let (v, more): (u64, u64) = s.value_of(one, known, mut why)
+        if why != "" { return NOTHING }
         one.globals.push(s.add_global(kind, changes, v))
+        s.pool.globals[s.pool.globals.len() - 1].more = more
     }
     for j in 0..s.modules[k].own_tables.len() {
-        let v: u64 = s.value_of(one, s.modules[k].own_tables[j].start)
-        let (kind, size): (u8, Limits) = (s.modules[k].own_tables[j].kind, s.modules[k].own_tables[j].size)
+        let known: Vec<Known> = s.modules[k].own_tables[j].start.clone()
+        let (v, _): (u64, u64) = s.value_of(one, known, mut why)
+        if why != "" { return NOTHING }
+        let (kind, size): (u32, Limits) = (s.kind_of(module, s.modules[k].own_tables[j].kind), s.modules[k].own_tables[j].size)
         if s.add_table(kind, size, v) is .Some(t) { one.tables.push(t) } else { why = "a table that is too large"; return NOTHING }
     }
-    if one.memory == NOTHING && s.modules[k].memories.len() > 0 { let size: Limits = s.modules[k].memories[0]; if s.add_memory(size) is .Some(m) { one.memory = m } else { why = "a memory that is too large"; return NOTHING } }
+    for j in one.memories.len()..s.modules[k].memories.len() { let size: Limits = s.modules[k].memories[j]; if s.add_memory(size) is .Some(m) { one.memories.push(m) } else { why = "a memory that is too large"; return NOTHING } }
+    if one.memories.len() > 0 { one.memory = one.memories[0] }
     let (starts, places): (Vec<u64>, Vec<u64>) = ([], [])
     for j in 0..s.modules[k].elements.len() {
         let list: Vec<u64> = []
-        for i in 0..s.modules[k].elements[j].items.len() { list.push(s.value_of(one, s.modules[k].elements[j].items[i])) }
-        starts.push(s.value_of(one, s.modules[k].elements[j].at))
+        for i in 0..s.modules[k].elements[j].items.len() {
+            let known: Vec<Known> = s.modules[k].elements[j].items[i].clone()
+            let (v, _): (u64, u64) = s.value_of(one, known, mut why)
+            if why != "" { return NOTHING }
+            list.push(v)
+        }
+        let at: Vec<Known> = s.modules[k].elements[j].at.clone()
+        let (v, _): (u64, u64) = s.value_of(one, at, mut why)
+        starts.push(v)
         one.elements.push(move list)
+        one.kinds.push(s.kind_of(module, s.modules[k].elements[j].kind))
     }
-    for j in 0..s.modules[k].data.len() { places.push(s.value_of(one, s.modules[k].data[j].at)); one.data.push(s.modules[k].data[j].bytes.clone()) }
+    for j in 0..s.modules[k].data.len() { let at: Vec<Known> = s.modules[k].data[j].at.clone(); let (v, _): (u64, u64) = s.value_of(one, at, mut why); places.push(v); one.data.push(s.modules[k].data[j].bytes.clone()) }
     for j in 0..starts.len() {
         let how: u8 = s.modules[k].elements[j].how
         if how == 0 {
@@ -205,7 +319,7 @@ pub fn Store.start(mut s: Store, module: u32, given: [Given], mut why: str) -> u
     }
     if why == "" { for j in 0..places.len() {
         if s.modules[k].data[j].waits { continue }
-        let m: u64 = one.memory.to_u64()
+        let m: u64 = one.memories[s.modules[k].data[j].memory.to_u64()].to_u64()
         let n: u64 = one.data[j].len()
         if past(places[j], n, s.memories[m].bytes.len()) { why = "data outside the memory"; break }
         s.memories[m].bytes.copy_from_slice(places[j], one.data[j], 0, n)
@@ -219,7 +333,7 @@ pub fn Store.start(mut s: Store, module: u32, given: [Given], mut why: str) -> u
 @derive(Copy)
 pub struct Mark { frames: u64, at: u64, base: u64, inst: u32, top: u64, back: u64 }
 pub fn Store.mark(s: Store) -> Mark { Mark { frames: s.frames.len(), at: s.at, base: s.base, inst: s.inst, top: s.top, back: s.back } }
-pub fn Store.unwind(mut s: Store, m: Mark) { s.frames.truncate(m.frames); s.at = m.at; s.base = m.base; s.inst = m.inst; s.top = m.top; s.back = m.back }
+pub fn Store.unwind(mut s: Store, m: Mark) { s.frames.truncate(m.frames); s.at = m.at; s.base = m.base; s.inst = m.inst; s.top = m.top; s.back = m.back; s.other = 0 }
 
 /// What a function of the host is given after `Host`, and what a call gave after `Done`.
 pub fn Store.given(s: Store) -> [u64] { s.stack[s.from..s.from + s.many] }
@@ -241,7 +355,7 @@ const NEVER: u64 = 0xFFFFFFFF
 
 fn Store.ask_host(mut s: Store, one: Func, base: u64) -> Rest {
     let sig: view Sig = s.sigs[one.sig.to_u64()]
-    let (takes, gives): (u64, u64) = (sig.takes.len(), sig.gives.len())
+    let (takes, gives): (u64, u64) = (cells(sig.takes).to_u64(), cells(sig.gives).to_u64())
     s.from = base
     s.many = takes
     s.back = base
@@ -255,6 +369,62 @@ pub fn Store.answer(mut s: Store, v: [u64]) -> Rest {
     for k in 0..v.len { s.stack[s.back + k] = v[k] }
     if s.at == NEVER { return s.leave(s.back, v.len) }
     s.go()
+}
+
+/// In place of an answer: the function of the host threw this.
+pub fn Store.raise(mut s: Store, x: u64) -> Rest { if s.throw(x) { s.go() } else { .Thrown(x) } }
+
+/// Goes to who catches an exception, thrown by the step before `s.at`. False when nobody does before the host, which has to go back with `unwind`.
+fn Store.throw(mut s: Store, x: u64) -> bool {
+    loop {
+        if s.at != NEVER && s.catch_here(x) { return true }
+        let f: Frame = s.frames[s.frames.len() - 1]
+        s.charge(4)
+        if f.stop { return false }
+        s.frames.truncate(s.frames.len() - 1)
+        s.at = f.at.to_u64()
+        s.base = f.base.to_u64()
+        s.inst = f.inst
+    }
+}
+
+/// The function whose steps `at` is among.
+fn Module.code_at(m: Module, at: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, m.codes.len())
+    while high - low > 1 { let k: u64 = (low + high) / 2; if m.codes[k].from <= at { low = k } else { high = k } }
+    low
+}
+
+fn Store.catch_here(mut s: Store, x: u64) -> bool {
+    let (i, at): (u64, u64) = (s.inst.to_u64(), s.at - 1)
+    let m: view Module = s.modules[s.insts[i].module.to_u64()]
+    let k: u64 = m.code_at(at)
+    let (first, end): (u64, u64) = (m.tried[k].to_u64(), if k + 1 < m.tried.len() { m.tried[k + 1].to_u64() } else { m.tries.len() })
+    if first == end { return false }
+    // A last call has left the function already.
+    if m.all[at].does is .TailCall | .TailCallRef || (at > 0 && m.all[at - 1].does == .TailCallAt) { return false }
+    let tag: u32 = s.pool.cells[s.pool.at(x)].to_u32()
+    let most: u32 = NOTHING
+    let found: Option<Catch> = .None
+    let work: u64 = 0
+    for j in first..end {
+        let t: Try = m.tries[j]
+        work += 1
+        if at < t.from.to_u64() || at >= t.to.to_u64() || t.level > most { continue }
+        for c in t.first..t.first + t.many { work += 1; let one: Catch = m.catches[c.to_u64()]; if one.tag == NOTHING || s.insts[i].tags[one.tag.to_u64()] == tag { found = .Some(one); break } }
+        if found.is_some() { break }
+        if t.past != NOTHING { most = t.past }
+    }
+    let to: u64 = if found is .Some(c) { m.jumps[c.at.to_u64()].to_u64() } else { 0 }
+    s.charge(work / 8)
+    let .Some(c) = found else { return false }
+    let (from, n): (u64, u64) = (s.pool.at(x) + 1, if c.tag == NOTHING { 0 } else { cells(s.sigs[s.tags[tag.to_u64()].to_u64()].takes).to_u64() })
+    let p: u64 = s.base + c.place.to_u64()
+    if c.how == 2 { s.stack[p] = x; p += 1 }
+    for j in 0..n { s.stack[p + j] = s.pool.cells[from + j] }
+    if c.how == 1 { s.stack[p + n] = x }
+    s.at = to
+    true
 }
 
 /// The last function that the host called is done; its values stand at `from`.
@@ -289,15 +459,29 @@ fn Store.make_room(mut s: Store, n: u64) -> bool {
 fn Store.go(mut s: Store) -> Rest {
     loop {
         let i: u64 = s.inst.to_u64()
-        let (k, m): (u64, u32) = (s.insts[i].module.to_u64(), s.insts[i].memory)
+        let (k, m): (u64, u32) = (s.insts[i].module.to_u64(), if s.other == 0 { s.insts[i].memory } else { s.insts[i].memories[s.other.to_u64()] })
         let from: Left = Left { at: s.at, base: s.base, fuel: s.fuel, why: 0, v: 0 }
-        let r: Left = if m == NOTHING { steps(mut s.stack, mut s.nothing, mut s.globals, mut s.frames, s.modules[k].all, s.modules[k].jumps, s.funcs, s.tables, s.insts[i], from) } else { steps(mut s.stack, mut s.memories[m.to_u64()].bytes, mut s.globals, mut s.frames, s.modules[k].all, s.modules[k].jumps, s.funcs, s.tables, s.insts[i], from) }
+        let r: Left = if m == NOTHING { steps(mut s.stack, mut s.nothing, mut s.frames, mut s.pool, s.modules[k].all, s.modules[k].jumps, s.funcs, s.tables, s.insts[i], from) } else { steps(mut s.stack, mut s.memories[m.to_u64()].bytes, mut s.frames, mut s.pool, s.modules[k].all, s.modules[k].jumps, s.funcs, s.tables, s.insts[i], from) }
         s.at = r.at
         s.base = r.base
         s.fuel = r.fuel
         match r.why {
             SPENT => return .Spent,
             ROOM => if !s.make_room(r.v) { return .Deep },
+            MORE => { let top: u64 = s.high(); if !s.space(r.v, top) { return .Trap(NO_ROOM) }; if s.fuel == 0 { return .Spent } },
+            // The function has another type than was asked for, but it may be a kind of that.
+            BELOW | BELOW_LAST => {
+                let one: Func = s.funcs[r.v & 0xFFFFFFFF]
+                let want: u32 = s.insts[i].sigs[s.modules[k].all[r.at - 1].a.to_u64()]
+                if !is_kind_of(one.sig, want, s.pool.up) { return .Trap(WHYS[(NO_FUNC - 10).to_u64()]) }
+                let base: u64 = r.base + (r.v >> 32)
+                if one.host != NOTHING { return s.ask_host(one, base) }
+                if !s.make_room(base + one.code.places.to_u64()) { return .Deep }
+                if r.why == BELOW { s.frames.push(Frame { at: s.at.to_u32(), base: s.base.to_u32(), inst: s.inst }); s.enter(one, base) } else {
+                    for j in 0..one.code.takes.to_u64() { s.stack[r.base + j] = s.stack[base + j] }
+                    s.enter(one, r.base)
+                }
+            },
             // A call out of the module; the step after it is the next one already.
             FAR | FAR_LAST => {
                 let one: Func = s.funcs[r.v & 0xFFFFFFFF]
@@ -319,13 +503,33 @@ fn Store.go(mut s: Store) -> Rest {
                 s.base = f.base.to_u64()
                 s.inst = f.inst
             },
-            SLOW => { let why: str = s.slow(s.modules[k].all[r.at]); if why != "" { return .Trap(why) }; s.at += 1 },
+            SLOW => {
+                let x: Ins = s.modules[k].all[r.at]
+                if x.does is .Throw | .ThrowRef {
+                    let v: u64 = s.stack[s.base + x.a.to_u64()]
+                    if x.does == .Throw {
+                        let n: u64 = cells(s.sigs[s.tags[s.insts[i].tags[x.b.to_u64()].to_u64()].to_u64()].takes).to_u64()
+                        let a: u64 = s.base + x.a.to_u64()
+                        let list: Vec<u64> = [s.stack[a + j] for j in 0..n]
+                        if s.new_thrown(s.insts[i].tags[x.b.to_u64()], list, a + n) is .Some(e) { v = e } else { return .Trap("no room for an exception") }
+                    } else if v == NULL { return .Trap("null exception reference") }
+                    s.at += 1
+                    if !s.throw(v) { return .Thrown(v) }
+                    // Who catches it may stand before who threw it.
+                    if s.fuel == 0 { return .Spent }
+                    continue
+                }
+                let why: str = s.slow(x)
+                if why != "" { return .Trap(why) }
+                s.at += 1
+            },
             _ => return .Trap(WHYS[r.why.to_u64() - 10]),
         }
     }
 }
 
-const WHYS: [str; 8] = ["unreachable", "memory access out of bounds", "divide by zero", "integer overflow", "invalid conversion to integer", "table index is out of bounds", "null function or function signature mismatch", "a step that is not there"]
+const WHYS: [str; 11] = ["unreachable", "memory access out of bounds", "divide by zero", "integer overflow", "invalid conversion to integer", "table index is out of bounds", "null function or function signature mismatch", "a step that is not there",
+    "a reference that is null", "a cast to a type the object is not of", "array index is out of bounds"]
 
 /// Whether `n` things from `at` on go past the end.
 fn past(at: u64, n: u64, len: u64) -> bool { at > len || n > len - at }
@@ -338,25 +542,33 @@ fn Store.charge(mut s: Store, n: u64) { s.fuel -= std.num.min(s.fuel, 16 * n) }
 @inline(never)
 fn Store.slow(mut s: Store, x: Ins) -> str {
     let i: u64 = s.inst.to_u64()
-    let m: u64 = s.insts[i].memory.to_u64()
     let base: u64 = s.base
     let (b, c): (u64, u64) = (x.b.to_u64(), x.c.to_u64())
     match x.does {
-        .MemoryGrow => { let by: u64 = s.stack[base + b]; s.charge(std.num.min(by, PAGES) * 256); s.stack[base + x.a.to_u64()] = if s.grow_memory(m.to_u32(), by) is .Some(old) { old } else if s.memories[m].long { NULL } else { 0xFFFFFFFF } },
+        .UseMemory => s.other = x.a,
+        .MemoryGrow => { let m: u64 = s.insts[i].memories[c].to_u64(); let by: u64 = s.stack[base + b]; s.charge(std.num.min(by, PAGES) * 256); s.stack[base + x.a.to_u64()] = if s.grow_memory(m.to_u32(), by) is .Some(old) { old } else if s.memories[m].long { NULL } else { 0xFFFFFFFF } },
         .MemoryFill => {
+            let m: u64 = s.insts[i].memories[c].to_u64()
             let (to, v, n): (u64, u64, u64) = s.row(x.a)
             if past(to, n, s.memories[m].bytes.len()) { return WHYS[1] }
             s.charge(n / 16)
             for k in to..to + n { s.memories[m].bytes[k] = (v & 255).to_u8() }
         },
         .MemoryCopy => {
+            let (o, m): (u64, u64) = (s.insts[i].memories[b].to_u64(), s.insts[i].memories[c].to_u64())
             let (to, from, n): (u64, u64, u64) = s.row(x.a)
             let len: u64 = s.memories[m].bytes.len()
-            if past(to, n, len) || past(from, n, len) { return WHYS[1] }
+            if past(to, n, len) || past(from, n, s.memories[o].bytes.len()) { return WHYS[1] }
             s.charge(n / 32)
-            s.memories[m].bytes.copy_within(to, from, n)
+            if o == m { s.memories[m].bytes.copy_within(to, from, n) } else {
+                // Taken out for a moment, so that the other one can be written to.
+                let bytes: Vec<u8> = std.mem.take(mut s.memories[o].bytes)
+                s.memories[m].bytes.copy_from_slice(to, bytes, from, n)
+                s.memories[o].bytes = move bytes
+            }
         },
         .MemoryInit => {
+            let m: u64 = s.insts[i].memories[c].to_u64()
             let (to, from, n): (u64, u64, u64) = s.row(x.a)
             if past(to, n, s.memories[m].bytes.len()) || past(from, n, s.insts[i].data[b].len()) { return WHYS[1] }
             s.charge(n / 32)
@@ -394,7 +606,10 @@ fn Store.slow(mut s: Store, x: Ins) -> str {
             s.charge(std.num.min(by, 10_000_000u64) / 4)
             s.stack[k] = if s.grow_table(s.insts[i].tables[c], by, v) is .Some(old) { old } else if s.tables[s.insts[i].tables[c].to_u64()].long { NULL } else { 0xFFFFFFFF }
         },
+        .Thing => { let top: u64 = s.high(); return s.slow_thing(x, top) },
         _ => return WHYS[7],
     }
     ""
 }
+/// Where the places of the function that runs end.
+fn Store.high(s: Store) -> u64 { let m: view Module = s.modules[s.insts[s.inst.to_u64()].module.to_u64()]; s.base + m.codes[m.code_at(s.at)].places.to_u64() }
