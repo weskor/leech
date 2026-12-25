@@ -84,6 +84,12 @@ for (const C of [NodeList, HTMLCollection, NamedNodeMap]) define(C.prototype, Sy
 for (const k of ['forEach', 'entries', 'keys', 'values']) define(NodeList.prototype, k, { value: AP[k], writable: true, configurable: true, enumerable: true });
 const fixed = (list, C = NodeList) => n.list(list, C.prototype, C !== NodeList);
 
+// One and the same as long as it stays on its element.
+function attrOf(at, name) {
+  const all = at[LISTS] || (at[LISTS] = make(null)), had = (all.attrs ??= new Map()).get(name);
+  if (had && had[OF].at === at) return had;
+  const a = new Attr(WAIT, at, name, at.getAttribute(name)); all.attrs.set(name, a); return a;
+}
 class Attr extends Node {
   constructor(key, at, name, value) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at, value }; a.name = name; return a; }
   get value() { return this[OF].at ? this[OF].at.getAttribute(this.name) ?? this[OF].value : this[OF].value; }
@@ -159,10 +165,15 @@ class Element extends Node {
   get part() { return wordsOf(this, 'part'); }
   get slot() { return this.getAttribute('slot') ?? ''; }
   set slot(v) { this.setAttribute('slot', v); }
-  get attributes() { const l = n.list(this.getAttributeNames().map(k => new Attr(WAIT, this, k, this.getAttribute(k))), NamedNodeMap.prototype); l[OF] = this; return l; }
-  getAttributeNode(name) { return this.hasAttribute(name) ? new Attr(WAIT, this, n.spaceOf(this) ? String(name) : String(name).toLowerCase(), this.getAttribute(name)) : null; }
-  setAttributeNode(a) { if (a[OF].at && a[OF].at !== this) bad('the attribute is on another element', 'InUseAttributeError'); const old = this.getAttributeNode(a.name); this.setAttribute(a.name, a.value); a[OF].at = this; return old; }
-  removeAttributeNode(a) { this.removeAttribute(a.name); a[OF].at = null; return a; }
+  // Goes along with the element: React empties one with `while (list.length) at.removeAttributeNode(list[0])`.
+  get attributes() {
+    const all = this[LISTS] || (this[LISTS] = make(null));
+    if (!all.attributes) { all.attributes = n.list(() => this.getAttributeNames().map(k => attrOf(this, k)), NamedNodeMap.prototype, true); all.attributes[OF] = this; }
+    return all.attributes;
+  }
+  getAttributeNode(name) { return this.hasAttribute(name) ? attrOf(this, n.spaceOf(this) ? String(name) : String(name).toLowerCase()) : null; }
+  setAttributeNode(a) { if (a[OF].at && a[OF].at !== this) bad('the attribute is on another element', 'InUseAttributeError'); const old = this.getAttributeNode(a.name); if (old && old !== a) { old[OF].value = old.value; old[OF].at = null; } this.setAttribute(a.name, a.value); a[OF].at = this; ((this[LISTS] || (this[LISTS] = make(null))).attrs ??= new Map()).set(a.name, a); return old; }
+  removeAttributeNode(a) { a[OF].value = a.value; this.removeAttribute(a.name); a[OF].at = null; return a; }
   getAttributeNodeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttributeNode(k); }
   setAttributeNodeNS(a) { return this.setAttributeNode(a); }
   getAttributeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttribute(k); }
