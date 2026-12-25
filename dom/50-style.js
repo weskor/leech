@@ -23,7 +23,7 @@ const GLOWS = /^::highlight\(\s*((?:-?(?:[a-z_]|[^\x00-\x7f]|\\.)|--)(?:[\w-]|[^
 const unescaped = s => s.replace(/\\(?:([\da-f]{1,6})\s?|(.))/gis, (x, hex, c) => hex ? String.fromCodePoint(parseInt(hex, 16) || 65533) : c);
 const PSEUDO = /^(::?(before|after|first-letter|first-line)|::(marker|placeholder|backdrop|selection|file-selector-button|checkmark|picker-icon|details-content|target-text|spelling-error|grammar-error|cue|view-transition|-webkit-[a-z-]+|picker\(\s*select\s*\)|(view-transition-(group|image-pair|old|new))\(\s*-?[a-z_][\w-]*\s*\)))$/i;
 
-const CSS = { escape(s) { return String(s).replace(/[\0-\x1f\x7f]|^-?\d|^-$|[^\w\x80-\uffff-]/g, (c, i) => c === '\0' ? '\ufffd' : /[\0-\x1f\x7f]/.test(c) ? `\\${c.charCodeAt(0).toString(16)} ` : /\d/.test(c) ? `${c.length > 1 ? '-' : ''}\\3${c.at(-1)} ` : `\\${c}`); }, supports(a, b) { return b === undefined ? n.supports(String(a)) : n.valid(String(a), String(b)); }, registerProperty(o) { n.missing('`CSS.registerProperty`'); } };
+const CSS = { escape(s) { return String(s).replace(/[\0-\x1f\x7f]|^-?\d|^-$|[^\w\x80-\uffff-]/g, (c, i) => c === '\0' ? '\ufffd' : /[\0-\x1f\x7f]/.test(c) ? `\\${c.charCodeAt(0).toString(16)} ` : /\d/.test(c) ? `${c.length > 1 ? '-' : ''}\\3${c.at(-1)} ` : `\\${c}`); }, supports(a, b) { return b === undefined ? n.supports(String(a)) : n.valid(String(a), String(b)); }, registerProperty(o) { registerOwn(o); } };
 define(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
 
 class MediaQueryList extends EventTarget {

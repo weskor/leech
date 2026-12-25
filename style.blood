@@ -781,6 +781,11 @@ pub struct Cascade {
     /// Whether anything on the page is zoomed.
     zooms: bool = false,
     scopes: Vec<Scope>,
+    /// Where one is found again, and about how many bytes they all take.
+    scope_at: Map<u64, u32> = Map.new(),
+    scoped: u64 = 0,
+    /// The same by the element around it and the declarations it comes from.
+    scope_by: Map<u64, (Vec<(u32, u32)>, u32)> = Map.new(),
     said: Set<str>,
     around: Around,
     /// While `watched`, `won` holds what settled each property of the element styled last.
@@ -1605,8 +1610,10 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
     if me.sheet.moving && out.transits.len() > 0 && !me.starting && out.transits[0].names.contains("overlay") { me.say(n.line, "a transition of `overlay` is not supported: what closes is no longer on top of the page at once") }
     let own_line: bool = out.display is "-webkit-box" | "-webkit-inline-box" || me.heard.len() != heard
     if out.display is "-webkit-box" | "-webkit-inline-box" { let was: str = out.display.clone(); out.display = if was == "-webkit-box" { "flow-root" } else { "inline-flex" }; me.say(n.line, "`display: $was` is only supported together with `-webkit-line-clamp`") }
+    if me.sheet.typed && out.scope != base.scope && me.floor is .None { out.scope = me.settle_typed(out.scope, base.scope, around) }
     if out.box_name != "" && pseudo == "" && me.floor is .None {
-        if out.scope == base.scope { me.scopes.push(Scope { up: base.scope, own: Map.new() }); out.scope = (me.scopes.len() - 1).to_u32() }
+        // One that others may have too gets no name.
+        if out.scope == base.scope || me.scopes[out.scope.to_u64()].names != out.box_name { let own: Map<str, Option<str>> = if out.scope == base.scope { Map.new() } else { me.scopes[out.scope.to_u64()].own.clone() }; me.scopes.push(Scope { up: base.scope, own: move own }); out.scope = (me.scopes.len() - 1).to_u32() }
         me.scopes[out.scope.to_u64()].names = out.box_name.clone()
     }
     if out.sized { me.sized = true }
@@ -2081,6 +2088,16 @@ priv fn is_disabled(d: Dom, n: Node) -> bool {
 priv const MAX_VALUE: u64 = 65_536
 
 priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, parent: Style, n: Node, container: Option<u32>, more: Vec<(str, str)>) {
+    // An element with the same rules at the same place gets what was worked out before, unless something of its own is in it.
+    let from: Vec<(u32, u32)> = [(parent.scope, 0)]
+    let shared: bool = container is .None && more.len() == 0
+    for (rule, k, custom) in order { if custom { from.push((rule, k)); if rule.to_u64() >= me.sheet.rules.len() || decls_of(me.sheet, own, hints, rule)[k.to_u64()].value.contains("attr(") { shared = false } } }
+    if from.len() == 1 && more.len() == 0 { return }
+    let mark: u64 = 7
+    if shared {
+        for (a, b) in from { mark = mixed_in(mixed_in(mark, a.to_u64()), b.to_u64()) }
+        if me.scope_by.get_view(mark) is .Some(had) && had.0 == from { out.scope = had.1; return }
+    }
     let raw: Map<str, str> = Map.new()
     for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; raw.insert(dec.name.clone(), if dec.value.contains("attr(") { replace_attrs(dec.value, n, 0) ?? "initial" } else { dec.value.clone() }) } }
     for (name, v) in more { raw.insert(name.clone(), v.clone()) }
@@ -2090,8 +2107,41 @@ priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, or
     let open: Vec<str> = []
     if container is .Some(k) { let (w, h) = me.held_by(k); around.cqw = w; if h >= 0.0 { around.cqh = h } }
     for name in raw.keys() { resolve_custom(me.scopes, me.sheet, raw, parent.scope, name, mut done, mut open, 0, around) }
-    me.scopes.push(Scope { up: parent.scope, own: move done })
-    out.scope = (me.scopes.len() - 1).to_u32()
+    out.scope = me.scope_kept(parent.scope, move done)
+    if shared { me.scope_by.insert(mark, (move from, out.scope)) }
+}
+
+/// The number of a set of custom properties. Where the same is worked out again, as sixty times a second on a page that moves, it is not kept twice.
+priv fn Cascade.scope_kept(mut me: Cascade, up: u32, move own: Map<str, Option<str>>) -> u32 {
+    let (key, heavy): (u64, u64) = (up.to_u64(), 100)
+    for name in own.keys() { let n: u64 = match own.get_view_str(name) { .Some(v) => match v { .Some(t) => t.len(), .None => 0 }, .None => 0 }; heavy += name.len() + n + 100; key = key ^ mixed_in(mixed_in(mixed_in(7, name.len()), if name.len() > 0 { name.byte(name.len() - 1).to_u64() } else { 0 }), n) }
+    let one: Scope = Scope { up, own: move own }
+    let had: u32 = me.scope_at.get(key) ?? NO_NODE
+    if had != NO_NODE && same_scope(me.scopes[had.to_u64()], one) { return had }
+    me.scoped += heavy
+    me.scopes.push(move one)
+    let made: u32 = (me.scopes.len() - 1).to_u32()
+    me.scope_at.insert(key, made)
+    made
+}
+
+/// Custom properties with a type that go by the font or the colour of the element, once those are known: what is in it takes over what they came to.
+priv fn Cascade.settle_typed(mut me: Cascade, scope: u32, up: u32, c: Around) -> u32 {
+    let late: Vec<(str, Option<str>)> = []
+    for name in me.scopes[scope.to_u64()].own.keys() {
+        let .Some(reg) = me.sheet.props.get_view_str(name) else { continue }
+        if reg.syntax == "*" { continue }
+        if me.scopes[scope.to_u64()].own.get_view_str(name) is .Some(v) && v is .Some(t) && comes_late(t) {
+            let text: str = t.clone()
+            let got: Option<str> = typed_text(reg.syntax, text, c, true)
+            if got is .None { got = if reg.inherits { inherited(me.scopes, me.sheet, up, name, false) } else { reg.initial.clone() } }
+            late.push((name.clone(), move got))
+        }
+    }
+    if late.len() == 0 { return scope }
+    let own: Map<str, Option<str>> = me.scopes[scope.to_u64()].own.clone()
+    for (name, v) in late { own.insert(name.clone(), v.clone()) }
+    me.scope_kept(up, move own)
 }
 
 /// What a custom property comes to that is `initial`, `inherit` or the like as a whole.
@@ -2125,34 +2175,11 @@ priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up:
     }
     // One with a type of its own does not take what is not of that type.
     if sheet.props.get_view_str(name) is .Some(reg) && reg.syntax != "*" && v is .Some(t) {
-        let typed: Option<str> = typed_text(reg.syntax, t)
-        // What goes by a container does so where it is written, not where it is used.
-        if t.contains("cq") && !t.contains("em") && reg.syntax == "<length>" { if num(t, around) is .Some(x) && x.kind == .Length && x.pct == 0.0 && !x.cut { typed = .Some("${x.v}px") } }
+        let typed: Option<str> = typed_text(reg.syntax, t, around, false)
         v = move typed
         if v is .None { v = if reg.inherits { inherited(scopes, sheet, up, name, false) } else { reg.initial.clone() } }
     }
     done.insert(name.clone(), v)
-}
-
-/// A value of a custom property with a type, or none when it is not of that type. A bare zero becomes a length, so that `calc()` can add to it.
-/// Only simple types are looked at; what goes by the size of text stays as it is written.
-priv fn typed_text(syntax: str, v: str) -> Option<str> {
-    let t: str = v.trim().clone()
-    let c: Around = Around {}
-    let ok: bool = match syntax {
-        "<length>" | "<length-percentage>" => {
-            if t.contains("cq") || t.contains("anchor") { return .Some(v.clone()) }
-            let .Some(n) = num(t, c) else { return .None }
-            if n.kind == .Number { return if n.v == 0.0 { .Some("0px") } else { .None } }
-            n.kind == .Length && (syntax != "<length>" || (n.pct == 0.0 && !n.cut))
-        },
-        "<number>" => plain(t, c) is .Some(_),
-        "<integer>" => plain(t, c) is .Some(x) && x == std.f64.floor(x),
-        "<percentage>" => t.ends_with("%") || t.contains("("),
-        "<color>" => lower(t) == "currentcolor" || parse_color(t, c) is .Some(_),
-        _ => true,
-    }
-    if ok { .Some(v.clone()) } else { .None }
 }
 
 priv fn inherits(sheet: Sheet, name: str) -> bool { match sheet.props.get_view_str(name) { .Some(p) => p.inherits, .None => true } }
