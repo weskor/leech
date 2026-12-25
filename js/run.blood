@@ -216,6 +216,7 @@ pub fn clean<H: Host>(mut e: Engine<H>) {
     for k in 0..e.jobs.len() { if e.jobs.get(k) is .Some(j) { e.heap.mark(mut m, j.f); e.heap.mark(mut m, j.v); e.heap.mark(mut m, j.to) } }
     H.host_marks(mut e, mut m)
     e.heap.follow(mut m)
+    while H.host_more(mut e, mut m) { e.heap.follow(mut m) }
     e.heap.sweep()
     e.cleaned += 1
 }
@@ -443,6 +444,7 @@ fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
                     e.heap.watched = true
                     other(mut e, x, f, base)?
                     e.heap.watched = false
+                    if x.does is .WithGet | .WithCall | .WithSet | .WithDelete { at = e.frames[f].at }
                     e.heap.born.truncate(mark)
                 },
             }
@@ -648,7 +650,8 @@ fn step_one<H: Host>(mut e: Engine<H>, v: Val, does: Do) -> Val fails { Halt } {
 
 /// A function in JavaScript with the cells it holds on to: places of the function around it, or cells that one holds.
 fn closure<H>(mut e: Engine<H>, code: u32, base: u64, func: u64) -> Val {
-    let up: u32 = e.core_id(.Function)
+    let flag: u32 = e.program.codes[code.to_u64()].flag & (ASYNC | GENERATOR)
+    let up: u32 = e.core_id(if flag == 0 { .Function } else if flag == ASYNC { .AsyncFunc } else if flag == GENERATOR { .GeneratorFunc } else { .AsyncGeneratorFunc })
     let shape: u32 = e.heap.root_of(up)
     let items: Vec<Val> = []
     for (near, k) in e.program.codes[code.to_u64()].cells { items.push(if near { e.stack[base + k.to_u64()] } else { e.heap.things[func].items[k.to_u64()] }) }
@@ -871,6 +874,22 @@ fn other<H: Host>(mut e: Engine<H>, x: Ins, f: u64, base: u64) fails { Halt } {
             if e.program.all[e.frames[f].at].does == .Return { if !(v is .Obj(_)) { if v != .Undef { fail e.type_error("the constructor of a class with `extends` returns something else than an object") }; if this == .Hole { fail e.error(.ReferenceError, "a constructor ends without `super()`") }; e.stack[n - 2] = this } } else if this != .Hole { fail e.error(.ReferenceError, "`super()` was called twice") }
         },
         .GlobalMaybe => { let v: Val = global(mut e, x, true)?; e.stack.push(v) },
+        .WithObject => { let v: Val = held_top(mut e); let o: u32 = to_object(mut e, v)?; e.stack.push(.Obj(o)) },
+        .WithGet | .WithCall | .WithSet | .WithDelete => {
+            let v: Val = held_top(mut e)
+            let .Obj(o) = v else { return }
+            if !has(mut e, o, x.a)? { return }
+            // What `Symbol.unscopables` says is as good as not there.
+            let aside: Val = get(mut e, o, e.k.unscopables, v)?
+            if aside is .Obj(_) { if truthy(e.heap, get_of(mut e, aside, x.a)?) { return } }
+            if x.does == .WithDelete { let yes: bool = remove(mut e, o, x.a)?; e.stack.push(.Bool(yes)); e.frames[f].at = x.b.to_u64(); return }
+            if x.does == .WithSet { let to: Val = held_top(mut e); let _ = set(mut e, o, x.a, to, v)? } else {
+                let got: Val = get(mut e, o, x.a, v)?
+                e.stack.push(got)
+                if x.does == .WithCall { e.stack.push(v) }
+            }
+            e.frames[f].at = x.b.to_u64()
+        },
         .SetGlobal => {
             let v: Val = held_top(mut e)
             let one: Option<(u32, bool)> = try e.lets.get(x.a)

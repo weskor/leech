@@ -1,0 +1,404 @@
+/// A page with its scripts: `App`. It holds the tree (`Doc`), the page as it is drawn (`Page`) and a JavaScript engine that has both.
+/// What a browser is made of besides those is in `dom/*.js`; `live_tree.blood` and `live_page.blood` have what those scripts call.
+/// Like `Page` it does no input or output: the host asks what is wanted, answers, and says what time it is.
+namespace leech
+
+/// What a script or the page wants from outside: a script, a module, or what `fetch` asks for.
+pub struct Errand { pub id: u32, pub kind: str, pub url: str, pub method: str = "GET", pub headers: str = "", pub body: Vec<u8> = [] }
+
+/// A line for whoever looks after the page: `log`, `warn`, `error` and the like, or `go` when the page wants to go to another address.
+pub struct Said { pub kind: str, pub text: str }
+
+pub struct Live {
+    doc: Doc = Doc {},
+    page: Page = Page {},
+    url: Url = Url {},
+    /// `Doc.seen` as it was when the page was made from it, and which node of the one is which of the other.
+    made: u64 = 0,
+    to: Vec<u32> = [],
+    from: Vec<u32> = [],
+    /// The first frame of every node of the page, and where the frames end up; empty when that has to be looked up again.
+    frame_of: Vec<u32> = [],
+    shown: Vec<Option<Rect>> = [],
+    /// How far the window is scrolled, which outlives a new layout.
+    scroll: f64 = 0.0,
+    /// What scripts have in hand for a node, by its number.
+    wraps: Vec<leech.js.Val> = [],
+    protos: Map<str, u32> = Map.new(),
+    /// The object with what `dom/*.js` wants to hear.
+    hear: leech.js.Val = .Undef,
+    asks: Vec<Errand> = [],
+    asked: u32 = 0,
+    /// Files of the page the host was asked for: the number of the errand and the name on the page. `loose` are pictures that only scripts have.
+    files: Vec<(u32, str)> = [],
+    loose: Vec<str> = [],
+    /// What `<script type=importmap>` says: names, and what they stand for.
+    imports: Vec<(str, str)> = [],
+    /// Scripts put rules in sheets that are not written to the tree yet.
+    owes: bool = false,
+    /// How far boxes on the page are scrolled, and how far there is to scroll in those that were asked about.
+    inner: Map<u32, [f64; 2]> = Map.new(),
+    /// What a list goes over is kept under this name.
+    list_key: u32 = 0,
+    style_proto: u32 = 0,
+    missed: Set<str> = Set.new(),
+    lines: Vec<Said> = [],
+    now: f64 = 0.0,
+    /// The day and time at which `now` was 0.
+    born: f64 = 1766620800000.0,
+    turns: u64 = 88172645463325252,
+    /// Where someone is typing in a field: the two ends of what is chosen there, in units of 16 bits.
+    carets: Map<u32, (u32, u32)> = Map.new(),
+}
+
+/// How much a page may do at a time: about four seconds.
+priv const FUEL: u64 = 100_000_000
+
+impl leech.js.Host for Live {
+    fn host_call(mut e: leech.js.Engine<Self>, id: u32, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { dom_call(mut e, id - leech.js.HOST, c)? }
+    fn host_get(mut e: leech.js.Engine<Self>, id: u32, key: u32) -> Option<leech.js.Val> fails { leech.js.Halt } { list_get(mut e, id, key)? }
+    fn host_set(mut e: leech.js.Engine<Self>, id: u32, key: u32, v: leech.js.Val) -> bool fails { leech.js.Halt } { let _ = (e.fuel, id, key, v); false }
+    fn host_keys(mut e: leech.js.Engine<Self>, id: u32) -> Vec<u32> { [k.to_u32() for k in 0..e.heap.things[id.to_u64()].items.len()] }
+    fn host_marks(mut e: leech.js.Engine<Self>, mut m: leech.js.Marker) {
+        let v: leech.js.Val = e.host.hear
+        e.heap.mark(mut m, v)
+        let list: Vec<u32> = []
+        e.host.protos.for_each { _, id => list.push(id) }
+        for id in list { e.heap.mark(mut m, .Obj(id)) }
+        for k in 0..e.host.wraps.len() { if e.host.wraps[k] != .Undef && e.host.doc.knots[k].here { let v: leech.js.Val = e.host.wraps[k]; e.heap.mark(mut m, v) } }
+    }
+    /// A tree that is not on the page stays whole as long as something points at any part of it.
+    fn host_more(mut e: leech.js.Engine<Self>, mut m: leech.js.Marker) -> bool {
+        let live: Set<u32> = Set.new()
+        let rest: Vec<(u32, leech.js.Val)> = []
+        for k in 0..e.host.wraps.len() {
+            let .Obj(id) = e.host.wraps[k] else { continue }
+            if e.host.doc.knots[k].here { continue }
+            let top: u32 = far_root(e.host.doc, k.to_u32())
+            if e.heap.things[id.to_u64()].mark { let _ = live.insert(top) } else { rest.push((top, .Obj(id))) }
+        }
+        let any: bool = false
+        for (top, v) in rest { if live.contains(top) { any = true; e.heap.mark(mut m, v) } }
+        if any { return true }
+        // What is left has nobody.
+        let gone: Set<u32> = Set.new()
+        for k in 0..e.host.wraps.len() {
+            let .Obj(id) = e.host.wraps[k] else { continue }
+            if !e.heap.things[id.to_u64()].mark { e.host.wraps[k] = .Undef; let _ = gone.insert(far_root(e.host.doc, k.to_u32())) }
+        }
+        let tops: Vec<u32> = []
+        gone.for_each { top => tops.push(top) }
+        for top in tops { let n: view Knot = e.host.doc.knots[top.to_u64()]; if n.sort != .Free && !n.here && n.up == NO_NODE { e.host.doc.forget(top) } }
+        false
+    }
+    fn host_says(mut e: leech.js.Engine<Self>, kind: str, text: str) { e.host.lines.push(Said { kind: kind.clone(), text: text.clone() }) }
+    fn host_file(mut e: leech.js.Engine<Self>, name: str, from: str) -> str {
+        for (word, to) in e.host.imports {
+            if word == name { return to.clone() }
+            if word.ends_with("/") && name.starts_with(word) { return "$to${name[word.len()..name.len()]}" }
+        }
+        // A bare name has to be in the map.
+        let base: Option<Url> = read_url(from, .Some(e.host.url.clone()))
+        match read_url(name, base) { .Some(u) => u.text(), .None => name.clone() }
+    }
+    fn host_now(mut e: leech.js.Engine<Self>) -> f64 { e.host.born + std.f64.floor(e.host.now) }
+    fn host_random(mut e: leech.js.Engine<Self>) -> f64 { let x: u64 = e.host.turns; x ^= x << 13; x ^= x >> 7; x ^= x << 17; e.host.turns = x; (x >> 11).to_f64() / 9007199254740992.0 }
+}
+
+/// The top of a tree, out of shadows and templates.
+priv fn far_root(d: Doc, k: u32) -> u32 {
+    let at: u32 = k
+    loop { let n: view Knot = d.knots[at.to_u64()]; if n.up != NO_NODE { at = n.up } else if n.host != NO_NODE { at = n.host } else if n.within != NO_NODE { at = n.within } else { return at } }
+}
+
+// ── between the values of a script and those here ───────────────────────────────────────────
+
+fn node_in(e: leech.js.Engine<Live>, v: leech.js.Val) -> u32 {
+    if v is .Obj(id) {
+        let t: view leech.js.Thing = e.heap.things[id.to_u64()]
+        if t.kind == .Host { if e.heap.more[t.more.to_u64()] is .Host { a, b } && b == 0 { return a } }
+    }
+    NO_NODE
+}
+fn node_arg(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> u32 fails { leech.js.Halt } { let k: u32 = node_in(e, v); if k == NO_NODE { let s: str = e.show(v); fail e.type_error("$s is not a node") }; k }
+fn maybe_node(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<u32> fails { leech.js.Halt } { if leech.js.is_missing(v) { .None } else { .Some(node_arg(mut e, v)?) } }
+fn text_arg(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> str fails { leech.js.Halt } { leech.js.to_str(mut e, v)? }
+fn maybe_text(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<str> fails { leech.js.Halt } { if leech.js.is_missing(v) { .None } else { .Some(leech.js.to_str(mut e, v)?) } }
+
+/// What a script gets for a node: always the same one.
+fn node_value_of(mut e: leech.js.Engine<Live>, k: u32) -> leech.js.Val {
+    if k == NO_NODE { return .Null }
+    let i: u64 = k.to_u64()
+    while e.host.wraps.len() <= i { e.host.wraps.push(.Undef) }
+    if e.host.wraps[i] is .Obj(id) { return .Obj(id) }
+    let up: u32 = proto_of(e.host, k)
+    let id: u32 = e.heap.thing(.Host, up)
+    let more: u32 = e.heap.add_more(.Host { a: k, b: 0 })
+    e.heap.things[id.to_u64()].more = more
+    e.host.wraps[i] = .Obj(id)
+    leech.js.held(mut e, .Obj(id))
+}
+
+priv fn proto_of(l: Live, k: u32) -> u32 {
+    let n: view Knot = l.doc.knots[k.to_u64()]
+    let name: str = match n.sort {
+        .Text => "#text", .Comment => "#comment", .Page => "#document", .Type => "#doctype", .Piece => if n.host != NO_NODE { "#shadow" } else { "#piece" }, .Free => "#piece",
+        .Element => match n.space { HTML => if n.tag.contains("-") { "-" } else { n.tag.clone() }, DRAWING => "svg:${n.tag}", FORMULA => "math:", _ => "xml:" },
+    }
+    let known: Option<u32> = try l.protos.get(name)
+    if known is .Some(p) { return p }
+    l.protos.get(if n.space == DRAWING { "svg:" } else { "" }) ?? leech.js.NOTHING
+}
+
+fn node_list(mut e: leech.js.Engine<Live>, list: Vec<u32>) -> leech.js.Val { let out: Vec<leech.js.Val> = [node_value_of(mut e, k) for k in list]; e.array(move out) }
+fn text_list(mut e: leech.js.Engine<Live>, list: Vec<str>) -> leech.js.Val { let out: Vec<leech.js.Val> = [e.heap.text(s) for s in list]; e.array(move out) }
+
+/// The error a script gets for something the tree does not allow.
+fn wrong(mut e: leech.js.Engine<Live>, name: str, text: str) -> leech.js.Halt fails { leech.js.Halt } {
+    let (a, b): (leech.js.Val, leech.js.Val) = (e.heap.text(name), e.heap.text(text))
+    leech.js.Halt.Thrown(tell(mut e, "wrong", [a, b])?)
+}
+
+/// Calls one of the functions `dom/*.js` left for this.
+fn tell(mut e: leech.js.Engine<Live>, name: str, args: [leech.js.Val]) -> leech.js.Val fails { leech.js.Halt } {
+    let hear: leech.js.Val = e.host.hear
+    if hear == .Undef { return .Undef }
+    let f: leech.js.Val = leech.js.get_str(mut e, hear, name)?
+    leech.js.call(mut e, f, hear, args)?
+}
+
+/// After a change of the tree: what the page has to do about it, and who waits to hear.
+fn heard(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
+    let d: view Doc = e.host.doc
+    if d.came.len() == 0 && d.went.len() == 0 && d.set.len() == 0 && d.changes.len() == 0 { return }
+    let came: Vec<u32> = std.mem.take(mut e.host.doc.came)
+    let went: Vec<u32> = std.mem.take(mut e.host.doc.went)
+    let set: Vec<(u32, str, Option<str>, Option<str>)> = std.mem.take(mut e.host.doc.set)
+    let changes: Vec<Change> = std.mem.take(mut e.host.doc.changes)
+    let (a, b): (leech.js.Val, leech.js.Val) = (node_list(mut e, came), node_list(mut e, went))
+    let list: Vec<leech.js.Val> = []
+    for (k, name, old, now) in set {
+        list.push(node_value_of(mut e, k))
+        list.push(e.heap.text(name))
+        list.push(match old { .Some(s) => e.heap.text(s), .None => .Null })
+        list.push(match now { .Some(s) => e.heap.text(s), .None => .Null })
+    }
+    let all: Vec<leech.js.Val> = []
+    for x in changes {
+        all.push(.Num(x.kind.to_f64()))
+        all.push(node_value_of(mut e, x.at))
+        all.push(if x.kind == 0 { node_list(mut e, x.added) } else { .Null })
+        all.push(if x.kind == 0 { node_list(mut e, x.gone) } else { .Null })
+        all.push(node_value_of(mut e, x.prev))
+        all.push(node_value_of(mut e, x.next))
+        all.push(if x.kind == 1 { e.heap.text(x.name) } else { .Null })
+        all.push(match x.old { .Some(s) => e.heap.text(s), .None => .Null })
+    }
+    let (s, t): (leech.js.Val, leech.js.Val) = (e.array(move list), e.array(move all))
+    let _ = tell(mut e, "changed", [a, b, s, t])?
+}
+
+// ── getting ready ───────────────────────────────────────────────────────────────────────────
+
+pub struct App { e: leech.js.Engine<Live>, stuck: bool = false }
+
+pub fn App.new() -> App { App { e: leech.js.Engine.new(Live {}) } }
+
+/// Puts everything of a browser on the global object.
+priv fn furnish(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
+    let n: u32 = e.plain()
+    let which: u32 = 0
+    for row in DOM_NATIVES {
+        let id: u32 = leech.js.HOST + which
+        which += 1
+        let path: str = row[4..].clone()
+        if path.byte(0) != '.' { continue }
+        let f: u32 = e.native(path[1..], (row.byte(2) - '0').to_u32(), id, .Undef, .Undef, false)
+        e.put_str(n, path[1..], .Obj(f))
+    }
+    let src: str = DOM_SCRIPT.clone()
+    let start: leech.js.Val = leech.js.run_script(mut e, "dom", src)?
+    e.stack.push(.Obj(n))
+    let ran: leech.js.Val = leech.js.call(mut e, start, .Undef, [.Obj(n)])?
+    e.host.hear = ran
+    let _ = try e.stack.pop()
+}
+
+/// Puts what is named `Class.name` on its prototype. The scripts call this once the classes are there.
+/// app: .install
+fn app_install(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let classes: leech.js.Val = e.arg(c, 0)
+    let which: u32 = 0
+    for row in DOM_NATIVES {
+        let id: u32 = leech.js.HOST + which
+        which += 1
+        let path: str = row[4..].clone()
+        if path.byte(0) == '.' { continue }
+        let cut: u64 = std.bytes.find_byte(path, 0, path.len(), '.')
+        let home: str = path[0..cut].clone()
+        let name: str = path[cut + 1..].clone()
+        let made: leech.js.Val = leech.js.get_str(mut e, classes, home)?
+        let .Obj(at) = leech.js.get_str(mut e, made, "prototype")? else { fail e.type_error("no class $home") }
+        let how: u8 = row.byte(0)
+        let key: u32 = e.heap.key(name)
+        let word: str = if how == 'g' { "get $name" } else if how == 's' { "set $name" } else { name }
+        let f: leech.js.Val = .Obj(e.native(word, (row.byte(2) - '0').to_u32(), id, .Undef, .Undef, false))
+        if how == 'f' { e.define(at, key, leech.js.Prop { flags: leech.js.ALL, a: f }); continue }
+        // The other half can be there, from here or from the class in the scripts.
+        let (get, put): (leech.js.Val, leech.js.Val) = (.Undef, .Undef)
+        if e.heap.find(at, key) is .Some((slot, had)) { if had & leech.js.PAIR != 0 { get = e.heap.things[at.to_u64()].slots[slot.to_u64()]; put = e.heap.things[at.to_u64()].slots[slot.to_u64() + 1] } }
+        if how == 'g' { get = f } else { put = f }
+        e.define(at, key, leech.js.Prop { flags: leech.js.LIST | leech.js.CHANGE | leech.js.PAIR, a: get, b: put })
+    }
+    .Undef
+}
+
+/// Which prototype goes with a tag: `n.proto("div", HTMLDivElement.prototype)`.
+/// app: .proto
+fn app_proto(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let name: str = leech.js.to_str(mut e, e.arg(c, 0))?
+    if e.arg(c, 1) is .Obj(p) { e.host.protos.insert(name, p) }
+    .Undef
+}
+
+/// A key nobody else gets to see, as those of `#name`.
+/// app: .hidden
+fn app_hidden(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let s: u32 = e.heap.symbol(e.arg(c, 0), false)
+    e.heap.symbols[s.to_u64()].inner = true
+    .Sym(s)
+}
+
+// ── what a host does with it ────────────────────────────────────────────────────────────────
+
+/// False when the bytes are not a font this reads. Fonts stay when another page is loaded.
+pub fn App.add_font(mut me: App, move data: Vec<u8>) -> bool { me.e.host.page.add_font(move data) }
+
+/// Reads a page and starts its scripts; `url` is where it came from. False when the size or the address makes no sense.
+/// After this: `asks`, `answer` them, and `run` when it is time.
+pub fn App.load(mut me: App, html: str, url: str, w: f64, h: f64) -> bool {
+    let .Some(at) = read_url(url, .None) else { return false }
+    if !is_window(w, h) { return false }
+    let page: Page = std.mem.replace(mut me.e.host.page, Page {})
+    let (now, turns): (f64, u64) = (me.e.host.now, me.e.host.turns)
+    let _ = page.load("", w, h)
+    me.e = leech.js.Engine.new(Live { doc: doc_of(html), page: move page, url: at, now, turns, born: me.e.host.born })
+    me.stuck = false
+    me.e.fuel = FUEL
+    let ok: bool = furnished(mut me.e) catch { leech.js.Halt.Thrown(v) => { leech.js.report(mut me.e, v, "Uncaught "); false }, leech.js.Halt.Stopped => false }
+    if !ok { return false }
+    let _ = me.act("begin", [])
+    true
+}
+priv fn furnished(mut e: leech.js.Engine<Live>) -> bool fails { leech.js.Halt } { furnish(mut e)?; true }
+
+/// Has the scripts do something. What goes wrong in it is said, and a script that goes on for too long is stopped.
+fn App.act(mut me: App, name: str, args: [leech.js.Val]) -> leech.js.Val {
+    me.e.fuel = FUEL
+    let floor: u64 = me.e.stack.len()
+    let got: leech.js.Val = tell(mut me.e, name, args) catch {
+        leech.js.Halt.Thrown(v) => { leech.js.report(mut me.e, v, "Uncaught "); .Undef },
+        leech.js.Halt.Stopped => { me.stuck = true; me.e.host.lines.push(Said { kind: "error", text: "a script took too long and was stopped" }); .Undef },
+    }
+    me.e.stack.truncate(floor)
+    got
+}
+
+/// The time in milliseconds since the page was opened, for everything that is asked of it.
+pub fn App.at(mut me: App, now: f64) { if now > me.e.host.now { me.e.host.now = now } }
+
+/// Does all that is due at this time. Answers when there is something again, or -1 when nothing waits but for the host.
+pub fn App.run(mut me: App, now: f64) -> f64 {
+    me.at(now)
+    match me.act("tick", []) { .Num(n) => n, _ => -1.0 }
+}
+
+/// What the page wants of the host since the last time. Those of the kind `file` are for the page itself: sheets, fonts and pictures; `script`, `module`
+/// and `fetch` are for its scripts. All of those want an `answer`; `go` does not.
+pub fn App.asks(mut me: App) -> Vec<Errand> {
+    me.ready()
+    let names: Vec<str> = me.e.host.page.wanted()
+    for x in me.e.host.loose { if !me.e.host.page.has(x) && !names.contains(x) { names.push(x.clone()) } }
+    for name in names {
+        let known: bool = false
+        for (_, had) in me.e.host.files { if had == name { known = true } }
+        if known { continue }
+        let at: str = match read_url(name, .Some(me.e.host.url.clone())) { .Some(u) => u.text(), .None => name.clone() }
+        let id: u32 = errand(mut me.e.host, "file", at, "GET", "", [])
+        me.e.host.files.push((id, name.clone()))
+    }
+    std.mem.take(mut me.e.host.asks)
+}
+priv fn App.write_sheets(mut me: App) { me.e.host.owes = false; let _ = me.act("writeSheets", []) }
+
+/// The answer to what was asked: `status` as in HTTP, or 0 when nothing came; `headers` as lines of `name: value`; `url` where it came from in the end.
+pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Vec<u8>, url: str) {
+    let name: Option<str> = .None
+    for (k, had) in me.e.host.files { if k == id { name = .Some(had.clone()) } }
+    if name is .Some(s) {
+        // Nothing at all says that there is none.
+        let data: Vec<u8> = if status >= 200 && status < 300 { move body } else { [] }
+        if !me.e.host.page.add_file(s, move data) { let _ = me.e.host.page.add_file(s, []); me.e.host.lines.push(Said { kind: "error", text: "`$s` is no file this reads" }) }
+        let _ = me.act("filesCame", [])
+        return
+    }
+    let data: leech.js.Val = leech.js.bytes_view(mut me.e, move body)
+    me.e.stack.push(data)
+    let (h, u): (leech.js.Val, leech.js.Val) = (me.e.heap.text(headers), me.e.heap.text(url))
+    let _ = me.act("answer", [.Num(id.to_f64()), .Num(status.to_f64()), h, data, u])
+    let _ = try me.e.stack.pop()
+}
+
+/// The pointer: `kind` is `move`, `down`, `up` or `leave`, the place is in the window, `button` is 0 for the left one, 1 for the middle, 2 for the
+/// right, and `mods` adds up 1 for control, 2 for shift, 4 for alt and 8 for the key with the logo.
+pub fn App.pointer(mut me: App, kind: str, x: f64, y: f64, button: u32, mods: u32) { let k: leech.js.Val = me.e.heap.text(kind); let _ = me.act("pointer", [k, .Num(x), .Num(y), .Num(button.to_f64()), .Num(mods.to_f64())]) }
+pub fn App.wheel(mut me: App, x: f64, y: f64, dx: f64, dy: f64, mods: u32) { let _ = me.act("wheel", [.Num(x), .Num(y), .Num(dx), .Num(dy), .Num(mods.to_f64())]) }
+
+/// A key: `kind` is `down` or `up`, `key` and `code` as in `KeyboardEvent`. True when the page did something with it.
+pub fn App.key(mut me: App, kind: str, key: str, code: str, mods: u32, again: bool) -> bool {
+    let (a, b, c): (leech.js.Val, leech.js.Val, leech.js.Val) = (me.e.heap.text(kind), me.e.heap.text(key), me.e.heap.text(code))
+    me.act("key", [a, b, c, .Num(mods.to_f64()), .Bool(again)]) == .Bool(true)
+}
+/// Text that is put in at once where someone types: pasted, or put together from more than one key.
+pub fn App.text(mut me: App, s: str) -> bool { let v: leech.js.Val = me.e.heap.text(s); me.act("text", [v]) == .Bool(true) }
+
+pub fn App.resize(mut me: App, w: f64, h: f64) -> bool {
+    if !me.e.host.page.resize(w, h) { return false }
+    let _ = me.act("resized", [])
+    true
+}
+
+/// Lines of the console, what is missing here that scripts ask for (`missing`), new addresses (`address`), and `alert` and the like.
+pub fn App.said(mut me: App) -> Vec<Said> { std.mem.take(mut me.e.host.lines) }
+
+/// Runs a script on the page as if it stood there, and answers what it comes to as text.
+pub fn App.script(mut me: App, src: str) -> str {
+    me.e.fuel = FUEL
+    let floor: u64 = me.e.stack.len()
+    let s: str = scripted(mut me.e, src) catch {
+        leech.js.Halt.Thrown(v) => { leech.js.report(mut me.e, v, "Uncaught "); "" },
+        leech.js.Halt.Stopped => { me.stuck = true; "" },
+    }
+    me.e.stack.truncate(floor)
+    s
+}
+priv fn scripted(mut e: leech.js.Engine<Live>, src: str) -> str fails { leech.js.Halt } {
+    let v: leech.js.Val = leech.js.run_script(mut e, "host", src)?
+    e.stack.push(v)
+    leech.js.run_jobs(mut e)?
+    if v is .Str(_) { leech.js.to_str(mut e, v)? } else { leech.js.shown(mut e, v, 0)? }
+}
+
+/// The page as it is now is laid out and scrolled; the rest is as with `Page`.
+priv fn App.ready(mut me: App) { if me.e.host.owes { me.write_sheets() }; laid(mut me.e.host) }
+pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> { me.ready(); me.e.host.page.draw(top, rows) }
+pub fn App.inspect(mut me: App) -> str { me.ready(); me.e.host.page.inspect() }
+pub fn App.report(mut me: App) -> str { me.ready(); me.e.host.page.report() }
+pub fn App.height(mut me: App) -> f64 { me.ready(); me.e.host.page.height() }
+/// How far the window is scrolled, in whole pixels.
+pub fn App.top(me: App) -> u64 { me.e.host.scroll.to_u64() }
+pub fn App.scroll(mut me: App, y: f64) { let _ = me.act("scroll", [.Num(y)]) }
+/// Changes whenever the page has to be drawn again.
+pub fn App.turn(me: App) -> u64 { me.e.host.doc.seen }
+pub fn App.address(me: App) -> str { me.e.host.url.text() }
+pub fn App.markup(me: App) -> str { me.e.host.doc.markup(0, false) }

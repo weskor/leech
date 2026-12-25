@@ -1,0 +1,115 @@
+namespace leech
+
+priv fn name_and_text(s: str) -> (str, str) { let cut: u64 = std.bytes.find_byte(s, 0, s.len(), ' '); (s[0..cut].clone(), s[cut + 1..].clone()) }
+
+/// Opens a page with this in its body, does what the lines of `acts` say, and answers with what the page said, a `|` between the lines.
+/// `at SELECTOR` clicks there, `keys TEXT` types, `wait MS` lets time go by, `gives NAME TEXT` is what a file asked for holds, and the rest is a script.
+priv fn played(body: str, acts: str) -> str {
+    let app: App = App.new()
+    if !app.load("<!doctype html><title>t</title><style>body{margin:0} button,p{display:block;width:100px;height:20px;margin:0}</style><body>$body", "https://a.test/x/page.html", 400.0, 300.0) { return "not opened" }
+    let files: Vec<(str, str)> = []
+    for l in acts.split("\n") { if l.trim().starts_with("gives ") { files.push(name_and_text(l.trim()[6..].clone())) } }
+    let now: f64 = 0.0
+    let out: Vec<str> = []
+    let steps: Vec<str> = ["wait 10"]
+    for l in acts.split("\n") { if l.trim() != "" && !l.trim().starts_with("gives ") { steps.push(l.trim().clone()) } }
+    for l in steps {
+        let wait: f64 = 1.0
+        if l.starts_with("at ") {
+            let q: str = l[3..].clone()
+            let p: str = app.script("{ const r = document.querySelector('$q').getBoundingClientRect(); (r.x + r.width / 2) + ' ' + (r.y + r.height / 2); }")
+            let w: Vec<str> = words_of(p)
+            let (x, y): (Option<f64>, Option<f64>) = if w.len() == 2 { (try std.num.parse_f64(w[0]), try std.num.parse_f64(w[1])) } else { (.None, .None) }
+            for kind in ["move", "down", "up"] { app.pointer(kind, x ?? -1.0, y ?? -1.0, 0, 0) }
+        } else if l.starts_with("keys ") { for c in l[5..].chars() { let k: str = char_text(c); let _ = app.key("down", k, "", 0, false); let _ = app.key("up", k, "", 0, false) } } else if l.starts_with("key ") { let k: str = l[4..].clone(); let _ = app.key("down", k, "", 0, false) } else if l.starts_with("wait ") {
+            let n: Option<f64> = try std.num.parse_f64(l[5..])
+            wait = n ?? 0.0
+        } else { let s: str = app.script(l); if s != "undefined" { out.push(s) } }
+        let end: f64 = now + wait
+        for _ in 0..200 {
+            let next: f64 = app.run(now)
+            let asked: Vec<Errand> = app.asks()
+            for x in asked {
+                let had: Option<str> = .None
+                for (name, text) in files { if x.url.ends_with(name) { had = .Some(text.clone()) } }
+                if x.kind == "go" { out.push("go ${x.method} ${x.url}"); continue }
+                match move had { .Some(t) => app.answer(x.id, 200, "content-type: text/plain", std.bytes.of_str(t), x.url), .None => app.answer(x.id, 404, "", [], x.url) }
+            }
+            if asked.len() > 0 { continue }
+            if next < 0.0 || next > end { break }
+            now = std.f64.max(now, next)
+        }
+        now = end
+        let _ = app.run(now)
+        for x in app.said() { out.push(if x.kind == "log" { x.text.clone() } else { "${x.kind}: ${x.text}" }) }
+    }
+    std.text.join(out, "|")
+}
+
+test "scripts of a page run in their order" {
+    assert played("<script>console.log(1); setTimeout(() => console.log(5), 5); Promise.resolve().then(() => console.log(3)); console.log(2)</script><script>console.log(4, document.readyState)</script>", "") == "1|2|3|4 loading|5"
+    assert played("<script defer src=a.js></script><script src=b.js></script><script type=module>import { k } from './m.js'; console.log('module', k)</script><script>addEventListener('DOMContentLoaded', () => console.log('ready')); addEventListener('load', () => console.log('load')); console.log('inline')</script>", "gives a.js console.log('a')\ngives b.js console.log('b')\ngives m.js export const k = 7") == "b|inline|a|module 7|ready|load"
+    assert played("<script>throw new Error('no')</script><script>console.log('goes on')</script>", "").starts_with("error: Uncaught Error: no")
+}
+
+test "a click goes down, up and does what it does" {
+    let page: str = "<div id=d><button id=b>b</button></div><input id=c type=checkbox><script>for (const [t, x] of [['d', d], ['b', b]]) for (const cap of [true, false]) x.addEventListener('click', e => console.log(t, cap, e.eventPhase, e.isTrusted), cap); c.onchange = () => console.log('change', c.checked); c.addEventListener('click', e => { if (stay) e.preventDefault(); }); let stay = false;</script>"
+    assert played(page, "at #b") == "d true 1 true|b true 2 true|b false 2 true|d false 3 true"
+    assert played(page, "at #c\nat #c\nstay = true\nat #c\nc.checked") == "change true|change false|true|false"
+    assert played("<label>x <input id=i></label><p id=p><a href=#k>go</a></p><script>i.onfocus = () => console.log('focus')</script>", "at label\ndocument.activeElement.id\nat a\nlocation.hash").starts_with("focus|i|")
+}
+
+test "typing in a field" {
+    let page: str = "<form id=f><input id=i value=ab maxlength=5><textarea id=t></textarea><button>ok</button></form><script>i.oninput = e => console.log(e.inputType, e.data, i.value); i.onchange = () => console.log('change'); f.onsubmit = e => { e.preventDefault(); console.log('submit', [...new FormData(f)].length); }; i.onkeydown = e => { if (e.key === 'x') e.preventDefault(); };</script>"
+    assert played(page, "at #i\nkey End\nkeys cx\nkey Backspace\nkey Enter") == "insertText c abc|deleteContentBackward null ab|submit 0"
+    assert played(page, "i.focus()\nkeys 1\ni.selectionStart\nkey Tab\ndocument.activeElement.id") == "insertText 1 1ab|1|change|t"
+    assert played(page, "t.focus()\nkeys a\nkey Enter\nkeys b\nt.value === 'a' + String.fromCharCode(10) + 'b'") == "true"
+}
+
+test "what a script changes is laid out again" {
+    let page: str = "<style>.big{width:200px} p{color:red}</style><p id=p>x</p>"
+    assert played(page, "p.offsetWidth\np.className = 'big'; p.offsetWidth\np.style.height = '33px'; p.getBoundingClientRect().height\ngetComputedStyle(p).color\np.style.cssText\np.after('text', document.createElement('hr'))\ndocument.body.innerHTML.slice(-40)") == "100|200|33|rgb(255, 0, 0)|height: 33px;|big\" style=\"height: 33px;\">x</p>text<hr>"
+    assert played(page, "document.elementFromPoint(5, 5).id\np.style.pointerEvents = 'none'; document.elementFromPoint(5, 5).id\np.style.display = 'none'; p.offsetHeight") == "p||0"
+    assert played(page, "document.styleSheets[1].insertRule('#p { width: 50px }', 2); p.offsetWidth\np.innerHTML = '<b>1</b><i>2</i>'; p.children.length + p.querySelector('i').textContent") == "50|22"
+}
+
+test "elements of a page's own, shadows and those who watch" {
+    let page: str = "<x-a k=1></x-a><script>customElements.define('x-a', class extends HTMLElement { static observedAttributes = ['k']; constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>!'; } connectedCallback() { console.log('in'); } disconnectedCallback() { console.log('out'); } attributeChangedCallback(n, a, b) { console.log(n, a, b); } }); const x = document.querySelector('x-a'); new MutationObserver(l => console.log(l.map(r => r.type + r.addedNodes.length).join())).observe(x, { childList: true, attributes: true }); x.setAttribute('k', 2); x.append('t'); x.remove();</script>"
+    assert played(page, "x.shadowRoot.innerHTML") == "k null 1|in|k 1 2|out|attributes0,childList1|<slot></slot>!"
+}
+
+test "a page fetches and goes elsewhere" {
+    assert played("<script>fetch('d.json').then(r => r.json()).then(d => console.log(d.x)); </script>", "fetch('none').then(r => console.log(r.ok, r.status)); 0\ngives d.json {\"x\": [1, 2]}") == "[ 1, 2 ]|0|false 404"
+    assert played("<a href='../b?c=1' id=a>a</a>", "history.pushState({ k: 1 }, '', '/new'); location.href + history.state.k\na.href\na.click()").contains("https://a.test/new1|address: https://a.test/new|https://a.test/b?c=1|go get https://a.test/b?c=1")
+}
+
+test "a page that never ends is stopped" {
+    assert played("<script>for (;;);</script><script>console.log('next')</script>", "").contains("took too long")
+}
+
+/// Everything about one page that is not right. Only that it ends counts.
+priv fn rolled(mut x: u64, below: u64) -> u64 { x = (x * 1_103_515_245 + 12_345) % 2_147_483_648; x / 65_536 % below }
+
+priv fn lived(seed: u64) {
+    let x: u64 = (seed * 104_729 + 7) % 2_147_483_648
+    let bits: [str] = ["<div id=a class=k>", "</div>", "<input id=i value=q>", "<input type=checkbox id=c>", "<select id=s><option>1<option selected>2</select>", "<p>text <b>b</b></p>", "<ul><li>1<li>2</ul>", "<template id=t><i>x</i></template>", "<details><summary>s</summary>d</details>", "<textarea>t</textarea>", "<form><button>b</button></form>", "<x-a></x-a>", "<style>.k{color:red;position:relative;top:3px}</style>", "<label>l<input></label>", "<dialog id=d>d<button>k</button></dialog>", "<svg width=20 height=20><rect width=9 height=9></rect></svg>", "<div popover id=o>p</div>", "<table><tr><td>1</table>"]
+    let acts: [str] = ["X.remove()", "Y.append(X)", "X.innerHTML = Y.innerHTML", "X.className = 'k'", "Y.before(X)", "X.replaceWith(...Y.childNodes)", "X.style.display = 'none'", "X.textContent = 'n'", "X.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><b>s</b>'", "X.setAttribute('style', 'float:left;width:30px')", "X.focus()", "X.click()", "Y.prepend(X.cloneNode(true))", "X.outerHTML = '<p>o'", "X.scrollTop = 5", "X.offsetTop + X.getBoundingClientRect().x", "getComputedStyle(X).width", "X.normalize()", "document.elementFromPoint(9, 9)?.remove()", "X.showModal?.()", "X.togglePopover?.()", "X.insertAdjacentHTML('beforebegin', '<li>q')", "document.body.innerHTML += '<i>z</i>'", "new Range().selectNodeContents(X)", "X.id = 'zz'", "X.value = 'v'", "document.adoptNode(X)", "customElements.get('x-a') || customElements.define('x-a', class extends HTMLElement { connectedCallback() { this.append('c'); } })", "X.checked = true", "setTimeout(() => X.remove())", "X.addEventListener('focusin', () => Y.remove())", "X.toggleAttribute('hidden')", "document.write('w')", "X.dispatchEvent(new Event('click', { bubbles: true }))", "new MutationObserver(() => X.remove()).observe(document, { subtree: true, childList: true })"]
+    let body: str = ""
+    for _ in 0..3 + rolled(mut x, 9) { body.push(bits[rolled(mut x, 18)]) }
+    let app: App = App.new()
+    let _ = app.load("<!doctype html><body>$body", "https://a.test/", 200.0, 150.0)
+    let now: f64 = 0.0
+    for _ in 0..4 + rolled(mut x, 12) {
+        match rolled(mut x, 8) {
+            0 => for kind in ["down", "up"] { app.pointer(kind, rolled(mut x, 200).to_f64(), rolled(mut x, 150).to_f64(), 0, 0) },
+            1 => { let k: str = ["a", "Tab", "Enter", "Backspace", "ArrowLeft", " ", "Escape", "End"][rolled(mut x, 8)].clone(); let _ = app.key("down", k, "", (rolled(mut x, 6) / 4).to_u32(), false) },
+            2 => { now += 20.0; let _ = app.run(now); for q in app.asks() { app.answer(q.id, 404, "", [], q.url) } },
+            3 => { let _ = app.draw(0, 60) },
+            _ => { let (a, b): (u64, u64) = (rolled(mut x, 40), rolled(mut x, 40)); let act: str = acts[rolled(mut x, 35)].clone(); let _ = app.script("{ const all = document.querySelectorAll('*'), X = all[$a % all.length], Y = all[$b % all.length]; $act }") },
+        }
+    }
+    let _ = app.inspect()
+    let _ = app.markup()
+}
+
+test "damaged live pages"(seed: u64) { lived(seed) }

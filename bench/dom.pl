@@ -1,0 +1,76 @@
+#!/usr/bin/perl
+# Writes dom_natives.blood: what scripts can call in Blood, from the comments `/// dom: [get|set] PATH` and `/// app: PATH` above the
+# functions of live*.blood, and the scripts of dom/*.js as a text:
+#   perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood
+# A PATH of `Node.firstChild` goes on that class, with the node it is called on as the first argument; `.name` goes in the object `n` of the scripts.
+use strict; use warnings;
+my (@rows, @waiting);
+for my $file (sort glob 'live*.blood') {
+  next if $file =~ /_tests/;
+  open my $f, '<', $file or die $file;
+  while (<$f>) {
+    if (m{^/// (dom|app): (?:(get|set) )?(\S+)$}) { push @waiting, { by => $1, path => $3, how => $2 ? substr($2, 0, 1) : 'f' }; next }
+    die "$file: $_" if m{^/// (?:dom|app):};
+    if (@waiting && /^fn (\w+)\((.*?)\)(?: -> (.+?))?(?: needs .*?)?( fails \{ .*? \})? \{/) {
+      my ($fn, $args, $out, $fails) = ($1, $2, $3 // '', $4);
+      if (!defined $4 && $out =~ s/ fails \{.*//) { $fails = 1 }
+      for (@waiting) { @$_{qw(fn args out fails)} = ($fn, $args, $out, $fails) }
+      push @rows, @waiting; @waiting = ();
+    } elsif (@waiting && !m{^///}) { die "$file: not a function: $_" }
+  }
+}
+die "a comment without a function" if @waiting;
+# All of dom/ is one scope, where the last of two functions with one name would win.
+my %named;
+for my $file (sort glob 'dom/*.js') { open my $f, '<', $file or die $file; while (<$f>) { while (/^(?:async )?(?:function\*?|class) (\w+)|^(?:const|let) (\w+)/g) { my $w = $1 // $2; die "$file: `$w` is in $named{$w} already" if $named{$w}; $named{$w} = $file } } }
+my %seen;
+for (@rows) { my $name = "$_->{how} $_->{path}"; die "twice: $name" if $seen{$name}++ }
+print "// Made by bench/dom.pl from the comments in live*.blood and the scripts in dom/. Don't edit.\nnamespace leech\n\n";
+my (@calls, %arm, $k);
+$k = 0;
+my @table;
+for my $r (@rows) {
+  my $own = $r->{path} !~ /^\./;
+  my ($does, $count) = ('', 0);
+  if ($r->{by} eq 'app') { $does = "$r->{fn}(mut e, c)?" }
+  else {
+    my ($n, $set, $pass, $doc) = (0, '', '', '');
+    my $first = 1;
+    for my $a (split /, (?![^<]*>)/, $r->{args}) {
+      my ($name, $type) = $a =~ /^(?:mut )?(\w+): (.+)$/ or die "$r->{fn}: $a";
+      if ($type eq 'Doc') { $doc = $a =~ /^mut/ ? 'mut e.host.doc' : 'e.host.doc'; next }
+      my $from = $own && $first ? 'c.this' : 'e.arg(c, ' . ($own ? $n++ : $n++) . ')';
+      $first = 0;
+      $count = $n if $type !~ /^Option/;
+      my %get = ('u32' => 'node_arg(mut e, V)?', 'Option<u32>' => 'maybe_node(mut e, V)?', 'str' => 'text_arg(mut e, V)?', 'Option<str>' => 'maybe_text(mut e, V)?', 'f64' => 'leech.js.to_number(mut e, V)?', 'bool' => 'leech.js.truthy(e.heap, V)', 'Option<bool>' => 'if V is .Undef { .None } else { .Some(leech.js.truthy(e.heap, V)) }');
+      my $get = $get{$type} or die "$r->{fn}: $type";
+      $get =~ s/V/$from/g;
+      $set .= "let $name: $type = $get; ";
+      $pass .= ", $name";
+    }
+    my %give = ('' => '.Undef', 'u32' => 'node_value_of(mut e, r)', 'bool' => '.Bool(r)', 'f64' => '.Num(r)', 'str' => 'e.heap.text(r)', 'Option<str>' => 'match r { .Some(s) => e.heap.text(s), .None => .Null }', 'Vec<u32>' => 'node_list(mut e, r)', 'Vec<str>' => 'text_list(mut e, r)');
+    my $give = $give{$r->{out}} // die "$r->{fn}: gives $r->{out}";
+    my $call = "$r->{fn}($doc$pass)";
+    $call .= ' catch { Wrong { name, text } => fail wrong(mut e, name, text)? }' if $r->{fails};
+    my $after = $doc =~ /^mut/ ? 'heard(mut e)?; ' : '';
+    $does = $r->{out} eq '' ? "$set$call; $after.Undef" : "${set}let r: $r->{out} = $call; $after$give";
+  }
+  push @table, "$r->{how} $count $r->{path}";
+  my $key = "$does";
+  push @{ $arm{$key} }, $k;
+  push @calls, $key if @{ $arm{$key} } == 1;
+  $k++;
+}
+print "/// How each one is made (`f` a function, `g` and `s` the halves of a property), how many arguments it says it takes, and where it hangs.\nconst DOM_NATIVES: [str; " . @table . "] = [\n";
+print qq{    "$_",\n} for @table;
+print "]\n\nfn dom_call(mut e: leech.js.Engine<Live>, which: u32, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {\n    match which {\n";
+for (@calls) { my $ids = join ' | ', @{ $arm{$_} }; print "        $ids => { $_ },\n" }
+print "        _ => .Undef,\n    }\n}\n\n";
+my $src = '';
+for my $file (sort glob 'dom/*.js') {
+  open my $f, '<', $file or die $file;
+  # Comments that have a line for themselves and the space before a line do nothing for a machine.
+  while (<$f>) { next if m{^\s*//} || /^\s*$/; s/^\s+//; $src .= $_ }
+}
+$src =~ s/([\\"])/\\$1/g; $src =~ s/\$/\$\$/g; $src =~ s/\n/\\n/g; $src =~ s/\t/\\t/g;
+print "/// The scripts of dom/*.js, one after the other.\nconst DOM_SCRIPT: str = \"$src\"\n";

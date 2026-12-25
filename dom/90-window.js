@@ -1,0 +1,254 @@
+// ── the window ──
+
+class Window extends EventTarget { constructor() { refuse('Illegal constructor'); } }
+handlers(Window.prototype, HANDLERS); handlers(Window.prototype, WINDOWS);
+class Location { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
+const here = () => new URL(n.address());
+for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } u[k] = v; goTo(u.href, false); }, enumerable: true, configurable: true });
+Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { n.go(n.address(), 'reload', ''); }, toString() { return this.href; } });
+const location = new Location(WAIT);
+const bareOf = s => s.replace(/#.*$/s, '');
+function goTo(to, instead) {
+  const from = n.address();
+  // Another place on the same page needs no other page.
+  if (to.includes('#') && bareOf(to) === bareOf(from)) {
+    if (to !== from) { if (instead) steps[step] = [to, null]; else { steps.length = step + 1; steps.push([to, null]); step++; } n.setAddress(to); }
+    toPlace(true);
+    if (to !== from) later(() => { fire(G, 'popstate', { state: null }, kinds.PopStateEvent); fire(G, 'hashchange', { oldURL: from, newURL: to }, kinds.HashChangeEvent); });
+    return;
+  }
+  n.go(to, instead ? 'replace' : 'get', '');
+}
+let aimed = null;
+function toPlace(scroll) {
+  const id = here().hash.slice(1);
+  if (aimed) { n.setBit(aimed, 32, false); aimed = null; }
+  if (id === '') { if (scroll) G.scrollTo(0, 0); return; }
+  let x = document.getElementById(id);
+  if (!x) try { x = document.getElementById(decodeURIComponent(id)); } catch (_) {}
+  if (x) { aimed = x; n.setBit(x, 32, true); x.scrollIntoView(); } else if (id === 'top' && scroll) G.scrollTo(0, 0);
+}
+let steps = [], step = 0;
+class History {
+  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this.scrollRestoration = 'auto'; }
+  get length() { return steps.length; }
+  get state() { return steps[step][1]; }
+  pushState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps.length = step + 1; steps.push([u, structuredClone(s)]); step++; n.setAddress(u); }
+  replaceState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps[step] = [u, structuredClone(s)]; n.setAddress(u); }
+  go(k = 0) { if (k === 0) { n.go(n.address(), 'reload', ''); return; } const to = step + k; if (to < 0 || to >= steps.length) { if (k < 0) n.go('', 'back', ''); return; } later(() => { const from = n.address(); step = to; n.setAddress(steps[to][0]); fire(G, 'popstate', { state: steps[to][1] }, kinds.PopStateEvent); if (from !== n.address() && bareOf(from) === bareOf(n.address())) { toPlace(true); fire(G, 'hashchange', { oldURL: from, newURL: n.address() }, kinds.HashChangeEvent); } }); }
+  back() { this.go(-1); }
+  forward() { this.go(1); }
+}
+const cookies = new Map();
+function setCookie(s) { const [first, ...rest] = s.split(';').map(x => x.trim()), k = first.indexOf('='), name = k < 0 ? '' : first.slice(0, k).trim(), v = k < 0 ? first : first.slice(k + 1).trim(), o = Object.fromEntries(rest.map(x => { const i = x.indexOf('='); return [(i < 0 ? x : x.slice(0, i)).toLowerCase(), i < 0 ? '' : x.slice(i + 1)]; })); if ((o['max-age'] !== undefined && +o['max-age'] <= 0) || (o['max-age'] === undefined && o.expires && Date.parse(o.expires) <= Date.now())) cookies.delete(name); else cookies.set(name, v); }
+
+class Storage {
+  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); }
+  get length() { return stores.get(this).size; }
+  key(k) { return [...stores.get(this).keys()][k] ?? null; }
+  getItem(k) { return stores.get(this).get(String(k)) ?? null; }
+  setItem(k, v) { stores.get(this).set(String(k), String(v)); }
+  removeItem(k) { stores.get(this).delete(String(k)); }
+  clear() { stores.get(this).clear(); }
+}
+const stores = new Map();
+function storage() { const all = new Map(), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+
+// ── time ──
+
+// What is due, by time and then by number.
+let timers = [], serial = 0, soon = [], frames = [], idle = [], deep = 0;
+function timer(f, ms, again, args) {
+  if (typeof f !== 'function') { const s = String(f); f = () => n.runScript('timer', s); }
+  ms = +ms; ms = ms > 0 ? Math.min(Math.trunc(ms), 2147483647) : 0;
+  // Those that make each other wait a little, so that there is an end to a turn.
+  if (deep > 4 && ms < 4) ms = 4;
+  const t = { id: ++serial, at: n.clock() + ms, ms, f, args, again, deep: deep + 1 };
+  let k = timers.length; while (k > 0 && timers[k - 1].at > t.at) k--;
+  timers.splice(k, 0, t);
+  return t.id;
+}
+function setTimeout(f, ms, ...args) { return timer(f, ms, false, args); }
+function setInterval(f, ms, ...args) { return timer(f, ms, true, args); }
+function clearTimeout(id) { const k = timers.findIndex(t => t.id === id); if (k >= 0) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
+let now = null;
+const later = f => { soon.push(f); };
+function requestAnimationFrame(f) { if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
+function cancelAnimationFrame(id) { frames = frames.filter(x => x.id !== id); }
+function requestIdleCallback(f, o) { idle.push({ id: ++serial, f }); return serial; }
+function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); }
+let looks = false;
+function soonFrame() { looks = true; }
+let lastFrame = -100, lastSeen = -1;
+
+// Everything that is due now, and when there is something again: -1 for never.
+function turn() {
+  let left = 10000;
+  const t0 = n.clock();
+  for (;;) {
+    checkpoint();
+    if (soon.length) { const l = soon; soon = []; for (const f of l) { busy++; try { f(); } catch (e) { complain(e); } finally { busy--; checkpoint(); } } if (--left < 0) break; continue; }
+    if (timers.length && timers[0].at <= t0) {
+      const t = timers.shift(); now = t; deep = t.deep;
+      out(t.f, G, ...t.args);
+      deep = 0; now = null;
+      if (t.again) { t.at = n.clock() + Math.max(t.ms, t.deep > 4 ? 4 : 1); t.deep++; let k = timers.length; while (k > 0 && timers[k - 1].at > t.at) k--; timers.splice(k, 0, t); }
+      if (--left < 0) break;
+      continue;
+    }
+    break;
+  }
+  const seen = n.seen(), wants = frames.length > 0 || (lookers.size > 0 && (looks || seen !== lastSeen));
+  if (wants && t0 - lastFrame >= 16) {
+    lastFrame = t0; looks = false; lastSeen = seen;
+    const l = frames; frames = [];
+    for (const x of l) out(x.f, G, t0);
+    for (const x of [...lookers]) x[NOW]();
+  }
+  if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
+  if (soon.length || idle.length) return t0;
+  let next = timers.length ? timers[0].at : -1;
+  if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
+  return next < 0 ? -1 : Math.max(next, t0);
+}
+
+// ── scripts of the page ──
+
+let imports = null, holds = 0, deferred = [], loaded = false;
+const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
+function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
+function runText(x, name, src) { const was = current; current = n.root(x, false) === document ? x : null; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; busy--; checkpoint(); } }
+let inline = 0;
+// Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
+function start(x, next) {
+  const kind = kindOf(x);
+  if (kind === null || n.ran(x) || (kind === 'classic' && x.hasAttribute('nomodule'))) return next && next();
+  const src = x.getAttribute('src'), text = x.textContent;
+  if (src === null && text === '') return next && next();
+  n.setRan(x, true);
+  if (kind === 'importmap') { try { imports = JSON.parse(text); n.importMap(Object.entries(imports.imports ?? {}).flat()); if (imports.scopes) n.missing('`scopes` of an import map'); } catch (e) { complain(e); } return next && next(); }
+  const gone = () => { fire(x, 'error'); if (next) next(); };
+  if (kind === 'module') {
+    const name = src !== null ? address(src) : `${n.address()}#module${++inline}`;
+    if (src === null) try { n.addModule(name, '\n'.repeat(Math.max(0, n.line(x) - 1)) + text); } catch (e) { complain(e); return gone(); }
+    holds++;
+    runModule(name, ok => { holds--; if (src !== null) fire(x, ok ? 'load' : 'error'); if (next) next(); });
+    return;
+  }
+  // As many lines before it as on the page, so that mistakes are said to be where they are.
+  if (src === null) { runText(x, document.URL, '\n'.repeat(Math.max(0, n.line(x) - 1)) + text); return next && next(); }
+  const url = address(src);
+  if (!url) return gone();
+  holds++;
+  const done = (status, _, body) => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, new TextDecoder().decode(body)); fire(x, 'load'); if (next) next(); };
+  const near = atHand(url);
+  if (near) done(...near); else ask('script', url, 'GET', '', null, done);
+}
+// Modules ask for each other: all are there before the first of them runs.
+const asked = new Set();
+function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, new TextDecoder().decode(body)); } catch (e) { complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
+let modules = [];
+function moreModules() {
+  fetchModules();
+  let again = true;
+  while (again) { again = false; for (const m of modules) { let p; busy++; try { p = n.runModule(m[0]); } catch (e) { complain(e); p = undefined; } finally { busy--; checkpoint(); } if (p === null) continue; drop(modules, m); if (p) p.then(() => m[1](true), e => { complain(e); m[1](false); }); else m[1](false); again = true; break; } }
+  busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { busy--; checkpoint(); }
+  fetchModules();
+}
+function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, new TextDecoder().decode(body)); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
+// One that a script put on the page.
+function runWritten(x) { if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
+
+const files = new Map();
+// Pictures and sheets say when they are there. The page itself asks the host for them.
+function watchFile(x) {
+  const tag = x.localName;
+  if (tag === 'link' && !/\b(stylesheet|preload|modulepreload|icon)\b/i.test(x.getAttribute('rel') ?? '')) return;
+  const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
+  if (!src && !(tag === 'img' && x.getAttribute('srcset'))) return;
+  x[WAIT] = undefined;
+  if (tag === 'link' && !/\bstylesheet\b/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
+  files.set(x, true);
+  later(lookAtFiles);
+}
+function lookAtFiles() { for (const x of files.keys()) { const s = n.fileState(x); if (s === 0) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
+function filesCame() { lookAtFiles(); }
+
+function setState(s) { state = s; fire(document, 'readystatechange'); }
+function atEnd() {
+  if (loaded || state === 'loading' || holds > 0) return;
+  for (const x of files.keys()) if (x.isConnected && !(x.localName === 'img' && x.getAttribute('loading') === 'lazy')) return;
+  loaded = true;
+  later(() => { setState('complete'); send(G, trust(new Event('load')), false); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
+}
+// The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
+function begin() {
+  steps = [[n.address(), null]]; step = 0;
+  const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
+  for (const x of n.find(document, 'img, link')) watchFile(x);
+  for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
+  const run = (l, end) => { const x = l.shift(); if (!x) return end(); start(x, () => run(l, end)); };
+  run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused) focusOn(f, false); later(atEnd); }); });
+}
+
+// ── what hangs on the window ──
+
+const crypto = { getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 4294967296); return a; }, randomUUID() { return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ Math.random() * 16 >> c / 4).toString(16)); }, get subtle() { n.missing('`crypto.subtle`'); return undefined; } };
+const entry = (name, kind, at, o) => ({ name, entryType: kind, startTime: at, duration: 0, detail: null, ...o, toJSON() { return { ...this }; } });
+let marks = [];
+const performance = Object.assign(new EventTarget(), {
+  now: () => n.clock(), timeOrigin: n.born(),
+  mark(name, o) { const m = entry(String(name), 'mark', o?.startTime ?? n.clock(), { detail: o?.detail ?? null }); marks.push(m); return m; },
+  measure(name, a, b) { const at = x => typeof x === 'number' ? x : marks.findLast(m => m.name === x)?.startTime, o = typeof a === 'object' && a ? a : { start: a, end: b }, s = o.start === undefined ? 0 : at(o.start) ?? 0, m = entry(String(name), 'measure', s, { duration: (o.end === undefined ? n.clock() : at(o.end) ?? n.clock()) - s, detail: o.detail ?? null }); marks.push(m); return m; },
+  clearMarks(name) { marks = marks.filter(m => m.entryType !== 'mark' || (name !== undefined && m.name !== name)); }, clearMeasures(name) { marks = marks.filter(m => m.entryType !== 'measure' || (name !== undefined && m.name !== name)); }, clearResourceTimings() {},
+  getEntries: () => [...marks], getEntriesByType: k => marks.filter(m => m.entryType === k), getEntriesByName: (k, t) => marks.filter(m => m.name === k && (!t || m.entryType === t)),
+  timing: { navigationStart: n.born(), domContentLoadedEventEnd: 0, loadEventEnd: 0 }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
+});
+class Navigator {}
+const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false });
+const screen = { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, get availWidth() { return G.innerWidth; }, get availHeight() { return G.innerHeight; }, colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0, orientation: { get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }, angle: 0, addEventListener() {}, removeEventListener() {} } };
+const counts = new Map(), clocks = new Map(); let indent = '';
+const say = (kind, list) => n.say(kind, indent + (list.length && typeof list[0] === 'string' && list[0].includes('%') ? filled(list) : list.map(v => n.show(v)).join(' ')));
+function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === '%') return '%'; if (!rest.length) return all; const v = rest.shift(); return k === 'c' ? '' : k === 's' ? (typeof v === 'object' ? n.show(v) : String(v)) : k === 'd' || k === 'i' ? String(Math.trunc(+v)) : k === 'f' ? String(+v) : n.show(v); }); return [t, ...rest.map(v => n.show(v))].join(' '); }
+const console = { log: (...l) => say('log', l), info: (...l) => say('info', l), debug: (...l) => say('debug', l), warn: (...l) => say('warn', l), error: (...l) => say('error', l), dir: v => say('log', [v]), dirxml: (...l) => say('log', l), table: v => say('log', [v]), trace: (...l) => say('log', ['Trace:', ...l]), assert: (ok, ...l) => { if (!ok) say('error', ['Assertion failed:', ...l]); }, group: (...l) => { if (l.length) say('log', l); indent += '  '; }, groupCollapsed: (...l) => console.group(...l), groupEnd: () => { indent = indent.slice(2); }, count: (k = 'default') => { counts.set(k, (counts.get(k) ?? 0) + 1); say('log', [`${k}: ${counts.get(k)}`]); }, countReset: (k = 'default') => counts.delete(k), time: (k = 'default') => clocks.set(k, n.clock()), timeLog: (k = 'default') => say('log', [`${k}: ${n.clock() - (clocks.get(k) ?? 0)} ms`]), timeEnd: (k = 'default') => { console.timeLog(k); clocks.delete(k); }, clear() {} };
+
+function Image(w, h) { const x = n.element('img', 0); if (w !== undefined) x.width = w; if (h !== undefined) x.height = h; return x; }
+function Option(text = '', value, chosen, now) { const x = n.element('option', 0); if (text !== '') x.textContent = text; if (value !== undefined) x.setAttribute('value', value); if (chosen) x.setAttribute('selected', ''); if (now) x.selected = true; return x; }
+function Audio(src) { const x = n.element('audio', 0); if (src !== undefined) x.src = src; return x; }
+Image.prototype = classes.HTMLImageElement.prototype; Option.prototype = classes.HTMLOptionElement.prototype; Audio.prototype = classes.HTMLAudioElement.prototype;
+
+for (const C of [DOMException, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, Element, HTMLElement, Node]) tagged(C);
+for (const [name, C] of Object.entries(classes)) if (!Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(listed(C), name);
+n.install(classes);
+const document = n.documentNode();
+const history = new History(WAIT);
+const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { value: o[k], writable: true, configurable: true, enumerable: !!flags }); };
+hang({
+  ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument: Document, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, Range, Selection,
+  DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, CSSStyleRule, CSSMediaRule, CSSGroupingRule, CSS, MediaQueryList, Animation, KeyframeEffect,
+  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
+});
+hang({
+  window: G, self: G, frames: G, parent: G, top: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage(), sessionStorage: storage(), opener: null, frameElement: null, name: '', status: '', closed: false, length: 0, origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, fetch, getComputedStyle, matchMedia,
+  getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
+  btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
+  alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '') { n.go(address(String(to)) ?? '', 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
+  scrollTo(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }, was = n.scrollY(); n.scrollTo(o.top === undefined ? was : +o.top || 0); if (n.scrollY() !== was) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); }); if (lookers.size) soonFrame(); },
+  scrollBy(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }; G.scrollTo(0, n.scrollY() + (+o.top || 0)); },
+  reportError(e) { complain(e); }, postMessage(v, to) { const data = structuredClone(v); later(() => fire(G, 'message', { data, origin: location.origin, source: G }, kinds.MessageEvent)); },
+}, true);
+G.scroll = G.scrollTo;
+for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => 0], ['scrollY', () => n.scrollY()], ['pageXOffset', () => 0], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
+G.visualViewport = Object.assign(new EventTarget(), { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, get pageTop() { return G.scrollY; } });
+define(G, 'location', { get: () => location, set(v) { location.href = v; }, enumerable: true, configurable: true });
+define(G, 'event', { value: undefined, writable: true, configurable: true, enumerable: true });
+for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) define(Window.prototype, k, { value: EventTarget.prototype[k], writable: true, configurable: true, enumerable: true });
+Object.setPrototypeOf(Window.prototype, n.names(EventTarget.prototype));
+Object.setPrototypeOf(G, Window.prototype);
+define(Window, Symbol.hasInstance, { value: x => x === G });
+tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navigator);
+G.origin = location.origin;
+
+function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
+return { wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(0, y), choose: (at, k) => choose(at, k), lonely };

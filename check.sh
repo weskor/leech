@@ -3,6 +3,9 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p bench/out
+# What is made from comments has to be made again after a change.
+perl bench/dom.pl | cmp - dom_natives.blood
+perl bench/natives.pl | cmp - js/natives.blood
 blood check
 blood test
 # The slow ones run side by side.
@@ -22,6 +25,7 @@ blood test --seeds 1000 --engine native -k "damaged shadows" & shadows=$!
 moved=
 for name in films animations profiles; do blood test --seeds 2000 --engine native -k "damaged $name" & moved="$moved $!"; done
 blood test --seeds 3000 --engine native -k "damaged scripts" & scripts=$!
+blood test --seeds 500 --engine native -k "damaged live pages" & lived=$!
 blood build -o leech
 # The library, called from C: the header has to say what the library has, and host.c checks what it promises.
 blood build cabi --emit cdylib --rt-prefix leech --emit-header bench/out/generated.h -o bench/out/libleech.so
@@ -39,4 +43,4 @@ pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
 # Text in both directions has nothing to report.
 ./leech check bench/more/directions.html 1200 900 bench/fonts
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts; do wait "$job"; done
+for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $lived; do wait "$job"; done

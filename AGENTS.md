@@ -10,8 +10,8 @@ untried. Run `blood guide` for syntax, `blood guide list` for topics.
 `./check.sh` must pass before any change lands.
 
 The renderer is the first part. It is to grow into a full engine, JavaScript included: a small,
-focused one for today's web, not one that carries years of compatibility. The JavaScript engine is there (`js/`), but
-no page runs scripts yet: binding it to the tree comes next. Where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
+focused one for today's web, not one that carries years of compatibility. The JavaScript engine is there (`js/`), and
+pages run their scripts with `App` (`live.blood`); the C interface does not know it yet. Where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
 
 ## What it has to be
 
@@ -200,15 +200,23 @@ Done:
   handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
 - `doc.blood`: the page as scripts will change it: `Doc`, a tree of linked `Knot`s with what `Dom` leaves out (comments, the text of scripts, templates, shadows as they are written, what is typed in a field). `doc_of` reads a
   page, `read_piece` a part of one for `innerHTML`, `markup` writes one out, and `dom_of` makes the `Dom` that is laid out and drawn. All 37 bench pages and 20 saved sites gave the same `inspect` through it as straight.
-- `live_match.blood`: selectors on a `Doc`, for `querySelector` and the like. `live_tree.blood`: what `Node` and `Element` do with the tree; the comments `/// dom:` say under which name. Nothing calls those yet.
+- `live_match.blood`: selectors on a `Doc`, for `querySelector` and the like. `live_tree.blood`: what `Node` and `Element` do with the tree; the comments `/// dom:` say under which name.
+- `live.blood`: `App`, a page with its scripts, for a host that has a clock, a pointer and keys: `load`, `run` (does what is due and says when there is something again), `asks` and `answer` for files, `fetch` and going
+  elsewhere, `pointer`, `key`, `text`, `wheel`, `resize`, `said` (the console, and what a script asked for that is missing here), `draw`, `inspect`, `script`. Nothing happens by itself: same input, same page, so random numbers
+  come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too. A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved, all of it.
+- `dom/*.js` is what is easier in JavaScript: classes, events, forms, timers, `fetch`, watchers. All files are one scope and go in the order of their names. What needs the tree or the layout is in Blood: a comment `/// dom: Class.name`
+  or `/// dom: .name` (then it is `n.name` in the scripts) above a function that takes the `Doc` first, `/// app:` above one that takes the engine. After a change in either:
+  `perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood`. What is missing calls `n.missing`, so that it is said.
+- `live_page.blood`: places and sizes, scrolled boxes (`Live.inner`, `slide`). `live_style.blood`: `style`, `getComputedStyle`, sheets. `pick.blood`: what stands at a point, by painting one pixel with every box in its own number.
+- `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`; the clock is that of the page, so waiting takes no time.
 - `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:target`, `:modal` and `:popover-open` go by `Node.bits`, which only a `Doc` sets.
 - `url.blood`: addresses by the URL standard, but names of hosts in other letters stay as they are written.
 - `js/`: a JavaScript engine by itself, a package that knows nothing of pages. `lex` and `parse` give leaves, `code` finds what belongs to which scope, `emit` writes steps for a machine with a stack, `run` runs them, `flow` has what
   stops half way (generators, `await`, promises), `module` scripts and modules, `heap` all values with their hidden shapes and the cleaning up. Values are numbers of places in the heap (`Val`), so whatever is in the hands of
   Blood code while a script can run has to be on the stack or `held`. The library is in `lib_*`, `regex`, `letters`, `big`, `view` and `proxy`: a comment `/// js: PATH LENGTH` right above a function declares it, and
   `perl bench/natives.pl > js/natives.blood` has to be run after that. The host is a trait (`Host`); work is counted in `Engine.fuel`. `js/run`: `leech-js run FILE`, `leech-js module FILE`.
-  Left out on purpose: `with`, octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl`, `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
-- `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
+  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl`, `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
+- `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
@@ -363,7 +371,11 @@ Of CFF and CFF2: 9,000 letters of Source Serif 4, Source Sans 3 and Source Han S
 scale. Chromium levels the strokes of two of these fonts to whole pixels even with hinting off, and this does not. After that 60,000 more damaged fonts: no failures.
 
 Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here), 3,172 pass, 228 fail and 688 are left out: `Intl`, what is still being drafted and what is named above. Of what fails a good part is
-`with` and `eval`, the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Calls take about as long as in Node without its compiler, loops over numbers four times as long.
+`eval` (and was `with`, which came after), the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Calls take about as long as in Node without its compiler, loops over numbers four times as long.
+
+Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
+driven by the same clicks and keys as Chromium: the console and the markup are the same on all but Chart.js, which needs a canvas, D3, where an attribute stands in another place, and a line of React's about its tools.
+Of web-platform-tests' `dom/nodes` about half passes: XML, processing instructions and frames are not there. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
 Of the C interface, on this desktop: the shared library is 4.6 MB and needs only libc and libm. A page drawn from C came out
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (5.2 MB, 1.9 MB

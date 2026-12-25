@@ -1,0 +1,119 @@
+/// `leech live PAGE W H FONTS [STEPS]`: opens a page with its scripts and does what the lines of a file say, with a clock of its own that
+/// does not wait. Every step stands on a line: `click SELECTOR`, `point X Y`, `move X Y`, `down X Y`, `up X Y`, `type TEXT`, `key NAME [MODS]`, `scroll Y`, `wheel X Y DY`,
+/// `wait MS`, `size W H`, `run SCRIPT`, `text SELECTOR`, `markup`, `inspect`, `draw FILE.png`. Lines that start with `#` are left alone.
+/// Only files of this machine are read: what is somewhere else is not there.
+namespace leech
+
+/// The longest that the first scripts get before the steps begin, in milliseconds of the page.
+priv const SETTLE: f64 = 5000.0
+
+priv fn live_page(path: str, w: str, h: str, fonts: str, steps: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let got: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(src) = move got else { std.sys.Stdio.eprintln("leech: cannot read $path"); return 2 }
+    let list: Vec<str> = []
+    if steps != "" {
+        let text: Option<str> = try std.sys.Fs.read_text(steps)
+        let .Some(all) = move text else { std.sys.Stdio.eprintln("leech: cannot read $steps"); return 2 }
+        for l in all.split("\n") { if l.trim() != "" && !l.trim().starts_with("#") { list.push(l.trim().clone()) } }
+    }
+    let app: App = App.new()
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(fonts)
+    let names: Vec<str> = [e.name.clone() for e in found ?? [] if one_ending(lower(e.name), ["ttf", "otf", "woff", "woff2"])]
+    names.sort()
+    for name in names { if move read_bytes("$fonts/$name") is .Some(data) { let _ = app.add_font(move data) } }
+    let (vw, vh): (Option<f64>, Option<f64>) = (try std.num.parse_f64(w), try std.num.parse_f64(h))
+    let full: str = if path.starts_with("/") { path } else { "/$path" }
+    if !app.load(src, "file://$full", vw ?? 0.0, vh ?? 0.0) { tell_all(mut app); std.sys.Stdio.eprintln("leech: `$path` cannot be opened at `$w` by `$h`"); return 2 }
+    let near: bool = !path.starts_with("/")
+    let now: f64 = 0.0
+    let bad: bool = false
+    pass_time(mut app, mut now, SETTLE, near)
+    if tell_all(mut app) { bad = true }
+    for l in list {
+        if !one_step(mut app, l, mut now, near) { std.sys.Stdio.eprintln("leech: cannot do `$l`"); bad = true }
+        // What a step sets off; a hand takes this long at least.
+        pass_time(mut app, mut now, 40.0, near)
+        if tell_all(mut app) { bad = true }
+    }
+    if bad { 1 } else { 0 }
+}
+
+priv fn one_ending(name: str, ends: [str]) -> bool { for x in ends { if name.ends_with(".$x") { return true } }; false }
+
+/// True when something went wrong.
+priv fn tell_all(mut app: App) -> bool needs { std.sys.Stdio } {
+    let bad: bool = false
+    for x in app.said() { if x.kind == "error" { bad = true }; say(if x.kind == "log" { x.text } else { "${x.kind}: ${x.text}" }) }
+    bad
+}
+
+/// Answers all that the page asks for and lets `most` milliseconds go by, or fewer when nothing is left to wait for.
+priv fn pass_time(mut app: App, mut now: f64, most: f64, near: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    let end: f64 = now + most
+    for _ in 0u64..100_000 {
+        let next: f64 = app.run(now)
+        let asked: Vec<Errand> = app.asks()
+        for x in asked {
+            if x.kind == "go" { say("go ${x.method}: ${x.url}${if x.body.len() > 0 { " with ${lossy(x.body)}" } else { "" }}"); continue }
+            let at: str = file_behind(x.url, near)
+            let got: Option<Vec<u8>> = if at == "" { .None } else { read_bytes(at) }
+            match move got { .Some(data) => app.answer(x.id, 200, "", move data, x.url), .None => app.answer(x.id, if x.kind == "fetch" && at != "" { 404 } else { 0 }, "", [], x.url) }
+        }
+        if asked.len() > 0 { continue }
+        if next < 0.0 || next > end { break }
+        now = std.f64.max(now, next)
+    }
+    if most > 0.0 && now < end { now = end; let _ = app.run(end) }
+}
+
+priv fn file_behind(url: str, near: bool) -> str {
+    if !url.starts_with("file:///") { return "" }
+    let end: u64 = std.num.min(std.bytes.find_byte(url, 0, url.len(), '?'), std.bytes.find_byte(url, 0, url.len(), '#'))
+    let from: u64 = if near { 8 } else { 7 }
+    let text: Option<str> = try std.text.from_utf8(unescaped_url(url[from..end]))
+    text ?? ""
+}
+
+priv fn number_at(w: Vec<str>, k: u64) -> f64 { let v: Option<f64> = if k < w.len() { try std.num.parse_f64(w[k]) } else { .None }; v ?? 0.0 }
+
+priv fn one_step(mut app: App, line: str, mut now: f64, near: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let cut: u64 = std.bytes.find_byte(line, 0, line.len(), ' ')
+    let what: str = line[0..cut].clone()
+    let rest: str = if cut < line.len() { line[cut + 1..].trim().clone() } else { "" }
+    let w: Vec<str> = words_of(rest)
+    let quoted: std.bytes.Bytes = std.bytes.Bytes.new()
+    std.json.push_str(mut quoted, rest)
+    let q: str = quoted.to_str() ?? "\"\""
+    match what {
+        "click" => {
+            let at: str = app.script("(() => { const x = document.querySelector($q); if (!x) return ''; x.scrollIntoView({ block: 'nearest' }); const r = x.getClientRects()[0] ?? x.getBoundingClientRect(); return (r.left + r.width / 2) + ' ' + (r.top + r.height / 2); })()")
+            if at == "" { return false }
+            let p: Vec<str> = words_of(at)
+            click_at(mut app, number_at(p, 0), number_at(p, 1))
+        },
+        "point" => click_at(mut app, number_at(w, 0), number_at(w, 1)),
+        "move" | "down" | "up" => app.pointer(what, number_at(w, 0), number_at(w, 1), 0, 0),
+        "type" => for c in rest.chars() { let k: str = char_text(c); let _ = app.key("down", k, "", 0, false); let _ = app.key("up", k, "", 0, false) },
+        "key" => { let k: str = if w.len() > 0 { w[0].clone() } else { "" }; let m: u32 = number_at(w, 1).to_u32(); if k == "Space" { k = " " }; let _ = app.key("down", k, "", m, false); let _ = app.key("up", k, "", m, false) },
+        "scroll" => app.scroll(number_at(w, 0)),
+        "wheel" => app.wheel(number_at(w, 0), number_at(w, 1), 0.0, number_at(w, 2), 0),
+        "wait" => pass_time(mut app, mut now, number_at(w, 0), near),
+        "size" => return app.resize(number_at(w, 0), number_at(w, 1)),
+        "run" => { let s: str = app.script(rest); if s != "undefined" { say(s) } },
+        "text" => say(app.script("document.querySelector($q)?.innerText ?? null")),
+        "markup" => say(app.markup()),
+        "inspect" => say(app.inspect()),
+        "draw" => {
+            let (top, rows): (u64, u64) = (app.top(), app.e.host.page.h.to_u64())
+            let .Some(cv) = move app.draw(top, rows) else { return false }
+            let png: Option<Vec<u8>> = try image.png_encode(image.Image { w: cv.width.to_u32(), h: cv.height.to_u32(), pixels: move cv.pixels })
+            let .Some(data) = move png else { return false }
+            let ok: Option<()> = try std.sys.Fs.write(rest, data)
+            return ok is .Some(_)
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn click_at(mut app: App, x: f64, y: f64) { app.pointer("move", x, y, 0, 0); app.pointer("down", x, y, 0, 0); app.pointer("up", x, y, 0, 0) }
