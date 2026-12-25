@@ -18,6 +18,8 @@ pub enum Size {
     /// What `min()`, `max()` and `clamp()` make of pixels and percentages together: at most `hi`, and then at least `lo`,
     /// each as pixels and a percentage.
     Bound { px: f32, pct: f32, lo: [f32; 2], hi: [f32; 2] },
+    /// What more of those together come to: three straight pieces, the first up to `ends[0]` of what percentages refer to.
+    Bent { px: [f32; 3], pct: [f32; 3], ends: [f32; 2] },
     /// A share of the free space in a grid.
     Fr(f64),
 }
@@ -52,6 +54,8 @@ priv struct Num {
     priv cut: bool = false,
     priv lo: [f64; 2] = [-1e30, 0.0],
     priv hi: [f64; 2] = [1e30, 0.0],
+    /// With pieces in it, this is what counts instead.
+    priv bent: Bends = Bends {},
 }
 
 /// Pixels that stand for no limit at all.
@@ -80,6 +84,7 @@ priv fn share(s: str, c: Around, whole: f64) -> Option<f64> {
 /// A length or percentage. A bare number only counts when it is zero.
 priv fn length(s: str, c: Around) -> Option<Size> {
     match num(s, c) {
+        .Some(n) if n.bent.n > 0 => bent_size(n.bent),
         .Some(n) if n.cut => .Some(.Bound { px: n.v.to_f32(), pct: n.pct.to_f32(), lo: [n.lo[0].to_f32(), n.lo[1].to_f32()], hi: [n.hi[0].to_f32(), n.hi[1].to_f32()] }),
         .Some(n) if n.kind == .Length || (n.kind == .Number && n.v == 0.0) => .Some(.Len { px: n.v, pct: n.pct }),
         _ => .None,
@@ -113,6 +118,7 @@ priv fn sum(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
 priv fn scaled_num(n: Num, k: f64) -> Num {
     let out: Num = Num { v: if n.v == 0.0 { 0.0 } else { n.v * k }, pct: if n.pct == 0.0 { 0.0 } else { n.pct * k }, kind: n.kind }
     if !n.cut || k == 0.0 { return out }
+    if n.bent.n > 0 { return Num { cut: true, bent: scaled_bends(n.bent, k), ..out } }
     let (a, b): ([f64; 2], [f64; 2]) = (times(n.lo, k), times(n.hi, k))
     out.cut = true
     out.lo = if k < 0.0 { b } else { a }
@@ -122,9 +128,8 @@ priv fn scaled_num(n: Num, k: f64) -> Num {
 
 priv fn times(p: [f64; 2], k: f64) -> [f64; 2] { if p[0].abs() >= NO_END { [if (p[0] < 0.0) == (k < 0.0) { NO_END } else { -NO_END }, 0.0] } else { [p[0] * k, p[1] * k] } }
 
-/// Two limits together cannot be kept, one with a plain value can.
 priv fn added(a: Num, b: Num) -> Option<Num> {
-    if a.cut && b.cut { return .None }
+    if (a.cut && b.cut) || a.bent.n > 0 || b.bent.n > 0 { return meet_nums(a, b, .Both) }
     let out: Num = Num { v: a.v + b.v, pct: a.pct + b.pct, kind: a.kind }
     if !a.cut && !b.cut { return .Some(out) }
     let (held, more): (Num, Num) = if a.cut { (a, b) } else { (b, a) }
@@ -142,14 +147,15 @@ priv fn lesser(a: Num, b: Num, most: bool) -> Option<Num> {
         if a.v == 0.0 && b.v == 0.0 { return .Some(if (a.pct < b.pct) != most { a } else { b }) }
         return .Some(if most { Num { cut: true, lo: [b.v, b.pct], ..a } } else { Num { cut: true, hi: [b.v, b.pct], ..a } })
     }
-    if a.cut && b.cut { return .None }
+    let how: Meeting = if most { .Most } else { .Least }
+    if (a.cut && b.cut) || a.bent.n > 0 || b.bent.n > 0 { return meet_nums(a, b, how) }
     let (held, more): (Num, Num) = if a.cut { (a, b) } else { (b, a) }
     let end: [f64; 2] = if most { held.lo } else { held.hi }
     let free: bool = if most { held.lo[0] <= -NO_END } else { held.hi[0] >= NO_END }
     // At most `hi` comes before at least `lo`, so a new lower limit always fits and an upper one only where there is no lower.
-    if most { return if free { .Some(Num { lo: [more.v, more.pct], ..held }) } else if end[1] == more.pct { .Some(Num { lo: [std.f64.max(end[0], more.v), end[1]], ..held }) } else { .None } }
-    if held.lo[0] > -NO_END { return .None }
-    if end[1] == more.pct { .Some(Num { hi: [std.f64.min(end[0], more.v), end[1]], ..held }) } else if held.pct == more.pct { .Some(Num { v: std.f64.min(held.v, more.v), ..held }) } else { .None }
+    if most { return if free { .Some(Num { lo: [more.v, more.pct], ..held }) } else if end[1] == more.pct { .Some(Num { lo: [std.f64.max(end[0], more.v), end[1]], ..held }) } else { meet_nums(a, b, how) } }
+    if held.lo[0] > -NO_END { return meet_nums(a, b, how) }
+    if end[1] == more.pct { .Some(Num { hi: [std.f64.min(end[0], more.v), end[1]], ..held }) } else if held.pct == more.pct { .Some(Num { v: std.f64.min(held.v, more.v), ..held }) } else { meet_nums(a, b, how) }
 }
 
 priv fn product(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
@@ -160,7 +166,9 @@ priv fn product(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
         let over: bool = s.byte(i) == '/'
         i += 1
         let .Some(n) = term(s, mut i, c, depth) else { return .None }
-        if over { if n.kind != .Number { return .None }; out = if out.cut { scaled_num(out, 1.0 / n.v) } else { Num { v: out.v / n.v, pct: if out.pct == 0.0 { 0.0 } else { out.pct / n.v }, ..out } }; continue }
+        // One length over another is a number.
+        if over && n.kind != .Number { if n.kind != out.kind || out.cut || n.cut || out.pct != 0.0 || n.pct != 0.0 { return .None }; out = Num { v: out.v / n.v, pct: 0.0, kind: .Number }; continue }
+        if over { out = if out.cut { scaled_num(out, 1.0 / n.v) } else { Num { v: out.v / n.v, pct: if out.pct == 0.0 { 0.0 } else { out.pct / n.v }, ..out } }; continue }
         if n.kind != .Number && out.kind != .Number { return .None }
         let (k, of) = if out.kind == .Number { (out.v, n) } else { (n.v, out) }
         out = scaled_num(of, k)
