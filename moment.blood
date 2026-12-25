@@ -1,0 +1,152 @@
+/// Fields for dates and times, as Chromium shows them: parts that someone can type in, with signs between them. What stands in them comes from the value of
+/// the field, or from the scripts while someone is at work in it (`dom/84-dates.js`).
+namespace leech
+
+/// A piece of such a field: a sign, or the part for the year, month (`N` by its name), day, week, hours, minutes, seconds, thousandths or morning and
+/// afternoon, by the letter `kind`. The part someone is at is `on`.
+struct Bit { kind: str = " ", text: str, on: bool = false }
+
+pub const MONTH_NAMES: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// A number of nothing but digits.
+priv fn count_in(s: str) -> i64 {
+    let n: i64 = 0
+    if s == "" || s.len() > 9 { return -1 }
+    for c in s.chars() { if c < '0' || c > '9' { return -1 }; n = n * 10 + (c - '0').to_i64() }
+    n
+}
+priv fn filled_to(n: i64, wide: u64) -> str { let s: str = "$n"; while s.len() < wide { s = "0$s" }; s }
+
+/// What stands before and after the first `at`.
+priv fn cut_first(s: str, at: str) -> Option<(str, str)> { let k: Option<u64> = try s.find(at); match k { .Some(i) => .Some((s[..i].clone(), s[i + at.len()..].clone())), .None => .None } }
+
+/// Year, month and day, or none when there is no such day.
+priv fn day_in(s: str) -> Option<[i64; 3]> {
+    let l: Vec<str> = split_top(s, '-')
+    if l.len() != 3 || l[0].len() < 4 || l[1].len() != 2 || l[2].len() != 2 { return .None }
+    let (y, m, d): (i64, i64, i64) = (count_in(l[0]), count_in(l[1]), count_in(l[2]))
+    if y < 1 || y > 275_760 || m < 1 || m > 12 || d < 1 { return .None }
+    let long: i64 = if m == 2 { if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 29 } else { 28 } } else if m is 4 | 6 | 9 | 11 { 30 } else { 31 }
+    if d > long { .None } else { .Some([y, m, d]) }
+}
+
+/// Hours, minutes, seconds and thousandths.
+priv fn clock_in(s: str) -> Option<[i64; 4]> {
+    let l: Vec<str> = split_top(s, ':')
+    if l.len() < 2 || l.len() > 3 || l[0].len() != 2 || l[1].len() != 2 { return .None }
+    let part: Vec<str> = if l.len() == 3 { split_top(l[2], '.') } else { ["00"] }
+    if part.len() > 2 || part[0].len() != 2 || (part.len() == 2 && (part[1] == "" || part[1].len() > 3)) { return .None }
+    let more: str = if part.len() == 2 { part[1].clone() } else { "0" }
+    while more.len() < 3 { more.push("0") }
+    let (h, m, sec, f): (i64, i64, i64, i64) = (count_in(l[0]), count_in(l[1]), count_in(part[0]), count_in(more))
+    if h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59 || f < 0 { .None } else { .Some([h, m, sec, f]) }
+}
+
+priv fn add_day(mut out: Vec<Bit>, at: Option<[i64; 3]>) {
+    let (m, d, y): (str, str, str) = match at { .Some(v) => (filled_to(v[1], 2), filled_to(v[2], 2), filled_to(v[0], 4)), .None => ("mm", "dd", "yyyy") }
+    for b in [Bit { kind: "M", text: m }, Bit { text: "/" }, Bit { kind: "D", text: d }, Bit { text: "/" }, Bit { kind: "Y", text: y }] { out.push(b.clone()) }
+}
+
+/// Seconds are there when the value has them, or when the steps of the field do.
+priv fn add_clock(mut out: Vec<Bit>, n: Node, at: Option<[i64; 4]>) {
+    let step: f64 = (plain(n.attr("step") ?? "", Around {}) ?? 60.0) * 1000.0
+    if step <= 0.0 { step = 60_000.0 }
+    let least: [i64; 4] = clock_in(match cut_first(n.attr("min") ?? "", "T") { .Some((_, b)) => b.clone(), .None => n.attr("min") ?? "" }) ?? [0, 0, 0, 0]
+    let fine: bool = step % 1000.0 != 0.0 || least[3] != 0 || (at ?? least)[3] != 0
+    let secs: bool = fine || step % 60_000.0 != 0.0 || least[2] != 0 || (at ?? least)[2] != 0
+    let (h, m, s, f, half): (str, str, str, str, str) = match at { .Some(v) => (filled_to(if v[0] % 12 == 0 { 12 } else { v[0] % 12 }, 2), filled_to(v[1], 2), filled_to(v[2], 2), filled_to(v[3], 3), if v[0] < 12 { "AM" } else { "PM" }), .None => ("--", "--", "--", "---", "--") }
+    out.push(Bit { kind: "h", text: h })
+    out.push(Bit { text: ":" })
+    out.push(Bit { kind: "m", text: m })
+    if secs { out.push(Bit { text: ":" }); out.push(Bit { kind: "s", text: s }) }
+    if fine { out.push(Bit { text: "." }); out.push(Bit { kind: "f", text: f }) }
+    out.push(Bit { text: "\u{202F}" })
+    out.push(Bit { kind: "a", text: half })
+}
+
+/// What a field shows. `said` is what scripts say of one that someone is at: a line for each piece, with its letter, `*` when it is on, and its text.
+priv fn bits_of(n: Node, said: str) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    if said != "" {
+        for l in said.split("\n") { if l.len() >= 2 { out.push(Bit { kind: l[..1].clone(), on: l[1..2] == "*", text: l[2..].clone() }) } }
+        return out
+    }
+    let v: str = n.attr("value") ?? ""
+    match lower(n.attr("type") ?? "") {
+        "date" => add_day(mut out, day_in(v)),
+        "time" => add_clock(mut out, n, clock_in(v)),
+        "month" => {
+            let at: Option<[i64; 3]> = day_in("$v-01")
+            out.push(Bit { kind: "N", text: match at { .Some(d) => MONTH_NAMES[(d[1] - 1).to_u64()].clone(), .None => "---------" } })
+            out.push(Bit { text: " " })
+            out.push(Bit { kind: "Y", text: match at { .Some(d) => filled_to(d[0], 4), .None => "----" } })
+        },
+        "week" => {
+            let (y, w): (i64, i64) = match cut_first(v, "-W") { .Some((a, b)) => if a.len() >= 4 && b.len() == 2 { (count_in(a), count_in(b)) } else { (0, 0) }, .None => (0, 0) }
+            let good: bool = y > 0 && y <= 275_760 && w > 0 && w <= weeks_in(y)
+            out.push(Bit { text: "Week " })
+            out.push(Bit { kind: "W", text: if good { filled_to(w, 2) } else { "--" } })
+            out.push(Bit { text: ", " })
+            out.push(Bit { kind: "Y", text: if good { filled_to(y, 4) } else { "----" } })
+        },
+        _ => {
+            let (day, clock): (Option<[i64; 3]>, Option<[i64; 4]>) = match cut_first(if v.contains("T") { v } else { v.replace(" ", "T") }, "T") { .Some((a, b)) => (day_in(a), clock_in(b)), .None => (.None, .None) }
+            let good: bool = day is .Some(_) && clock is .Some(_)
+            add_day(mut out, if good { day } else { .None })
+            out.push(Bit { text: ", " })
+            add_clock(mut out, n, if good { clock } else { .None })
+        },
+    }
+    out
+}
+
+/// 53 in a year that starts on a Thursday, or on a Wednesday with a 29 February.
+priv fn weeks_in(y: i64) -> i64 {
+    let p: i64 = y - 1
+    let first: i64 = (1 + p + p / 4 - p / 100 + p / 400) % 7
+    let leap: bool = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    if first == 4 || (first == 3 && leap) { 53 } else { 52 }
+}
+
+/// Puts the pieces in the field, and works out how wide it is: every part takes as much as the widest of what it may hold, and the picture stands after them.
+@inline(never)
+priv fn fill_moment(d: Dom, mut f: Flow, id: u32) {
+    let node: u32 = f.frames[id.to_u64()].node
+    let n: view Node = d.nodes[node.to_u64()]
+    let kind: str = lower(n.attr("type") ?? "")
+    let style: u32 = f.frames[id.to_u64()].style
+    let own: Style = f.look(id).to_owned()
+    let z: f64 = own.text.zoom
+    let clock: bool = kind == "time"
+    let wide: f64 = 0.0
+    let kids: Vec<u32> = []
+    for b in bits_of(n, d.parts.get(node) ?? "") {
+        let w: f64 = words_width(d, mut f, own, b.text)
+        if b.kind == " " { let t: u32 = add_frame(mut f, NO_NODE, .Text, style, id); f.frames[t.to_u64()].text = b.text.clone(); kids.push(t); wide += w; continue }
+        let most: Vec<str> = match b.kind {
+            "M" => ["mm", "12"], "D" => ["dd", "31"], "h" => ["--", "12"], "m" | "s" => ["--", "59"], "f" => ["---", "999"], "W" => ["--", "53"], "a" => ["--", "AM", "PM"],
+            "N" => ["---------", "September", "December", "November", "February"],
+            _ => [if kind is "month" | "week" { "----" } else { "yyyy" }, match cut_first(n.attr("max") ?? "", "-") { .Some((y, _)) => if y.len() < 6 && count_in(y) > 0 { y.clone() } else { "275760" }, .None => "275760" }],
+        }
+        for x in most { w = std.f64.max(w, words_width(d, mut f, own, x)) }
+        // What is around a part is not made larger by `zoom` here, but where it is drawn it is: Chromium does the same.
+        wide += w + 2.0
+        let s: Style = plain_box("inline", own.text)
+        s.padding = [.Len { px: z, pct: 0.0 }, .Len { px: z, pct: 0.0 }, .Len { px: z, pct: 0.0 }, .Len { px: z, pct: 0.0 }]
+        if b.on { s.background = Color { r: 0.2, g: 0.4039, b: 0.8196 }; s.text.color = Color { r: 1.0, g: 1.0, b: 1.0 } }
+        let look: u32 = add_style(mut f, move s)
+        let box: u32 = add_frame(mut f, NO_NODE, .Inline, look, id)
+        let t: u32 = add_frame(mut f, NO_NODE, .Text, look, box)
+        f.frames[t.to_u64()].text = b.text.clone()
+        f.frames[box.to_u64()].kids = [t]
+        kids.push(box)
+    }
+    f.frames[id.to_u64()].kids = move kids
+    f.frames[id.to_u64()].longest = std.f64.ceil(wide) + (if clock { own.text.size * 1.05 + 14.0 * z } else { own.text.size + 4.0 * z })
+    shape_once(d, mut f, id)
+}
+
+/// How high the picture at its end is, with the room around it.
+priv fn moment_high(s: Style, clock: bool) -> f64 { if clock { s.text.size * 1.05 + 6.0 * s.text.zoom } else { s.text.size + 4.0 * s.text.zoom } }
+
+fn held_by(d: Doc, k: u32) -> str { match d.knots[k.to_u64()].value { .Some(v) => v.clone(), .None => d.attr(k, "value") ?? "" } }
