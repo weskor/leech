@@ -1,0 +1,115 @@
+namespace leech.wasm
+
+// The things modules make while they run, such as exceptions. A reference to one is its number, with `THING` above it, and stays the same while the
+// thing itself is moved: they stand in a row in `Pool.cells`, and what nobody holds is taken out from between them, so that new ones only go at the end.
+// Whoever holds a thing is found from the tables, globals and elements, whose kinds are known, and from the stack, where any number that looks like a
+// reference counts as one. Those the host has in hand are marked by it.
+
+/// What stands above the number of a thing in a reference.
+pub const THING: u64 = 0x700000000
+/// The sort of an exception; its first cell is the tag.
+const THROWN: u32 = 0xFFFFFFFE
+const FREE: u32 = 0xFFFFFFFF
+
+/// Where a thing is, and what sort. `shown`: the host has something that stands for it.
+@derive(Copy)
+struct Spot { at: u32 = 0, sort: u32 = FREE, len: u32 = 0, mark: bool = false, shown: bool = false }
+
+/// A thing takes one cell with its number and how many cells there are after that, and then those.
+pub struct Pool { cells: Vec<u64> = [], used: u64 = 0, spots: Vec<Spot> = [], free: Vec<u32> = [], todo: Vec<u32> = [] }
+
+/// Whether a value refers to a thing that is there.
+fn Pool.has(p: Pool, v: u64) -> bool { v & 0xFFFFFFFF00000000 == THING && v & 0xFFFFFFFF < p.spots.len() && p.spots[v & 0xFFFFFFFF].sort != FREE }
+/// The first cell of a thing.
+@inline
+fn Pool.at(p: Pool, v: u64) -> u64 { p.spots[v & 0xFFFFFFFF].at.to_u64() }
+
+/// Whether `n` cells more fit without anything being done.
+@inline
+fn Pool.fits(p: Pool, n: u64) -> bool { p.used + n + 1 <= p.cells.len() }
+
+/// A new thing with `n` cells, for which there is room. What is in the cells has to be written.
+fn Pool.make(mut p: Pool, sort: u32, n: u64, len: u32) -> u64 {
+    let last: u64 = p.free.len()
+    let k: u64 = p.spots.len()
+    if last > 0 { k = p.free[last - 1].to_u64(); p.free.truncate(last - 1) } else { p.spots.push(Spot {}) }
+    p.cells[p.used] = k | (n << 32)
+    p.spots[k] = Spot { at: (p.used + 1).to_u32(), sort, len }
+    p.used += n + 1
+    THING | k
+}
+
+fn Pool.touch(mut p: Pool, v: u64) { if p.has(v) { let k: u64 = v & 0xFFFFFFFF; if !p.spots[k].mark { p.spots[k].mark = true; p.todo.push(k.to_u32()) } } }
+
+/// Takes out what has no mark, and the marks off the rest.
+fn Pool.sweep(mut p: Pool) {
+    let (from, to): (u64, u64) = (0, 0)
+    while from < p.used {
+        let head: u64 = p.cells[from]
+        let (k, n): (u64, u64) = (head & 0xFFFFFFFF, (head >> 32) + 1)
+        if p.spots[k].mark {
+            p.spots[k].mark = false
+            if from != to { p.cells.copy_within(to, from, n); p.spots[k].at = (to + 1).to_u32() }
+            to += n
+        } else { p.spots[k] = Spot {}; p.free.push(k.to_u32()) }
+        from += n
+    }
+    p.used = to
+}
+
+/// Which of the cells of a thing are references, one after another.
+fn Store.each_cell(mut s: Store, k: u64, mut out: Vec<u64>) {
+    let one: Spot = s.pool.spots[k]
+    let at: u64 = one.at.to_u64()
+    if one.sort == THROWN {
+        let sig: u64 = s.tags[s.pool.cells[at]].to_u64()
+        let c: u64 = at + 1
+        for j in 0..s.sigs[sig].takes.len() { let kind: u32 = s.sigs[sig].takes[j]; if kind & REF != 0 { let v: u64 = s.pool.cells[c]; s.reach_one(kind, v, mut out) }; c += cells_of(kind).to_u64() }
+    }
+}
+
+/// A reference that somebody holds: things are marked, and those of the host go in `out`.
+fn Store.reach_one(mut s: Store, kind: u32, v: u64, mut out: Vec<u64>) { if v == NULL || of_func(kind) { return }; if v & 0xFFFFFFFF00000000 == THING { s.pool.touch(v) } else { out.push(v) } }
+/// Whether a reference is the number of a function.
+fn of_func(kind: u32) -> bool { kind & 0x3FFFFFFF == A_FUNC }
+
+/// Marks all that modules hold, and gives what of that is the host's: what is on the stack only when `these` has it, as it may be a number that looks so.
+pub fn Store.reach_all(mut s: Store, these: Set<u64>, mut out: Vec<u64>) { let top: u64 = s.top; s.reach(top, these, mut out) }
+fn Store.reach(mut s: Store, top: u64, these: Set<u64>, mut out: Vec<u64>) {
+    for t in 0..s.tables.len() { let kind: u32 = s.tables[t].kind; if of_func(kind) { continue }; for k in 0..s.tables[t].items.len() { let v: u64 = s.tables[t].items[k]; s.reach_one(kind, v, mut out) } }
+    for g in 0..s.globals.len() { let (kind, v): (u32, u64) = (s.globals[g].kind, s.globals[g].v); if kind & REF != 0 { s.reach_one(kind, v, mut out) } }
+    for i in 0..s.insts.len() { for j in 0..s.insts[i].elements.len() { let kind: u32 = s.insts[i].kinds[j]; if of_func(kind) { continue }; for k in 0..s.insts[i].elements[j].len() { let v: u64 = s.insts[i].elements[j][k]; s.reach_one(kind, v, mut out) } } }
+    for k in 0..std.num.min(top, s.stack.len()) { let v: u64 = s.stack[k]; if v & 0xFFFFFFFF00000000 == THING { s.pool.touch(v) } else if these.contains(v) { out.push(v) } }
+    s.follow(mut out)
+}
+fn Store.follow(mut s: Store, mut out: Vec<u64>) { loop { let next: Option<u32> = try s.pool.todo.pop(); let .Some(k) = next else { return }; s.each_cell(k.to_u64(), mut out) } }
+
+/// The host holds this one. False when that was known.
+pub fn Store.reach_thing(mut s: Store, v: u64, mut out: Vec<u64>) -> bool { if s.is_reached(v) { return false }; s.pool.touch(v); s.follow(mut out); true }
+pub fn Store.is_reached(s: Store, v: u64) -> bool { s.pool.has(v) && s.pool.spots[v & 0xFFFFFFFF].mark }
+/// After everything was marked: the rest goes.
+pub fn Store.sweep(mut s: Store) { s.pool.sweep() }
+/// Whether the host has something that stands for a thing.
+pub fn Store.show(mut s: Store, v: u64, shown: bool) { if s.pool.has(v) { s.pool.spots[v & 0xFFFFFFFF].shown = shown } }
+
+/// Makes room for `n` cells more: first by taking out what nobody holds, then by getting more. `top` is where the stack ends.
+fn Store.space(mut s: Store, n: u64, top: u64) -> bool {
+    if s.pool.fits(n) { return true }
+    if s.pool.used > 0 {
+        s.charge((s.pool.used + std.num.min(top, s.stack.len())) / 8)
+        for t in s.tables { s.fuel -= std.num.min(s.fuel, t.items.len()) }
+        for k in 0..s.pool.spots.len() { if s.pool.spots[k].shown { s.pool.touch(THING | k) } }
+        let none: Vec<u64> = []
+        s.reach(top, Set.new(), mut none)
+        s.pool.sweep()
+    }
+    // It has to become emptier by a good part, or it would be done again too soon.
+    let (cap, want): (u64, u64) = (s.pool.cells.len(), s.pool.used + n + 1)
+    if want <= cap / 2 { return true }
+    let more: u64 = std.num.max(4096u64, std.num.max(2 * cap, 2 * want))
+    if more > 0xFFFFFFF0 || !s.room((more - cap) * 8) { return want <= cap }
+    let new: Vec<u64> = Vec.filled<u64>(more, 0)
+    new.items.copy_from_slice(0, s.pool.cells, 0, s.pool.used)
+    s.pool.cells = move new
+    true
+}

@@ -9,7 +9,15 @@ pub struct Wasm {
     /// Memories that scripts have in hand: which, the buffer, and how often it had grown when that was made. While scripts run the bytes are in the buffer.
     lent: Vec<(u32, u32, u64)> = [],
     /// Values of scripts that modules have in hand as `externref`, and the numbers among them.
-    kept: Set<u64> = Set.new(), numbers: Vec<f64> = [], places: Map<u64, u64> = Map.new(),
+    kept: Set<u64> = Set.new(), still: Set<u64> = Set.new(), numbers: Vec<f64> = [], places: Map<u64, u64> = Map.new(),
+    /// References that Blood code has in hand while a script can run.
+    hands: Vec<u64> = [],
+    /// The objects that stand for things of modules, such as exceptions, and back.
+    faces: Map<u64, u32> = Map.new(), backs: Map<u32, u64> = Map.new(),
+    /// The tag of what scripts throw.
+    script_tag: u32 = 0,
+    /// What was thrown last because a module went wrong. No module can catch that.
+    fatal: leech.js.Val = .Undef,
     /// Makes what is thrown, and a list of what goes one by one.
     hook: leech.js.Val = .Undef,
 }
@@ -80,7 +88,32 @@ priv fn func_in(e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<u32> {
     if k < e.host.wasm.shown.len() && e.host.wasm.shown[k] == v { .Some(k.to_u32()) } else { .None }
 }
 
-priv fn wasm_bits(mut e: leech.js.Engine<Live>, v: leech.js.Val, kind: u8) -> u64 fails { leech.js.Halt } {
+/// The object that stands for a thing of a module, always the same as long as somebody holds one of the two.
+priv fn face_of(mut e: leech.js.Engine<Live>, x: u64) -> leech.js.Val fails { leech.js.Halt } {
+    let there: Option<u32> = try e.host.wasm.faces.get(x)
+    if there is .Some(id) { return .Obj(id) }
+    let depth: u64 = e.host.wasm.hands.len()
+    e.host.wasm.hands.push(x)
+    let hook: leech.js.Val = e.host.wasm.hook
+    let v: leech.js.Val = leech.js.call(mut e, hook, .Undef, [.Num(2.0)]) catch { h => { e.host.wasm.hands.truncate(depth); fail h } }
+    e.host.wasm.hands.truncate(depth)
+    give_face(mut e, x, v)
+    v
+}
+priv fn give_face(mut e: leech.js.Engine<Live>, x: u64, v: leech.js.Val) {
+    let .Obj(id) = v else { return }
+    e.host.wasm.faces.insert(x, id)
+    e.host.wasm.backs.insert(id, x)
+    e.host.wasm.store.show(x, true)
+}
+/// The thing an object stands for.
+priv fn thing_of(e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<u64> { let .Obj(id) = v else { return .None }; let there: Option<u64> = try e.host.wasm.backs.get(id); there }
+
+/// Values that scripts have no form for: a call with them fails before anything is done.
+priv fn is_barred(kind: u32) -> bool { kind == leech.wasm.V128 || kind & 0x3FFFFFFF is 0x69 | 0x74 }
+
+priv fn wasm_bits(mut e: leech.js.Engine<Live>, v: leech.js.Val, kind: u32) -> u64 fails { leech.js.Halt } {
+    if is_barred(kind) { fail e.type_error("scripts cannot give a value of this kind") }
     match kind {
         leech.wasm.I32 => leech.js.to_uint32(leech.js.to_number(mut e, v)?).to_u64(),
         leech.wasm.I64 => leech.js.big_bits(mut e, v)?,
@@ -91,7 +124,7 @@ priv fn wasm_bits(mut e: leech.js.Engine<Live>, v: leech.js.Val, kind: u8) -> u6
     }
 }
 
-priv fn wasm_value(mut e: leech.js.Engine<Live>, x: u64, kind: u8) -> leech.js.Val {
+priv fn wasm_value(mut e: leech.js.Engine<Live>, x: u64, kind: u32) -> leech.js.Val {
     match kind {
         leech.wasm.I32 => .Num(std.u32.cast_signed((x & 0xFFFFFFFF).to_u32()).to_f64()),
         leech.wasm.I64 => leech.js.bits_big(mut e, x),
@@ -118,6 +151,7 @@ priv fn wrong_with(mut e: leech.js.Engine<Live>, why: str) -> leech.js.Halt {
     let f: leech.js.Val = e.host.wasm.hook
     let s: leech.js.Val = leech.js.held(mut e, e.heap.text(why))
     let v: leech.js.Val = leech.js.call(mut e, f, .Undef, [.Num(0.0), s]) catch { h => return h }
+    e.host.wasm.fatal = v
     leech.js.Halt.Thrown(v)
 }
 
@@ -127,12 +161,37 @@ fn app_wasm_call(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
     let .Num(n) = c.a else { return .Undef }
     let f: u32 = n.to_u32()
     let sig: u64 = e.host.wasm.store.funcs[f.to_u64()].sig.to_u64()
-    let args: Vec<u64> = []
-    for k in 0..e.host.wasm.store.sigs[sig].takes.len() { let kind: u8 = e.host.wasm.store.sigs[sig].takes[k]; let v: leech.js.Val = e.arg(c, k); args.push(wasm_bits(mut e, v, kind)?) }
+    if any_barred(e.host.wasm.store.sigs[sig]) { fail e.type_error("the function takes or gives values that scripts have no form for") }
+    let depth: u64 = e.host.wasm.hands.len()
+    for k in 0..e.host.wasm.store.sigs[sig].takes.len() {
+        let kind: u32 = e.host.wasm.store.sigs[sig].takes[k]
+        let v: leech.js.Val = e.arg(c, k)
+        let x: u64 = wasm_bits(mut e, v, kind) catch { h => { e.host.wasm.hands.truncate(depth); fail h } }
+        e.host.wasm.hands.push(x)
+    }
+    let args: Vec<u64> = e.host.wasm.hands[depth..e.host.wasm.hands.len()].to_vec()
+    e.host.wasm.hands.truncate(depth)
     let out: Vec<u64> = run_wasm(mut e, f, args)?
     let list: Vec<leech.js.Val> = []
-    for k in 0..out.len() { let kind: u8 = e.host.wasm.store.sigs[sig].gives[k]; let v: leech.js.Val = wasm_value(mut e, out[k], kind); if out.len() == 1 { return v }; list.push(leech.js.held(mut e, v)) }
+    for k in 0..out.len() { let kind: u32 = e.host.wasm.store.sigs[sig].gives[k]; let v: leech.js.Val = wasm_value(mut e, out[k], kind); if out.len() == 1 { return v }; list.push(leech.js.held(mut e, v)) }
     if list.len() == 0 { .Undef } else { e.array(move list) }
+}
+
+priv fn any_barred(s: leech.wasm.Sig) -> bool { for k in s.takes { if is_barred(k) { return true } }; for k in s.gives { if is_barred(k) { return true } }; false }
+
+/// What a script threw, as the exception modules see. Nothing when they may not catch it.
+priv fn thrown_by(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<u64> {
+    if v is .Obj(_) && v == e.host.wasm.fatal { return .None }
+    if thing_of(e, v) is .Some(x) { return .Some(x) }
+    let (tag, x): (u32, u64) = (e.host.wasm.script_tag, ref_of_value(mut e, v))
+    e.host.wasm.store.add_thrown(tag, [x])
+}
+/// And what a script sees of an exception of a module.
+priv fn thrown_from(mut e: leech.js.Engine<Live>, x: u64) -> leech.js.Halt {
+    let (tag, v): (u32, Vec<u64>) = e.host.wasm.store.thrown(x)
+    if tag == e.host.wasm.script_tag { return leech.js.Halt.Thrown(value_of_ref(e.host.wasm, v[0])) }
+    let o: leech.js.Val = face_of(mut e, x) catch { h => return h }
+    leech.js.Halt.Thrown(o)
 }
 
 priv fn run_wasm(mut e: leech.js.Engine<Live>, f: u32, args: [u64]) -> Vec<u64> fails { leech.js.Halt } {
@@ -146,13 +205,25 @@ priv fn run_wasm(mut e: leech.js.Engine<Live>, f: u32, args: [u64]) -> Vec<u64> 
         match r {
             .Done => return e.host.wasm.store.given().to_vec(),
             .Host(k) => {
-                let v: Vec<u64> = ask_script(mut e, k) catch { h => { e.host.wasm.store.unwind(mark); fail h } }
-                swap_bytes(mut e)
-                e.host.wasm.store.fuel = e.fuel * CHEAP
-                r = e.host.wasm.store.answer(v)
+                let got: Result<Vec<u64>, leech.js.Halt> = try ask_script(mut e, k)
+                match move got {
+                    .Ok(v) => {
+                        swap_bytes(mut e)
+                        e.host.wasm.store.fuel = e.fuel * CHEAP
+                        r = e.host.wasm.store.answer(v)
+                    },
+                    .Err(h) => {
+                        let .Thrown(what) = h else { e.host.wasm.store.unwind(mark); fail h }
+                        let .Some(x) = thrown_by(mut e, what) else { e.host.wasm.store.unwind(mark); fail h }
+                        swap_bytes(mut e)
+                        e.host.wasm.store.fuel = e.fuel * CHEAP
+                        r = e.host.wasm.store.raise(x)
+                    },
+                }
             },
+            .Thrown(x) => { e.host.wasm.store.unwind(mark); fail thrown_from(mut e, x) },
             .Trap(why) => { e.host.wasm.store.unwind(mark); fail wrong_with(mut e, why) },
-            .Deep => { e.host.wasm.store.unwind(mark); fail e.error(.RangeError, "too many calls in each other") },
+            .Deep => { e.host.wasm.store.unwind(mark); let h: leech.js.Halt = e.error(.RangeError, "too many calls in each other"); if h is .Thrown(v) { e.host.wasm.fatal = v }; fail h },
             .Spent => { e.host.wasm.store.unwind(mark); e.fuel = 0; fail leech.js.Halt.Stopped },
         }
     }
@@ -161,42 +232,113 @@ priv fn run_wasm(mut e: leech.js.Engine<Live>, f: u32, args: [u64]) -> Vec<u64> 
 /// A module calls a function of a script: its number is that of the function in `outer`, with that of what it takes and gives behind it.
 priv fn ask_script(mut e: leech.js.Engine<Live>, k: u32) -> Vec<u64> fails { leech.js.Halt } {
     let sig: u64 = e.host.wasm.store.host_sig(k).to_u64()
+    if any_barred(e.host.wasm.store.sigs[sig]) { fail e.type_error("the function takes or gives values that scripts have no form for") }
     let args: Vec<leech.js.Val> = []
     let raw: Vec<u64> = e.host.wasm.store.given().to_vec()
-    for j in 0..raw.len() { let kind: u8 = e.host.wasm.store.sigs[sig].takes[j]; let v: leech.js.Val = wasm_value(mut e, raw[j], kind); args.push(leech.js.held(mut e, v)) }
+    for j in 0..raw.len() { let kind: u32 = e.host.wasm.store.sigs[sig].takes[j]; let v: leech.js.Val = wasm_value(mut e, raw[j], kind); args.push(leech.js.held(mut e, v)) }
     let f: leech.js.Val = e.host.wasm.outer[k.to_u64()]
     let v: leech.js.Val = leech.js.held(mut e, leech.js.call(mut e, f, .Undef, args)?)
     let n: u64 = e.host.wasm.store.sigs[sig].gives.len()
     if n == 0 { return [] }
-    if n == 1 { let kind: u8 = e.host.wasm.store.sigs[sig].gives[0]; return [wasm_bits(mut e, v, kind)?] }
+    if n == 1 { let kind: u32 = e.host.wasm.store.sigs[sig].gives[0]; return [wasm_bits(mut e, v, kind)?] }
     let hook: leech.js.Val = e.host.wasm.hook
     let list: leech.js.Val = leech.js.held(mut e, leech.js.call(mut e, hook, .Undef, [.Num(1.0), v])?)
     let items: Vec<leech.js.Val> = leech.js.list_from(mut e, list)?
     if items.len() != n { fail e.type_error("the function gave ${items.len()} values, and $n were asked for") }
-    let out: Vec<u64> = []
-    for j in 0..n { let kind: u8 = e.host.wasm.store.sigs[sig].gives[j]; out.push(wasm_bits(mut e, items[j], kind)?) }
+    let depth: u64 = e.host.wasm.hands.len()
+    for j in 0..n { let kind: u32 = e.host.wasm.store.sigs[sig].gives[j]; let x: u64 = wasm_bits(mut e, items[j], kind) catch { h => { e.host.wasm.hands.truncate(depth); fail h } }; e.host.wasm.hands.push(x) }
+    let out: Vec<u64> = e.host.wasm.hands[depth..depth + n].to_vec()
+    e.host.wasm.hands.truncate(depth)
     out
 }
 
-/// What the cleaning up has to leave alone. Of what modules have in hand only what stands somewhere counts.
+/// What the cleaning up has to leave alone. Modules hold values of scripts, and scripts have objects that stand for things of modules, so the marks go
+/// from one to the other until nothing is found any more: a circle through both of them goes when nobody else holds it. Tables and globals stay as long as the page does.
 fn mark_wasm(mut e: leech.js.Engine<Live>, mut m: leech.js.Marker) {
     if e.host.wasm.hook == .Undef { return }
-    let hook: leech.js.Val = e.host.wasm.hook
-    e.heap.mark(mut m, hook)
+    for v in [e.host.wasm.hook, e.host.wasm.fatal] { e.heap.mark(mut m, v) }
     for k in 0..e.host.wasm.outer.len() { let v: leech.js.Val = e.host.wasm.outer[k]; e.heap.mark(mut m, v) }
     for k in 0..e.host.wasm.shown.len() { let v: leech.js.Val = e.host.wasm.shown[k]; e.heap.mark(mut m, v) }
     for k in 0..e.host.wasm.lent.len() { let v: leech.js.Val = .Obj(e.host.wasm.lent[k].1); e.heap.mark(mut m, v) }
-    if e.host.wasm.kept.len() == 0 { return }
-    let still: Set<u64> = Set.new()
-    e.host.wasm.store.each_ref(e.host.wasm.kept, mut still)
-    let list: Vec<u64> = []
-    still.for_each { x => list.push(x) }
-    for x in list { let v: leech.js.Val = value_of_ref(e.host.wasm, x); e.heap.mark(mut m, v) }
-    e.host.wasm.kept = move still
+    let out: Vec<u64> = []
+    e.host.wasm.store.reach_all(e.host.wasm.kept, mut out)
+    for x in e.host.wasm.hands { if e.host.wasm.kept.contains(x) { out.push(x) } else { let _ = e.host.wasm.store.reach_thing(x, mut out) } }
+    e.host.wasm.still = Set.new()
+    mark_refs(mut e, mut m, out)
+}
+priv fn mark_refs(mut e: leech.js.Engine<Live>, mut m: leech.js.Marker, list: [u64]) {
+    for x in list { if e.host.wasm.kept.contains(x) && e.host.wasm.still.insert(x) { let v: leech.js.Val = value_of_ref(e.host.wasm, x); e.heap.mark(mut m, v) } }
+}
+/// Asked again until it finds nothing more.
+fn mark_more_wasm(mut e: leech.js.Engine<Live>, mut m: leech.js.Marker) -> bool {
+    if e.host.wasm.faces.len() == 0 { return false }
+    let (out, any): (Vec<u64>, bool) = ([], false)
+    let list: Vec<(u64, u32)> = []
+    e.host.wasm.faces.for_each { x, id => list.push((x, id)) }
+    for (x, id) in list {
+        let (here, there): (bool, bool) = (e.heap.things[id.to_u64()].mark, e.host.wasm.store.is_reached(x))
+        if here && !there { any = e.host.wasm.store.reach_thing(x, mut out) || any } else if there && !here { e.heap.mark(mut m, .Obj(id)); any = true }
+    }
+    mark_refs(mut e, mut m, out)
+    any
+}
+/// Everything is marked: the rest goes.
+fn sweep_wasm(mut e: leech.js.Engine<Live>) {
+    if e.host.wasm.hook == .Undef { return }
+    e.host.wasm.kept = std.mem.replace(mut e.host.wasm.still, Set.new())
+    let gone: Vec<(u64, u32)> = []
+    e.host.wasm.faces.for_each { x, id => if !e.heap.things[id.to_u64()].mark { gone.push((x, id)) } }
+    for (x, id) in gone { let _ = e.host.wasm.faces.remove(x); let _ = e.host.wasm.backs.remove(id) }
+    e.host.wasm.store.sweep()
 }
 
 /// app: .wasmHook
-fn app_wasm_hook(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { e.host.wasm.hook = e.arg(c, 0); .Undef }
+fn app_wasm_hook(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    e.host.wasm.hook = e.arg(c, 0)
+    let sig: u32 = e.host.wasm.store.sig(leech.wasm.Sig { takes: [leech.wasm.EXTERN] })
+    e.host.wasm.script_tag = e.host.wasm.store.add_tag(sig)
+    .Num(e.host.wasm.script_tag.to_f64())
+}
+
+/// A new kind of exception that goes with values of these types.
+/// app: .wasmTag
+fn app_wasm_tag(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let list: Vec<leech.js.Val> = leech.js.list_from(mut e, e.arg(c, 0))?
+    leech.js.spend(mut e, list.len())?
+    let sig: leech.wasm.Sig = leech.wasm.Sig { takes: [if v is .Num(n) { n.to_u32() } else { 0 } for v in list] }
+    let k: u32 = e.host.wasm.store.sig(sig)
+    .Num(e.host.wasm.store.add_tag(k).to_f64())
+}
+/// The object `v` becomes an exception with a tag and values. Gives what is wrong, or nothing.
+/// app: .wasmThrown
+fn app_wasm_thrown(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let tag: u32 = num_at(mut e, c, 1)?.to_u32()
+    let list: Vec<leech.js.Val> = leech.js.list_from(mut e, e.arg(c, 2))?
+    let sig: u64 = e.host.wasm.store.tags[tag.to_u64()].to_u64()
+    let n: u64 = e.host.wasm.store.sigs[sig].takes.len()
+    if list.len() != n { fail e.type_error("the tag asks for $n values, not ${list.len()}") }
+    let depth: u64 = e.host.wasm.hands.len()
+    for j in 0..n { let kind: u32 = e.host.wasm.store.sigs[sig].takes[j]; let x: u64 = wasm_bits(mut e, list[j], kind) catch { h => { e.host.wasm.hands.truncate(depth); fail h } }; e.host.wasm.hands.push(x) }
+    let v: Vec<u64> = e.host.wasm.hands[depth..depth + n].to_vec()
+    let got: Option<u64> = e.host.wasm.store.add_thrown(tag, v)
+    e.host.wasm.hands.truncate(depth)
+    let .Some(x) = got else { fail e.error(.RangeError, "there is no room for an exception") }
+    give_face(mut e, x, e.arg(c, 0))
+    .Undef
+}
+/// The tag of an exception and, with a second argument, one of its values. Nothing for what is no exception.
+/// app: .wasmCaught
+fn app_wasm_caught(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Some(x) = thing_of(e, e.arg(c, 0)) else { return .Undef }
+    if !e.host.wasm.store.is_thrown(x) { return .Undef }
+    let (tag, v): (u32, Vec<u64>) = e.host.wasm.store.thrown(x)
+    if c.n < 2 { return .Num(tag.to_f64()) }
+    let (k, sig): (u64, u64) = (num_at(mut e, c, 1)?.to_u64(), e.host.wasm.store.tags[tag.to_u64()].to_u64())
+    if k >= e.host.wasm.store.sigs[sig].takes.len() { fail e.error(.RangeError, "the exception has no such value") }
+    let (kind, at): (u32, u64) = (e.host.wasm.store.sigs[sig].takes[k], leech.wasm.cells(e.host.wasm.store.sigs[sig].takes[0..k]).to_u64())
+    if is_barred(kind) { fail e.type_error("scripts have no form for this value") }
+    wasm_value(mut e, v[at], kind)
+}
 
 /// A module from its bytes: its number, or what is wrong with it.
 /// app: .wasmRead
@@ -214,7 +356,7 @@ fn app_wasm_read(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 }
 
 priv fn held_word(mut e: leech.js.Engine<Live>, s: str) -> leech.js.Val { leech.js.held(mut e, e.heap.text(s)) }
-priv fn sort_at(s: leech.wasm.Sort) -> f64 { match s { .Func => 0.0, .Table => 1.0, .Memory => 2.0, .Global => 3.0 } }
+priv fn sort_at(s: leech.wasm.Sort) -> f64 { match s { .Func => 0.0, .Table => 1.0, .Memory => 2.0, .Global => 3.0, .Tag => 4.0 } }
 
 /// What a module takes, as `[from, name, sort, kind, changes]` in one list, or gives, as `[name, sort]`.
 /// app: .wasmAbout
@@ -230,7 +372,7 @@ fn app_wasm_about(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     } else {
         for k in 0..e.host.wasm.store.modules[m].imports.len() {
             let one: view leech.wasm.Import = e.host.wasm.store.modules[m].imports[k]
-            let (from, name, sort, kind, changes): (str, str, leech.wasm.Sort, u8, bool) = (one.from.clone(), one.name.clone(), one.sort, one.kind, one.changes)
+            let (from, name, sort, kind, changes): (str, str, leech.wasm.Sort, u32, bool) = (one.from.clone(), one.name.clone(), one.sort, one.kind, one.changes)
             out.push(held_word(mut e, from))
             out.push(held_word(mut e, name))
             out.push(.Num(sort_at(sort)))
@@ -269,7 +411,7 @@ fn app_wasm_link(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
     swap_bytes(mut e)
     for k in 0..list.len() {
         let id: u32 = if list[k] is .Num(n) { n.to_u32() } else { 0 }
-        let one: leech.wasm.Given = match e.host.wasm.store.modules[m.to_u64()].imports[k].sort { .Func => .Func(id), .Table => .Table(id), .Memory => .Memory(id), .Global => .Global(id) }
+        let one: leech.wasm.Given = match e.host.wasm.store.modules[m.to_u64()].imports[k].sort { .Func => .Func(id), .Table => .Table(id), .Memory => .Memory(id), .Global => .Global(id), .Tag => .Tag(id) }
         if !e.host.wasm.store.fits(m, k, one) {
             let why: str = "link the module asks for something else as `${e.host.wasm.store.modules[m.to_u64()].imports[k].name}`"
             take_back(mut e)
@@ -294,7 +436,7 @@ fn app_wasm_out(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val 
     let one: view leech.wasm.Inst = e.host.wasm.store.insts[i]
     let x: view leech.wasm.Export = e.host.wasm.store.modules[one.module.to_u64()].exports[k]
     let at: u64 = x.at.to_u64()
-    let f: u32 = match x.sort { .Func => one.funcs[at], .Table => return .Num(one.tables[at].to_f64()), .Memory => return .Num(one.memory.to_f64()), .Global => return .Num(one.globals[at].to_f64()) }
+    let f: u32 = match x.sort { .Func => one.funcs[at], .Table => return .Num(one.tables[at].to_f64()), .Memory => return .Num(one.memory.to_f64()), .Global => return .Num(one.globals[at].to_f64()), .Tag => return .Num(one.tags[at].to_f64()) }
     shown_func(mut e, f)
 }
 
@@ -330,7 +472,7 @@ fn app_wasm_buffer(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.V
 
 /// app: .wasmTable
 fn app_wasm_table(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
-    let kind: u8 = num_at(mut e, c, 0)?.to_u8()
+    let kind: u32 = num_at(mut e, c, 0)?.to_u32()
     let size: leech.wasm.Limits = wasm_limits(mut e, c, 1)?
     let v: u64 = wasm_bits(mut e, e.arg(c, 4), kind)?
     if size.least > 10_000_000 { return .Null }
@@ -343,13 +485,13 @@ fn app_wasm_long(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 /// app: .wasmGet
 fn app_wasm_get(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let (t, k): (u64, u64) = (num_at(mut e, c, 0)?.to_u64(), num_at(mut e, c, 1)?.to_u64())
-    let (x, kind): (u64, u8) = (e.host.wasm.store.tables[t].items[k], e.host.wasm.store.tables[t].kind)
+    let (x, kind): (u64, u32) = (e.host.wasm.store.tables[t].items[k], e.host.wasm.store.tables[t].kind)
     wasm_value(mut e, x, kind)
 }
 /// app: .wasmPut
 fn app_wasm_put(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let (t, k): (u64, u64) = (num_at(mut e, c, 0)?.to_u64(), num_at(mut e, c, 1)?.to_u64())
-    let kind: u8 = e.host.wasm.store.tables[t].kind
+    let kind: u32 = e.host.wasm.store.tables[t].kind
     let v: u64 = wasm_bits(mut e, e.arg(c, 2), kind)?
     if k >= e.host.wasm.store.tables[t].items.len() { return .Bool(false) }
     e.host.wasm.store.tables[t].items[k] = v
@@ -358,7 +500,7 @@ fn app_wasm_put(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val 
 /// app: .wasmMore
 fn app_wasm_more(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let (t, by): (u32, u64) = (num_at(mut e, c, 0)?.to_u32(), num_at(mut e, c, 1)?.to_u64())
-    let kind: u8 = e.host.wasm.store.tables[t.to_u64()].kind
+    let kind: u32 = e.host.wasm.store.tables[t.to_u64()].kind
     let v: u64 = wasm_bits(mut e, e.arg(c, 2), kind)?
     if by > 10_000_000 { return .Null }
     leech.js.spend(mut e, by / 4)?
@@ -367,7 +509,7 @@ fn app_wasm_more(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 
 /// app: .wasmGlobal
 fn app_wasm_global(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
-    let (kind, changes): (u8, bool) = (num_at(mut e, c, 0)?.to_u8(), e.arg(c, 1) == .Bool(true))
+    let (kind, changes): (u32, bool) = (num_at(mut e, c, 0)?.to_u32(), e.arg(c, 1) == .Bool(true))
     let v: u64 = wasm_bits(mut e, e.arg(c, 2), kind)?
     .Num(e.host.wasm.store.add_global(kind, changes, v).to_f64())
 }

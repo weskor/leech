@@ -1,8 +1,8 @@
 // `WebAssembly`: the classes over `live_wasm.blood`. Read when a script first asks for it.
 // later: n refuse tagged listed define make Response
 function makeWasm() {
-  const ID = Symbol(), known = new Map(), KINDS = ['function', 'table', 'memory', 'global'];
-  const TYPES = { i32: 127, i64: 126, f32: 125, f64: 124, anyfunc: 112, funcref: 112, externref: 111 };
+  const ID = Symbol(), STACK = Symbol(), known = new Map(), KINDS = ['function', 'table', 'memory', 'global', 'tag'], FUNC = 0xC0000070, EXTERN = 0xC000006F;
+  const TYPES = { i32: 127, i64: 126, f32: 125, f64: 124, anyfunc: FUNC, funcref: FUNC, externref: EXTERN };
   const wrongs = {};
   for (const name of ['CompileError', 'LinkError', 'RuntimeError']) {
     const C = { [name]: function (message, options) { const e = Reflect.construct(Error, message === undefined ? [] : [message, options], new.target ?? C); return e; } }[name];
@@ -12,8 +12,9 @@ function makeWasm() {
     wrongs[name] = C;
   }
   const { CompileError, LinkError, RuntimeError } = wrongs;
-  n.wasmHook((what, v) => {
+  const scriptTag = n.wasmHook((what, v) => {
     if (what === 0) return new RuntimeError(v);
+    if (what === 2) { const x = make(Exception.prototype); define(x, STACK, { value: undefined }); return x; }
     if (v === null || (typeof v !== 'object' && typeof v !== 'function') || typeof v[Symbol.iterator] !== 'function') refuse('a function that gives more than one value has to give a list');
     return [...v];
   });
@@ -67,23 +68,24 @@ function makeWasm() {
       if (sort === 0) { if (typeof v !== 'function') throw new LinkError(`${where} is no function`); out.push(n.wasmHost(id, i / 5, v)); }
       else if (sort === 1) { if (!isOne(v, Table)) throw new LinkError(`${where} is no table`); out.push(idOf(v, Table)); }
       else if (sort === 2) { if (!isOne(v, Memory)) throw new LinkError(`${where} is no memory`); out.push(idOf(v, Memory)); }
+      else if (sort === 4) { if (!isOne(v, Tag)) throw new LinkError(`${where} is no tag`); out.push(idOf(v, Tag)); }
       else if (isOne(v, Global)) out.push(idOf(v, Global));
       else {
         if (changes) throw new LinkError(`${where} has to be a WebAssembly.Global`);
-        if (kind === 126 ? typeof v !== 'bigint' : kind >= 124 ? typeof v !== 'number' : kind === 112 && v !== null && !isOurs(v)) throw new LinkError(`${where} is of the wrong type`);
+        if (kind === 126 ? typeof v !== 'bigint' : kind >= 124 && kind < 128 ? typeof v !== 'number' : kind === FUNC && v !== null && !isOurs(v)) throw new LinkError(`${where} is of the wrong type`);
         out.push(n.wasmGlobal(kind, false, v));
       }
     }
     return [id, out];
   };
-  const isOurs = f => { try { n.wasmGlobal(112, false, f); return true; } catch { return false; } };
+  const isOurs = f => { try { n.wasmGlobal(FUNC, false, f); return true; } catch { return false; } };
   const begin = (x, m, imports) => {
     const [id, given] = taken(m, imports), i = n.wasmLink(id, given);
     if (typeof i === 'string') throw i.startsWith('link') ? new LinkError(i.slice(5)) : new RuntimeError(i.slice(4));
     const l = n.wasmAbout(id, true), o = make(null);
     for (let k = 0; k < l.length; k += 2) {
       const v = n.wasmOut(i, k / 2), sort = l[k + 1];
-      define(o, l[k], { value: sort === 0 ? v : wrap(sort === 1 ? Table : sort === 2 ? Memory : Global, v), enumerable: true });
+      define(o, l[k], { value: sort === 0 ? v : wrap(sort === 1 ? Table : sort === 2 ? Memory : sort === 3 ? Global : Tag, v), enumerable: true });
     }
     define(x, ID, { value: Object.freeze(o) });
     return x;
@@ -98,12 +100,12 @@ function makeWasm() {
     get buffer() { return n.wasmBuffer(idOf(this, Memory)); }
   }
   // What a place gets when nothing is said: null for a function, and undefined for anything else.
-  const first = (kind, args, at) => args.length > at && args[at] !== undefined ? args[at] : kind === 112 ? null : undefined;
+  const first = (kind, args, at) => args.length > at && args[at] !== undefined ? args[at] : kind === FUNC ? null : undefined;
   class Table {
     constructor(d, v) {
       if (d === null || (typeof d !== 'object' && typeof d !== 'function')) refuse('a description was expected');
       const kind = typeOf(d.element);
-      if (kind > 112 || kind < 111) refuse('a table holds references');
+      if (kind !== FUNC && kind !== EXTERN) refuse('a table holds references');
       const [least, most, far] = sizes(d, false), id = n.wasmTable(kind, least, most, far, first(kind, arguments, 1));
       if (id === null) throw new RangeError('there is no room for this table');
       born(Table, this, id);
@@ -117,16 +119,46 @@ function makeWasm() {
     constructor(d, v) {
       if (d === null || (typeof d !== 'object' && typeof d !== 'function')) refuse('a description was expected');
       const changes = !!d.mutable, kind = typeOf(d.value);
-      born(Global, this, n.wasmGlobal(kind, changes, v === undefined ? kind === 126 ? 0n : kind >= 124 ? 0 : first(kind, arguments, 1) : v));
+      born(Global, this, n.wasmGlobal(kind, changes, v === undefined ? kind === 126 ? 0n : kind < 128 ? 0 : first(kind, arguments, 1) : v));
     }
     get value() { return n.wasmValue(idOf(this, Global)); }
     set value(v) { const id = idOf(this, Global); if (n.wasmValue(id, v) === null) refuse('this global does not change'); }
     valueOf() { return n.wasmValue(idOf(this, Global)); }
   }
-  for (const C of [Module, Instance, Memory, Table, Global]) tagged(listed(C) ?? C, `WebAssembly.${C.name}`);
+  class Tag {
+    constructor(d) {
+      if (d === null || (typeof d !== 'object' && typeof d !== 'function')) refuse('a description was expected');
+      const list = d.parameters;
+      if (list === null || (typeof list !== 'object' && typeof list !== 'function') || typeof list[Symbol.iterator] !== 'function') refuse('`parameters` has to be a list');
+      born(Tag, this, n.wasmTag([...list].map(typeOf)));
+    }
+  }
+  // What it holds stands in the machine, so that modules can catch it; see `faces` in live_wasm.blood.
+  class Exception {
+    constructor(tag, payload, options) {
+      const id = idOf(tag, Tag);
+      if (id === scriptTag) refuse('an exception cannot be made with WebAssembly.JSTag');
+      if (payload === null || (typeof payload !== 'object' && typeof payload !== 'function') || typeof payload[Symbol.iterator] !== 'function') refuse('the values have to be a list');
+      n.wasmThrown(this, id, [...payload]);
+      define(this, STACK, { value: options?.traceStack ? new Error().stack : undefined });
+    }
+    is(tag) { const mine = kindOf(this); return idOf(tag, Tag) === mine; }
+    getArg(tag, k) {
+      const mine = kindOf(this);
+      if (arguments.length < 2) refuse('which value?');
+      const id = idOf(tag, Tag);
+      k = count(k, 'the number of a value', false);
+      if (id !== mine) refuse('the exception has another tag');
+      return n.wasmCaught(this, k);
+    }
+    get stack() { kindOf(this); return this[STACK]; }
+  }
+  const kindOf = x => n.wasmCaught(x) ?? refuse('this is no WebAssembly.Exception');
+  const JSTag = wrap(Tag, scriptTag);
+  for (const C of [Module, Instance, Memory, Table, Global, Tag, Exception]) tagged(listed(C) ?? C, `WebAssembly.${C.name}`);
   for (const k of ['exports', 'imports', 'customSections']) define(Module, k, { enumerable: true });
   define(Table.prototype.set, 'length', { value: 1 }); define(Table.prototype.grow, 'length', { value: 1 });
-  define(Table, 'length', { value: 1 }); define(Global, 'length', { value: 1 }); define(Instance, 'length', { value: 1 });
+  define(Table, 'length', { value: 1 }); define(Global, 'length', { value: 1 }); define(Instance, 'length', { value: 1 }); define(Exception, 'length', { value: 2 });
   const copied = b => { if (!(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b)) refuse('this takes an ArrayBuffer or a view of one'); return b instanceof ArrayBuffer ? b.slice(0) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice(); };
   const later = async (b, then) => { const c = copied(b); await undefined; return then(new Module(c)); };
   const flow = async s => {
@@ -146,7 +178,8 @@ function makeWasm() {
     async instantiateStreaming(s, imports) { fits(imports); return pair(await flow(s), imports); },
   };
   for (const k of ['instantiate', 'instantiateStreaming']) define(W[k], 'length', { value: 1 });
-  for (const [k, value] of Object.entries({ Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError })) define(W, k, { value, writable: true, configurable: true });
+  for (const [k, value] of Object.entries({ Module, Instance, Memory, Table, Global, Tag, Exception, CompileError, LinkError, RuntimeError })) define(W, k, { value, writable: true, configurable: true });
+  define(W, 'JSTag', { value: JSTag, enumerable: true });
   define(W, Symbol.toStringTag, { value: 'WebAssembly', configurable: true });
   return W;
 }

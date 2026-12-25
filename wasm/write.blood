@@ -34,6 +34,8 @@ pub enum Do {
     MemoryInit, DataDrop, MemoryCopy, MemoryFill, TableInit, ElementDrop, TableCopy, TableFill,
     /// `c` is the table.
     TableGet, TableSet, TableSize, TableGrow,
+    /// `b` is the tag, and what goes with it stands from `a` on; or `a` is an exception.
+    Throw, ThrowRef,
     FuncAt,
     // Whole numbers of 32 bits.
     Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrS, ShrU, Rotl, Rotr,
@@ -59,23 +61,28 @@ pub enum Do {
 @derive(Copy)
 pub struct Ins { pub does: Do, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0 }
 
-/// A value on the stack: in its own place, in a variable, or a constant.
+/// A value on the stack: in its own place `at`, in a variable, or a constant.
 @derive(Copy)
-struct Ent { kind: u8, held: u8 = 0, v: u64 = 0 }
+struct Ent { kind: u32, held: u8 = 0, at: u32 = 0, v: u64 = 0 }
 const PLACE: u8 = 0
 const LOCAL: u8 = 1
 const FIXED: u8 = 2
 
-/// A block that is open. `how`: 0 the function, 1 `block`, 2 `loop`, 3 `if`, 4 `else`.
+/// A block that is open. `how`: 0 the function, 1 `block`, 2 `loop`, 3 `if`, 4 `else`, 5 `try`, 6 `catch`, 7 `try_table`. Values below `height` are not its own, and what
+/// it gives goes to places from `place` on. `dead`: nobody comes here, so no steps are written. `loose`: whatever is taken from its stack is there.
 struct Open {
-    how: u8, takes: Vec<u8>, gives: Vec<u8>, height: u64, dead: bool = false, from: u32 = 0,
+    how: u8, takes: Vec<u32>, gives: Vec<u32>, height: u64, place: u32 = 0, dead: bool = false, loose: bool = false, from: u32 = 0,
     /// Steps that jump to the end, and places in the list of jumps that do.
     ends: Vec<u64> = [], lists: Vec<u64> = [],
+    /// The step of an `if` that skips to the `else`. For a `try`: 0 when nobody comes to it.
     no: u64 = 0,
+    /// For a `try`: the ways it catches, the number it has among them all, and whether one of them takes everything.
+    clauses: Vec<Catch> = [], tried: u64 = 0, all: bool = false,
 }
 
 struct Writer {
-    locals: Vec<u8>, all: Vec<Ins> = [], jumps: Vec<u32> = [], stack: Vec<Ent> = [], open: Vec<Open> = [], places: u64 = 0,
+    locals: Vec<u32>, homes: Vec<u32>, wide: u32 = 0, tries: Vec<Try> = [], catches: Vec<Catch> = [],
+    all: Vec<Ins> = [], jumps: Vec<u32> = [], stack: Vec<Ent> = [], open: Vec<Open> = [], places: u64 = 0,
     /// The step that somebody jumps to last, so that it cannot be taken together with the one before.
     landed: u64 = 0,
     /// How many variables are on the stack without having been moved. All values below `low` are in their own places.
@@ -83,35 +90,41 @@ struct Writer {
 }
 
 fn Writer.here(w: Writer) -> u32 { w.all.len().to_u32() }
-fn Writer.put(mut w: Writer, does: Do, a: u32, b: u32, c: u32) { if !w.open[w.open.len() - 1].dead { w.all.push(Ins { does, a, b, c }) } }
-/// The own place of the value that is `k` from the bottom.
-fn Writer.place(w: Writer, k: u64) -> u32 { (w.locals.len() + k).to_u32() }
+fn Writer.put(mut w: Writer, does: Do, a: u32, b: u32, c: u32) { if !w.dead() { w.all.push(Ins { does, a, b, c }) } }
+fn Writer.dead(w: Writer) -> bool { w.open[w.open.len() - 1].dead }
+/// The first place above everything that is on the stack.
+fn Writer.top(w: Writer) -> u32 { let n: u64 = w.stack.len(); if n == 0 { w.wide } else { w.stack[n - 1].at + cells_of(w.stack[n - 1].kind) } }
+/// How many places a value takes.
+pub fn cells_of(kind: u32) -> u32 { let _ = kind; 1 }
+pub fn cells(kinds: [u32]) -> u32 { let n: u32 = 0; for k in kinds { n += cells_of(k) }; n }
+/// Sees to it that the function has places up to here.
+fn Writer.need(mut w: Writer, n: u32) { if n.to_u64() > w.places { w.places = n.to_u64() } }
 
 /// Puts a value on the stack that the next step makes, and says where.
-fn Writer.push(mut w: Writer, kind: u8) -> u32 {
-    w.stack.push(Ent { kind })
-    let n: u64 = w.locals.len() + w.stack.len()
-    if n > w.places { w.places = n }
-    (n - 1).to_u32()
+fn Writer.push(mut w: Writer, kind: u32) -> u32 {
+    let at: u32 = w.top()
+    w.stack.push(Ent { kind, at })
+    w.need(at + cells_of(kind))
+    at
 }
 
-fn Writer.pop(mut w: Writer, mut r: Bytes, kind: u8) -> Ent {
+fn Writer.pop(mut w: Writer, mut r: Bytes, kind: u32) -> Ent {
     let k: u64 = w.open.len() - 1
     if w.stack.len() == w.open[k].height {
-        if !w.open[k].dead { r.wrong("a value is missing") }
-        return Ent { kind: if kind == ANY { ANY } else { kind }, held: FIXED }
+        if !w.open[k].loose { r.wrong("a value is missing") }
+        return Ent { kind, held: FIXED, at: w.top() }
     }
     let e: Ent = w.stack[w.stack.len() - 1]
     w.stack.truncate(w.stack.len() - 1)
     if w.low > w.stack.len() { w.low = w.stack.len() }
     if e.held == LOCAL { w.loose -= 1 }
-    if e.kind != kind && e.kind != ANY && kind != ANY { r.wrong("a value of the wrong type") }
+    if !r.fits(e.kind, kind) { r.wrong("a value of the wrong type") }
     e
 }
 
-/// Where a value that was taken off the stack can be read. `k` is where it stood.
-fn Writer.reads(mut w: Writer, e: Ent, k: u64) -> u32 {
-    match e.held { PLACE => w.place(k), LOCAL => e.v.to_u32(), _ => { let a: u32 = w.place(k); if a.to_u64() >= w.places { w.places = a.to_u64() + 1 }; w.fixed(a, e.v); a } }
+/// Where a value that was taken off the stack can be read.
+fn Writer.reads(mut w: Writer, e: Ent) -> u32 {
+    match e.held { PLACE => e.at, LOCAL => w.homes[e.v], _ => { w.need(e.at + 1); w.fixed(e.at, e.v); e.at } }
 }
 fn Writer.fixed(mut w: Writer, a: u32, v: u64) { w.put(.Const, a, (v & 0xFFFFFFFF).to_u32(), (v >> 32).to_u32()) }
 
@@ -119,12 +132,12 @@ fn Writer.fixed(mut w: Writer, a: u32, v: u64) { w.put(.Const, a, (v & 0xFFFFFFF
 fn Writer.settle(mut w: Writer, k: u64) {
     let e: Ent = w.stack[k]
     if e.held == PLACE { return }
-    if e.held == LOCAL { w.put(.Copy, w.place(k), e.v.to_u32(), 0); w.loose -= 1 } else { w.fixed(w.place(k), e.v) }
+    if e.held == LOCAL { w.put(.Copy, e.at, w.homes[e.v], 0); w.loose -= 1 } else { w.fixed(e.at, e.v) }
     w.stack[k].held = PLACE
 }
 fn Writer.settle_all(mut w: Writer) { for k in std.num.min(w.low, w.stack.len())..w.stack.len() { w.settle(k) }; w.low = w.stack.len() }
 /// Not too many wait, as each of them is looked at whenever a variable changes.
-fn Writer.few(mut w: Writer) { if w.stack.len() > w.low + 64 { if w.open[w.open.len() - 1].dead { w.settled() } else { w.settle_all() } } }
+fn Writer.few(mut w: Writer) { if w.stack.len() > w.low + 64 { if w.dead() { w.settled() } else { w.settle_all() } } }
 /// Where nothing can come it does not matter where the values are.
 fn Writer.settled(mut w: Writer) { for k in std.num.min(w.low, w.stack.len())..w.stack.len() { if w.stack[k].held == LOCAL { w.loose -= 1 }; w.stack[k].held = PLACE }; w.low = w.stack.len() }
 /// The variable gets another value: whoever still has to read the old one gets it now.
@@ -135,7 +148,7 @@ fn Writer.settle_local(mut w: Writer, at: u64) -> bool {
 }
 
 /// The types of a block, which stand in front of it.
-fn block_type(m: Module, mut r: Bytes, b: [u8]) -> (Vec<u8>, Vec<u8>) {
+fn block_type(m: Module, mut r: Bytes, b: [u8]) -> (Vec<u32>, Vec<u32>) {
     if r.at < r.end && b[r.at] == 0x40 { r.at += 1; return ([], []) }
     if r.at < r.end && b[r.at] >= 0x40 && b[r.at] < 0x80 { return ([], [r.kind(b)]) }
     let t: u64 = r.signed(b, 33)
@@ -144,38 +157,43 @@ fn block_type(m: Module, mut r: Bytes, b: [u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// Checks that the values of these types are on the stack, and that they are there one by one also where nothing can come.
-fn Writer.under(mut w: Writer, mut r: Bytes, kinds: [u8]) -> bool {
+fn Writer.under(mut w: Writer, mut r: Bytes, kinds: [u32]) -> bool {
     let got: Vec<Ent> = []
     let k: u64 = kinds.len
     while k > 0 { k -= 1; got.push(w.pop(mut r, kinds[k])) }
-    while got.len() > 0 { let e: Ent = got[got.len() - 1]; got.truncate(got.len() - 1); e.kind = kinds[k]; k += 1; if e.held == LOCAL { w.loose += 1 }; w.stack.push(e) }
+    while got.len() > 0 { let e: Ent = got[got.len() - 1]; got.truncate(got.len() - 1); e.kind = kinds[k]; e.at = w.top(); k += 1; if e.held == LOCAL { w.loose += 1 }; w.stack.push(e) }
     r.why == ""
 }
 
 /// What a jump to a block has to bring.
-fn Writer.wants(w: Writer, k: u64) -> Vec<u8> { if w.open[k].how == 2 { w.open[k].takes.clone() } else { w.open[k].gives.clone() } }
+fn Writer.wants(w: Writer, k: u64) -> Vec<u32> { if w.open[k].how == 2 { w.open[k].takes.clone() } else { w.open[k].gives.clone() } }
 
 /// Whether the values for a jump are where they have to be already.
 fn Writer.stands(w: Writer, k: u64, n: u64) -> bool {
     let from: u64 = w.stack.len() - std.num.min(n, w.stack.len())
-    if n > 0 && from != w.open[k].height { return false }
+    if n > 0 && from < w.stack.len() && w.stack[from].at != w.open[k].place { return false }
     for j in from..w.stack.len() { if w.stack[j].held != PLACE { return false } }
     true
 }
 
 /// Goes to block `k` with the uppermost `n` values.
 fn Writer.leave_for(mut w: Writer, k: u64, n: u64) {
-    if w.open[w.open.len() - 1].dead { return }
-    let from: u64 = w.stack.len() - std.num.min(n, w.stack.len())
-    for j in from..w.stack.len() {
-        let (e, to): (Ent, u32) = (w.stack[j], w.place(w.open[k].height + j - from))
-        if e.held == FIXED { w.fixed(to, e.v) } else { let b: u32 = if e.held == LOCAL { e.v.to_u32() } else { w.place(j) }; if b != to { w.put(.Copy, to, b, 0) } }
-    }
+    if w.dead() { return }
+    w.bring(w.stack.len() - std.num.min(n, w.stack.len()), w.open[k].place)
     w.jump(.Jump, k, 0)
+}
+/// Copies the values from `from` on to places from `to` on, which are not above their own.
+fn Writer.bring(mut w: Writer, from: u64, first: u32) {
+    let to: u32 = first
+    for j in from..w.stack.len() {
+        let e: Ent = w.stack[j]
+        if e.held == FIXED { w.fixed(to, e.v) } else { let b: u32 = if e.held == LOCAL { w.homes[e.v] } else { e.at }; if b != to { w.put(.Copy, to, b, 0) } }
+        to += cells_of(e.kind)
+    }
 }
 
 fn Writer.jump(mut w: Writer, does: Do, k: u64, b: u32) {
-    if w.open[w.open.len() - 1].dead { return }
+    if w.dead() { return }
     if w.open[k].how == 2 { w.put(does, w.open[k].from, b, 0) } else { let at: u64 = w.all.len(); w.open[k].ends.push(at); w.put(does, 0, b, 0) }
 }
 
@@ -183,6 +201,7 @@ fn Writer.jump(mut w: Writer, does: Do, k: u64, b: u32) {
 fn Writer.stop(mut w: Writer) {
     let k: u64 = w.open.len() - 1
     w.open[k].dead = true
+    w.open[k].loose = true
     while w.stack.len() > w.open[k].height { if w.stack[w.stack.len() - 1].held == LOCAL { w.loose -= 1 }; w.stack.truncate(w.stack.len() - 1) }
     if w.low > w.stack.len() { w.low = w.stack.len() }
 }
@@ -190,9 +209,9 @@ fn Writer.stop(mut w: Writer) {
 /// Makes one step of a comparison and the jump after it, when they stand together. `no`: the jump is for when it is not so.
 fn Writer.fuse(mut w: Writer, b: u32, no: bool) -> bool {
     let n: u64 = w.all.len()
-    if n == 0 || n == w.landed || w.open[w.open.len() - 1].dead { return false }
+    if n == 0 || n == w.landed || w.dead() { return false }
     let x: Ins = w.all[n - 1]
-    if x.a != b || b.to_u64() < w.locals.len() { return false }
+    if x.a != b || b < w.wide { return false }
     let (does, turned): (Do, bool) = match x.does {
         .Not => { w.all[n - 1] = Ins { does: if no { .If } else { .IfNot }, b: x.b }; return true },
         .Same => if no { (.IfOther, false) } else { (.IfSame, false) },
@@ -217,7 +236,7 @@ fn Writer.fuse(mut w: Writer, b: u32, no: bool) -> bool {
 
 /// A jump to block `k` when the value is not 0 (or is, with `no`). The step was put down already when it could be taken together with the comparison.
 fn Writer.jump_if(mut w: Writer, k: u64, b: u32, no: bool) {
-    if w.open[w.open.len() - 1].dead { return }
+    if w.dead() { return }
     if w.fuse(b, no) { let at: u64 = w.all.len() - 1; if w.open[k].how == 2 { w.all[at].a = w.open[k].from } else { w.open[k].ends.push(at) }; return }
     w.jump(if no { .IfNot } else { .If }, k, b)
 }
@@ -227,14 +246,23 @@ fn Writer.land(mut w: Writer) { w.landed = w.all.len() }
 /// The end of a block: what it gives is on the stack, in its own places.
 fn Writer.close(mut w: Writer, mut r: Bytes) {
     let k: u64 = w.open.len() - 1
-    let gives: Vec<u8> = w.open[k].gives.clone()
+    let gives: Vec<u32> = w.open[k].gives.clone()
     let _ = w.under(mut r, gives)
     if r.why == "" && w.stack.len() != w.open[k].height + gives.len() { r.wrong("values that nobody takes") }
     if r.why != "" { return }
-    for j in w.open[k].height..w.stack.len() { if !w.open[k].dead { w.settle(j) } else if w.stack[j].held == LOCAL { w.loose -= 1 }; w.stack[j].held = PLACE }
+    if !w.dead() { w.bring(w.open[k].height, w.open[k].place) }
+    for j in w.open[k].height..w.stack.len() { if w.stack[j].held == LOCAL { w.loose -= 1 }; w.stack[j].held = PLACE }
+}
+/// Takes everything of the block off the stack, what is hidden there too.
+fn Writer.clear(mut w: Writer) {
+    let k: u64 = w.open.len() - 1
+    let to: u64 = if w.open[k].how == 6 { w.open[k].height - 1 } else { w.open[k].height }
+    while w.stack.len() > to { if w.stack[w.stack.len() - 1].held == LOCAL { w.loose -= 1 }; w.stack.truncate(w.stack.len() - 1) }
+    if w.low > to { w.low = to }
 }
 
 fn Writer.end_block(mut w: Writer) {
+    w.clear()
     let got: Option<Open> = try w.open.pop()
     let .Some(o) = move got else { return }
     let to: u32 = w.here()
@@ -242,25 +270,38 @@ fn Writer.end_block(mut w: Writer) {
     for at in o.lists { w.jumps[at] = to }
     if o.how == 3 && o.no != NULL { w.all[o.no].a = to }
     if o.how != 2 && (o.ends.len() + o.lists.len() > 0 || o.how == 3) { w.land() }
+    if o.clauses.len() > 0 && o.tried != NULL { w.tries[o.tried].first = w.catches.len().to_u32(); w.tries[o.tried].many = o.clauses.len().to_u32(); for c in o.clauses { w.catches.push(c) } }
     // What it gives comes from a jump, so somebody can come here all the same.
-    let n: u64 = w.locals.len() + o.height + o.gives.len()
-    if n > w.places { w.places = n }
+    for kind in o.gives { let _ = w.push(kind) }
+    if o.gives.len() > 0 && w.low + o.gives.len() == w.stack.len() { w.low = w.stack.len() }
+}
+
+/// The steps in which a `try` catches end here.
+fn Writer.shut(mut w: Writer, past: u32) {
+    let k: u64 = w.open.len() - 1
+    w.open[k].tried = NULL
+    if w.open[k].from == w.here() { return }
+    w.land()
+    w.open[k].tried = w.tries.len()
+    w.tries.push(Try { from: w.open[k].from, to: w.here(), level: k.to_u32(), past })
 }
 
 fn write_code(mut m: Module, mut r: Bytes, b: [u8], which: u32) {
     let sig: Sig = Sig { takes: m.sigs[m.funcs[which.to_u64()].to_u64()].takes.clone(), gives: m.sigs[m.funcs[which.to_u64()].to_u64()].gives.clone() }
-    let locals: Vec<u8> = sig.takes.clone()
+    let locals: Vec<u32> = sig.takes.clone()
     let many: u64 = locals.len()
     for _ in 0..r.count(b) {
         let n: u64 = r.num(b).to_u64()
-        let kind: u8 = r.kind(b)
+        let kind: u32 = r.kind(b)
         many += n
         if many > 50000 { r.wrong("a function with more than 50000 variables"); return }
         for _ in 0..n { locals.push(kind) }
     }
     if r.why != "" { return }
-    let w: Writer = Writer { places: locals.len(), locals: move locals }
-    w.open.push(Open { how: 0, takes: [], gives: sig.gives.clone(), height: 0 })
+    let (homes, wide): (Vec<u32>, u32) = (Vec.with_capacity<u32>(locals.len()), 0)
+    for k in locals { homes.push(wide); wide += cells_of(k) }
+    let w: Writer = Writer { places: wide.to_u64(), wide, locals: move locals, homes: move homes }
+    w.open.push(Open { how: 0, takes: [], gives: sig.gives.clone(), height: 0, place: wide })
     while w.open.len() > 0 && r.why == "" { write_one(mut m, mut w, mut r, b, sig) }
     if r.why == "" && r.at != r.end { r.wrong("steps behind the end of a function") }
     if r.why != "" { return }
@@ -268,28 +309,31 @@ fn write_code(mut m: Module, mut r: Bytes, b: [u8], which: u32) {
     let list: u32 = m.jumps.len().to_u32()
     for x in w.all { let y: Ins = x; if goes(y.does) { y.a += base } else if y.does == .Table { y.b += list }; m.all.push(y) }
     for to in w.jumps { m.jumps.push(to + base) }
-    m.codes.push(Code { from: base.to_u64(), takes: sig.takes.len().to_u32(), locals: w.locals.len().to_u32(), places: (w.places + 1).to_u32(), gives: sig.gives.len().to_u32() })
+    let (tries, catches): (u32, u32) = (m.tries.len().to_u32(), m.catches.len().to_u32())
+    m.tried.push(tries)
+    for t in w.tries { m.tries.push(Try { from: t.from + base, to: t.to + base, first: t.first + catches, ..t }) }
+    for c in w.catches { m.catches.push(Catch { at: c.at + list, ..c }) }
+    m.codes.push(Code { from: base.to_u64(), takes: cells(sig.takes), locals: w.wide, places: (w.places + 1).to_u32(), gives: cells(sig.gives) })
 }
 
 /// Whether `a` says where to go.
 fn goes(d: Do) -> bool { d is .Jump | .If | .IfNot | .IfSame | .IfOther | .IfLessS | .IfLessU | .IfUptoS | .IfUptoU | .IfSameK | .IfOtherK | .IfLessSK | .IfLessUK | .IfMoreSK | .IfMoreUK }
 
 /// Two values in, one out.
-fn Writer.two(mut w: Writer, mut r: Bytes, takes: u8, gives: u8, does: Do, turned: bool) {
+fn Writer.two(mut w: Writer, mut r: Bytes, takes: u32, gives: u32, does: Do, turned: bool) {
     let y: Ent = w.pop(mut r, takes)
     let x: Ent = w.pop(mut r, takes)
-    let n: u64 = w.stack.len()
-    if turned { let z: Ent = x; let (a, b): (u32, u32) = (w.reads(z, n), w.reads(y, n + 1)); let to: u32 = w.push(gives); w.put(does, to, b, a); return }
+    if turned { let (a, b): (u32, u32) = (w.reads(x), w.reads(y)); let to: u32 = w.push(gives); w.put(does, to, b, a); return }
     let (fast, swaps): (Do, bool) = with_fixed(does)
     if fast != .Nothing {
-        let (e, z, k): (Ent, Ent, u64) = if y.held == FIXED || !swaps { (x, y, n) } else { (y, x, n + 1) }
+        let (e, z): (Ent, Ent) = if y.held == FIXED || !swaps { (x, y) } else { (y, x) }
         if z.held == FIXED && !(e.held == FIXED && e.kind == ANY) {
             let v: u64 = if does == .Sub { (0u64.wrapping_sub(z.v)) & 0xFFFFFFFF } else if does == .SubL { 0u64.wrapping_sub(z.v) } else { z.v }
             // Of 64 bits only what can be made of 32 with a sign.
-            if takes == I32 || small(v) { let b: u32 = w.reads(e, k); let to: u32 = w.push(gives); w.put(fast, to, b, (v & 0xFFFFFFFF).to_u32()); return }
+            if takes == I32 || small(v) { let b: u32 = w.reads(e); let to: u32 = w.push(gives); w.put(fast, to, b, (v & 0xFFFFFFFF).to_u32()); return }
         }
     }
-    let (b, c): (u32, u32) = (w.reads(x, n), w.reads(y, n + 1))
+    let (b, c): (u32, u32) = (w.reads(x), w.reads(y))
     let to: u32 = w.push(gives)
     w.put(does, to, b, c)
 }
@@ -307,9 +351,9 @@ fn with_fixed(d: Do) -> (Do, bool) {
     }
 }
 
-fn Writer.one(mut w: Writer, mut r: Bytes, takes: u8, gives: u8, does: Do, c: u32) {
+fn Writer.one(mut w: Writer, mut r: Bytes, takes: u32, gives: u32, does: Do, c: u32) {
     let x: Ent = w.pop(mut r, takes)
-    let b: u32 = w.reads(x, w.stack.len())
+    let b: u32 = w.reads(x)
     let to: u32 = w.push(gives)
     w.put(does, to, b, c)
 }
@@ -317,7 +361,7 @@ fn Writer.one(mut w: Writer, mut r: Bytes, takes: u8, gives: u8, does: Do, c: u3
 /// `x > y` and `x >= y` with a constant on the right have steps of their own; without one they are `y < x` and `y <= x`.
 fn Writer.more(mut w: Writer, mut r: Bytes, long: bool, signed: bool, same: bool) {
     let n: u64 = w.stack.len()
-    if !long && !same && n > 0 && w.stack[n - 1].held == FIXED && !w.open[w.open.len() - 1].dead {
+    if !long && !same && n > 0 && w.stack[n - 1].held == FIXED && !w.dead() {
         let y: Ent = w.pop(mut r, I32)
         w.one(mut r, I32, I32, if signed { .MoreSK } else { .MoreUK }, y.v.to_u32())
         return
@@ -326,25 +370,24 @@ fn Writer.more(mut w: Writer, mut r: Bytes, long: bool, signed: bool, same: bool
     w.two(mut r, if long { I64 } else { I32 }, I32, does, true)
 }
 
-fn Writer.load(mut w: Writer, m: Module, mut r: Bytes, b: [u8], size: u32, gives: u8, does: Do) {
+fn Writer.load(mut w: Writer, m: Module, mut r: Bytes, b: [u8], size: u32, gives: u32, does: Do) {
     let c: u32 = memory_at(m, mut r, b, size)
-    if m.long_memory() { let x: Ent = w.pop(mut r, I64); let n: u64 = w.stack.len(); let at: u32 = w.reach(x, n, c); let to: u32 = w.push(gives); w.put(does, to, at, 0); return }
+    if m.long_memory() { let x: Ent = w.pop(mut r, I64); let at: u32 = w.reach(x, c); let to: u32 = w.push(gives); w.put(does, to, at, 0); return }
     w.one(mut r, I32, gives, does, c)
 }
-fn Writer.store(mut w: Writer, m: Module, mut r: Bytes, b: [u8], size: u32, takes: u8, does: Do) {
+fn Writer.store(mut w: Writer, m: Module, mut r: Bytes, b: [u8], size: u32, takes: u32, does: Do) {
     let c: u32 = memory_at(m, mut r, b, size)
     let y: Ent = w.pop(mut r, takes)
     let x: Ent = w.pop(mut r, m.address())
-    let n: u64 = w.stack.len()
-    if m.long_memory() { let at: u32 = w.reach(x, n, c); let v: u32 = w.reads(y, n + 1); w.put(does, at, v, 0); return }
-    let (at, v): (u32, u32) = (w.reads(x, n), w.reads(y, n + 1))
+    if m.long_memory() { let at: u32 = w.reach(x, c); let v: u32 = w.reads(y); w.put(does, at, v, 0); return }
+    let (at, v): (u32, u32) = (w.reads(x), w.reads(y))
     w.put(does, at, v, c)
 }
 fn Module.long_memory(m: Module) -> bool { m.memories.len() > 0 && m.memories[0].long }
-fn Module.address(m: Module) -> u8 { if m.long_memory() { I64 } else { I32 } }
-fn Module.table_address(m: Module, t: u32) -> u8 { if t.to_u64() < m.tables.len() && m.tables[t.to_u64()].1.long { I64 } else { I32 } }
+fn Module.address(m: Module) -> u32 { if m.long_memory() { I64 } else { I32 } }
+fn Module.table_address(m: Module, t: u32) -> u32 { if t.to_u64() < m.tables.len() && m.tables[t.to_u64()].1.long { I64 } else { I32 } }
 /// The place in a memory with addresses of 64 bits, as one that fits in 32.
-fn Writer.reach(mut w: Writer, x: Ent, k: u64, c: u32) -> u32 { let b: u32 = w.reads(x, k); let a: u32 = w.place(k); if a.to_u64() >= w.places { w.places = a.to_u64() + 1 }; w.put(.Reach, a, b, c); a }
+fn Writer.reach(mut w: Writer, x: Ent, c: u32) -> u32 { let b: u32 = w.reads(x); w.need(x.at + 1); w.put(.Reach, x.at, b, c); x.at }
 
 /// What stands behind a step that goes to memory: how it is lined up, which nobody needs, and what is added to the place.
 fn memory_at(m: Module, mut r: Bytes, b: [u8], size: u32) -> u32 {
@@ -358,35 +401,38 @@ fn memory_at(m: Module, mut r: Bytes, b: [u8], size: u32) -> u32 {
 fn Writer.depth(w: Writer, mut r: Bytes, b: [u8]) -> u64 { let d: u64 = r.num(b).to_u64(); if d >= w.open.len() { r.wrong("a jump out of more blocks than there are"); return 0 }; w.open.len() - 1 - d }
 
 /// A call: what it takes goes to the places where the other function has its first variables.
-fn Writer.call(mut w: Writer, mut r: Bytes, takes: [u8], gives: [u8], does: Do, b: u32, c: u32, kind: u32) {
+fn Writer.call(mut w: Writer, mut r: Bytes, takes: [u32], gives: [u32], does: Do, b: u32, c: u32, kind: u32) {
     let _ = w.under(mut r, takes)
     if r.why != "" { return }
     let from: u64 = w.stack.len() - takes.len
-    let dead: bool = w.open[w.open.len() - 1].dead
+    let dead: bool = w.dead()
     for k in from..w.stack.len() { if !dead { w.settle(k) } else if w.stack[k].held == LOCAL { w.loose -= 1 } }
     w.stack.truncate(from)
     if w.low > from { w.low = from }
-    w.put(does, w.place(from), b, c)
+    w.put(does, w.top(), b, c)
     if does is .CallAt | .TailCallAt { w.put(.Nothing, kind, 0, 0) }
     for g in gives { let _ = w.push(g) }
     w.land()
 }
 
 /// A last call to a function of the host is an ordinary one, and its answers have to be given back.
-fn Writer.after_last(mut w: Writer, n: u64) { if w.open[w.open.len() - 1].dead { w.stop(); return }; let from: u64 = w.stack.len() - n; w.put(.Return, w.place(from), n.to_u32(), 0); w.stop() }
+fn Writer.after_last(mut w: Writer, n: u64) { if w.dead() { w.stop(); return }; let from: u32 = w.stack_place(n); w.put(.Return, from, w.top() - from, 0); w.stop() }
 
-fn Module.table_there(m: Module, mut r: Bytes, t: u32) -> u8 { if t.to_u64() >= m.tables.len() { r.wrong("a table that is not there"); return FUNC }; m.tables[t.to_u64()].0 }
+/// The place of the uppermost `n` values, of which there may be fewer when the module is wrong.
+fn Writer.stack_place(w: Writer, n: u64) -> u32 { if n == 0 || n > w.stack.len() { w.top() } else { w.stack[w.stack.len() - n].at } }
+
+fn Module.table_there(m: Module, mut r: Bytes, t: u32) -> u32 { if t.to_u64() >= m.tables.len() { r.wrong("a table that is not there"); return FUNC }; m.tables[t.to_u64()].0 }
 
 /// Three values that a step takes from places in a row.
-fn Writer.three(mut w: Writer, mut r: Bytes, kinds: [u8], does: Do, b: u32, c: u32) {
+fn Writer.three(mut w: Writer, mut r: Bytes, kinds: [u32], does: Do, b: u32, c: u32) {
     let _ = w.under(mut r, kinds)
     if r.why != "" { return }
     let from: u64 = w.stack.len() - kinds.len
-    let dead: bool = w.open[w.open.len() - 1].dead
+    let dead: bool = w.dead()
     for k in from..w.stack.len() { if !dead { w.settle(k) } else if w.stack[k].held == LOCAL { w.loose -= 1 } }
     w.stack.truncate(from)
     if w.low > from { w.low = from }
-    w.put(does, w.place(from), b, c)
+    w.put(does, w.top(), b, c)
 }
 
 fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
@@ -395,27 +441,27 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
     match x {
         0x00 => { w.put(.Stop, 0, 0, 0); w.stop() },
         0x01 => {},
-        0x02 | 0x03 | 0x04 => write_block(m, mut w, mut r, b, x),
+        0x02 | 0x03 | 0x04 | 0x06 => write_block(m, mut w, mut r, b, x),
         0x05 => {
             let k: u64 = w.open.len() - 1
             if w.open[k].how != 3 { r.wrong("an `else` without an `if`"); return }
             w.close(mut r)
             if r.why != "" { return }
             w.jump(.Jump, k, 0)
-            w.stack.truncate(w.open[k].height)
-            if w.low > w.stack.len() { w.low = w.stack.len() }
+            w.clear()
             w.open[k].how = 4
             // Whether the second half can be reached is not up to the first.
             w.open[k].dead = w.open[k].no == NULL
+            w.open[k].loose = false
             if w.open[k].no != NULL { let at: u64 = w.open[k].no; w.all[at].a = w.here() }
             w.land()
             for kind in w.open[k].takes.clone() { let _ = w.push(kind) }
         },
         0x0B => write_end(mut w, mut r, sig),
-        0x0C => { let k: u64 = w.depth(mut r, b); let l: Vec<u8> = w.wants(k); if w.under(mut r, l) { w.leave_for(k, l.len()); w.stop() } },
+        0x0C => { let k: u64 = w.depth(mut r, b); let l: Vec<u32> = w.wants(k); if w.under(mut r, l) { w.leave_for(k, l.len()); w.stop() } },
         0x0D => write_if(mut w, mut r, b),
         0x0E => write_table(mut w, mut r, b),
-        0x0F => { let l: Vec<u8> = sig.gives.clone(); if w.under(mut r, l) { w.give_back(l.len()); w.stop() } },
+        0x0F => { let l: Vec<u32> = sig.gives.clone(); if w.under(mut r, l) { w.give_back(l.len()); w.stop() } },
         0x10 | 0x12 => {
             let f: u32 = r.num(b)
             if f.to_u64() >= m.funcs.len() { r.wrong("a function with a number that is not there"); return }
@@ -427,25 +473,24 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
         0x11 | 0x13 => {
             let (t, table): (u32, u32) = (r.num(b), r.num(b))
             if t.to_u64() >= m.sigs.len() { r.wrong("a type with a number that is not there"); return }
-            if m.table_there(mut r, table) != FUNC { r.wrong("a call by way of a table without functions") }
+            if !r.fits(m.table_there(mut r, table), FUNC) { r.wrong("a call by way of a table without functions") }
             if x == 0x13 && m.sigs[t.to_u64()].gives != sig.gives { r.wrong("a last call that gives something else") }
             let e: Ent = w.pop(mut r, m.table_address(table))
             if r.why != "" { return }
             // Its place can be read by the call before what is there is written over.
-            let c: u32 = w.reads(e, w.stack.len())
+            let c: u32 = w.reads(e)
             w.call(mut r, m.sigs[t.to_u64()].takes, m.sigs[t.to_u64()].gives, if x == 0x11 { .CallAt } else { .TailCallAt }, table, c, t)
             if x == 0x13 { w.after_last(m.sigs[t.to_u64()].gives.len()) }
         },
         0x1A => { let _ = w.pop(mut r, ANY) },
         0x1B | 0x1C => {
-            let kind: u8 = ANY
+            let kind: u32 = ANY
             if x == 0x1C { if r.num(b) != 1 { r.wrong("a choice between other than two single values") }; kind = r.kind(b) }
             let c: Ent = w.pop(mut r, I32)
             let q: Ent = w.pop(mut r, kind)
             let p: Ent = w.pop(mut r, if kind == ANY { q.kind } else { kind })
-            if kind == ANY { kind = if q.kind == ANY { p.kind } else { q.kind }; if kind is FUNC | EXTERN { r.wrong("a choice between references without their type") } }
-            let n: u64 = w.stack.len()
-            let (i, j, k): (u32, u32, u32) = (w.reads(p, n), w.reads(q, n + 1), w.reads(c, n + 2))
+            if kind == ANY { kind = if q.kind == ANY { p.kind } else { q.kind }; if kind & REF != 0 { r.wrong("a choice between references without their type") } }
+            let (i, j, k): (u32, u32, u32) = (w.reads(p), w.reads(q), w.reads(c))
             let to: u32 = w.push(kind)
             w.put(.Select, to, i, j)
             w.put(.Nothing, k, 0, 0)
@@ -454,15 +499,15 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
         0x23 | 0x24 => {
             let g: u32 = r.num(b)
             if g.to_u64() >= m.globals.len() { r.wrong("a global with a number that is not there"); return }
-            let (kind, changes): (u8, bool) = m.globals[g.to_u64()]
+            let (kind, changes): (u32, bool) = m.globals[g.to_u64()]
             if x == 0x23 { let to: u32 = w.push(kind); w.put(.GlobalGet, to, g, 0); return }
             if !changes { r.wrong("a global that does not change is given a value") }
             let e: Ent = w.pop(mut r, kind)
-            let v: u32 = w.reads(e, w.stack.len())
+            let v: u32 = w.reads(e)
             w.put(.GlobalSet, v, g, 0)
         },
-        0x25 => { let t: u32 = r.num(b); let kind: u8 = m.table_there(mut r, t); w.one(mut r, m.table_address(t), kind, .TableGet, t) },
-        0x26 => { let t: u32 = r.num(b); let kind: u8 = m.table_there(mut r, t); let y: Ent = w.pop(mut r, kind); let e: Ent = w.pop(mut r, m.table_address(t)); let n: u64 = w.stack.len(); let (i, j): (u32, u32) = (w.reads(e, n), w.reads(y, n + 1)); w.put(.TableSet, i, j, t) },
+        0x25 => { let t: u32 = r.num(b); let kind: u32 = m.table_there(mut r, t); w.one(mut r, m.table_address(t), kind, .TableGet, t) },
+        0x26 => { let t: u32 = r.num(b); let kind: u32 = m.table_there(mut r, t); let y: Ent = w.pop(mut r, kind); let e: Ent = w.pop(mut r, m.table_address(t)); let (i, j): (u32, u32) = (w.reads(e), w.reads(y)); w.put(.TableSet, i, j, t) },
         0x28 => w.load(m, mut r, b, 2, I32, .Load32),
         0x29 => w.load(m, mut r, b, 3, I64, .Load64),
         0x2A => w.load(m, mut r, b, 2, F32, .Load32),
@@ -489,25 +534,22 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
         0x3F | 0x40 => {
             if r.byte(b) != 0 { r.lacks("more than one memory") }
             if r.why == "" && m.memories.len() == 0 { r.wrong("a memory that is not there") }
-            let of: u8 = m.address()
+            let of: u32 = m.address()
             if x == 0x3F { let to: u32 = w.push(of); w.put(.MemorySize, to, 0, 0) } else { w.one(mut r, of, of, .MemoryGrow, 0) }
         },
         0x41 => { let v: u64 = r.signed(b, 32) & 0xFFFFFFFF; let _ = w.push(I32); w.keep_fixed(v) },
         0x42 => { let v: u64 = r.signed(b, 64); let _ = w.push(I64); w.keep_fixed(v) },
         0x43 => { let v: u64 = r.raw(b, 4); let _ = w.push(F32); w.keep_fixed(v) },
         0x44 => { let v: u64 = r.raw(b, 8); let _ = w.push(F64); w.keep_fixed(v) },
-        0xD0 => { let kind: u8 = r.pointer(b); let _ = w.push(kind); w.keep_fixed(NULL) },
+        0xD0 => { let kind: u32 = r.target(b); let _ = w.push(kind); w.keep_fixed(NULL) },
         0xD1 => {
-            let n: u64 = w.stack.len()
-            let kind: u8 = if n > w.open[w.open.len() - 1].height { w.stack[n - 1].kind } else { ANY }
-            if !(kind is FUNC | EXTERN | ANY) { r.wrong("a value of the wrong type") }
-            let e: Ent = w.pop(mut r, kind)
-            let i: u32 = w.reads(e, w.stack.len())
-            let _ = w.push(I32)
-            let at: u32 = w.place(w.stack.len())
-            if at.to_u64() >= w.places { w.places = at.to_u64() + 1 }
-            w.fixed(at, NULL)
-            w.put(.SameL, at - 1, i, at)
+            let e: Ent = w.pop(mut r, ANY)
+            if e.kind & REF == 0 && e.kind != ANY { r.wrong("a value of the wrong type") }
+            let i: u32 = w.reads(e)
+            let to: u32 = w.push(I32)
+            w.need(to + 2)
+            w.fixed(to + 1, NULL)
+            w.put(.SameL, to, i, to + 1)
         },
         0xD2 => {
             let f: u32 = r.num(b)
@@ -519,7 +561,7 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
         0xFC => write_more(m, mut w, mut r, b),
         0xFD => r.lacks("numbers side by side (v128)"),
         0xFE => r.lacks("steps for memory that is shared"),
-        0x06 | 0x07 | 0x08 | 0x09 | 0x0A | 0x18 | 0x19 | 0x1F => r.lacks("exceptions"),
+        0x07 | 0x08 | 0x09 | 0x0A | 0x18 | 0x19 | 0x1F => write_throws(m, mut w, mut r, b, x),
         0x14 | 0x15 | 0xD3 | 0xD4 | 0xD5 | 0xD6 | 0xFB => r.lacks("references of other kinds"),
         _ => if x >= 0x45 && x <= 0xC4 { write_number(mut w, mut r, x) } else { r.wrong("a step with the unknown number $x") },
     }
@@ -529,61 +571,137 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
 fn Writer.keep_fixed(mut w: Writer, v: u64) { let k: u64 = w.stack.len() - 1; w.stack[k].held = FIXED; w.stack[k].v = v; w.few() }
 
 fn Writer.give_back(mut w: Writer, n: u64) {
-    if w.open[w.open.len() - 1].dead { return }
+    if w.dead() { return }
     // One value can be taken from where it is; more of them have to stand in a row.
     let from: u64 = w.stack.len() - n
-    if n == 1 { let e: Ent = w.stack[from]; let a: u32 = if e.held == LOCAL { e.v.to_u32() } else { w.settle(from); w.place(from) }; w.put(.Return, a, 1, 0); return }
+    if n == 1 { let e: Ent = w.stack[from]; let a: u32 = if e.held == LOCAL { w.homes[e.v] } else { w.settle(from); e.at }; w.put(.Return, a, cells_of(e.kind), 0); return }
     for k in from..w.stack.len() { w.settle(k) }
-    w.put(.Return, w.place(from), n.to_u32(), 0)
+    let a: u32 = w.stack_place(n)
+    w.put(.Return, a, w.top() - a, 0)
 }
 
 fn write_block(m: Module, mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
-    let (takes, gives): (Vec<u8>, Vec<u8>) = block_type(m, mut r, b)
+    let (takes, gives): (Vec<u32>, Vec<u32>) = block_type(m, mut r, b)
     let e: Ent = if x == 4 { w.pop(mut r, I32) } else { Ent { kind: I32 } }
     if r.why != "" { return }
-    let dead: bool = w.open[w.open.len() - 1].dead
-    let c: u32 = if x == 4 && !dead { w.reads(e, w.stack.len()) } else { 0 }
+    let dead: bool = w.dead()
+    let c: u32 = if x == 4 && !dead { w.reads(e) } else { 0 }
     if !w.under(mut r, takes) { return }
     // The comparison has to be the last step for the jump to go with it, so the rest is settled before that only when it has to be.
     let calm: bool = true
     for k in w.low..w.stack.len() { if w.stack[k].held != PLACE { calm = false } }
     let height: u64 = w.stack.len() - takes.len()
     if !dead { w.settle_all() } else { w.settled() }
-    let one: Open = Open { how: x - 1, takes: move takes, gives: move gives, height, dead, no: NULL }
+    let place: u32 = w.stack_place(takes.len())
+    let one: Open = Open { how: x - 1, takes: move takes, gives: move gives, height, place, dead, no: if x == 6 && dead { 0 } else { NULL } }
     if x == 4 && !dead {
         if !(calm && w.fuse(c, true)) { w.put(.IfNot, 0, c, 0) }
         one.no = w.all.len() - 1
     }
     one.from = w.here()
-    if x == 3 { w.land() }
+    if x is 3 | 6 { w.land() }
     w.open.push(move one)
 }
+
+/// Exceptions: `throw`, `try_table`, and `try` as compilers wrote it before.
+fn write_throws(m: Module, mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
+    let k: u64 = w.open.len() - 1
+    match x {
+        0x08 => {
+            let t: u32 = m.tag_there(mut r, b)
+            if r.why != "" { return }
+            w.three(mut r, m.sigs[m.tags[t.to_u64()].to_u64()].takes, .Throw, t, 0)
+            w.stop()
+        },
+        0x0A => { let e: Ent = w.pop(mut r, EXN); let a: u32 = w.reads(e); w.put(.ThrowRef, a, 0, 0); w.stop() },
+        0x09 => {
+            let d: u64 = w.depth(mut r, b)
+            if r.why == "" && w.open[d].how != 6 { r.wrong("a `rethrow` outside of a `catch`"); return }
+            w.put(.ThrowRef, w.open[d].place, 0, 0)
+            w.stop()
+        },
+        0x07 | 0x19 => {
+            if !(w.open[k].how is 5 | 6) || w.open[k].all { r.wrong("a `catch` without a `try`"); return }
+            let tag: u32 = if x == 7 { m.tag_there(mut r, b) } else { NOTHING }
+            w.close(mut r)
+            if r.why != "" { return }
+            w.jump(.Jump, k, 0)
+            if w.open[k].how == 5 && w.open[k].no != 0 { w.shut(NOTHING) }
+            w.clear()
+            w.open[k].how = 6
+            w.open[k].all = x == 0x19
+            // Nobody comes here when nobody came to the `try`.
+            w.open[k].dead = w.open[k].no == 0
+            w.open[k].loose = false
+            if !w.dead() {
+                w.land()
+                w.open[k].clauses.push(Catch { tag, how: 2, at: w.jumps.len().to_u32(), place: w.open[k].place })
+                w.jumps.push(w.here())
+            }
+            let _ = w.push(HIDDEN)
+            w.open[k].height = w.stack.len()
+            if tag != NOTHING { for kind in m.sigs[m.tags[tag.to_u64()].to_u64()].takes { let _ = w.push(kind) } }
+        },
+        0x18 => {
+            if w.open[k].how != 5 { r.wrong("a `delegate` without a `try`"); return }
+            let d: u64 = r.num(b).to_u64()
+            if d >= k { r.wrong("a jump out of more blocks than there are"); return }
+            w.close(mut r)
+            if r.why != "" { return }
+            if w.open[k].no != 0 { w.shut((k - 1 - d).to_u32()) }
+            w.end_block()
+        },
+        _ => {
+            let (takes, gives): (Vec<u32>, Vec<u32>) = block_type(m, mut r, b)
+            let clauses: Vec<Catch> = []
+            for _ in 0..r.count(b) {
+                let how: u8 = r.byte(b)
+                if how > 3 { r.wrong("a way to catch of an unknown kind"); return }
+                let tag: u32 = if how < 2 { m.tag_there(mut r, b) } else { NOTHING }
+                let d: u64 = w.depth(mut r, b)
+                if r.why != "" { return }
+                let kinds: Vec<u32> = if tag == NOTHING { [] } else { m.sigs[m.tags[tag.to_u64()].to_u64()].takes.clone() }
+                if how & 1 == 1 { kinds.push(REF | AN_EXN) }
+                let want: Vec<u32> = w.wants(d)
+                if want.len() != kinds.len() { r.wrong("an exception with other values than the block wants"); return }
+                for j in 0..kinds.len() { if !r.fits(kinds[j], want[j]) { r.wrong("an exception with other values than the block wants"); return } }
+                if !w.dead() {
+                    let at: u64 = w.jumps.len()
+                    clauses.push(Catch { tag, how: how & 1, at: at.to_u32(), place: w.open[d].place })
+                    w.jumps.push(w.open[d].from)
+                    if w.open[d].how != 2 { w.open[d].lists.push(at) }
+                    w.need(w.open[d].place + cells(kinds))
+                }
+            }
+            if r.why != "" || !w.under(mut r, takes) { return }
+            if w.dead() { w.settled() } else { w.settle_all() }
+            w.land()
+            w.open.push(Open { how: 7, height: w.stack.len() - takes.len(), place: w.stack_place(takes.len()), dead: w.dead(), from: w.here(), takes: move takes, gives: move gives, clauses: move clauses, tried: NULL })
+        },
+    }
+}
+fn Module.tag_there(m: Module, mut r: Bytes, b: [u8]) -> u32 { let t: u32 = r.num(b); if t.to_u64() >= m.tags.len() { r.wrong("a tag that is not there") }; t }
 
 fn write_end(mut w: Writer, mut r: Bytes, sig: Sig) {
     let k: u64 = w.open.len() - 1
     if w.open[k].how == 3 && w.open[k].takes != w.open[k].gives { r.wrong("an `if` without an `else` that gives something else than it takes"); return }
-    let dead: bool = w.open[k].dead
     w.close(mut r)
     if r.why != "" { return }
-    let reached: bool = !dead || w.open[k].ends.len() + w.open[k].lists.len() > 0 || (w.open[k].how == 3 && w.open[k].no != NULL)
+    // What comes after the block can be reached when the block was, whatever happened in it: the types count on, and steps nobody comes to do no harm.
+    if w.open[k].how == 7 && w.open[k].clauses.len() > 0 { w.shut(NOTHING) }
     w.end_block()
-    if w.open.len() > 0 {
-        // What comes after the block can be reached when the block was, whatever happened in it: the types count on, and steps nobody comes to do no harm.
-        let _ = reached
-        return
-    }
-    let n: u64 = sig.gives.len()
-    w.all.push(Ins { does: .Return, a: w.place(0), b: n.to_u32() })
+    if w.open.len() > 0 { return }
+    w.all.push(Ins { does: .Return, a: w.wide, b: cells(sig.gives) })
 }
 
 fn write_if(mut w: Writer, mut r: Bytes, b: [u8]) {
     let k: u64 = w.depth(mut r, b)
     let e: Ent = w.pop(mut r, I32)
     if r.why != "" { return }
-    let c: u32 = w.reads(e, w.stack.len())
-    let l: Vec<u8> = w.wants(k)
+    let c: u32 = w.reads(e)
+    let l: Vec<u32> = w.wants(k)
     if !w.under(mut r, l) { return }
-    if w.open[w.open.len() - 1].dead { return }
+    if w.dead() { return }
     if l.len() == 0 || w.stands(k, l.len()) { w.jump_if(k, c, false); return }
     // The values are only moved when the jump is taken.
     if !w.fuse(c, true) { w.put(.IfNot, 0, c, 0) }
@@ -598,10 +716,10 @@ fn write_table(mut w: Writer, mut r: Bytes, b: [u8]) {
     for _ in 0..r.count(b) + 1 { ways.push(w.depth(mut r, b)); if r.why != "" { return } }
     let e: Ent = w.pop(mut r, I32)
     if r.why != "" { return }
-    let c: u32 = w.reads(e, w.stack.len())
+    let c: u32 = w.reads(e)
     let n: u64 = w.wants(ways[ways.len() - 1]).len()
-    for k in ways { let l: Vec<u8> = w.wants(k); if l.len() != n { r.wrong("a jump to blocks that want different things"); return }; if !w.under_same(mut r, l) { return } }
-    if w.open[w.open.len() - 1].dead { w.stop(); return }
+    for k in ways { let l: Vec<u32> = w.wants(k); if l.len() != n { r.wrong("a jump to blocks that want different things"); return }; if !w.under_same(mut r, l) { return } }
+    if w.dead() { w.stop(); return }
     let list: u64 = w.jumps.len()
     w.put(.Table, c, list.to_u32(), (ways.len() - 1).to_u32())
     for _ in ways { w.jumps.push(0) }
@@ -622,14 +740,14 @@ fn write_table(mut w: Writer, mut r: Bytes, b: [u8]) {
 }
 
 /// As `under`, but what is on the stack keeps its type, as the next block may want another one where nothing can come.
-fn Writer.under_same(mut w: Writer, mut r: Bytes, kinds: [u8]) -> bool {
+fn Writer.under_same(mut w: Writer, mut r: Bytes, kinds: [u32]) -> bool {
     let (height, k): (u64, u64) = (w.open[w.open.len() - 1].height, kinds.len)
     let at: u64 = w.stack.len()
     while k > 0 {
         k -= 1
-        if at == height { if !w.open[w.open.len() - 1].dead { r.wrong("a value is missing") }; return r.why == "" }
+        if at == height { if !w.open[w.open.len() - 1].loose { r.wrong("a value is missing") }; return r.why == "" }
         at -= 1
-        if w.stack[at].kind != kinds[k] && w.stack[at].kind != ANY { r.wrong("a value of the wrong type"); return false }
+        if !r.fits(w.stack[at].kind, kinds[k]) { r.wrong("a value of the wrong type"); return false }
     }
     true
 }
@@ -637,26 +755,25 @@ fn Writer.under_same(mut w: Writer, mut r: Bytes, kinds: [u8]) -> bool {
 fn write_local(mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
     let at: u64 = r.num(b).to_u64()
     if r.why != "" || at >= w.locals.len() { r.wrong("a variable with a number that is not there"); return }
-    let kind: u8 = w.locals[at]
-    let dead: bool = w.open[w.open.len() - 1].dead
+    let kind: u32 = w.locals[at]
+    let dead: bool = w.dead()
     if x == 0x20 { let _ = w.push(kind); if !dead { let k: u64 = w.stack.len() - 1; w.stack[k].held = LOCAL; w.stack[k].v = at; w.loose += 1; w.few() }; return }
     let e: Ent = w.pop(mut r, kind)
     if r.why != "" { return }
-    let n: u64 = w.stack.len()
     if dead { if x == 0x22 { let _ = w.push(kind) }; return }
-    let last: u64 = w.all.len()
+    let (last, home): (u64, u32) = (w.all.len(), w.homes[at])
     let moved: bool = w.settle_local(at)
-    if e.held == FIXED { w.fixed(at.to_u32(), e.v) } else if e.held == LOCAL { if e.v != at { w.put(.Copy, at.to_u32(), e.v.to_u32(), 0) } } else {
-        let from: u32 = w.place(n)
+    if e.held == FIXED { w.fixed(home, e.v) } else if e.held == LOCAL { if e.v != at { w.put(.Copy, home, w.homes[e.v], 0) } } else {
+        let from: u32 = e.at
         // The step that made it can put it there itself.
         let k: u64 = if last > 0 && w.all[last - 1].does == .Nothing { last - 1 } else { last }
-        if !moved && k > 0 && last != w.landed && w.all[k - 1].a == from && makes(w.all[k - 1].does) { w.all[k - 1].a = at.to_u32() } else { w.put(.Copy, at.to_u32(), from, 0) }
+        if !moved && k > 0 && last != w.landed && w.all[k - 1].a == from && makes(w.all[k - 1].does) { w.all[k - 1].a = home } else { w.put(.Copy, home, from, 0) }
     }
-    if x == 0x22 { w.stack.push(Ent { kind, held: LOCAL, v: at }); w.loose += 1; let n: u64 = w.locals.len() + w.stack.len(); if n > w.places { w.places = n } }
+    if x == 0x22 { w.stack.push(Ent { kind, held: LOCAL, at: w.top(), v: at }); w.loose += 1; w.need(w.top()) }
 }
 
 /// Whether a step puts its answer in `a` and reads nothing there after that.
-fn makes(d: Do) -> bool { !(goes(d) || d is .Nothing | .Table | .Return | .Call | .CallAt | .TailCall | .TailCallAt | .Stop | .GlobalSet | .Store8 | .Store16 | .Store32 | .Store64 | .MemoryInit | .DataDrop | .MemoryCopy | .MemoryFill | .TableInit | .ElementDrop | .TableCopy | .TableFill | .TableSet | .TableGrow) }
+fn makes(d: Do) -> bool { !(goes(d) || d is .Nothing | .Table | .Return | .Call | .CallAt | .TailCall | .TailCallAt | .Stop | .GlobalSet | .Store8 | .Store16 | .Store32 | .Store64 | .MemoryInit | .DataDrop | .MemoryCopy | .MemoryFill | .TableInit | .ElementDrop | .TableCopy | .TableFill | .TableSet | .TableGrow | .Throw | .ThrowRef) }
 
 /// The steps behind 0xFC.
 fn write_more(m: Module, mut w: Writer, mut r: Bytes, b: [u8]) {
@@ -674,25 +791,25 @@ fn write_more(m: Module, mut w: Writer, mut r: Bytes, b: [u8]) {
         10 | 11 => {
             if r.byte(b) != 0 || (x == 10 && r.byte(b) != 0) { r.lacks("more than one memory") }
             if r.why == "" && m.memories.len() == 0 { r.wrong("a memory that is not there") }
-            let of: u8 = m.address()
+            let of: u32 = m.address()
             w.three(mut r, if x == 10 { [of, of, of] } else { [of, I32, of] }, if x == 10 { .MemoryCopy } else { .MemoryFill }, 0, 0)
         },
         12 => {
             let (k, t): (u32, u32) = (r.num(b), r.num(b))
             if k.to_u64() >= m.elements.len() { r.wrong("elements that are not there"); return }
-            if m.table_there(mut r, t) != m.elements[k.to_u64()].kind { r.wrong("elements that the table cannot hold") }
+            if !r.fits(m.elements[k.to_u64()].kind, m.table_there(mut r, t)) { r.wrong("elements that the table cannot hold") }
             w.three(mut r, [m.table_address(t), I32, I32], .TableInit, k, t)
         },
         13 => { let k: u32 = r.num(b); if k.to_u64() >= m.elements.len() { r.wrong("elements that are not there") }; w.put(.ElementDrop, 0, k, 0) },
-        14 => { let (t, s): (u32, u32) = (r.num(b), r.num(b)); if m.table_there(mut r, t) != m.table_there(mut r, s) { r.wrong("tables of different kinds") }; let (p, q): (u8, u8) = (m.table_address(t), m.table_address(s)); w.three(mut r, [p, q, if p == I64 && q == I64 { I64 } else { I32 }], .TableCopy, t, s) },
+        14 => { let (t, s): (u32, u32) = (r.num(b), r.num(b)); if !r.fits(m.table_there(mut r, s), m.table_there(mut r, t)) { r.wrong("tables of different kinds") }; let (p, q): (u32, u32) = (m.table_address(t), m.table_address(s)); w.three(mut r, [p, q, if p == I64 && q == I64 { I64 } else { I32 }], .TableCopy, t, s) },
         15 => {
             let t: u32 = r.num(b)
-            let kind: u8 = m.table_there(mut r, t)
+            let kind: u32 = m.table_there(mut r, t)
             w.three(mut r, [kind, m.table_address(t)], .TableGrow, 0, t)
             if r.why == "" { let _ = w.push(m.table_address(t)) }
         },
         16 => { let t: u32 = r.num(b); let _ = m.table_there(mut r, t); let to: u32 = w.push(m.table_address(t)); w.put(.TableSize, to, 0, t) },
-        17 => { let t: u32 = r.num(b); let kind: u8 = m.table_there(mut r, t); w.three(mut r, [m.table_address(t), kind, m.table_address(t)], .TableFill, 0, t) },
+        17 => { let t: u32 = r.num(b); let kind: u32 = m.table_there(mut r, t); w.three(mut r, [m.table_address(t), kind, m.table_address(t)], .TableFill, 0, t) },
         _ => r.wrong("a step with the unknown number 252 $x"),
     }
 }
@@ -753,7 +870,7 @@ fn write_number(mut w: Writer, mut r: Bytes, x: u8) {
         // Numbers of 32 bits have nothing above them already.
         0xAD => w.same_bits(mut r, I32, I64),
         _ => {
-            if x >= 0xA8 { let (takes, gives): (u8, u8) = turns(x); w.one(mut r, takes, gives, .Turn, x.to_u32()); return }
+            if x >= 0xA8 { let (takes, gives): (u32, u32) = turns(x); w.one(mut r, takes, gives, .Turn, x.to_u32()); return }
             let k: u64 = x.to_u64()
             if x < 0x79 { w.two(mut r, I32, I32, WHOLE[k - 0x6A], false) }
             else if x < 0x8B { w.two(mut r, I64, I64, LONG[k - 0x7C], false) }
@@ -773,7 +890,7 @@ const DOUBLE_ONE: [Do; 7] = [.AbsF, .NegF, .CeilF, .FloorF, .TruncF, .NearF, .Sq
 const DOUBLE_TWO: [Do; 7] = [.AddF, .SubF, .MulF, .DivF, .MinF, .MaxF, .SignF]
 
 /// What the steps between the kinds take and give.
-fn turns(x: u8) -> (u8, u8) {
+fn turns(x: u8) -> (u32, u32) {
     match x {
         0xA8 | 0xA9 => (F32, I32), 0xAA | 0xAB => (F64, I32), 0xAE | 0xAF => (F32, I64), 0xB0 | 0xB1 => (F64, I64),
         0xB2 | 0xB3 => (I32, F32), 0xB4 | 0xB5 => (I64, F32), 0xB6 => (F64, F32), 0xB7 | 0xB8 => (I32, F64), 0xB9 | 0xBA => (I64, F64), _ => (F32, F64),
@@ -781,10 +898,12 @@ fn turns(x: u8) -> (u8, u8) {
 }
 
 /// The value stays as it is and is of another kind now.
-fn Writer.same_bits(mut w: Writer, mut r: Bytes, takes: u8, gives: u8) {
+fn Writer.same_bits(mut w: Writer, mut r: Bytes, takes: u32, gives: u32) {
     let e: Ent = w.pop(mut r, takes)
     e.kind = gives
-    if w.open[w.open.len() - 1].dead { e = Ent { kind: gives } }
+    if w.dead() { e = Ent { kind: gives } }
+    e.at = w.top()
     if e.held == LOCAL { w.loose += 1 }
     w.stack.push(e)
+    w.need(w.top())
 }
