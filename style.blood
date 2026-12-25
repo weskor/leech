@@ -648,6 +648,8 @@ pub struct Cascade {
     slot: u32 = NO_NODE,
     /// Values with several parts that were tried before, and whether all of their parts are valid.
     whole: Map<str, bool> = Map.new(),
+    /// How many selectors were held against elements, on a page with many rules.
+    tried: u64 = 0,
     /// While the style below a layer is worked out, for `revert`: that layer, and the custom properties of the element.
     /// 0 leaves only the rules of the browser.
     floor: Option<(u32, u32)> = .None,
@@ -1040,6 +1042,7 @@ fn Cascade.style_or_slot(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent
     let base: view Style = match parent { .Some(p) => if p.text.grown == 1.0 { p } else { first }, .None => first }
     let hits: Vec<Hit> = []
     let waits: bool = false
+    if me.sheet.rules.len() > MANY_RULES { me.count_tries(n) }
     find_hits(me, d, node, "*", pseudo, container, base.scope, mut hits, mut waits)
     find_hits(me, d, node, n.tag, pseudo, container, base.scope, mut hits, mut waits)
     for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, base.scope, mut hits, mut waits) }
@@ -1241,6 +1244,20 @@ priv fn Cascade.move_on(me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Ve
     }
 }
 
+/// Past this many selectors held against elements the rest of a page goes without the rules of its author.
+priv const MOST_TRIED: u64 = 30_000_000
+/// With fewer rules that is not counted.
+priv const MANY_RULES: u64 = 3000
+
+@inline(never)
+priv fn Cascade.count_tries(mut me: Cascade, n: Node) {
+    let was: bool = me.tried > MOST_TRIED
+    if me.index.get_view_str("*") is .Some(l) { me.tried += l.len() }
+    if me.index.get_view_str(n.tag) is .Some(l) { me.tried += l.len() }
+    for c in n.classes { if me.index.get_view_str(".$c") is .Some(l) { me.tried += l.len() } }
+    if me.tried > MOST_TRIED && !was { me.say(n.line, "the page has more rules for its elements than there is time for; from here on they are left out") }
+}
+
 fn Cascade.say(mut me: Cascade, line: u32, text: str) {
     if me.said.insert("$line $text") { me.sheet.problems.push(Problem { kind: "style", node: NO_NODE, line, text: text.clone() }) }
 }
@@ -1264,10 +1281,26 @@ priv fn hit_key(h: Hit, strong: bool, author: u64) -> u64 {
     ((if ours == strong { 1u64 } else { 0u64 }) << 60) | ((if strong { deep } else { 255 - deep }) << 51) | (layer.to_u64() << 32) | h.spec.to_u64()
 }
 
+/// Where a rule is among the first `end` hits. Those are a few lists one after another, each in order; `heads` says where
+/// they start once there are many, and is filled in here.
+priv fn place_of_rule(hits: Vec<Hit>, end: u64, rule: u32, mut heads: Vec<u64>) -> Option<u64> {
+    if end < 64 { for i in 0..end { if hits[i].rule == rule { return .Some(i) } }; return .None }
+    if heads.len() == 0 { heads.push(0); for i in 1..end { if hits[i].rule < hits[i - 1].rule { heads.push(i) } }; heads.push(end) }
+    for k in 1..heads.len() {
+        let (lo, hi): (u64, u64) = (heads[k - 1], heads[k])
+        while lo < hi { let m: u64 = (lo + hi) / 2; if hits[m].rule < rule { lo = m + 1 } else { hi = m } }
+        if lo < heads[k] && hits[lo].rule == rule { return .Some(lo) }
+    }
+    .None
+}
+
 priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, container: Option<u32>, scope: u32, mut hits: Vec<Hit>, mut waits: bool) {
     let .Some(list) = c.index.get_view_str(key) else { return }
+    let before: u64 = hits.len()
+    let heads: Vec<u64> = []
     for at in list.view_of() {
         let (rule, k): (u32, u32) = at
+        if c.tried > MOST_TRIED && rule.to_u64() >= c.author { break }
         let r: view Rule = c.sheet.rules[rule.to_u64()]
         let s: view Selector = r.sels[k.to_u64()]
         if s.pseudo != pseudo { continue }
@@ -1282,9 +1315,9 @@ priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, containe
         }
         let layer: u32 = if r.layer == NO_LAYER { 0x1_FFFE } else { c.ranks[r.layer.to_u64()] + 1 }
         // A rule applies once, at its most specific matching selector.
-        let seen: bool = false
-        for i in 0..hits.len() { if hits[i].rule == rule { seen = true; if s.spec > hits[i].spec { hits[i].spec = s.spec; hits[i].far = far } else if s.spec == hits[i].spec && far < hits[i].far { hits[i].far = far } } }
-        if !seen { hits.push(Hit { rule, layer, spec: s.spec, deep: d.depth_of(r.tree), far }) }
+        // Rules are in order here, so in this list only the last one can be the same.
+        let had: Option<u64> = if hits.len() > before && hits[hits.len() - 1].rule == rule { .Some(hits.len() - 1) } else if r.sels.len() > 1 { place_of_rule(hits, before, rule, mut heads) } else { .None }
+        if had is .Some(i) { if s.spec > hits[i].spec { hits[i].spec = s.spec; hits[i].far = far } else if s.spec == hits[i].spec && far < hits[i].far { hits[i].far = far } } else { hits.push(Hit { rule, layer, spec: s.spec, deep: d.depth_of(r.tree), far }) }
     }
 }
 
@@ -1859,7 +1892,7 @@ priv fn is_usual(name: str, v: str) -> bool {
     let words: str = match name {
         "writing-mode" => "horizontal-tb", "text-orientation" => "mixed upright sideways", "font-palette" | "font-variant-emoji" | "font-language-override" | "math-style" | "text-emphasis-position" => "normal",
         "text-autospace" => "no-autospace", "text-spacing-trim" => "space-all", "math-depth" => "0", "text-decoration-inset" => "0",
-        "hanging-punctuation" | "text-emphasis" | "text-emphasis-style" | "margin-trim" | "text-combine-upright" | "mask-border" | "white-space-trim" | "border-shape" | "scroll-marker-group" | "scroll-target-group" | "overlay" | "timeline-scope" => "none",
+        "hanging-punctuation" | "text-emphasis" | "text-emphasis-style" | "margin-trim" | "text-combine-upright" | "mask-border" | "white-space-trim" | "border-shape" | "scroll-marker-group" | "scroll-target-group" | "overlay" | "timeline-scope" | "scroll-initial-target" => "none",
         "text-justify" | "font-synthesis-position" | "baseline-source" | "caret-shape" => "auto",
         "rule-visibility-items" | "column-rule-visibility-items" | "row-rule-visibility-items" => "normal",
         _ if name.contains("rule-inset") => "0 0px",
@@ -1935,7 +1968,7 @@ priv enum Set1 { Yes, No, Unknown }
 
 /// Properties that change nothing in a still picture.
 priv const LIST_KINDS: str = "none disc circle square decimal decimal-leading-zero lower-alpha upper-alpha lower-latin upper-latin lower-roman upper-roman lower-greek disclosure-open disclosure-closed"
-priv const QUIET: str = "cursor user-select touch-action caret-color scroll-behavior overscroll-behavior transition transition-property transition-duration transition-delay transition-timing-function transition-behavior -webkit-tap-highlight-color text-size-adjust -webkit-font-smoothing text-rendering print-color-adjust -webkit-print-color-adjust speak -webkit-touch-callout -webkit-user-drag -webkit-overflow-scrolling -webkit-text-decoration-skip scrollbar-width scrollbar-color scroll-timeline scroll-timeline-name view-timeline view-timeline-name view-transition-name view-transition-class interactivity caret-animation scroll-snap-stop scroll-initial-target overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block user-modify -webkit-user-modify app-region -webkit-app-region animation-duration animation-timing-function animation-range animation-range-start animation-range-end animation-composition perspective-origin -webkit-box-flex -webkit-box-align -webkit-box-pack -webkit-box-direction -webkit-box-ordinal-group page overflow-anchor scrollbar-gutter -webkit-text-decoration-skip-ink"
+priv const QUIET: str = "cursor user-select touch-action caret-color scroll-behavior overscroll-behavior transition transition-property transition-duration transition-delay transition-timing-function transition-behavior -webkit-tap-highlight-color text-size-adjust -webkit-font-smoothing text-rendering print-color-adjust -webkit-print-color-adjust speak -webkit-touch-callout -webkit-user-drag -webkit-overflow-scrolling -webkit-text-decoration-skip scrollbar-width scrollbar-color scroll-timeline scroll-timeline-name view-timeline view-timeline-name view-transition-name view-transition-class interactivity caret-animation scroll-snap-stop overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block user-modify -webkit-user-modify app-region -webkit-app-region animation-duration animation-timing-function animation-range animation-range-start animation-range-end animation-composition perspective-origin -webkit-box-flex -webkit-box-align -webkit-box-pack -webkit-box-direction -webkit-box-ordinal-group page overflow-anchor scrollbar-gutter -webkit-text-decoration-skip-ink"
 
 priv fn mark(mut to: u8, from: u8, bit: u8, on: bool, v: str) { to = (to & ~bit) | (if v == "inherit" { from & bit } else if on { bit } else { 0 }) }
 
