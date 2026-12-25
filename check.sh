@@ -27,6 +27,7 @@ for name in films animations profiles; do blood test --seeds 2000 --engine nativ
 blood test --seeds 3000 --engine native -k "damaged scripts" & scripts=$!
 blood test wasm --seeds 5000 --engine native -k "damaged modules" & modules=$!
 blood test --seeds 500 --engine native -k "damaged live pages" & lived=$!
+blood test --seeds 100 --engine native -k "workers in any order" & hired=$!
 blood test --seeds 300 --engine native -k "damaged drawings on a canvas" & inked=$!
 # Styles that are shared, and pages that scripts change, beside the same worked out from nothing.
 blood test --seeds 1000 --engine native -k "styles that are shared" & shared=$!
@@ -49,4 +50,4 @@ pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
 # Text in both directions has nothing to report.
 ./leech check bench/more/directions.html 1200 900 bench/fonts
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $modules $lived $inked $shared $changed $left; do wait "$job"; done
+for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $modules $lived $hired $inked $shared $changed $left; do wait "$job"; done

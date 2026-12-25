@@ -71,12 +71,18 @@ function slateOf(c, solid) {
   if (!r.h) r.h = n.slate(c.width, c.height, !!solid, c instanceof HTMLCanvasElement ? c : null) ?? n.slate(0, 0, !!solid, null);
   return r;
 }
+// What a canvas on the page is drawn with from elsewhere, also from another window: the `OffscreenCanvas` has its pixels.
+const GIVEN = 'given';
+function movedCanvas(x) { const y = new OffscreenCanvas(x.width, x.height); y[OF] = x[OF]; x[OF] = { ctx: null, kind: GIVEN, h: null }; x[SPACED] = [0, 0]; return y; }
+function copiedBitmap(x, gone) { const b = x[OF]; if (gone) x[OF] = null; return bitmapOf(gone ? b.h : n.slateFrom(b.h, 0, 0, b.w, b.h2), b.w, b.h2, b.soiled); }
+
 // A canvas that gets a size, even the one it has, starts anew.
-function sized(c) { const r = c[OF]; if (!r?.h) return; n.slateSize(r.h, c.width, c.height); r.soiled = false; if (r.kind === '2d') { r.ctx[OF].s = PEN(); r.ctx[OF].kept = []; } }
+function sized(c) { const r = c[OF]; if (!r?.h || r.kind === GIVEN) return; if (r.shows) { r.shows.width = c.width; r.shows.height = c.height; } n.slateSize(r.h, c.width, c.height); r.soiled = false; if (r.kind === '2d') { r.ctx[OF].s = PEN(); r.ctx[OF].kept = []; } }
 
 function contextOf(c, kind, o) {
   kind = String(kind);
   const had = c[OF];
+  if (had?.kind === GIVEN) bad('the canvas was handed over', 'InvalidStateError');
   if (had?.kind) return had.kind === kind ? had.ctx : null;
   if (kind !== '2d' && kind !== 'bitmaprenderer') { n.missing(`a canvas of kind \`${kind}\``); return null; }
   const solid = o !== null && typeof o === 'object' && o.alpha !== undefined && !o.alpha;
@@ -101,7 +107,7 @@ class HTMLCanvasElement extends HTMLElement {
   getContext(kind, o) { need(arguments.length, 1); return contextOf(this, kind, o); }
   toDataURL(type, good) { unsoiled(this); const p = packedOf(this, type, good); return p ? `data:${p[1]};base64,${n.toBase64(p[0])}` : 'data:,'; }
   toBlob(f, type, good) { need(arguments.length, 1); if (typeof f !== 'function') refuse('`toBlob` takes a function'); unsoiled(this); const p = packedOf(this, type, good); later(() => out(f, undefined, p && new Blob([p[0]], { type: p[1] }))); }
-  transferControlToOffscreen() { n.missing('`transferControlToOffscreen`'); bad('this is not supported', 'NotSupportedError'); }
+  transferControlToOffscreen() { if (this[OF]?.kind) bad('the canvas is in use already', 'InvalidStateError'); const o = new OffscreenCanvas(this.width, this.height), r = slateOf(this, false); r.kind = GIVEN; o[OF] = { ctx: null, kind: '', h: r.h, soiled: false, shows: this }; return o; }
   captureStream() { n.missing('a film of a canvas'); bad('this is not supported', 'NotSupportedError'); }
   setAttribute(name, v) { super.setAttribute(name, v); if (this[OF] && (name = lowered(String(name)), name === 'width' || name === 'height')) sized(this); }
   removeAttribute(name) { const had = this.hasAttribute(name); super.removeAttribute(name); if (had && this[OF] && (name = lowered(String(name)), name === 'width' || name === 'height')) sized(this); }
@@ -136,7 +142,7 @@ class ImageBitmapRenderingContext {
 
 // What a picture is: its canvas or element in Blood, its size, and whether it may be read. `null` when there is nothing to draw yet.
 function pictureIn(x) {
-  if (x instanceof HTMLImageElement) {
+  if (x instanceof classes.HTMLImageElement) {
     if (x[WAIT] === 'error') bad('the picture is broken', 'InvalidStateError');
     if (!x.complete || !x.naturalWidth || !x.naturalHeight) return null;
     let far = false;
@@ -150,7 +156,7 @@ function pictureIn(x) {
     return { from: r.h, w: x.width, h: x.height, soiled: r.soiled };
   }
   if (x instanceof ImageBitmap) { if (!x[OF]) bad('the picture was closed', 'InvalidStateError'); return { from: x[OF].h, w: x.width, h: x.height, soiled: x[OF].soiled }; }
-  if (x instanceof HTMLVideoElement) { n.missing('films on a canvas'); return null; }
+  if (x instanceof classes.HTMLVideoElement) { n.missing('films on a canvas'); return null; }
   if (x instanceof SVGElement && x.localName === 'image') { n.missing('an `<image>` of a drawing on a canvas'); return null; }
   refuse('this is no picture');
 }

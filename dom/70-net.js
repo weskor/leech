@@ -199,7 +199,7 @@ handlers(XMLHttpRequestEventTarget.prototype, ['loadstart', 'progress', 'abort',
 class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
 class XMLHttpRequest extends XMLHttpRequestEventTarget {
   constructor() { super(); Object.assign(this, { readyState: 0, status: 0, statusText: '', responseType: '', timeout: 0, withCredentials: false, responseURL: '', upload: new XMLHttpRequestUpload() }); this[OF] = null; this[IN] = null; }
-  open(method, url, async = true) { if (!async) n.missing('an `XMLHttpRequest` that is waited for: it goes on without waiting'); this[OF] = { method: String(method).toUpperCase(), url: address(String(url)) ?? bad(`\`${url}\` is not an address`, 'SyntaxError'), headers: new Headers(), id: 0 }; this[IN] = null; this.status = 0; this[NOW](1); }
+  open(method, url, async = true) { if (!async && !hired) n.missing('an `XMLHttpRequest` that is waited for: it goes on without waiting'); this[OF] = { now: !async && hired !== null, method: String(method).toUpperCase(), url: address(String(url)) ?? bad(`\`${url}\` is not an address`, 'SyntaxError'), headers: new Headers(), id: 0 }; this[IN] = null; this.status = 0; this[NOW](1); }
   [NOW](k) { this.readyState = k; fire(this, 'readystatechange'); }
   setRequestHeader(k, v) { if (this.readyState !== 1) bad('it is not open', 'InvalidStateError'); this[OF].headers.append(k, v); }
   overrideMimeType() {}
@@ -214,6 +214,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       this.status = status; this.responseURL = url || q.url; this[LISTS] = unheaded(headers); this[NOW](2); this[IN] = data; this[NOW](3); const o = { lengthComputable: true, loaded: data.length, total: data.length }; fire(this, 'progress', o, kinds.ProgressEvent); this[NOW](4); fire(this, 'load', o, kinds.ProgressEvent); fire(this, 'loadend', o, kinds.ProgressEvent);
     };
     const near = atHand(q.url);
+    if (q.now) { q.id = -1; const x = near ? { status: near[0], headers: near[1], body: near[2], url: q.url } : atOnce(q.url, q.method, headed(q.headers), body); if (!x || x.status === 0) { this[OF] = { ...q }; this[NOW](4); bad(`\`${q.url}\` did not come`, 'NetworkError'); } done(x.status, x.headers, x.body, x.url); return; }
     if (near) { q.id = -1; later(() => done(...near)); } else q.id = ask('fetch', q.url, q.method, headed(q.headers), body, done);
     if (this.timeout > 0) setTimeout(() => { if (this[OF] === q && waiting.delete(q.id)) { n.unask(q.id); this[NOW](4); fire(this, 'timeout'); fire(this, 'loadend'); } }, this.timeout);
   }
@@ -232,9 +233,6 @@ for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED',
 handlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
 class EventSource extends EventTarget { constructor(url) { super(); n.missing('`EventSource`'); this.url = String(url); this.readyState = 2; later(() => fire(this, 'error')); } close() {} }
 handlers(EventSource.prototype, ['open', 'message', 'error']);
-// One that does not answer: the page goes on, and hears that it failed.
-class Worker extends EventTarget { constructor(url) { super(); n.missing('`Worker`'); if (address(String(url)) === null) bad(`\`${url}\` is not an address`, 'SyntaxError'); later(() => fire(this, 'error')); } postMessage() {} terminate() {} }
-handlers(Worker.prototype, ['message', 'messageerror', 'error']);
 // The two ends of a channel know each other. What comes before anyone listens waits in `[WAIT]`.
 class MessagePort extends EventTarget {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); this[WAIT] = []; this[OF] = null; this[HEARS] = make(null); }
@@ -247,7 +245,7 @@ class MessagePort extends EventTarget {
   start() { if (this[WAIT]) { const l = this[WAIT]; this[WAIT] = null; for (const x of l) this[STOP](x); } }
   close() { const to = this[OF]; this[OF] = null; if (to && to !== this) { to[OF] = null; } }
   [NOW](v, moved) { const x = copied(v, moved); if (this[WAIT]) this[WAIT].push(x); else this[STOP](x); }
-  [STOP]([data, ports]) { later(() => { fire(this, 'message', { data, ports }, kinds.MessageEvent); }); }
+  [STOP]([data, ports]) { later(() => { deliver(this, data, { ports }); }); }
 }
 handlers(MessagePort.prototype, ['message', 'messageerror', 'close']);
 { const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage'); define(MessagePort.prototype, 'onmessage', { ...d, set(f) { d.set.call(this, f); this.start(); } }); }
@@ -259,7 +257,7 @@ class BroadcastChannel extends EventTarget {
   constructor(name) { if (!arguments.length) refuse('a channel needs a name'); super(); define(this, 'name', { value: String(name), enumerable: true }); this[OF] = n.origin(); this[IN] = n.thisFrame(); S.channels.push(this); }
   postMessage(v) { if (this[STOP]) bad('the channel is closed', 'InvalidStateError'); cloned(v); for (const c of [...S.channels]) if (c !== this && c.name === this.name && c[OF] === this[OF] && n.isOpen(c[IN])) c[NOW](v, this[OF]); }
   close() { this[STOP] = true; drop(S.channels, this); }
-  [NOW](v, from) { const data = cloned(v); later(() => { if (!this[STOP]) fire(this, 'message', { data, origin: seenOrigin(from) }, kinds.MessageEvent); }); }
+  [NOW](v, from) { const data = cloned(v); later(() => { if (!this[STOP]) deliver(this, data, { origin: seenOrigin(from) }); }); }
 }
 handlers(BroadcastChannel.prototype, ['message', 'messageerror']);
 
@@ -284,14 +282,17 @@ function cloned(v, moved) {
       case 'Set': y = keep(new Set()); for (const w of [...x]) y.add(go(w)); return y;
       case 'ArrayBuffer': if (x.detached) bad('the bytes of this buffer were handed on', 'DataCloneError'); y = keep(new ArrayBuffer(x.byteLength)); new Uint8Array(y).set(new Uint8Array(x)); return y;
       case 'View': { const C = VIEWS[x[Symbol.toStringTag]]; return keep(C ? new C(go(x.buffer), x.byteOffset, x.length) : new DataView(go(x.buffer), x.byteOffset, x.byteLength)); }
-      case 'Error': y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); if (x[OF] && WRONGS[x.name] !== undefined) y = keep(new DOMException(x.message, x.name)); return y;
+      case 'Error': y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); if (!Object.hasOwn(x, 'message')) delete y.message; if ('cause' in x) define(y, 'cause', { value: go(x.cause), writable: true, configurable: true }); if (x[OF] && WRONGS[x.name] !== undefined) y = keep(new DOMException(x.message, x.name)); return y;
       case 'Boxed': return keep(Object(x.valueOf()));
       case 'File': return keep(new File([x[OF]], x.name, { type: x.type, lastModified: x.lastModified }));
       case 'Blob': return keep(new Blob([x[OF]], { type: x.type }));
       case 'DOMPoint': case 'DOMPointReadOnly': case 'DOMRect': case 'DOMRectReadOnly': case 'DOMMatrix': case 'DOMMatrixReadOnly': case 'DOMQuad': { const k = kindIn(x), C = G[k]; return keep(/Point|Rect/.test(k) ? new C(...x[OF]) : C[/Quad/.test(k) ? 'fromQuad' : 'fromMatrix'](x)); }
       case 'ImageData': return keep(new ImageData(go(x.data), x.width, x.height));
       case 'MessagePort': if (moved?.has(x)) { y = keep(movedPort(x)); moved.set(x, y); return y; } break;
-      case 'ImageBitmap': case 'Object': case '': case 'Arguments': y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;
+      case 'FileList': return keep(fixed([...x].map(go), FileList));
+      case 'OffscreenCanvas': if (moved?.has(x)) { y = keep(movedCanvas(x)); moved.set(x, y); return y; } break;
+      case 'ImageBitmap': if (!x[OF]) bad('the picture was closed', 'DataCloneError'); y = keep(copiedBitmap(x, moved?.has(x))); if (moved?.has(x)) moved.set(x, y); return y;
+      case 'Object': case '': case 'Arguments': y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;
     }
     if (typeof x[Symbol.toStringTag] !== 'string' || !(kindIn(x) in shown) && !['Promise', 'WeakMap', 'WeakSet', 'WeakRef'].includes(kindIn(x))) { y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y; }
     bad('this cannot be cloned', 'DataCloneError');

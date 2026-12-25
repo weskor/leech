@@ -181,17 +181,22 @@ function post(w, [v, o, moved], from) {
 }
 function message(v, to, moved, from) {
   const [data, ports] = copied(v, moved), origin = seenOrigin(n.origin(from)), source = windowOf(from);
-  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } const ev = trust(new kinds.MessageEvent('message', { origin, source, ports })); ev[OF].data = data; send(G, ev); });
+  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } deliver(G, data, { origin, source, ports }); });
 }
-// A copy of `v` and the ports that go along.
+// `undefined` stays what it is.
+function deliver(x, data, o) { const ev = trust(new kinds.MessageEvent('message', o)); ev[OF].data = data; send(x, ev); }
+// What can be handed over, and when.
+const HANDED = { MessagePort: x => !!x[OF], ArrayBuffer: x => !x.detached, ImageBitmap: x => !!x[OF], OffscreenCanvas: x => !x[OF]?.kind };
+// A copy of `v`, the ports that go along, and all that does but for buffers.
 function copied(v, moved) {
   const list = moved === undefined || moved === null ? [] : [...moved], went = new Map();
   if (new Set(list).size !== list.length) bad('something is handed over twice', 'DataCloneError');
-  for (const x of list) if (kindIn(x) === 'MessagePort' ? !x[OF] : x.detached || kindIn(x) !== 'ArrayBuffer' && kindIn(x) !== 'ImageBitmap') bad('this cannot be handed over', 'DataCloneError');
-  for (const x of list) if (kindIn(x) === 'MessagePort') went.set(x, null);
+  for (const x of list) if (x === null || typeof x !== 'object') refuse('only objects can be handed over'); else if (HANDED[kindIn(x)]?.(x) !== true) bad('this cannot be handed over', 'DataCloneError');
+  for (const x of list) if (kindIn(x) !== 'ArrayBuffer') went.set(x, null);
   const data = cloned(v, went);
   for (const x of list) if (kindIn(x) === 'ArrayBuffer' && !x.detached) x.transfer();
-  return [data, fixed(list.filter(x => went.has(x)).map(x => went.get(x) ?? movedPort(x)))];
+  const all = list.filter(x => went.has(x)).map(x => went.get(x) ?? cloned(x, new Map([[x, null]])));
+  return [data, Object.freeze(all.filter(x => kindIn(x) === 'MessagePort')), all];
 }
 
 // ── keys ──
