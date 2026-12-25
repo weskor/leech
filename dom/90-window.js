@@ -123,6 +123,7 @@ function turn() {
     if (motion) motion.step(t0);
     const l = frames; frames = [];
     for (const x of l) out(x.f, G, t0);
+    if (motion) motion.again();
     if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
   }
@@ -130,7 +131,7 @@ function turn() {
   if (idle.length && !soon.length && t0 >= restful) { restful = t0 + 4; const l = idling = idle; idle = []; for (const x of l) if (!x.gone) out(x.f, G, new IdleDeadline(WAIT, false)); }
   // What changed sets off, and gets its time.
   // What stands behind a script that has yet to come does not move before it did.
-  if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
+  if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); for (let k = 0; k < 5 && motion.settle(); k++) checkpoint(); }
   if (soon.length) return t0;
   let next = timers.length > first ? timers[first].at : -1;
   if (idle.length) next = next < 0 ? restful : Math.min(next, restful);

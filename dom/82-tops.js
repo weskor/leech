@@ -69,6 +69,7 @@ function showPopover(p, strict, source = null) {
   p[PATH] = kind; p[WAIT] = null; p[SPACED] = around;
   topmost.push(p);
   n.setBit(p, 128, true);
+  if (source) n.openedBy(p, source);
   if (p.localName === 'dialog') focusIn(p);
   else { const f = p.hasAttribute('autofocus') ? p : firstFocus(p, true); if (f) focusOn(f, false, null, f === p); }
   if (first && kind !== 'manual' && p.popover !== null) p[WAIT] = before;

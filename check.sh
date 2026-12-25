@@ -35,8 +35,6 @@ blood test --seeds 200 --engine native -k "frames that only paint" & tinted=$!
 blood test --seeds 1000 --engine native -k "styles that are shared" & shared=$!
 blood test --seeds 200 --engine native -k "a page changed by scripts" & changed=$!
 blood test --seeds 200 --engine native -k "a changed page has nothing" & left=$!
-# Layouts that take over what did not change, beside new ones; half of these in a frame.
-blood test --seeds 200 --engine native -k "that takes over" & taken=$!
 blood build -o leech
 # The library, called from C: the header has to say what the library has, and host.c checks what it promises.
 blood build cabi --emit cdylib --rt-prefix leech --emit-header bench/out/generated.h -o bench/out/libleech.so
@@ -54,4 +52,6 @@ pages=
 for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$pages $!"; done
 # Text in both directions has nothing to report.
 ./leech check bench/more/directions.html 1200 900 bench/fonts
-for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $modules $lived $hired $inked $shared $changed $left $shaken $tinted $taken; do wait "$job"; done
+for job in $pages $fuzz $values $sweep $drawn $seen $shaped $placed $labels $fonts $brotli $markup $shadows $moved $scripts $modules $lived $hired $inked $shared $changed $left $shaken $tinted; do wait "$job"; done
+# Layouts that take over what did not change, beside new ones; half of these in a frame. By itself, as those above take all the memory there may be.
+blood test --seeds 200 --engine native -k "that takes over"

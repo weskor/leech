@@ -28,6 +28,8 @@ priv struct Old {
     priv at: Vec<u32>, priv took: Vec<bool>,
     /// By element of the old page, which one it is now.
     priv to: Vec<u32>,
+    /// By element with a `::first-letter`: the frame from which to look on for the text it is in, or `NO_NODE` once that is there or there is no such rule.
+    priv letters: Map<u32, u32>,
 }
 
 /// Drops the styles that no frame has any more, and none had at the last look at what moves (`Page.before`). The others stay in their order.
@@ -93,7 +95,7 @@ priv fn take_up(mut f: Flow, mut spent: Option<Spent>) -> Set<str> {
 
 /// Whether a frame, or what is in it, goes by more than itself and the room it gets.
 priv fn stays_out(one: Frame, s: Style) -> bool {
-    one.grown_for >= 0.0 || one.shoved || one.torn || one.left_out || one.share_of != NO_NODE || one.via != NO_NODE || one.torn_in.len() + one.shares.len() + one.guests.len() + one.again.len() > 0
+    one.grown_for >= 0.0 || one.shoved || one.lent || one.torn || one.left_out || one.share_of != NO_NODE || one.via != NO_NODE || one.torn_in.len() + one.shares.len() + one.guests.len() + one.again.len() > 0
         || one.pieces + one.rules + one.outline > 0 || one.limit > 0 || one.stops || one.veiled || one.spread || one.left_over != HUGE || one.trim[0] || one.trim[1]
         || one.given_rows.len() + one.given_cols.len() + one.row_names.len() + one.col_names.len() > 0
         || s.container != "normal" || s.ties.len() + s.sums.len() + s.trail.len() > 0 || s.clamps || s.column_count > 0.0 || s.column_width != .Auto
@@ -137,10 +139,13 @@ priv fn compare_old(d: Dom, mut f: Flow, move was: Spent) {
         let one: view Frame = was.frames[k]
         let s: view Style = f.styles[one.style.to_u64()]
         odd.push(odd[k] + (if stays_out(one, s) { 1 } else { 0 }))
-        if one.node == NO_NODE || one.what == .Text || s.display != "list-item" || s.text.list_type == "none" || to[one.node.to_u64()] == NO_NODE { continue }
-        let now: u32 = to[one.node.to_u64()]
-        let nth: i64 = one.nth
-        if number_of(d, mut f, now) != nth { same[now.to_u64()] = false }
+        if one.node == NO_NODE || one.what == .Text || s.display != "list-item" || to[one.node.to_u64()] == NO_NODE { continue }
+        // Only a number can be another one by what is before it.
+        let (now, nth, kind): (u32, i64, str) = (to[one.node.to_u64()], one.nth, if one.mark == NO_NODE { s.text.list_type.clone() } else { f.styles[one.mark.to_u64()].text.list_type.clone() })
+        if nth == 0 && (is_symbol(kind) || kind == "none" || is_quoted(kind)) { continue }
+        // One that says something else has 0, and is laid out anew when it does so by a counter.
+        if one.mark != NO_NODE && f.styles[one.mark.to_u64()].content is .Some(_) { continue }
+        if number_before(d, mut f, now) != nth { same[now.to_u64()] = false }
     }
     let i: u64 = n
     while i > 1 { i -= 1; if !same[i] { same[d.nodes[i].parent.to_u64()] = false } }
@@ -154,7 +159,23 @@ priv fn compare_old(d: Dom, mut f: Flow, move was: Spent) {
     }
     f.frames = std.mem.take(mut was.spare)
     if f.frames.cap() < was.frames.len() { f.frames.reserve(was.frames.len() + was.frames.len() / 16 + 100) }
-    f.old.push(Old { was: move was, at: move at, took: Vec.filled<bool>(n, false), to: move to })
+    f.old.push(Old { was: move was, at: move at, took: Vec.filled<bool>(n, false), to: move to, letters: Map.new() })
+}
+
+/// The number of a list item before there are any frames.
+@inline(never)
+priv fn number_before(d: Dom, mut f: Flow, node: u32) -> i64 {
+    let known: Option<i64> = try f.numbers.get(node)
+    if known is .Some(n) { return n }
+    let way: Vec<u32> = []
+    let k: u32 = list_of(d, node)
+    while k != NO_NODE && k != 0 { way.push(k); k = d.nodes[k.to_u64()].parent }
+    let s: Style = plain_box("flow-root", TextStyle {})
+    let was: bool = f.css.keeping
+    f.css.keeping = true
+    while way.len() > 0 { s = f.css.style(d, way[way.len() - 1], "", .Some(s), .None); way.truncate(way.len() - 1) }
+    f.css.keeping = was
+    number_of(d, mut f, node, .None, s)
 }
 
 /// The frame `kid` and all in it are made.
@@ -164,7 +185,7 @@ priv fn ended(mut f: Flow, kid: u32) { f.frames[kid.to_u64()].ends = f.frames.le
 @inline(never)
 priv fn take_over(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Option<u32>) -> u32 {
     let at: u32 = f.old[0].at[k.to_u64()]
-    if at == NO_NODE || !fits_here(f, id, at, container) { return NO_NODE }
+    if at == NO_NODE || !fits_here(f, id, at, container) || wants_letter(d, mut f, id) { return NO_NODE }
     let last: [u64; 3] = [u64.MAX, u64.MAX, 1]
     let node: u64 = f.old[0].was.frames[at.to_u64()].node.to_u64()
     if node < f.old[0].was.last.len() { last = f.old[0].was.last[node] }
@@ -184,6 +205,32 @@ priv fn take_over(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: O
     kid
 }
 
+/// Whether a box around what comes next still looks for its first letter, which could be in there.
+@inline(never)
+priv fn wants_letter(d: Dom, mut f: Flow, id: u32) -> bool {
+    if !f.css.has_pseudo("first-letter") { return false }
+    let up: u32 = id
+    while up != NO_NODE {
+        let node: u32 = f.frames[up.to_u64()].node
+        if node != NO_NODE && node != 0 {
+            let from: u32 = f.old[0].letters.get(node) ?? (if f.css.speaks_of(d, node, "first-letter", holder_around(f, f.frames[up.to_u64()].up)) { up + 1 } else { NO_NODE })
+            while from != NO_NODE && from.to_u64() < f.frames.len() { from = if is_first(f, from, up) { NO_NODE } else { from + 1 } }
+            f.old[0].letters.insert(node, from)
+            if from != NO_NODE { return true }
+        }
+        up = f.frames[up.to_u64()].up
+    }
+    false
+}
+
+/// Whether a frame is text in the flow of `top`.
+priv fn is_first(f: Flow, id: u32, top: u32) -> bool {
+    if f.frames[id.to_u64()].what != .Text || blank(f.frames[id.to_u64()].text) { return false }
+    let k: u32 = id
+    while k != top && k != NO_NODE { if f.frames[k.to_u64()].out || floats(f, k) { return false }; k = f.frames[k.to_u64()].up }
+    true
+}
+
 /// Whether what is around a frame of the last layout is of the same kind as what is around it now.
 priv fn fits_here(f: Flow, id: u32, at: u32, container: Option<u32>) -> bool {
     let was: view Vec<Frame> = f.old[0].was.frames
@@ -191,7 +238,7 @@ priv fn fits_here(f: Flow, id: u32, at: u32, container: Option<u32>) -> bool {
     if one.node == NO_NODE || one.up == NO_NODE { return false }
     let s: view Style = f.styles[one.style.to_u64()]
     // Its height is a part of one outside, which boxes in it may ask for before it is laid out.
-    if asks_part(s.height) || (s.text.collapse == "collapse" && s.display.starts_with("table-")) { return false }
+    if asks_part(s.height) || (asks_part(s.max_height) && s.flex_wrap != "nowrap") || (s.text.collapse == "collapse" && s.display.starts_with("table-")) { return false }
     if one.what == .Block && !one.out && s.float == "none" && f.styles[was[one.up.to_u64()].style.to_u64()].display != f.look(id).display { return false }
     let mark: u64 = match container { .Some(k) => f.css.holders[k.to_u64()].mark, .None => 0 }
     let found: bool = false
@@ -248,6 +295,8 @@ priv fn part_from(mut f: Flow, id: u32) {
         f.frames[i].beside = [-1.0, -1.0]
         for k in f.frames[i].kids.clone() { if f.frames[k.to_u64()].replaced { f.frames[k.to_u64()].min_w = -1.0 } }
     }
+    // How wide an item is can go by the height of the box around it (`stretched`).
+    if f.frames[i].up != NO_NODE && f.look(f.frames[i].up).display is "flex" | "inline-flex" { f.frames[i].min_w = -1.0 }
     f.frames[i].given = .None
     f.frames[i].tall = -1.0
     if cell { f.frames[i].drop = 0.0 }
