@@ -30,8 +30,8 @@ class HTMLElement extends Element {
   set tabIndex(v) { this.setAttribute('tabindex', toInt(v, 32)); }
   get nonce() { return this[LISTS]?.nonce ?? this.getAttribute('nonce') ?? ''; }
   set nonce(v) { (this[LISTS] || (this[LISTS] = make(null))).nonce = String(v); }
-  get hidden() { return this.getAttribute('hidden') === 'until-found' ? 'until-found' : this.hasAttribute('hidden'); }
-  set hidden(v) { if (v) this.setAttribute('hidden', v === 'until-found' ? v : ''); else this.removeAttribute('hidden'); }
+  get hidden() { return isUntilFound(this.getAttribute('hidden')) ? 'until-found' : this.hasAttribute('hidden'); }
+  set hidden(v) { if (v) this.setAttribute('hidden', isUntilFound(v) ? 'until-found' : ''); else this.removeAttribute('hidden'); }
   get draggable() { const v = this.getAttribute('draggable'); return v === 'true' || (v !== 'false' && (this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href')))); }
   set draggable(v) { this.setAttribute('draggable', String(!!v)); }
   get spellcheck() { return this.getAttribute('spellcheck') !== 'false'; }
@@ -87,9 +87,10 @@ function numbered(attr, rest) {
   if (kind === '+' || kind === '>' || kind === '~') { const least = kind === '+' ? 0 : 1; return [function () { const v = wholeIn(this.getAttribute(attr)); return v >= least ? v : usual; }, function (v) { v = toInt(v, 32) >>> 0; if (v === 0 && kind === '>') bad('this cannot be 0', 'IndexSizeError'); this.setAttribute(attr, v < least || v > 2147483647 ? usual : v); }]; }
   return [function () { const v = wholeIn(this.getAttribute(attr)); return Number.isNaN(v) ? usual : v; }, function (v) { this.setAttribute(attr, toInt(v, 32)); }];
 }
+const SIGNS = /[?#@=]/;
 function reflect(C, text) {
   for (const word of text.split(' ')) {
-    const [, prop, how, rest] = /^(\w+)([?#@=]?)(.*)$/.exec(word), attr = ATTRS[prop] || prop.toLowerCase();
+    const at = word.search(SIGNS), prop = at < 0 ? word : word.slice(0, at), how = at < 0 ? '' : word[at], rest = at < 0 ? '' : word.slice(at + 1), attr = ATTRS[prop] || prop.toLowerCase();
     let get, set;
     if (how === '?') { get = function () { return this.hasAttribute(attr); }; set = function (v) { this.toggleAttribute(attr, !!v); }; }
     else if (how === '#') [get, set] = numbered(attr, rest);
@@ -99,14 +100,14 @@ function reflect(C, text) {
       get = function () { const s = this.getAttribute(attr); if (s === null) return none; const v = lowered(s); return words.includes(v) ? v : wrong; };
       if (none === null) set = function (v) { if (v === null || v === undefined) this.removeAttribute(attr); else this.setAttribute(attr, String(v)); };
     } else get = function () { return this.getAttribute(attr) ?? ''; };
-    define(C.prototype, prop, { get, set: set || function (v) { this.setAttribute(attr, String(v)); }, enumerable: true, configurable: true });
+    n.pair(C.prototype, prop, get, set || function (v) { this.setAttribute(attr, String(v)); });
   }
 }
 reflect(HTMLElement, 'title lang dir=,ltr,rtl,auto accessKey enterKeyHint inputMode autocapitalize inert? autofocus?');
 define(HTMLElement.prototype, 'translate', { get() { return this.getAttribute('translate') !== 'no'; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); }, enumerable: true, configurable: true });
 for (const k of 'Atomic AutoComplete Busy Checked ColCount ColIndex ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Required RoleDescription RowCount RowIndex RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText'.split(' ')) {
   const attr = 'aria-' + k.toLowerCase();
-  define(Element.prototype, 'aria' + k, { get() { return this.getAttribute(attr); }, set(v) { if (v === null) this.removeAttribute(attr); else this.setAttribute(attr, v); }, enumerable: true, configurable: true });
+  n.pair(Element.prototype, 'aria' + k, function () { return this.getAttribute(attr); }, function (v) { if (v === null) this.removeAttribute(attr); else this.setAttribute(attr, v); });
 }
 define(Element.prototype, 'role', { get() { return this.getAttribute('role'); }, set(v) { if (v === null) this.removeAttribute('role'); else this.setAttribute('role', v); }, enumerable: true, configurable: true });
 // Those that say it with elements: by their `id`, or by a script, as long as they are in a tree this one can see.
@@ -181,6 +182,7 @@ define(classes.HTMLBaseElement.prototype, 'href', { get() { return address(this.
 define(classes.HTMLTimeElement.prototype, 'dateTime', { get() { return this.getAttribute('datetime') ?? ''; }, set(v) { this.setAttribute('datetime', v); }, enumerable: true, configurable: true });
 
 // The parts of an address, on what has an `href`.
+const isUntilFound = v => typeof v === 'string' && v.toLowerCase() === 'until-found';
 const PARTS = ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
 function links(C) {
   define(C.prototype, 'origin', { get() { const u = URL.parse(this.href); return u ? u.origin : ''; }, enumerable: true, configurable: true });
@@ -230,7 +232,7 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get closedBy() { return closedBy(this); }
   set closedBy(v) { this.setAttribute('closedby', v); }
 });
-element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
+element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height');
 class HTMLMediaElement extends HTMLElement {

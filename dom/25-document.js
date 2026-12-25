@@ -8,18 +8,18 @@ class Document extends Node {
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(); }
   get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
   get documentURI() { return this.URL; }
-  get baseURI() { const b = this.querySelector('base[href]'); return (b && URL.parse(b.getAttribute('href'), n.address())?.href) || n.address(); }
+  get baseURI() { const b = this.querySelector('base[href]'); return (b && URL.parse(b.getAttribute('href'), n.near())?.href) || n.near(); }
   get compatMode() { return 'CSS1Compat'; }
   get characterSet() { return 'UTF-8'; }
   get charset() { return 'UTF-8'; }
   get inputEncoding() { return 'UTF-8'; }
   get contentType() { return this[IN]?.type ?? 'text/html'; }
   get doctype() { return n.kids(this).find(x => x.nodeType === 10) ?? null; }
-  get referrer() { return ''; }
+  get referrer() { return this === document ? n.referrer() : ''; }
   get domain() { return G.location.hostname; }
   get lastModified() { return new Date(0).toLocaleString(); }
   get readyState() { return this === document ? state : 'complete'; }
-  get defaultView() { return this === document ? G : null; }
+  get defaultView() { return this === document && n.thisFrame() >= 0 ? G : null; }
   get location() { return this === document ? G.location : null; }
   set location(v) { G.location.href = v; }
   get head() { return n.part(this, 'head'); }
@@ -45,14 +45,14 @@ class Document extends Node {
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
   get designMode() { return 'off'; }
-  get cookie() { return [...cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
-  set cookie(s) { setCookie(String(s)); }
+  get cookie() { if (n.origin() === 'null') bad('a page without an origin has no cookies', 'SecurityError'); return [...S.cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
+  set cookie(s) { if (n.origin() === 'null') bad('a page without an origin has no cookies', 'SecurityError'); setCookie(String(s)); }
   get fonts() { return fontSet; }
   get styleSheets() { return sheetsIn(this); }
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
   get timeline() { return { currentTime: n.clock() }; }
-  hasFocus() { return true; }
+  hasFocus() { return this === document && n.isAbove(n.typedIn()); }
   createElement(tag, o) {
     tag = String(tag);
     const d = customs.size > 0 && customs.get(tag.toLowerCase());
@@ -94,13 +94,14 @@ class Document extends Node {
   exitFullscreen() { return Promise.resolve(); }
   startViewTransition(f) { const o = typeof f === 'function' ? f : f?.update, done = Promise.resolve(o ? out(o) : undefined); return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {} }; }
   write(...list) {
+    if (this === document && (opened !== null || state !== 'loading')) { writePage(list.join('')); return; }
     // While a script of the page runs, what it writes comes right after it.
     if (this === document && current && state === 'loading') { const p = n.read(current.parentNode?.nodeType === 1 ? current.parentNode : this.body, list.join(''), true, true); current.after(p); return; }
-    n.missing('`document.write` after the page was read');
+    n.missing('`document.write` into a document without a window');
   }
   writeln(...list) { this.write(...list, '\n'); }
-  open() { n.missing('`document.open`'); return this; }
-  close() {}
+  open() { if (this === document) openPage(); else n.missing('`document.open` of a document without a window'); return this; }
+  close() { if (this === document) closePage(); }
 }
 listed(Document);
 // What is at a point of the window, as it is seen from a document or a shadow.

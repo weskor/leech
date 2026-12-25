@@ -120,9 +120,9 @@ double leech_live_run(uint64_t handle, double now);
 enum {
     /* [{"id":1,"kind":"file","url":"https://...","method":"GET","headers":"","body":""}]: what the page wants fetched since
        the last time, `headers` as lines of `name: value` and `body` in base64. Kinds are `file` (a sheet, font or picture),
-       `script`, `module` and `fetch`; each wants a leech_live_answer. `go` does not: the page wants to go to that address,
-       with `method` saying how: `get`, `replace`, `reload`, `back`, `open`, `download` or `post`. With `copy`
-       the page puts text on the clipboard, which stands in `url`. Nothing when there is none. */
+       `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a leech_live_answer.
+       `go` does not: the page wants to go to that address, with `method` saying how: `get`, `replace`, `reload`, `back`, `open`,
+       `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`. Nothing when there is none. */
     LEECH_ASKS = 5,
     /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
     LEECH_SAID = 6,
