@@ -4,7 +4,7 @@ let current = null, state = 'loading';
 const EVENTS = { event: 'Event', events: 'Event', htmlevents: 'Event', svgevents: 'Event', mouseevent: 'MouseEvent', mouseevents: 'MouseEvent', uievent: 'UIEvent', uievents: 'UIEvent' };
 for (const k of ['BeforeUnload', 'Composition', 'Custom', 'DeviceMotion', 'DeviceOrientation', 'Drag', 'Focus', 'HashChange', 'Keyboard', 'Message', 'Storage', 'Text', 'Touch']) EVENTS[(k + 'event').toLowerCase()] = k + 'Event';
 class Document extends Node {
-  constructor() { const d = n.page(null); d[IN] = { away: true, type: 'application/xml' }; return d; }
+  constructor() { const d = n.page(null, false); d[IN] = { away: true, type: 'application/xml' }; return d; }
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(); }
   get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
   get documentURI() { return this.URL; }
@@ -78,11 +78,12 @@ class Document extends Node {
   createRange() { return new Range(); }
   createTreeWalker(root, what, filter) { return new TreeWalker(WAIT, root, what, filter); }
   createNodeIterator(root, what, filter) { return new NodeIterator(WAIT, root, what, filter); }
-  importNode(x, deep) { return x.cloneNode(typeof deep === 'object' && deep ? !deep.selfOnly : !!deep); }
-  adoptNode(x) { if (x.nodeType === 9) bad('a document stays where it is', 'NotSupportedError'); if (x.parentNode) x.remove(); return x; }
+  static parseHTMLUnsafe(s) { if (!arguments.length) refuse('`parseHTMLUnsafe` takes a text'); const d = n.page(String(s), true); d[IN] = { away: true }; seeShades(d, true); return d; }
+  importNode(x, deep) { if (x.nodeType === 9 || n.isShadow(x)) bad('this cannot be brought into another document', 'NotSupportedError'); return x.cloneNode(typeof deep === 'object' && deep ? !deep.selfOnly : !!deep); }
+  adoptNode(x) { if (x.nodeType === 9) bad('a document stays where it is', 'NotSupportedError'); if (n.isShadow(x)) bad('a shadow stays with its host', 'HierarchyRequestError'); if (x.parentNode) x.remove(); return x; }
   getElementsByName(name) { name = String(name); return n.list(() => n.find(this, '[name]').filter(x => x.getAttribute('name') === name), NodeList.prototype); }
-  elementFromPoint(x, y) { const k = n.at(+x, +y); return k && seenAs(k, this); }
-  elementsFromPoint(x, y) { const l = []; for (let k = this.elementFromPoint(x, y); k; k = k.parentElement) l.push(k); return l; }
+  elementFromPoint(x, y) { return pointed(this, x, y); }
+  elementsFromPoint(x, y) { return allPointed(this, x, y); }
   caretRangeFromPoint() { return null; }
   caretPositionFromPoint() { return null; }
   getSelection() { return selection; }
@@ -94,7 +95,7 @@ class Document extends Node {
   startViewTransition(f) { const o = typeof f === 'function' ? f : f?.update, done = Promise.resolve(o ? out(o) : undefined); return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {} }; }
   write(...list) {
     // While a script of the page runs, what it writes comes right after it.
-    if (this === document && current && state === 'loading') { const p = n.read(current.parentNode?.nodeType === 1 ? current.parentNode : this.body, list.join(''), true); current.after(p); return; }
+    if (this === document && current && state === 'loading') { const p = n.read(current.parentNode?.nodeType === 1 ? current.parentNode : this.body, list.join(''), true, true); current.after(p); return; }
     n.missing('`document.write` after the page was read');
   }
   writeln(...list) { this.write(...list, '\n'); }
@@ -102,6 +103,9 @@ class Document extends Node {
   close() {}
 }
 listed(Document);
+// What is at a point of the window, as it is seen from a document or a shadow.
+function pointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); const k = from !== document && from.nodeType === 9 ? null : n.at(x, y); return k && seenAs(k, from); }
+function allPointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); return from !== document && from.nodeType === 9 ? [] : [...new Set(n.allAt(x, y).map(k => seenAs(k, from)))]; }
 handlers(Document.prototype, HANDLERS); handlers(Document.prototype, ['readystatechange', 'visibilitychange']);
 n.proto('#document', Document.prototype);
 

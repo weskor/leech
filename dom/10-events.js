@@ -33,8 +33,15 @@ class Event {
   composedPath() {
     const list = this[PATH], at = this[OF].currentTarget;
     if (!list || !at) return [];
-    // What is in a closed shadow stays there.
-    return list.filter(x => sees(at, x));
+    // What is in a closed shadow stays there, by how it all was when the event set out: `doors` has 1 for a closed shadow, 2 for a slot in one.
+    const doors = this[SPACED];
+    if (!doors) return [...list];
+    const i = list.indexOf(at), out = [at];
+    let deep = 0;
+    for (let k = list.length - 1; k >= i; k--) { deep += doors[k] & 1; if (k > i && doors[k] & 2) deep--; }
+    const walk = (k, step, into, from) => { for (let now = deep, most = deep; k >= 0 && k < list.length; k += step) { if (doors[k] & into) now++; if (now <= most) step < 0 ? out.unshift(list[k]) : out.push(list[k]); if (doors[k] & from) most = Math.min(most, --now); } };
+    walk(i - 1, -1, 1, 2); walk(i + 1, 1, 2, 1);
+    return out;
   }
   initEvent(type, bubbles, cancelable) {
     if (arguments.length === 0) refuse('an event without a type');
@@ -162,12 +169,6 @@ class EventTarget {
 tagged(listed(EventTarget));
 
 const isNode = x => x instanceof Node;
-// Whether `x` can be seen from `at`: not when it stands in a closed shadow that `at` is not in.
-function sees(at, x) {
-  if (!isNode(x)) return true;
-  for (let r = n.root(x, false); n.isShadow(r); r = n.root(r.host, false)) if (n.isClosed(r) && !(isNode(at) && within(at, r))) return false;
-  return true;
-}
 // Whether `at` is in the tree of `r`, or in a shadow in it.
 function within(at, r) { for (let k = n.root(at, false); ; k = n.root(k.host, false)) { if (k === r) return true; if (!n.isShadow(k)) return false; } }
 // What `x` looks like from `at`: the host, when it stands in a shadow that `at` is not in.
@@ -179,34 +180,35 @@ function wayOf(target, ev) {
   const list = [target], other = ev[OF].relatedTarget ?? null;
   let related = other && seenAs(other, target);
   if (other && related === target && target !== other) return null;
-  const aims = [target], others = [related], s = ev[OF];
+  const aims = [target], others = [related], doors = [0], s = ev[OF];
   if (isNode(target)) {
     const home = n.root(target, false);
     let at = target, aim = target;
     for (;;) {
-      let up;
+      let up, door = 0;
       if (n.isShadow(at)) { if (at === home && !s.composed) break; up = at.host; }
-      else { up = at.parentNode; if (up && up.nodeType === 1 && n.shadowOf(up)) up = slotOf(at) ?? up; }
-      if (!up) { if (at === document && s.type !== 'load') { list.push(G); aims.push(null); others.push(other && seenAs(other, G)); } break; }
+      else { up = at.parentNode; if (up && up.nodeType === 1 && n.shadowOf(up)) { const s = slotOf(at); if (s) { up = s; if (n.isClosed(n.root(s, false))) door = 2; } } }
+      if (!up) { if (at === document && s.type !== 'load') { list.push(G); aims.push(null); others.push(other && seenAs(other, G)); doors.push(0); } break; }
       if (other) related = seenAs(other, up);
       if (within(up, n.root(aim, false))) aims.push(null);
       else if (up === related) break;
       else aims.push(aim = up);
-      list.push(up); others.push(related); at = up;
+      if (n.isShadow(up) && n.isClosed(up)) door |= 1;
+      list.push(up); others.push(related); doors.push(door); at = up;
     }
   }
   // Afterwards what stands in a shadow is not to be found in the event.
   let last = aims.length - 1;
   while (!aims[last]) last--;
   const inside = x => isNode(x) && n.isShadow(n.root(x, false));
-  return { list, aims, others, hides: inside(aims[last]) || inside(others[last]) };
+  return { list, aims, others, doors: doors.some(x => x) ? doors : null, hides: inside(aims[last]) || inside(others[last]) };
 }
 
 function send(target, ev, act) {
   const s = ev[OF], way = wayOf(target, ev);
   if (!way) return true;
   const { list, aims, others } = way, last = list.length;
-  ev[PATH] = list;
+  ev[PATH] = list; ev[SPACED] = way.doors;
   // What a click does is known before anyone hears of it, as a box is ticked by then.
   const acts = act !== false && s.type === 'click' && ev instanceof MouseEvent ? startAction(s.bubbles ? list : [target]) : null;
   const other = s.relatedTarget;

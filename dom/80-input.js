@@ -14,13 +14,13 @@ function canFocus(x) {
 function lit(x, on, seen) {
   if (!x) return;
   n.setBit(x, 4, on); n.setBit(x, 8, on && seen);
-  for (let at = x; at; at = at.nodeType === 11 ? at.host : at.parentNode) if (at.nodeType === 1) n.setBit(at, 16, on);
+  for (let at = x; at; at = at.nodeType === 11 ? at.host : at.parentNode) if (at.nodeType === 1) n.setBit(at, 16, on); else if (at.host) n.setBit(at.host, 4, on);
 }
 // `always` is for a dialog, which takes the focus when nothing in it does. False when the element cannot have it.
 function focusOn(x, keys, o, always) {
   if (x) {
     const s = !canFocus(x) && !always && n.shadowOf(x);
-    if (s && s[IN] && s[IN].focus) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); }
+    if (s && n.shade(s, 1)) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); }
     if (!(always || canFocus(x)) || !n.measure(x, 6) || shutOut(x)) return false;
   }
   const old = focused;
@@ -103,7 +103,7 @@ function pointer(kind, x, y, button, mods) {
     pressed = { at: found, count: again, button };
     for (const y of upFrom(found)) n.setBit(y, 2, true);
     if (goes ? !n.off(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) return;
-    const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z)?.[IN]?.focus));
+    const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z) && n.shade(n.shadowOf(z), 1)));
     const label = !to && found.closest?.('label')?.control;
     if (!label) focusOn(to ?? null, false);
     if (to && button === 0) putCaret(to, x, y, again);

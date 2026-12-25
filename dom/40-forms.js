@@ -383,7 +383,7 @@ class CustomStateSet {
 listed(CustomStateSet); tagged(CustomStateSet);
 class ElementInternals {
   constructor(key, at) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = at; at[FACE] = this; this[IN] = new CustomStateSet(WAIT, at); this[NOW] = null; this[PATH] = {}; this[STOP] = ''; this[LISTS] = make(null); }
-  get shadowRoot() { return n.shadowOf(this[OF]); }
+  get shadowRoot() { const s = n.shadowOf(this[OF]); return s && n.shade(s, 16) ? s : null; }
   get states() { return this[IN]; }
   get form() { return (inForms(this), 1) && n.form(this[OF]); }
   get labels() { return (inForms(this), 1) && labelList(this[OF]); }

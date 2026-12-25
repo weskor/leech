@@ -96,7 +96,7 @@ function firstFocus(top, asked) {
   for (const x of n.kidElements(n.shadowOf(top) ?? top)) {
     if (x.hasAttribute('inert')) continue;
     const s = n.shadowOf(x);
-    if (!asked || x.hasAttribute('autofocus')) { if (canFocus(x) && n.measure(x, 6) && (asked || !(parseInt(x.getAttribute('tabindex'), 10) < 0))) return x; if (asked && s?.[IN]?.focus) return firstFocus(x, true) ?? firstFocus(x, false); }
+    if (!asked || x.hasAttribute('autofocus')) { if (canFocus(x) && n.measure(x, 6) && (asked || !(parseInt(x.getAttribute('tabindex'), 10) < 0))) return x; if (asked && s && n.shade(s, 1)) return firstFocus(x, true) ?? firstFocus(x, false); }
     if (asked && x.localName === 'dialog') continue;
     const y = firstFocus(x, asked);
     if (y) return y;

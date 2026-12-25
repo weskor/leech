@@ -211,11 +211,11 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
 });
 element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy sizes fetchPriority=auto,high,low disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } get sheet() { return this[WAIT] === 'load' ? sheetOf(this) : null; } });
 element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
-element('Template', 'template', 'shadowRootMode');
+element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootSlotAssignment=named,manual');
 element('Slot', 'slot', 'name', class extends HTMLElement {
   assignedNodes(o) { return o && o.flatten ? (n.isShadow(n.root(this, false)) ? slottedDeep(this) : []) : slotted(this); }
   assignedElements(o) { return this.assignedNodes(o).filter(x => x.nodeType === 1); }
-  assign(...list) { for (const x of list) if (!isNode(x) || (x.nodeType !== 1 && x.nodeType !== 3)) refuse('`assign` takes elements and texts'); const now = [...new Set(list)]; for (const x of this[OF] ?? []) if (!now.includes(x)) { n.putIn(x, null); x[SLOT] = undefined; } for (const x of now) { if (x[SLOT] && x[SLOT] !== this) x[SLOT][OF] = x[SLOT][OF].filter(y => y !== x); x[SLOT] = this; n.putIn(x, this); } this[OF] = now; const r = n.root(this, false); if (n.isShadow(r)) lookAtSlots(r); }
+  assign(...list) { for (const x of list) if (!isNode(x) || (x.nodeType !== 1 && x.nodeType !== 3)) refuse('`assign` takes elements and texts'); const now = [...new Set(list)]; for (const x of this[OF] ?? []) if (!now.includes(x)) { n.putIn(x, null); x[SLOT] = undefined; } const left = new Set(); for (const x of now) { if (x[SLOT] && x[SLOT] !== this) { left.add(n.root(x[SLOT], false)); x[SLOT][OF] = x[SLOT][OF].filter(y => y !== x); } x[SLOT] = this; n.putIn(x, this); } this[OF] = now; for (const r of left.add(n.root(this, false))) if (n.isShadow(r)) lookAtSlots(r); }
 });
 element('Details', 'details', 'name', class extends HTMLElement { get open() { return this.hasAttribute('open'); } set open(v) { this.toggleAttribute('open', !!v); } });
 element('Dialog', 'dialog', 'open?', class extends HTMLElement {

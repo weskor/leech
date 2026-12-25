@@ -119,7 +119,7 @@ function tellObservers() {
   observersWait = false;
   const slots = [...slotsWait];
   slotsWait.clear();
-  for (const w of [...watchers]) { const l = w.takeRecords(); if (l.length) out(w[OF], w, l, w); }
+  for (const w of watchers.filter(x => x[LISTS].length)) { const l = w.takeRecords(); if (l.length) out(w[OF], w, l, w); }
   for (const x of slots) fire(x, 'slotchange', { bubbles: true });
 }
 const settleObservers = () => false;
@@ -127,7 +127,10 @@ const settleObservers = () => false;
 // What Blood says after a change of the tree.
 function changed(came, went, set, changes) {
   for (let i = 0; i < changes.length; i += 9) { followChange(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 7], changes[i + 8]); if (watchers.length) record(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 6], changes[i + 7]); }
-  if (shaded) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && (changes[i + 6] === 'slot' || changes[i + 6] === 'name'))) slotsAround(changes[i + 1], changes[i] === 1);
+  if (shaded) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && (changes[i + 6] === 'slot' || changes[i + 6] === 'name'))) {
+    slotsAround(changes[i + 1], changes[i] === 1);
+    if (changes[i] === 0) for (const x of changes[i + 3] ?? []) if (x.nodeType === 1) for (const k of [x, ...n.tagged(x, 'slot')]) if (k.localName === 'slot') slotGone(k);
+  }
   for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); leftPage(x); react(x, 'disconnectedCallback'); }
   for (const x of came) {
     if (!x.isConnected) continue;

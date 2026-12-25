@@ -4,7 +4,7 @@ const XMLNS = 'http://www.w3.org/2000/xmlns/', XML = 'http://www.w3.org/XML/1998
 const NAMED_XML = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
 // A document from XML, or one that says what is wrong with it, as browsers do.
 function readXml(src, type) {
-  const doc = Object.setPrototypeOf(n.page(null), XMLDocument.prototype);
+  const doc = Object.setPrototypeOf(n.page(null, false), XMLDocument.prototype);
   doc[IN] = { type };
   let i = 0;
   const wrongAt = why => { const e = new Error(why); e.xml = true; e.line = src.slice(0, i).split('\n').length; throw e; };
@@ -98,17 +98,17 @@ class XMLDocument extends Document {}
 class DOMParser {
   parseFromString(s, type) {
     s = String(s); type = String(type);
-    if (type === 'text/html') return n.page(s);
+    if (type === 'text/html') return n.page(s, false);
     if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type)) refuse(`\`${type}\` is nothing this reads`);
     return readXml(s, type);
   }
 }
 class DOMImplementation {
   hasFeature() { return true; }
-  createHTMLDocument(title) { const d = n.page('<!doctype html>'); if (title !== undefined) { const t = n.element('title', 0); t.appendChild(n.text(String(title))); d.head.appendChild(t); } d[IN] = { away: true }; return d; }
+  createHTMLDocument(title) { const d = n.page('<!doctype html>', false); if (title !== undefined) { const t = n.element('title', 0); t.appendChild(n.text(String(title))); d.head.appendChild(t); } d[IN] = { away: true }; return d; }
   createDocument(space, name, type = null) {
     space = space === null || space === undefined ? null : String(space);
-    const d = Object.setPrototypeOf(n.page(null), XMLDocument.prototype);
+    const d = Object.setPrototypeOf(n.page(null, false), XMLDocument.prototype);
     d[IN] = { away: true, type: space === SPACES[0] ? 'application/xhtml+xml' : space === SPACES[1] ? 'image/svg+xml' : 'application/xml' };
     if (type) d.appendChild(type);
     if (name !== null && String(name) !== '') d.appendChild(Document.prototype.createElementNS.call(d, space, name));

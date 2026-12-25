@@ -11,6 +11,14 @@ priv const DRAWING: u8 = 1
 priv const FORMULA: u8 = 2
 priv const OTHER: u8 = 3
 
+/// Of a shadow: whoever focuses the host focuses what is in it, it is copied along with the host, it may be written out, it came from the
+/// markup and no script has asked for it yet, and an element of the page's own can reach it by its internals.
+const EAGER_FOCUS: u8 = 1
+const CLONABLE: u8 = 2
+const WRITABLE: u8 = 4
+const DECLARED: u8 = 8
+const KNOWN_INSIDE: u8 = 16
+
 pub struct Knot {
     sort: Sort = .Free,
     /// In small letters, also in a drawing: `spelled` gives the name as it is written there.
@@ -33,8 +41,9 @@ pub struct Knot {
     inner: u32 = NO_NODE,
     /// The template whose `inner` this is.
     within: u32 = NO_NODE,
-    /// `mode=closed` of a shadow.
+    /// `mode=closed` of a shadow, and what else was said of it when it was made: `EAGER_FOCUS` and the like.
     closed: bool = false,
+    traits: u8 = 0,
     /// What somebody typed or a script set, and whether something is ticked or chosen, once that differs from what is written.
     value: Option<str> = .None,
     ticked: Option<bool> = .None,
@@ -71,6 +80,8 @@ pub struct Doc {
     tops: Vec<u32> = [],
     /// The rules that scripts gave a page or a shadow of their own (`adoptedStyleSheets`), by its root.
     adopted: Vec<(u32, str)> = [],
+    /// Some shadow was made, so slots can change.
+    shaded: bool = false,
     /// How many wait for changes, and those changes.
     watched: u32 = 0,
     /// Ranges want to know at which place kids came and went.
@@ -200,18 +211,26 @@ fn Doc.text_of(d: Doc, k: u32) -> str {
     out
 }
 
-/// Another one like `k`, that stands nowhere. The shadow of an element does not come along, unless a template asks for that.
+/// Another one like `k`, that stands nowhere. The shadow of an element comes along only when it is `CLONABLE`, and then with all that is in it.
 fn Doc.twin(mut d: Doc, k: u32, deep: bool) -> u32 {
     let top: u32 = d.twin_one(k)
-    if !deep { return top }
     // From the outside in, with a list, as pages can go deep.
-    let todo: Vec<(u32, u32)> = [(k, top)]
+    let todo: Vec<(u32, u32, bool)> = [(k, top, deep)]
     while todo.len() > 0 {
-        let (from, to): (u32, u32) = todo[todo.len() - 1]
+        let (from, to, deep): (u32, u32, bool) = todo[todo.len() - 1]
         todo.truncate(todo.len() - 1)
-        for x in d.kids(from) { let y: u32 = d.twin_one(x); d.put(y, to, NO_NODE); todo.push((x, y)) }
+        let s: u32 = d.knots[from.to_u64()].shadow
+        if s != NO_NODE && d.knots[s.to_u64()].traits & CLONABLE != 0 {
+            let (closed, traits, by_hand): (bool, u8, bool) = (d.knots[s.to_u64()].closed, d.knots[s.to_u64()].traits, d.knots[s.to_u64()].by_hand)
+            let to_s: u32 = d.add_shadow(to, closed)
+            d.knots[to_s.to_u64()].traits = traits
+            d.knots[to_s.to_u64()].by_hand = by_hand
+            todo.push((s, to_s, true))
+        }
+        if !deep { continue }
+        for x in d.kids(from) { let y: u32 = d.twin_one(x); d.put(y, to, NO_NODE); todo.push((x, y, true)) }
         let (a, b): (u32, u32) = (d.knots[from.to_u64()].inner, d.knots[to.to_u64()].inner)
-        if a != NO_NODE && b != NO_NODE { todo.push((a, b)) }
+        if a != NO_NODE && b != NO_NODE { todo.push((a, b, true)) }
     }
     top
 }
@@ -244,7 +263,9 @@ fn Doc.forget(mut d: Doc, k: u32) {
 // ── from markup ─────────────────────────────────────────────────────────────────────────────
 
 /// The tree of a page. The first node is the document.
-fn doc_of(src: str) -> Doc {
+fn doc_of(src: str) -> Doc { doc_from(src, true) }
+/// `shades` says whether a template can be the shadow of what it stands in: not for what a script has read that did not ask for that.
+fn doc_from(src: str, shades: bool) -> Doc {
     let t: Tree = Tree { whole: true }
     t.d.nodes.push(Node { tag: "#document" })
     read_tags(src, true, mut t)
@@ -252,12 +273,12 @@ fn doc_of(src: str) -> Doc {
     let d: Doc = Doc { odd: std.mem.take(mut t.d.odd), too_deep: t.d.too_deep }
     let _ = d.add(Knot { sort: .Page, here: true })
     if t.type_name != "" { let k: u32 = d.add(Knot { sort: .Type, tag: lower(t.type_name) }); d.put(k, 0, NO_NODE) }
-    d.take_tree(mut t.d, 0, 0)
+    d.take_tree(mut t.d, 0, 0, shades)
     d
 }
 
 /// Moves what is in node `from` of a tree that was read into `to`.
-priv fn Doc.take_tree(mut d: Doc, mut t: Dom, from: u32, to: u32) {
+priv fn Doc.take_tree(mut d: Doc, mut t: Dom, from: u32, to: u32, shades: bool) {
     let todo: Vec<(u32, u32)> = [(from, to)]
     while todo.len() > 0 {
         let (k, into): (u32, u32) = todo[todo.len() - 1]
@@ -268,8 +289,12 @@ priv fn Doc.take_tree(mut d: Doc, mut t: Dom, from: u32, to: u32) {
             let n: Node = std.mem.replace(mut t.nodes[x.to_u64()], Node {})
             if n.tag == "" || n.tag == "#comment" { let y: u32 = d.add(Knot { sort: if n.tag == "" { .Text } else { .Comment }, text: move n.text, line: n.line }); d.put(y, into, NO_NODE); continue }
             let space: u8 = if n.tag == "svg" { DRAWING } else if n.tag == "math" { FORMULA } else { within }
-            if is_shadow(n) && within == HTML && d.knots[into.to_u64()].shadow == NO_NODE && d.can_shade(into) {
+            if shades && is_shadow(n) && within == HTML && d.knots[into.to_u64()].shadow == NO_NODE && d.can_shade(into) {
                 let s: u32 = d.add_shadow(into, lower(n.attr("shadowrootmode") ?? "") == "closed")
+                let traits: u8 = DECLARED | KNOWN_INSIDE
+                for (word, bit) in [("shadowrootdelegatesfocus", EAGER_FOCUS), ("shadowrootclonable", CLONABLE), ("shadowrootserializable", WRITABLE)] { if n.attr(word) is .Some(_) { traits = traits | bit } }
+                d.knots[s.to_u64()].traits = traits
+                d.knots[s.to_u64()].by_hand = lower(n.attr("shadowrootslotassignment") ?? "") == "manual"
                 t.nodes[x.to_u64()] = move n
                 todo.push((x, s))
                 continue
@@ -303,13 +328,14 @@ fn Doc.add_shadow(mut d: Doc, host: u32, closed: bool) -> u32 {
     let here: bool = d.knots[host.to_u64()].here
     let s: u32 = d.add(Knot { sort: .Piece, host, closed, here })
     d.knots[host.to_u64()].shadow = s
+    d.shaded = true
     d.turn += 1
     if here { d.seen += 1 }
     s
 }
 
 /// Reads a part of a page that goes into an element like `around`, and answers with a piece that holds it.
-fn Doc.read_piece(mut d: Doc, src: str, around: u32, line: u32) -> u32 {
+fn Doc.read_piece(mut d: Doc, src: str, around: u32, line: u32, shades: bool) -> u32 {
     let n: view Knot = d.knots[around.to_u64()]
     let out: u32 = NO_NODE
     let (tag, space): (str, u8) = if n.sort == .Element { (n.tag.clone(), n.space) } else { ("body", HTML) }
@@ -340,7 +366,7 @@ fn Doc.read_piece(mut d: Doc, src: str, around: u32, line: u32) -> u32 {
     // The language of the element around counts for what is in it.
     d.knots[out.to_u64()].space = space
     d.knots[out.to_u64()].tag = tag.clone()
-    d.take_tree(mut t.d, into, out)
+    d.take_tree(mut t.d, into, out, shades)
     d.knots[out.to_u64()].space = 0
     d.knots[out.to_u64()].tag = ""
     for x in t.d.odd { if d.odd.len() < 200 { d.odd.push(StyleText { text: x.text.clone(), line }) } }
@@ -384,23 +410,42 @@ fn Doc.push_open(d: Doc, k: u32, mut out: str) {
     out.push(">")
 }
 
-/// The markup of what is in `k`, or with `whole` of `k` itself.
 /// Notes a change, and when there are ranges the place of its first kid.
 fn Doc.tell(mut d: Doc, move c: Change) {
     if d.ranged && c.kind == 0 { let at: u32 = c.prev; while at != NO_NODE { c.place += 1; at = d.knots[at.to_u64()].prev } }
     d.changes.push(move c)
 }
 
-fn Doc.markup(d: Doc, k: u32, whole: bool) -> str {
+/// The markup of what is in `k`, or with `whole` of `k` itself.
+fn Doc.markup(d: Doc, k: u32, whole: bool) -> str { d.markup_with(k, whole, false, []) }
+
+/// The shadow of `k` when it is to be written out.
+priv fn Doc.shadow_shown(d: Doc, k: u32, all: bool, roots: Vec<u32>) -> u32 { let s: u32 = d.knots[k.to_u64()].shadow; if s != NO_NODE && (all && d.knots[s.to_u64()].traits & WRITABLE != 0 || roots.contains(s)) { s } else { NO_NODE } }
+
+/// The same with the shadows in `roots`, and with `all` those that may be written out.
+fn Doc.markup_with(d: Doc, k: u32, whole: bool, all: bool, roots: Vec<u32>) -> str {
     let out: str = ""
     // What is still to be written: a node, or with `true` its end tag.
     let todo: Vec<(u32, bool)> = []
-    if whole { todo.push((k, false)) } else { let from: u32 = if d.knots[k.to_u64()].inner != NO_NODE { d.knots[k.to_u64()].inner } else { k }; let list: Vec<u32> = d.kids(from); let i: u64 = list.len(); while i > 0 { i -= 1; todo.push((list[i], false)) } }
+    if whole { todo.push((k, false)) } else { let from: u32 = if d.knots[k.to_u64()].inner != NO_NODE { d.knots[k.to_u64()].inner } else { k }; let list: Vec<u32> = d.kids(from); let i: u64 = list.len(); while i > 0 { i -= 1; todo.push((list[i], false)) }; let s: u32 = d.shadow_shown(k, all, roots); if s != NO_NODE { todo.push((s, false)) } }
     while todo.len() > 0 {
         let (at, ends): (u32, bool) = todo[todo.len() - 1]
         todo.truncate(todo.len() - 1)
         let n: view Knot = d.knots[at.to_u64()]
-        if ends { out.push("</"); out.push(spelled(n)); out.push(">"); continue }
+        if ends { out.push("</"); out.push(if n.sort == .Piece { "template" } else { spelled(n) }); out.push(">"); continue }
+        if n.sort == .Piece && n.host != NO_NODE {
+            out.push("<template shadowrootmode=\""); out.push(if n.closed { "closed" } else { "open" }); out.push("\"")
+            if n.traits & EAGER_FOCUS != 0 { out.push(" shadowrootdelegatesfocus=\"\"") }
+            if n.traits & WRITABLE != 0 { out.push(" shadowrootserializable=\"\"") }
+            if n.by_hand { out.push(" shadowrootslotassignment=\"manual\"") }
+            if n.traits & CLONABLE != 0 { out.push(" shadowrootclonable=\"\"") }
+            out.push(">")
+            todo.push((at, true))
+            let list: Vec<u32> = d.kids(at)
+            let i: u64 = list.len()
+            while i > 0 { i -= 1; todo.push((list[i], false)) }
+            continue
+        }
         match n.sort {
             .Text => { let raw: bool = n.up != NO_NODE && d.knots[n.up.to_u64()].space == HTML && d.knots[n.up.to_u64()].tag is "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript"; if raw { out.push(n.text) } else { push_escaped(mut out, n.text, false) } },
             .Comment => if n.tag == "" { out.push("<!--"); out.push(n.text); out.push("-->") } else { out.push("<?"); out.push(n.tag); out.push(" "); out.push(n.text); out.push(">") },
@@ -412,6 +457,8 @@ fn Doc.markup(d: Doc, k: u32, whole: bool) -> str {
                 let list: Vec<u32> = d.kids(if n.inner != NO_NODE { n.inner } else { at })
                 let i: u64 = list.len()
                 while i > 0 { i -= 1; todo.push((list[i], false)) }
+                let s: u32 = d.shadow_shown(at, all, roots)
+                if s != NO_NODE { todo.push((s, false)) }
             },
             .Page | .Piece => { let list: Vec<u32> = d.kids(at); let i: u64 = list.len(); while i > 0 { i -= 1; todo.push((list[i], false)) } },
             .Free => {},
