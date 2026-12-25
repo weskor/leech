@@ -33,6 +33,7 @@ function focusOn(x, keys, o, always) {
 }
 // Tells the painter what is picked, or where someone types, right before the page is drawn.
 function pickedNow() {
+  glowNow();
   const at = focused?.isConnected ? focused : null;
   if (at && n.canType(at)) { const [a, b] = caretOf(at); if (a === b && at.readOnly) return n.pickNow(null); return n.pickNow(at, a, at, b, true, upper); }
   const r = selection[NOW]();

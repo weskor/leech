@@ -162,15 +162,15 @@ const upFor = x => { if (!isNode(x)) refuse('a range stands at nodes'); const up
 class Range extends AbstractRange {
   constructor() { super(WAIT); goAlong(this); }
   get commonAncestorContainer() { const o = this[OF]; let x = o.a; while (!x.contains(o.b)) x = x.parentNode; return x; }
-  setStart(x, k) { k = placeIn(x, k); const o = this[OF]; o.a = x; o.i = k; if (rootOf(x) !== rootOf(o.b) || compare(x, k, o.b, o.j) > 0) { o.b = x; o.j = k; } }
-  setEnd(x, k) { k = placeIn(x, k); const o = this[OF]; o.b = x; o.j = k; if (rootOf(x) !== rootOf(o.a) || compare(o.a, o.i, x, k) > 0) { o.a = x; o.i = k; } }
+  setStart(x, k) { k = placeIn(x, k); const o = this[OF]; glowMoved(); o.a = x; o.i = k; if (rootOf(x) !== rootOf(o.b) || compare(x, k, o.b, o.j) > 0) { o.b = x; o.j = k; } }
+  setEnd(x, k) { k = placeIn(x, k); const o = this[OF]; glowMoved(); o.b = x; o.j = k; if (rootOf(x) !== rootOf(o.a) || compare(o.a, o.i, x, k) > 0) { o.a = x; o.i = k; } }
   setStartBefore(x) { this.setStart(upFor(x), placeOf(x)); }
   setStartAfter(x) { this.setStart(upFor(x), placeOf(x) + 1); }
   setEndBefore(x) { this.setEnd(upFor(x), placeOf(x)); }
   setEndAfter(x) { this.setEnd(upFor(x), placeOf(x) + 1); }
-  collapse(start = false) { const o = this[OF]; if (start) { o.b = o.a; o.j = o.i; } else { o.a = o.b; o.i = o.j; } }
-  selectNode(x) { const up = upFor(x), k = placeOf(x); this[OF] = { a: up, i: k, b: up, j: k + 1 }; }
-  selectNodeContents(x) { placeIn(x, 0); this[OF] = { a: x, i: 0, b: x, j: sizeOf(x) }; }
+  collapse(start = false) { const o = this[OF]; glowMoved(); if (start) { o.b = o.a; o.j = o.i; } else { o.a = o.b; o.i = o.j; } }
+  selectNode(x) { const up = upFor(x), k = placeOf(x); this[OF] = { a: up, i: k, b: up, j: k + 1 }; glowMoved(); }
+  selectNodeContents(x) { placeIn(x, 0); this[OF] = { a: x, i: 0, b: x, j: sizeOf(x) }; glowMoved(); }
   cloneRange() { const r = new Range(); r[OF] = { ...this[OF] }; return r; }
   detach() {}
   comparePoint(x, k) { const o = this[OF]; if (!isNode(x)) refuse('a range stands at nodes'); if (rootOf(x) !== rootOf(o.a)) bad('it is in another tree', 'WrongDocumentError'); k = placeIn(x, k); return compare(x, k, o.a, o.i) < 0 ? -1 : compare(x, k, o.b, o.j) > 0 ? 1 : 0; }
@@ -254,12 +254,12 @@ function cutOut(o, take) {
   if (last) { if (isLetters(last)) some(o.b, 0, o.j); else part(last, { a: last, i: 0, b: o.b, j: o.j }); }
   return { p, at: take ? at : null, k };
 }
-// The boxes of what is in a range: of elements that are in it whole, and of the letters.
-function rectsIn(o) {
+// The boxes of what is in a range: of elements that are in it whole, and of the letters; with `words` of the letters only.
+function rectsIn(o, words) {
   const l = [], put = r => { for (let i = 0; i < r.length; i += 4) l.push(new DOMRect(r[i], r[i + 1], r[i + 2], r[i + 3])); };
   if (isText(o.a) && o.a === o.b) { put(n.letterRects(o.a, o.i, o.j)); return l; }
   let top = o.a; while (!top.contains(o.b)) top = top.parentNode;
-  const look = x => { if (isText(x)) { const from = x === o.a ? o.i : 0, to = x === o.b ? o.j : x.length; if (from < to && compare(x, to, o.a, o.i) > 0 && compare(x, from, o.b, o.j) < 0) put(n.letterRects(x, from, to)); } else if (x.nodeType === 1 && x !== top && inWhole(x, o)) put(n.rects(x)); else for (const k of n.kids(x)) look(k); };
+  const look = x => { if (isText(x)) { const from = x === o.a ? o.i : 0, to = x === o.b ? o.j : x.length; if (from < to && compare(x, to, o.a, o.i) > 0 && compare(x, from, o.b, o.j) < 0) put(n.letterRects(x, from, to)); } else if (!words && x.nodeType === 1 && x !== top && inWhole(x, o)) put(n.rects(x)); else for (const k of n.kids(x)) look(k); };
   look(top);
   return l;
 }
