@@ -126,7 +126,8 @@ enum {
        the last time, `headers` as lines of `name: value` and `body` in base64. Kinds are `file` (a sheet, font or picture),
        `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a leech_live_answer.
        `go` does not: the page wants to go to that address, with `method` saying how: `get`, `replace`, `reload`, `back`, `open`,
-       `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`. Nothing when there is none. */
+       `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`, and as HTML,
+       when it has that too, in `body`. Nothing when there is none. */
     LEECH_ASKS = 5,
     /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
     LEECH_SAID = 6,
@@ -134,7 +135,12 @@ enum {
     LEECH_ADDRESS = 7,
     LEECH_MARKUP = 8,
     /* What the last leech_live_script came to, as plain text. */
-    LEECH_RESULT = 9
+    LEECH_RESULT = 9,
+    /* {"cursor":"pointer","menu":false,"keyboard":"","enter":""}: what the page would like now, worked out each time. How the pointer
+       looks, by the names of CSS; whether the right button or the menu key was pressed and the page has no menu of its own for it; what
+       keys someone needs who types on the screen (`text`, `email`, `tel`, `url`, `search`, `decimal`, `numeric`, or `none` when the page has
+       its own; empty when nobody types), and what their Enter should say (`go`, `send` .. or empty). */
+    LEECH_HINTS = 10
 };
 
 /* As leech_ask, with LEECH_REPORT, LEECH_BOXES and those above. */
@@ -149,12 +155,27 @@ enum { LEECH_CONTROL = 1, LEECH_SHIFT = 2, LEECH_ALT = 4, LEECH_META = 8 };
 
 /* The pointer; `button` is 0 for the left one, 1 for the middle and 2 for the right. */
 bool leech_live_pointer(uint64_t handle, uint32_t kind, double x, double y, uint32_t button, uint32_t mods);
+/* A finger on the screen, with any number that stays the same as long as it is there. LEECH_LEAVE when it is taken away from the page. A tap is
+   a press of the left button as well, and a finger that moves scrolls, unless the page wants otherwise. */
+bool leech_live_touch(uint64_t handle, uint32_t kind, uint32_t id, double x, double y, uint32_t mods);
 bool leech_live_wheel(uint64_t handle, double x, double y, double dx, double dy, uint32_t mods);
 
 /* A key goes down or up; `key` and `code` as in KeyboardEvent, `code` may be empty. True when the page did something with it. */
 bool leech_live_key(uint64_t handle, bool down, const uint8_t *key, size_t key_len, const uint8_t *code, size_t code_len, uint32_t mods, bool again);
 /* Text that did not come from one key: pasted, or put together by an input method. */
 bool leech_live_text(uint64_t handle, const uint8_t *text, size_t len);
+
+/* Something for the next leech_live_paste or for what leech_live_drag brings: text of a `kind` such as `text/plain` or `text/html`, in UTF-8, or with a `name` a
+   file of that kind. Call it once for each. */
+bool leech_live_hand(uint64_t handle, const uint8_t *kind, size_t kind_len, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
+/* Pastes what was handed over, as control and V do; leech_live_key does not do so by itself and answers false for it. The page
+   hears of it first. True when something was done with it. */
+bool leech_live_paste(uint64_t handle);
+/* Something from outside, given with leech_live_hand, is dragged over the page: LEECH_MOVE for every place on the way, then LEECH_UP
+   when it is let go or LEECH_LEAVE when it goes away again. Answers with what letting go there does, or has done. What is dragged
+   from the page itself goes by leech_live_pointer, and leech_live_draw shows it under the pointer. */
+enum { LEECH_NOTHING = 0, LEECH_COPY = 1, LEECH_CARRY = 2, LEECH_LINK = 3 };
+uint32_t leech_live_drag(uint64_t handle, uint32_t kind, double x, double y, uint32_t mods);
 
 /* Runs a script as if it stood on the page. What it comes to is in LEECH_RESULT; when it goes wrong that is empty and LEECH_SAID
    has the error. */

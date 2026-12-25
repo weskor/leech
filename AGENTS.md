@@ -218,7 +218,7 @@ Done:
   findings only. `inspect` leaves out the browser's rules and custom properties that nothing on the element takes.
 - `field-sizing: content` makes a text field a control as wide as its text and a `<textarea>` a box with text in it. A `<select>` keeps the height it has otherwise, a few pixels more than Chromium's.
 - `control.blood`: what form controls show, how wide they are and their native look as Chromium's on Linux: text fields, buttons, lists, sliders, progress
-  bars, meters, file and colour fields. Fields for dates are plain text, with a report. A `<legend>` is placed by `place_legend` in `layout.blood`.
+  bars, meters, file and colour fields. Fields for dates are in `moment.blood`. A `<legend>` is placed by `place_legend` in `layout.blood`.
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
   transform moves it.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
@@ -240,7 +240,7 @@ Done:
   `sh bench/dom.sh`, which writes `dom_natives.blood` and `dom_code.blood`: the scripts as steps, read when leech is built (`js/pack.blood`), so that a page does not have to. What is missing calls `n.missing`, so that it is said.
 - `live_page.blood`: places and sizes, scrolled boxes (`Live.inner`, `slide`). Scrolled sideways, all boxes of the page are moved (`shift_page`), so `x` is that in the window everywhere; down, only what the window holds is. `live_style.blood`: `style`, `getComputedStyle`, sheets. `pick.blood`: what stands at a point, by painting one pixel with every box in its own number.
 - What `getComputedStyle` says of properties that are not in a `Style` as written comes from `UNHELD` in `live_style.blood` and a second look at the cascade (`quiet_word`); shorthands and other names from `joined_word`. Of 360 names on a plain `<div>` only `text-emphasis` is empty here and not in Chromium.
-- `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`; the clock is that of the page, so waiting takes no time.
+- `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`, `move|down|up X Y [MODS] [BUTTON]`, `touch down|move|up|leave X Y [ID]`, `hints`, `paste TEXT`, `hand KIND[@NAME] DATA`, `drag over|drop|leave X Y`, `motion off`; the clock is that of the page, so waiting takes no time.
 - `canvas.blood`: what a `<canvas>` can do, without anything of scripts: `Slate` is one with its pixels, pen, path and clips. A plain colour goes straight onto it, all else by way of a layer (`Slate.ink`). Text is shaped by a frame made for the moment
   (`shape_words`). A page gets 100 million pixels of layers (`MOST_INKED`), then a report. `live_canvas.blood` has what scripts call, and `dom/74-canvas.js` the classes: `2d` and `bitmaprenderer`, `Path2D`, `ImageData`, `ImageBitmap`, `OffscreenCanvas`. While a page is
   drawn its canvases hang in `Flow.pictures` with their pixels (`hang_slates`). `Doc.inked` counts drawings, so that the host knows there is something new without a new layout. No WebGL, no colours beyond sRGB, no `url()` in a `filter`.
@@ -253,6 +253,13 @@ Done:
 - `leech live` also opens a folder with a saved site: `saved.txt` in it has a line `ADDRESS<tab>STATUS<tab>FILE<tab>TYPE` for every file, the page first. Steps for those: `lost` lists what was asked for and is not there, `date MS` sets the clock (`App.starts`), as many
   sites show the year or how long ago something was, and take what the server wrote for a mistake when that differs.
 - Scripts of the parser wait for the sheets by `<link>` before them, and `defer` and modules for all. `rooted` in `live_page.blood` brings the page up to the tree without a layout, `laid` with one. There are no `ontouch…` handlers on purpose, as sites take those for a telephone.
+- `dom/81-editing.js`, `live_edit.blood`: `contenteditable`, undo (fields too), paste, `Selection.modify` and the few `execCommand`s that are there; no `<span>`s with styles. Steps over letters, words and lines are in Blood (`.walk`, `.around`, `.placeIn`, `.markRect`). The host hands over the clipboard with `App.hand`, then `App.paste`; control and V by
+  themselves answer false.
+- `dom/83-drag.js`, `live_drag.blood`: dragging. `Live.drag` is one for all windows. While something of the page is dragged, `App.pointer` moves it and Escape puts it back. From outside: `App.hand`, then `App.drag("over" | "drop" | "leave", ..)`, in C `leech_live_drag`.
+- `moment.blood` (what a field for dates shows, and its width), `live_card.blood` (what opens: a page of its own drawn over the window, one for all windows, `Card.pane`), `dom/84-dates.js` (typing in the parts, calendar, clock, colours). What is half typed is in `Doc.parts`. Scripts may open one only after someone did something (`spendAct`, `isActing`,
+  `navigator.userActivation`). Suggestions from a `<datalist>` are reported.
+- `dom/87-hands.js`, `live_hands.blood`: `App.touch` (a tap is told as a mouse too, `tap`), pointers that are held (`holders`, `settleHold`), the menu (`askMenu`), scrolling with the keys (`scrollKey`), and `App.hints` with `cursor`, `menu`, `keyboard` and `enter` (`LEECH_HINTS`, `leech_live_touch`). What a pointer leaves and enters goes through `crossing` and
+  `boundary` in `dom/80-input.js`; `unpress()` drops a press so that no click comes of it. No pens, no zoom with two fingers, no fling.
 - `live_pick.blood`: which letter stands where (`spots`), for what someone picks with the pointer, the place where they type, the arrow keys in a field and `Range.getClientRects`. Before a page is drawn `pickedNow` in `dom/80-input.js` says what is
   picked, `lit_now` makes `Lit`s of it, and `paint_lines` paints them behind and in the letters. Of 96 random presses, drags and double presses on a page the places were those of Chromium but for three double presses beside a line. The mark does not blink. Copying goes to
   the host as an errand `go` with the method `copy`; what is pasted comes in by `text`.
@@ -451,13 +458,14 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
+Of editors, random keys, 8 a run, with the same markup and selection as in Chromium: of 20 runs each ProseMirror, Tiptap and Lexical 20, Quill 18, a plain editable element 17; of 40 with CodeMirror 39. SortableJS: 12 of 12 random drags.
 Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements was the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
 Of 10 not seen before 9 came up at the first try. What was left then: `Worker`, and `Intl.DisplayNames`, which are there now, and WebGL, which is reported. The sites are not kept here.
 Of these and two more, later that day, with frames, workers and WebAssembly there: the elements are the same on 37 of 45, and on 43 less than 1% is off, as before but for Gatsby and mdBook. Reported as missing: WebGL. Boxes that are off were
 looked at on 11 of them: pictures that did not come, and arrows and code in fonts that are not here.
 
 Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983 and 2,325, `dom/ranges` 40,772 and 46, `dom/traversal` 1,598 and 12,
-`selection` 33,591 and 147, `dom/events` 630 and 87, `html/dom` 56,256 and 6,484 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,354 and 513, `custom-elements` 2,918 and 1,862 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
+`selection` 33,663 and 75, `dom/events` 719 and 55, `input-events` 2,228 and 1,037, `editing/other` 6,207 and 9,526 (some 7,400 of those about `<span>`s with styles, left out on purpose), `html/editing/dnd` 600 and 35, `pointerevents` 987 and 318, `uievents` 115 and 6, `html/dom` 56,256 and 6,484 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,354 and 513, `custom-elements` 2,918 and 1,862 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
 `shadow-dom` 8,731 and 70, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,510 and 387, `css/cssom-view` 1,069 and 752, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65, `the-iframe-element` 122 and 51, `intersection-observer` 299 and 83 (most of those about `trackVisibility`, which is reported), `browsers/windows` 20 and 44, `the-window-object` 96 and 91, `webmessaging` 87 and 45, `workers` 960 and 277 with 46 files that do not end (many need a server; its `.any.js` files run both in a page and in a worker),
 `WebCryptoAPI` 5,797 and 28,988 (keys with two halves). Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
@@ -516,6 +524,9 @@ and net, providers supplied by the host, a very fast cold start.
 
 ## Traps
 
+- `/// app:` and `/// dom:` comments are read in `live*.blood` only. In another file the function is silently missing, and `n.name` says that it is not supported.
+- Names at the top of `dom/*.js` are one scope with everything inside too, so take long ones. `blood test` does not run `bench/dom.sh`: without it the tests see the old scripts.
+- In tests without fonts letters stand lower than their box, so what is at a point can be the text of the line above.
 - When something is due and whether its time has come have to be the same sum: `t >= last + 16`, never `t - last >= 16`. By rounding a page once stood still for ever.
 - `leech live` lets 40 ms go by after every step, so a step is several frames. Don't time one frame with it.
 - A view of a local inside a loop often fails with `view_escapes`. Take an owned copy first:

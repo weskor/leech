@@ -95,7 +95,13 @@ const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect 
 for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
   ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
 kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 });
-kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() { return []; };
+kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() {
+  const s = this[OF];
+  if (!this.isTrusted || s.type !== 'pointermove') return [];
+  // Every move is told of by itself here, so there is only that one.
+  if (!s.itself) { const e = {}; for (const k in s) if (k in kinds.PointerEvent.prototype) e[k] = s[k]; s.itself = trust(new kinds.PointerEvent(s.type, e)); s.itself[OF].target = s.target; }
+  return [s.itself];
+};
 kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 for (const [k, v] of [['PIXEL', 0], ['LINE', 1], ['PAGE', 2]]) for (const o of [kinds.WheelEvent, kinds.WheelEvent.prototype]) define(o, 'DOM_DELTA_' + k, { value: v, enumerable: true });
@@ -105,7 +111,7 @@ withKeys('KeyboardEvent');
 define(kinds.KeyboardEvent.prototype, 'which', { get() { const s = this[OF]; return s.which || s.keyCode || s.charCode; }, configurable: true, enumerable: true });
 kind('InputEvent', 'UIEvent', { data: null, isComposing: false, inputType: '', dataTransfer: null, targetRanges: null });
 delete kinds.InputEvent.prototype.targetRanges;
-kinds.InputEvent.prototype.getTargetRanges = function getTargetRanges() { return [...(this[OF].targetRanges ?? [])]; };
+kinds.InputEvent.prototype.getTargetRanges = function getTargetRanges() { return this.isTrusted && !this.eventPhase ? [] : [...(this[OF].targetRanges ?? [])]; };
 kind('FocusEvent', 'UIEvent', { relatedTarget: null });
 kind('CompositionEvent', 'UIEvent', { data: '' });
 kind('TextEvent', 'UIEvent', { data: '' });
@@ -233,7 +239,7 @@ let hearing;
 define(G, 'event', { get() { return hearing; }, set(v) { define(G, 'event', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 function hearAt(at, target, related, ev, capture, phase) {
   const s = ev[OF], all = at[HEARS], list = all && all[s.type];
-  const written = !capture && at[OF] === undefined ? writtenHandler(at, s.type) : null;
+  const written = !capture && (at[OF] === undefined || isNode(at)) ? writtenHandler(at, s.type) : null;
   if (!list && !written) { if (s.trusted && all && OLDER[s.type] && all[OLDER[s.type]]) { const was = s.type; s.type = OLDER[was]; hearAt(at, target, related, ev, capture, phase); s.type = was; } return; }
   s.target = target;
   if (related) s.relatedTarget = related;
