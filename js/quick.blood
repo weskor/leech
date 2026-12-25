@@ -38,9 +38,64 @@ fn whole_at(n: f64) -> u64 { if n >= 0.0 && n < 4294967296.0 { let j: u64 = n.to
 @inline(always)
 fn easy_truth(v: Val) -> u32 { match v { .Bool(b) => if b { 1 } else { 0 }, .Num(n) => if n == n && n != 0.0 { 1 } else { 0 }, .Undef | .Null => 0, .Obj(_) => 1, _ => 2 } }
 
+/// The functions of the library that scripts call most, when they get what they usually get: `this` and the arguments are in `given`. `Hole` when it takes more than that.
+@inline(never)
+fn easy_native(mut h: Heap, more: u32, given: [Val]) -> Val {
+    let .Native { id, a, .. } = h.more[more.to_u64()] else { return .Hole }
+    if given.len < 2 { return .Hole }
+    if id >= N_MATH_FLOOR && id <= N_MATH_F16ROUND { return if given[1] is .Num(x) && a is .Num(k) { .Num(math_of(k.to_u32(), x)) } else { .Hole } }
+    if id is N_MATH_MAX | N_MATH_MIN {
+        if given.len != 3 { return .Hole }
+        if given[1] is .Num(x) && given[2] is .Num(y) && x == x && y == y && !(x == 0.0 && y == 0.0) { return .Num(if (x > y) == (id == N_MATH_MAX) { x } else { y }) }
+        return .Hole
+    }
+    if id == N_STRING_PROTOTYPE_CHARCODEAT {
+        let .Str(t) = given[0] else { return .Hole }
+        let .Num(n) = given[1] else { return .Hole }
+        if !(n >= 0.0) || h.texts[t.to_u64()].left != NOTHING { return .Hole }
+        let k: u64 = n.to_u64()
+        let text: view Text = h.texts[t.to_u64()]
+        if k >= text.len.to_u64() { return .Num(std.f64.NAN) }
+        return .Num(if k < text.narrow.len() { text.narrow[k].to_f64() } else { text.wide[k].to_f64() })
+    }
+    if id == N_ARRAY_PROTOTYPE_PUSH {
+        let .Obj(o) = given[0] else { return .Hole }
+        let i: u64 = o.to_u64()
+        let t: view Thing = h.things[i]
+        if t.kind != .Array || t.shut || t.fixed || t.hooked || t.len.to_u64() != t.items.len() { return .Hole }
+        for v in given[1..given.len] { h.things[i].items.push(v) }
+        h.fresh += 16 * (given.len - 1)
+        h.things[i].len = h.things[i].items.len().to_u32()
+        return .Num(h.things[i].len.to_f64())
+    }
+    .Hole
+}
+
+@inline(never)
+fn new_closure(mut h: Heap, p: Program, s: [Val], from: (u32, u64, u64), k: Found) -> u32 {
+    let (code, base, func): (u32, u64, u64) = from
+    let one: view Code = p.codes[code.to_u64()]
+    let items: Vec<Val> = Vec.with_capacity<Val>(one.cells.len())
+    for (near, j) in one.cells { items.push(if near { s[base + j.to_u64()] } else { h.things[func].items[j.to_u64()] }) }
+    h.add(Thing { kind: .Closure, proto: k.holder, shape: k.shape, items: move items, len: code, green: true })
+}
+
 /// `+` for texts, and numbers with texts; nothing for anything else.
 @inline(never)
 fn easy_join(mut h: Heap, v: Val, w: Val) -> Val {
+    // A short text and a whole number, as in `'k' + i`.
+    if v is .Str(t) && w is .Num(n) && n >= 0.0 && n < 4294967296.0 && n == std.f64.floor(n) && h.texts[t.to_u64()].left == NOTHING && h.texts[t.to_u64()].wide.len() == 0 && h.texts[t.to_u64()].len < 30 {
+        let many: u64 = h.texts[t.to_u64()].narrow.len()
+        let k: u64 = n.to_u64()
+        let long: u64 = 1
+        let upto: u64 = 10
+        while k >= upto { upto *= 10; long += 1 }
+        if many == 0 && long == 1 { return .Str(h.ones[k + 48]) }
+        let out: Vec<u8> = Vec.with_capacity<u8>(many + long)
+        out.append_copy(h.texts[t.to_u64()].narrow)
+        while upto > 1 { upto /= 10; out.push((k / upto % 10 + 48).to_u8()) }
+        return .Str(h.text_in(Text { narrow: move out, len: (many + long).to_u32() }))
+    }
     let (a, b): (u32, u32) = (match v { .Str(k) => k, .Num(n) => if w is .Str(_) { h.number_word(n) } else { NOTHING }, _ => NOTHING }, match w { .Str(k) => k, .Num(n) => if v is .Str(_) { h.number_word(n) } else { NOTHING }, _ => NOTHING })
     if a == NOTHING || b == NOTHING { return .Undef }
     if h.join(a, b) is .Some(k) { .Str(k) } else { .Undef }
@@ -92,6 +147,35 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
             .LoadOut => { let .Cell(k) = h.things[func].items[a.to_u64()] else { break }; s[top] = apart(h.cells[k.to_u64()]); top += 1 },
             .StoreOut => { let .Cell(k) = h.things[func].items[a.to_u64()] else { break }; top -= 1; h.cells[k.to_u64()] = apart(s[top]) },
             .NewHole => s[base + a.to_u64()] = .Hole,
+            .Object => {
+                let k: Found = p.found[b.to_u64()]
+                if k.holder == NOTHING { break }
+                let made: u32 = h.add(Thing { kind: .Plain, proto: k.holder, shape: k.shape, slots: Vec.with_capacity<Val>(a.to_u64()) })
+                s[top] = .Obj(made)
+                top += 1
+            },
+            .Array => {
+                let k: Found = p.found[b.to_u64()]
+                if k.holder == NOTHING { break }
+                let from: u64 = top - a.to_u64()
+                let made: u32 = h.add(Thing { kind: .Array, proto: k.holder, shape: k.shape, items: s[from..top].to_vec(), len: a })
+                s[from] = .Obj(made)
+                top = from + 1
+            },
+            .Closure => {
+                let k: Found = p.found[b.to_u64()]
+                if k.holder == NOTHING { break }
+                let made: u32 = new_closure(mut h, p, s, (a, base, func), k)
+                s[top] = .Obj(made)
+                top += 1
+            },
+            .Push => {
+                let .Obj(o) = s[top - 2] else { break }
+                top -= 1
+                h.fresh += 16
+                h.things[o.to_u64()].items.push(s[top])
+                h.things[o.to_u64()].len += 1
+            },
             .NeedObject => if is_missing(s[top - 1]) { break },
             .Try => { tries.push(Catcher { frame: f, at: a.to_u64(), height: top }) },
             .EndTry => { let n: u64 = tries.len(); tries.truncate(n - 1) },
@@ -300,6 +384,15 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
             .Call => {
                 let bottom: u64 = top - a.to_u64() - 2
                 let .Obj(o) = s[bottom] else { break }
+                if h.things[o.to_u64()].kind == .Func && fuel > 1 {
+                    let v: Val = easy_native(mut h, h.things[o.to_u64()].more, s[bottom + 1..top])
+                    if v == .Hole { break }
+                    fuel -= 1
+                    s[bottom] = v
+                    top = bottom + 1
+                    at += 1
+                    continue
+                }
                 if h.things[o.to_u64()].kind != .Closure || f > 9990 || fuel <= 1 || h.fresh > h.limit { break }
                 let code: u32 = h.things[o.to_u64()].len
                 let one: view Code = p.codes[code.to_u64()]
