@@ -411,7 +411,8 @@ function makeMotion() {
   }
   const stop = s => { cancel(s); off(s); };
   function turn([, el, code, name, met, was, now, to]) {
-    const r = transit(el, code, name), m = n.runsOn(el, code, name), can = m && Math.max(m[0], 0) + m[1] > 0 && (met || m[3]);
+    let r = transit(el, code, name); if (r && stateOf(r) === 'finished') { tell(r, false); r = undefined; }
+    const m = n.runsOn(el, code, name), can = m && Math.max(m[0], 0) + m[1] > 0 && (met || m[3]);
     if (r) {
       const p = farOf(r).p ?? 0;
       if (now === null) now = `${name}:${n.customBetween(name, r.css.from.slice(name.length + 1), r.css.to.slice(name.length + 1), p)}`;
