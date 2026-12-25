@@ -1,4 +1,4 @@
-// `Intl`, small: English in full; of Dutch, German, French, Spanish, Italian and Portuguese the numbers, money, dates, lists and plurals; Greenwich time and zones as `+01:00`. Whatever else is asked
+// `Intl`, small: English in full; of Dutch, German, French, Spanish, Italian and Portuguese the numbers, money, dates, lists and plurals, and the commonest names of time zones. Whatever else is asked
 // for is said, and comes out as in English. Right is what ICU makes of it. All but the first lines is read when a page first asks for it (`later`), so it costs other pages nothing.
 
 const Later = Function;
@@ -258,20 +258,58 @@ function makeSpeech() {
       }
       if (timeStyle) { f.hour = f.minute = N; if (timeStyle !== 'short') { f.second = N; if (timeStyle !== 'medium') f.timeZoneName = timeStyle === 'full' ? 'long' : 'short'; } }
     } else if (!(need & 1 && (f.weekday || f.year || f.month || f.day)) && !(need & 2 && (f.dayPeriod || f.hour || f.minute || f.second || f.fractionalSecondDigits))) { if (usual & 1) f.year = f.month = f.day = N; if (usual & 2) f.hour = f.minute = f.second = N; }
-    for (const k of ['era', 'dayPeriod', 'timeZoneName']) if (f[k] && !english(L) && (f[k] !== 'short' || k !== 'timeZoneName')) n.missing(`\`${k}\` (${f[k]}) in \`${tag}\``);
+    for (const k of ['era', 'dayPeriod']) if (f[k] && !english(L)) n.missing(`\`${k}\` (${f[k]}) in \`${tag}\``);
     if (f.day && f.year && !f.month || f.hour && f.second && !f.minute || f.month && f.weekday && !f.day) n.missing(`a date with only \`${Object.keys(f).join('`, `')}\``);
     if (f.hour) s.hourCycle = h12 === undefined ? hc ?? (L.half ? 'h12' : 'h23') : h12 ? 'h12' : 'h23';
     s.pattern = patternOf(s, f);
     return s;
   }
+  // The name of a zone, and how many minutes it is ahead when that is always the same.
   function zoneOf(z) {
-    if (z === undefined) return ['UTC', 0];
+    if (z === undefined) z = n.zone();
     z = String(z);
     const m = /^([+-])([01]\d|2[0-3]):?([0-5]\d)?$/.exec(z), t = m && +m[2] * 60 + +(m[3] ?? 0);
     if (m) return [`${t ? m[1] : '+'}${m[2]}:${m[3] ?? '00'}`, m[1] === '-' ? -t : t];
-    if (!/^(utc|gmt|uct|est|mst|hst|cet|met|eet|wet|prc|roc|rok|[a-z]{3}\d[a-z]{3}|[a-z][\w+-]*(\/[a-z][\w+-]*)+)$/i.test(z)) wrong(`\`${z}\` is no time zone`);
-    if (!/^(etc\/)?(utc|gmt)$/i.test(z)) n.missing(`the time zone \`${z}\`, other than Greenwich time,`);
-    return ['UTC', 0];
+    const name = n.zoneNamed(z) ?? wrong(`\`${z}\` is no time zone`);
+    return [name, name === 'UTC' ? 0 : undefined];
+  }
+  // Short names for winter, for summer and for both, in the languages that have them.
+  const EUROPE = 'Central_European:CET:CEST:CET Eastern_European:EET:EEST:EET Western_European:WET:WEST:WET', MEAN = ' Greenwich_Mean:GMT::';
+  const STATES = 'Eastern:EST:EDT:ET Central:CST:CDT:CT Mountain:MST:MDT:MT Pacific:PST:PDT:PT Atlantic:AST:ADT:AT Alaska:AKST:AKDT:AKT Hawaii-Aleutian:HAST:HADT:HAT' + MEAN;
+  const BRIEF = new Map([[US, STATES], [GB, EUROPE + MEAN + ' Gulf:GST::'], [LANGS.nl, `${EUROPE} ${STATES}`], [de, 'Central_European:MEZ:MESZ:MEZ Eastern_European:OEZ:OESZ:OEZ Western_European:WEZ:WESZ:WEZ'], [es, EUROPE + MEAN], [it, EUROPE], [pt, 'Brasilia:BRT:BRST: Amazon:AMT:AMST: Acre:ACT:ACST:']]);
+  // Long ones in other languages than English: how winter, summer and both are said, the zones of Europe and North America, and four by themselves.
+  const FAR = new Map([
+    [LANGS.nl, 'standaard|zomer|;Midden-Europese ~tijd|Oost-Europese ~tijd|West-Europese ~tijd|Eastern-~tijd|Central-~tijd|Mountain-~tijd|Pacific-~tijd;gecoördineerde wereldtijd|Greenwich Mean Time|Britse zomertijd|Ierse standaardtijd'],
+    [de, 'Normalzeit|Sommerzeit|Zeit;Mitteleuropäische ~|Osteuropäische ~|Westeuropäische ~|Nordamerikanische Ostküsten-~|Nordamerikanische Zentral-~|Rocky-Mountains-~|Nordamerikanische Westküsten-~;Koordinierte Weltzeit|Mittlere Greenwich-Zeit|Britische Sommerzeit|Irische Sommerzeit'],
+    [fr, 'heure normale|heure d’été|heure;~ d’Europe centrale|~ d’Europe de l’Est|~ d’Europe de l’Ouest|~ de l’Est nord-américain|~ du centre nord-américain|~ des Rocheuses|~ du Pacifique nord-américain;temps universel coordonné|heure moyenne de Greenwich|heure d’été britannique|heure d’été irlandaise'],
+    [es, 'hora estándar|hora de verano|hora;~ de Europa central|~ de Europa oriental|~ de Europa occidental|~ oriental|~ central|~ de las Montañas Rocosas|~ del Pacífico;tiempo universal coordinado|hora del meridiano de Greenwich|hora de verano británica|hora de verano de Irlanda'],
+    [it, 'Ora standard|Ora legale|Ora;~ dell’Europa centrale|~ dell’Europa orientale|~ dell’Europa occidentale|~ orientale USA|~ centrale USA|~ Montagne Rocciose USA|~ del Pacifico USA;Tempo coordinato universale|Ora del meridiano di Greenwich|Ora legale del Regno Unito|Ora legale dell’Irlanda'],
+    [pt, 'Horário Padrão|Horário de Verão|Horário;~ da Europa Central|~ da Europa Oriental|~ da Europa Ocidental|~ do Leste|~ Central|~ das Montanhas|~ do Pacífico;Horário Universal Coordenado|Horário do Meridiano de Greenwich|Horário de Verão Britânico|Horário Padrão Irlandês'],
+  ]);
+  const LANDS = 'Central European|Eastern European|Western European|Eastern|Central|Mountain|Pacific'.split('|'), ALONE = ['Coordinated Universal Time', 'Greenwich Mean Time', 'British Summer Time', 'Irish Standard Time'];
+  // One of the English names as the language has it; `k` is 0 in winter, 1 in summer and 2 for both.
+  function zoneSaid(s, name, k) {
+    if (!name || english(s.L)) return s.L === GB ? name.replace('St. ', 'St ') : name;
+    const [how, lands, alone] = FAR.get(s.L).split(';').map(x => x.split('|')), i = ALONE.indexOf(name), at = LANDS.indexOf(name.replace(/( Standard| Summer| Daylight)? Time$/, ''));
+    if (i >= 0) return alone[i];
+    if (at >= 0) return lands[at].replace('~', how[k]).replace(/(küsten|Zentral)-Zeit/, '$1zeit');
+    n.missing(`the name of the time zone \`${name}\` in \`${s.locale}\` (it is the English one)`);
+    return name;
+  }
+  function zoneText(s, w, t) {
+    const { L, timeZone } = s, long = w.startsWith('long'), a = Math.abs(t.ahead) / 6e4, h = Math.floor(a / 60), m = Math.floor(a % 60), sec = Math.round(a * 60 % 60);
+    const offset = `${L === fr ? 'UTC' : 'GMT'}${t.ahead < 0 ? L === fr ? '−' : '-' : '+'}${long ? `${two(h)}:${two(m)}` : h + (m || sec ? ':' + two(m) : '')}${sec ? ':' + two(sec) : ''}`;
+    if (w.endsWith('Offset') || /^([+-]|Etc)|\d/.test(timeZone)) return offset;
+    if (timeZone === 'UTC') return w === 'short' ? 'UTC' : w === 'long' ? zoneSaid(s, ALONE[0], 0) : offset;
+    const [std, summer, both, place, inner, how, now] = n.zoneWords(timeZone, t.at), stem = std.replace(/( Standard)? Time$/, '').replaceAll(' ', '_');
+    const row = long ? undefined : L === US && timeZone === 'Pacific/Honolulu' ? ['', 'HST', 'HDT', 'HST'] : words(BRIEF.get(L) ?? '').map(x => x.split(':')).find(x => x[0] === stem);
+    const name = k => long ? zoneSaid(s, [std, summer, both][k], k) : k === 1 && summer === 'British Summer Time' ? L === GB && 'BST' : [std, summer, std][k] && row?.[k + 1];
+    if (!w.endsWith('Generic')) return name(now ? 1 : 0) || offset;
+    // `Central European Time`; where the clocks are never moved the name for winter; and by the place when there is no such name.
+    const winter = (how === '0' || how === '3') && name(0), all = winter || name(2);
+    if (all && (how < '2' || all !== name(2))) return all;
+    if (!english(L)) n.missing(`the name of the ${all ? `place \`${inner}` : `time zone \`${place} Time`}\` in \`${s.locale}\` (it is the English one)`);
+    return all ? `${all} (${inner})` : `${L === GB ? place.replace('St. ', 'St ') : place} Time`;
   }
   // The pieces of a date in order: texts, and `[part, width]`s; a third says that it does not stand alone.
   function patternOf(s, f) { const a = datePattern(s, f), b = timePattern(s, f); return a.length && b.length ? [...a, joint(s.L, f), ...b] : [...a, ...b]; }
@@ -303,18 +341,19 @@ function makeSpeech() {
   function whenOf(s, t) {
     t = t === undefined ? Date.now() : Number(t);
     if (!(Math.abs(t) <= 864e13)) wrong('this is no time');
-    const d = new Date(t + s.shift * 6e4), y = d.getUTCFullYear(), hour = d.getUTCHours();
-    return { full: y, year: y > 0 ? y : 1 - y, month: d.getUTCMonth(), day: d.getUTCDate(), weekday: d.getUTCDay(), noon: hour < 12, hour, minute: d.getUTCMinutes(), second: d.getUTCSeconds(), fractionalSecond: d.getUTCMilliseconds() };
+    const ahead = s.shift === undefined ? n.zoneAhead(s.timeZone, t) : s.shift * 6e4, d = new Date(t + ahead), y = d.getUTCFullYear(), hour = d.getUTCHours();
+    return { at: t, ahead, full: y, year: y > 0 ? y : 1 - y, month: d.getUTCMonth(), day: d.getUTCDate(), weekday: d.getUTCDay(), noon: hour < 12, hour, minute: d.getUTCMinutes(), second: d.getUTCSeconds(), fractionalSecond: d.getUTCMilliseconds() };
   }
   const two = k => String(k).padStart(2, '0');
-  function fieldText({ L, hourCycle, shift }, [k, w, amid], t) {
+  function fieldText(s, [k, w, amid], t) {
+    const { L, hourCycle } = s;
     let v = t[k]; const h = t.hour;
     if (k === 'month') { if (w === N || w === TWO) v++; else { const long = words(L.months)[v]; return w === 'long' ? long : w === 'narrow' ? long[0].toUpperCase() : L.short && (amid || L !== de) ? words(L.short)[v] : L.sept && v === 8 ? L.sept : long.slice(0, 3) + (L.dots ?? ''); } }
     if (k === 'weekday') { const long = words(L.days)[v]; return w === 'long' ? long : w === 'narrow' ? L === es && v === 3 ? 'X' : long[0].toUpperCase() : long.slice(0, L.day) + (L === de && amid ? '.' : L.dot ?? ''); }
     if (k === 'era') return (w === 'long' ? ['Before Christ', 'Anno Domini'] : w === 'short' ? ['BC', 'AD'] : 'BA')[t.full > 0 ? 1 : 0];
     if (k === 'dayPeriod') return !w ? words(L.halves)[h < 12 ? 0 : 1].replace('~', ' ') : h === 12 ? w === 'narrow' ? 'n' : 'noon' : h < 12 ? 'in the morning' : h < 18 ? 'in the afternoon' : h < 21 ? 'in the evening' : 'at night';
     if (k === 'fractionalSecond') return String(v).padStart(3, '0').slice(0, w);
-    if (k === 'timeZoneName') { const a = Math.abs(shift), h = Math.floor(a / 60), m = a % 60; return !shift && w === 'short' ? 'UTC' : !shift && w === 'long' ? 'Coordinated Universal Time' : `${L === fr ? 'UTC' : 'GMT'}${shift < 0 ? L === fr ? '−' : '-' : '+'}${w.startsWith('long') ? `${two(h)}:${two(m)}` : h + (m ? ':' + two(m) : '')}`; }
+    if (k === 'timeZoneName') return zoneText(s, w, t);
     if (k === 'hour') v = hourCycle === 'h11' ? h % 12 : hourCycle === 'h12' ? h % 12 || 12 : hourCycle === 'h24' ? h || 24 : h;
     return w === TWO ? two(v % (k === 'year' ? 100 : 1e6)) : String(v);
   }
@@ -326,6 +365,8 @@ function makeSpeech() {
     if (far && (f.hour || f.minute || f.second || f.day)) { if (!f.day && !f.month && !f.year && !f.weekday || far === 3) f.year ??= N; if (f.year && !s.f.year || far > 1) f.month ??= N; f.day ??= N; }
     const once = dateParts(s, patternOf(s, f), x);
     if (textOf(once) === textOf(dateParts(s, patternOf(s, f), y))) return partsOf(once, SHARED);
+    // Within a day the name of the zone is the short one, but for seconds without a date.
+    if (!far && (!f.second || f.day || f.month || f.year || f.weekday)) f.timeZoneName &&= f.timeZoneName.replace(/^long(?!O)/, 'short');
     if (!en) n.missing(`\`formatRange\` of dates as short as it can be in \`${s.locale}\``);
     else { if (f.hour) f.hour = L === US || s.hourCycle < 'h2' ? N : TWO; else for (const k of L === US ? ['day', 'month'] : ['day']) if (f[k] === TWO) f[k] = N; }
     const all = patternOf({ ...s, timeStyle: undefined }, f), at = k => all.findIndex(p => p[0] === k), hour = at('hour');
@@ -334,7 +375,7 @@ function makeSpeech() {
     // Within a day the date is written once, and in English the month and the year are too: `Mar 5 – 8, 2026`.
     if (!far) { i = Math.max(hour, 0); if (hour > 0 && all[i - 1][0] !== 'literal' && L !== fr && L !== pt) all[i - 1] = ', '; if (en && !f.second && f.hour) j = at(off('noon') && at('dayPeriod') > 0 ? 'dayPeriod' : f.minute ? 'minute' : 'hour') + 1; }
     else if (en && far < 3 && hour < 0 && !f.minute && !f.second && !f.dayPeriod && !f.era && f.day && f.month !== N && f.month !== TWO) { const spots = ['day', ...f.weekday ? ['weekday', 'month'] : far > 1 ? ['month'] : []].map(at).filter(k => k >= 0); i = Math.min(...spots); j = Math.max(...spots) + 1; }
-    return [...partsOf(dateParts(s, all.slice(0, i), x), SHARED), ...partsOf(dateParts(s, all.slice(i, j), x), START), { type: 'literal', value: L === GB && !far && f.hour && !f.second ? '–' : DASH, ...SHARED }, ...partsOf(dateParts(s, all.slice(i, j), y), END), ...partsOf(dateParts(s, all.slice(j), x), SHARED)];
+    return [...partsOf(dateParts(s, all.slice(0, i), x), SHARED), ...partsOf(dateParts(s, all.slice(i, j), x), START), { type: 'literal', value: L === GB && !far && f.hour && !f.second && s.hourCycle > 'h2' ? '–' : DASH, ...SHARED }, ...partsOf(dateParts(s, all.slice(i, j), y), END), ...partsOf(dateParts(s, all.slice(j), x), SHARED)];
   }
 
   // ── the classes ──
@@ -596,7 +637,7 @@ function makeSpeech() {
     for (const x of new Intl.ListFormat(s.locale, { type: 'unit', style: s.style === 'digital' ? 'short' : s.style }).formatToParts(rows.map(String))) if (x.type === 'element') out.push(...rows[at++]); else out.push({ type: 'literal', value: x.value });
     return out;
   }
-  const VALUES = { calendar: () => ['gregory'], collation: () => [], currency: () => [...namesOf('currency').keys()], numberingSystem: () => ['latn'], timeZone: () => ['UTC'], unit: () => [...MEASURES.keys()] };
+  const VALUES = { calendar: () => ['gregory'], collation: () => [], currency: () => [...namesOf('currency').keys()], numberingSystem: () => ['latn'], timeZone: () => n.zones().filter(z => !/^(UTC$|Etc)|\d/.test(z)), unit: () => [...MEASURES.keys()] };
   hang(Intl, 'supportedValuesOf', { supportedValuesOf(key) { key = String(key); return Object.hasOwn(VALUES, key) ? VALUES[key]().sort() : wrong(`\`${key}\` is nothing to list`); } }.supportedValuesOf);
   define(Intl, Symbol.toStringTag, { value: 'Intl', configurable: true });
 
