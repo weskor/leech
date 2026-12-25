@@ -1,0 +1,288 @@
+/// Which elements of a live page fit a selector: `querySelector`, `matches` and `closest`. The cascade has a faster way for a page
+/// as a whole (`match_from` in `style.blood`); this one looks at the tree as it is now, on the page or not.
+namespace leech
+
+/// `scope` is what `:scope` stands for.
+fn fits_any(d: Doc, list: Vec<Selector>, k: u32, scope: u32) -> bool {
+    for s in list { if s.pseudo == "" && fits_from(d, s, s.parts.len() - 1, k, scope) == 0 { return true } }
+    false
+}
+
+/// As `match_from`: 0 when it fits, 1 when not, 2 when nothing further up can help.
+priv fn fits_from(d: Doc, s: Selector, part: u64, k: u32, scope: u32) -> u8 {
+    if !fits_simples(d, s.parts[part].simples, k, scope) { return 1 }
+    if part == 0 { return 0 }
+    let comb: u8 = s.parts[part].comb
+    if comb is '/' | '%' { return 1 }
+    let at: u32 = k
+    loop {
+        if comb is ' ' | '>' { at = d.up(at) } else { at = prev_element(d, at) }
+        if at == NO_NODE || d.sort(at) != .Element { return if comb is ' ' | '>' { 2 } else { 1 } }
+        let r: u8 = fits_from(d, s, part - 1, at, scope)
+        if r != 1 || comb is '>' | '+' { return r }
+    }
+}
+
+fn prev_element(d: Doc, k: u32) -> u32 { let at: u32 = d.knots[k.to_u64()].prev; while at != NO_NODE && d.sort(at) != .Element { at = d.knots[at.to_u64()].prev }; at }
+fn next_element(d: Doc, k: u32) -> u32 { let at: u32 = d.next(k); while at != NO_NODE && d.sort(at) != .Element { at = d.next(at) }; at }
+fn first_element(d: Doc, k: u32) -> u32 { let at: u32 = d.first(k); if at == NO_NODE || d.sort(at) == .Element { at } else { next_element(d, at) } }
+
+/// The place of an element among those beside it, from 1: all of them, or those that fit.
+priv fn place_in(d: Doc, k: u32, last: bool, of_type: bool, list: Vec<Selector>, scope: u32) -> i64 {
+    let at: u32 = k
+    let n: i64 = 1
+    loop {
+        at = if last { next_element(d, at) } else { prev_element(d, at) }
+        if at == NO_NODE { return n }
+        if of_type && (d.knots[at.to_u64()].tag != d.knots[k.to_u64()].tag || d.knots[at.to_u64()].space != d.knots[k.to_u64()].space) { continue }
+        if list.len() > 0 && !fits_any(d, list, at, scope) { continue }
+        n += 1
+    }
+}
+
+priv fn is_nth(at: i64, a: i64, b: i64) -> bool { if a == 0 { at == b } else { (at - b) % a == 0 && (at - b) / a >= 0 } }
+
+/// Whether `word` is one of the words of `list`.
+fn has_class(list: str, word: str) -> bool {
+    if word == "" { return false }
+    let b: [u8] = list
+    let i: u64 = 0
+    while i < b.len {
+        while i < b.len && is_space(b[i]) { i += 1 }
+        let from: u64 = i
+        while i < b.len && !is_space(b[i]) { i += 1 }
+        if i - from == word.len() && list[from..i] == word { return true }
+    }
+    false
+}
+
+priv fn fits_simples(d: Doc, list: Vec<Simple>, k: u32, scope: u32) -> bool {
+    let n: view Knot = d.knots[k.to_u64()]
+    for one in list {
+        let ok: bool = match one {
+            .Any => true,
+            .Tag(t) => n.tag == t,
+            .Class(c) => { let has: bool = false; for a in n.attrs { if a.name == "class" { has = has_class(a.value, c); break } }; has },
+            .Id(v) => { let has: bool = false; for a in n.attrs { if a.name == "id" { has = a.value == v; break } }; has },
+            .Attr { name, op, value, fold } => match n.attr(name) { .Some(x) => if fold { attr_fits(lower(x), op, value) } else { attr_fits(x, op, value) }, .None => false },
+            .Is(x) => fits_any(d, x, k, scope),
+            .Not(x) => !fits_any(d, x, k, scope),
+            .Has { text: _, list: x } => has_in(d, k, x),
+            .Lang(names) => speaks_of(d, k, names),
+            .Nth { a, b, last, of_type } => is_nth(place_in(d, k, last, of_type, [], scope), a, b),
+            .NthOf { a, b, last, text: _, list: x } => fits_any(d, x, k, scope) && is_nth(place_in(d, k, last, false, x, scope), a, b),
+            .Root => n.up != NO_NODE && d.sort(n.up) == .Page,
+            .Scope => if scope == NO_NODE || d.sort(scope) == .Page { n.up != NO_NODE && d.sort(n.up) == .Page } else { k == scope },
+            .Host { .. } | .Slotted(_) | .Part(_) | .Never => false,
+            .Empty => { let empty: bool = true; for x in d.kids(k) { let y: view Knot = d.knots[x.to_u64()]; if y.sort == .Element || (y.sort == .Text && y.text != "") { empty = false } }; empty },
+            .State(s) => state_of(d, n, k, s),
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// `:has()`: something in or after `k` that fits, seen from `k`.
+priv fn has_in(d: Doc, k: u32, list: Vec<Selector>) -> bool {
+    for s in list {
+        let first: u8 = s.parts[0].comb
+        // After `+` or `~` it stands beside `k`, and what comes further on can be in that.
+        let beside: bool = first is '+' | '~'
+        let root: u32 = if beside { d.up(k) } else { k }
+        let at: u32 = if beside { next_element(d, k) } else { d.after(k, k, true) }
+        while at != NO_NODE {
+            if d.sort(at) == .Element && leads_from(d, s, s.parts.len() - 1, at, k) { return true }
+            at = d.after(root, at, true)
+        }
+    }
+    false
+}
+
+/// Whether `s` fits `at` with what it starts from being `from`.
+priv fn leads_from(d: Doc, s: Selector, part: u64, at: u32, from: u32) -> bool {
+    if !fits_simples(d, s.parts[part].simples, at, from) { return false }
+    let comb: u8 = s.parts[part].comb
+    let next: u32 = at
+    loop {
+        next = if comb is '>' | ' ' | 0 { d.up(next) } else { prev_element(d, next) }
+        if next == NO_NODE || d.sort(next) != .Element { return false }
+        if part == 0 { if next == from { return true } } else if leads_from(d, s, part - 1, next, from) { return true }
+        if comb is '>' | '+' { return false }
+    }
+}
+
+priv fn speaks_of(d: Doc, k: u32, names: Vec<str>) -> bool {
+    let at: u32 = k
+    while at != NO_NODE {
+        if d.attr(at, "lang") is .Some(v) { let own: str = lower(v); for x in names { if own == x || own.starts_with("$x-") || (x == "*" && own != "") { return true } }; return false }
+        at = d.up(at)
+    }
+    false
+}
+
+/// Whether a control is switched off, by itself or by a `<fieldset>` around it.
+fn shut_off(d: Doc, k: u32) -> bool {
+    let n: view Knot = d.knots[k.to_u64()]
+    if !(n.tag is "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option") { return false }
+    if d.has_attr(k, "disabled") { return true }
+    let (at, from): (u32, u32) = (n.up, k)
+    while at != NO_NODE {
+        if d.has_attr(at, "disabled") {
+            if n.tag == "option" && d.is(at, "optgroup") { return true }
+            // Its first `<legend>` stays on.
+            if n.tag != "option" && d.is(at, "fieldset") && !(d.is(from, "legend") && first_legend(d, at) == from) { return true }
+        }
+        from = at
+        at = d.up(at)
+    }
+    false
+}
+
+priv fn first_legend(d: Doc, k: u32) -> u32 { let at: u32 = first_element(d, k); while at != NO_NODE && !d.is(at, "legend") { at = next_element(d, at) }; at }
+
+/// The type of an `<input>`, `text` when there is none that is known.
+fn type_of(n: Knot) -> str {
+    let t: str = lower(n.attr("type") ?? "")
+    if t is "hidden" | "search" | "tel" | "url" | "email" | "password" | "date" | "month" | "week" | "time" | "datetime-local" | "number" | "range" | "color" | "checkbox" | "radio" | "file" | "submit" | "image" | "reset" | "button" { t } else { "text" }
+}
+
+/// Whether an `<option>` is chosen: by a script or the user, else as it is written.
+fn is_chosen(d: Doc, k: u32) -> bool {
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.ticked is .Some(yes) { return yes }
+    d.has_attr(k, "selected")
+}
+fn is_ticked(d: Doc, k: u32) -> bool { match d.knots[k.to_u64()].ticked { .Some(yes) => yes, .None => d.has_attr(k, "checked") } }
+
+/// What a text field holds.
+fn value_of(d: Doc, k: u32) -> str {
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.value is .Some(v) { return v.clone() }
+    if n.tag == "textarea" { d.text_of(k) } else { n.attr("value") ?? "" }
+}
+
+/// Whether someone can type in it.
+fn can_type(d: Doc, k: u32) -> bool {
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.sort != .Element || n.space != HTML { return false }
+    let typed: bool = n.tag == "textarea" || (n.tag == "input" && !(type_of(n) is "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file" | "hidden" | "range" | "color"))
+    typed && !d.has_attr(k, "readonly") && !shut_off(d, k)
+}
+
+/// Whether an element, or one around it, is `contenteditable`.
+fn is_edited(d: Doc, k: u32) -> bool {
+    let at: u32 = k
+    while at != NO_NODE { if d.attr(at, "contenteditable") is .Some(v) { let v: str = lower(v); if v != "inherit" { return v != "false" } }; at = d.up(at) }
+    false
+}
+
+priv fn state_of(d: Doc, n: Knot, k: u32, s: State) -> bool {
+    let control: bool = n.tag is "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option"
+    let field: bool = n.tag is "input" | "select" | "textarea"
+    match s {
+        .Hover | .Active | .Focused | .FocusSeen | .FocusIn | .Aimed | .Modal | .Popped => n.bits & bit_of(s) != 0,
+        .Checked => if n.tag == "option" { is_chosen(d, k) || (n.up != NO_NODE && shown_option(d, k)) } else { n.tag == "input" && type_of(n) is "checkbox" | "radio" && is_ticked(d, k) },
+        .Link => (n.tag is "a" | "area") && d.has_attr(k, "href"),
+        .Open => (n.tag is "details" | "dialog") && d.has_attr(k, "open"),
+        .PlaceholderShown => (n.tag is "input" | "textarea") && d.has_attr(k, "placeholder") && value_of(d, k) == "",
+        .Disabled => control && shut_off(d, k),
+        .Enabled => control && !shut_off(d, k),
+        .Required => field && d.has_attr(k, "required"),
+        .Optional => field && !d.has_attr(k, "required"),
+        .ReadWrite => can_type(d, k) || is_edited(d, k),
+        .ReadOnly => !can_type(d, k) && !is_edited(d, k),
+        .Defined => n.space != HTML || !n.tag.contains("-") || n.bits & DEFINED != 0,
+        .Back | .Forth => {
+            let (back, at): (bool, u32) = (false, k)
+            while at != NO_NODE { let way: str = lower(d.attr(at, "dir") ?? ""); if way is "rtl" | "ltr" { back = way == "rtl"; break }; at = d.up(at) }
+            back == (s == .Back)
+        },
+        .Valid | .Invalid => {
+            if !(n.tag is "input" | "select" | "textarea" | "form" | "fieldset" | "button") { return false }
+            lacking(d, k) == (s == .Invalid)
+        },
+        .Indeterminate => (n.tag == "progress" && !d.has_attr(k, "value")) || (n.tag == "input" && type_of(n) == "radio" && !group_ticked(d, k)),
+        .Default => n.tag == "option" && d.has_attr(k, "selected") || n.tag == "input" && type_of(n) is "checkbox" | "radio" && d.has_attr(k, "checked"),
+        .InRange | .OutOfRange => {
+            let (low, top): (Option<f64>, Option<f64>) = (try std.num.parse_f64(n.attr("min") ?? ""), try std.num.parse_f64(n.attr("max") ?? ""))
+            if n.tag != "input" || !(type_of(n) is "number" | "range") || (low is .None && top is .None) { return false }
+            let now: Option<f64> = try std.num.parse_f64(value_of(d, k))
+            let v: f64 = now ?? (low ?? (top ?? 0.0))
+            (v >= (low ?? v) && v <= (top ?? v)) == (s == .InRange)
+        },
+    }
+}
+
+/// The options of a `<select>`, those in groups as well.
+fn options_of(d: Doc, k: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u32 = d.after(k, k, true)
+    while at != NO_NODE { let yes: bool = d.is(at, "option"); if yes { out.push(at) }; at = d.after(k, at, !yes) }
+    out
+}
+
+/// The option that a closed `<select>` shows: the last that is chosen, else the first that is not switched off.
+fn chosen_in(d: Doc, k: u32) -> u32 {
+    let first: u32 = NO_NODE
+    let last: u32 = NO_NODE
+    for o in options_of(d, k) { if is_chosen(d, o) { last = o } else if first == NO_NODE && !shut_off(d, o) { first = o } }
+    if last != NO_NODE { last } else if d.has_attr(k, "multiple") || (d.attr(k, "size") ?? "1") != "1" { NO_NODE } else { first }
+}
+
+priv fn shown_option(d: Doc, k: u32) -> bool { let at: u32 = d.up(k); while at != NO_NODE && !d.is(at, "select") { at = d.up(at) }; at != NO_NODE && chosen_in(d, at) == k }
+
+/// The radio buttons that go together with `k`.
+fn group_of(d: Doc, k: u32) -> Vec<u32> {
+    let name: str = d.attr(k, "name") ?? ""
+    if name == "" { return [k] }
+    let (root, form): (u32, u32) = (d.root(k, false), form_of(d, k))
+    let out: Vec<u32> = []
+    let at: u32 = root
+    while at != NO_NODE {
+        if d.is(at, "input") && type_of(d.knots[at.to_u64()]) == "radio" && d.attr(at, "name") == .Some(name.clone()) && form_of(d, at) == form { out.push(at) }
+        at = d.after(root, at, true)
+    }
+    out
+}
+priv fn group_ticked(d: Doc, k: u32) -> bool { for x in group_of(d, k) { if is_ticked(d, x) { return true } }; false }
+
+/// The form a control belongs to.
+fn form_of(d: Doc, k: u32) -> u32 {
+    if d.attr(k, "form") is .Some(id) && d.knots[k.to_u64()].here { let f: u32 = by_id(d, d.root(k, false), id); return if f != NO_NODE && d.is(f, "form") { f } else { NO_NODE } }
+    let at: u32 = d.up(k)
+    while at != NO_NODE && !d.is(at, "form") { at = d.up(at) }
+    at
+}
+
+fn by_id(d: Doc, root: u32, id: str) -> u32 {
+    if id == "" { return NO_NODE }
+    let at: u32 = root
+    while at != NO_NODE {
+        for a in d.knots[at.to_u64()].attrs { if a.name == "id" && a.value == id { return at } }
+        at = d.after(root, at, true)
+    }
+    NO_NODE
+}
+
+/// Whether something that has to be filled in is not, on a control or in a form. What scripts say themselves is looked at in `dom/`.
+priv fn lacking(d: Doc, k: u32) -> bool {
+    if d.is(k, "form") || d.is(k, "fieldset") {
+        let at: u32 = d.after(k, k, true)
+        while at != NO_NODE { let n: view Knot = d.knots[at.to_u64()]; if n.sort == .Element && n.tag is "input" | "select" | "textarea" && lacking(d, at) { return true }; at = d.after(k, at, true) }
+        return false
+    }
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.tag == "button" || shut_off(d, k) || (d.has_attr(k, "readonly") && n.tag != "select") { return false }
+    if n.tag == "select" { if !d.has_attr(k, "required") { return false }; let o: u32 = chosen_in(d, k); return o == NO_NODE || (d.attr(o, "value") ?? d.text_of(o)) == "" }
+    let kind: str = if n.tag == "input" { type_of(n) } else { "text" }
+    if kind is "hidden" | "button" | "submit" | "reset" | "image" { return false }
+    let v: str = value_of(d, k)
+    if d.has_attr(k, "required") {
+        if kind == "checkbox" { return !is_ticked(d, k) }
+        if kind == "radio" { return !group_ticked(d, k) }
+        if v == "" && !(kind is "range" | "color") { return true }
+    }
+    if kind == "email" && v != "" { let at: u64 = std.bytes.find_byte(v, 0, v.len(), '@'); return at == 0 || at + 1 >= v.len() || v.contains(" ") }
+    if kind == "url" && v != "" { return !v.contains(":") }
+    false
+}

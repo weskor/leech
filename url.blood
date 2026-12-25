@@ -1,0 +1,152 @@
+/// Addresses, read by the steps of the URL standard, but for names of hosts in other letters, which stay as they are written.
+namespace leech
+
+pub struct Url {
+    /// With its `:` left out, as `https`.
+    pub scheme: str = "", pub user: str = "", pub pass: str = "", pub host: str = "", pub port: str = "", pub path: str = "",
+    /// With the `?` and `#`, or nothing.
+    pub query: str = "", pub hash: str = "",
+    /// `//` stands behind the scheme.
+    pub wide: bool = false,
+}
+
+priv fn usual_port(scheme: str) -> str { match scheme { "http" | "ws" => "80", "https" | "wss" => "443", "ftp" => "21", _ => "" } }
+/// Schemes that always have a host, but for files.
+priv fn is_special(scheme: str) -> bool { scheme is "http" | "https" | "ws" | "wss" | "ftp" | "file" }
+
+/// Writes what may not stand as it is as `%20`. `more` are characters that have to go too.
+priv fn guarded(s: str, more: str) -> str {
+    let b: [u8] = s
+    let plain: bool = true
+    for c in b { if c <= 0x20 || c >= 0x7F || c is '"' | '<' | '>' || std.bytes.find_byte(more, 0, more.len(), c) < more.len() { plain = false } }
+    if plain { return s.clone() }
+    let out: str = ""
+    let digits: str = "0123456789ABCDEF"
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        if c <= 0x20 || c >= 0x7F || c is '"' | '<' | '>' || std.bytes.find_byte(more, 0, more.len(), c) < more.len() {
+            let (h, l): (u64, u64) = ((c >> 4).to_u64(), (c & 15).to_u64())
+            out.push("%")
+            out.push(digits[h..h + 1])
+            out.push(digits[l..l + 1])
+        } else { out.push(s[i..i + 1]) }
+    }
+    out
+}
+
+/// Without the tabs and line breaks anywhere in it, and the spaces around it.
+priv fn stripped(s: str) -> str {
+    let b: [u8] = s
+    let (from, to): (u64, u64) = (0, b.len)
+    while from < to && b[from] <= 0x20 { from += 1 }
+    while to > from && b[to - 1] <= 0x20 { to -= 1 }
+    let out: str = s[from..to].clone()
+    if out.contains("\n") || out.contains("\t") || out.contains("\r") { out.replace("\n", "").replace("\t", "").replace("\r", "") } else { out }
+}
+
+/// Reads an address, seen from `base` when there is one. Nothing when it makes no sense.
+pub fn read_url(text: str, base: Option<Url>) -> Option<Url> {
+    let s: str = stripped(text)
+    let u: Url = Url {}
+    // The scheme.
+    let k: u64 = 0
+    while k < s.len() && ((s.byte(k) | 32 >= 'a' && s.byte(k) | 32 <= 'z') || (k > 0 && (is_digit(s.byte(k)) || s.byte(k) is '+' | '-' | '.'))) { k += 1 }
+    let rest: str = s.clone()
+    if k > 0 && k < s.len() && s.byte(k) == ':' { u.scheme = lower(s[0..k]); rest = s[k + 1..s.len()].clone() }
+    let at: u64 = std.bytes.find_byte(rest, 0, rest.len(), '#')
+    if at < rest.len() { u.hash = guarded(rest[at..rest.len()].clone(), "`"); if u.hash == "#" { u.hash = "" }; let less: str = rest[0..at].clone(); rest = move less }
+    let named: str = if u.scheme != "" { u.scheme.clone() } else { match base { .Some(b) => b.scheme.clone(), .None => "" } }
+    let special: bool = is_special(named)
+    if special { let q: u64 = std.bytes.find_byte(rest, 0, rest.len(), '?'); let part: str = rest[0..q].clone(); let head: str = part.replace("\\", "/"); head.push(rest[q..rest.len()]); rest = move head }
+    if u.scheme == "" || (special && !rest.starts_with("//") && match base { .Some(b) => b.scheme == u.scheme, .None => false }) {
+        let .Some(b) = base else { return .None }
+        if !b.wide && !b.path.starts_with("/") {
+            // Only a new place in the page can go by an address without parts.
+            if rest != "" || u.hash == "" { return .None }
+            return .Some(Url { hash: u.hash.clone(), ..b.clone() })
+        }
+        u.scheme = b.scheme.clone()
+        if !rest.starts_with("//") {
+            u.user = b.user.clone()
+            u.pass = b.pass.clone()
+            u.host = b.host.clone()
+            u.port = b.port.clone()
+            u.wide = b.wide
+            let q: u64 = std.bytes.find_byte(rest, 0, rest.len(), '?')
+            let path: str = rest[0..q].clone()
+            u.query = if q < rest.len() { guarded(rest[q..rest.len()].clone(), "'") } else if path == "" { b.query.clone() } else { "" }
+            if u.query == "?" { u.query = "" }
+            u.path = if path == "" { b.path.clone() } else if path.starts_with("/") { no_dots(path) } else { let cut: u64 = last_slash(b.path); no_dots("${b.path[0..cut]}$path") }
+            return .Some(move u)
+        }
+    }
+    let q: u64 = std.bytes.find_byte(rest, 0, rest.len(), '?')
+    if q < rest.len() { u.query = guarded(rest[q..rest.len()].clone(), if special { "'" } else { "" }); if u.query == "?" { u.query = "" } }
+    let body: str = rest[0..q].clone()
+    if !special && !body.starts_with("//") {
+        // As `mailto:` and `data:`.
+        u.path = if body.starts_with("/") { no_dots(body) } else { body.clone() }
+        return .Some(move u)
+    }
+    let from: u64 = 0
+    while from < body.len() && body.byte(from) == '/' && (from < 2 || (special && u.scheme != "file")) { from += 1 }
+    let end: u64 = std.bytes.find_byte(body, from, body.len(), '/')
+    let who: str = body[from..end].clone()
+    u.wide = true
+    u.path = no_dots(body[end..body.len()].clone())
+    if u.path == "" && special { u.path = "/" }
+    let tail: u64 = 0
+    for i in 0..who.len() { if who.byte(i) == '@' { tail = i + 1 } }
+    if tail > 0 {
+        let names: str = who[0..tail - 1].clone()
+        let c: u64 = std.bytes.find_byte(names, 0, names.len(), ':')
+        u.user = guarded(names[0..c].clone(), "/:;=@[]^|?{}`")
+        if c < names.len() { u.pass = guarded(names[c + 1..names.len()].clone(), "/:;=@[]^|?{}`") }
+        let less: str = who[tail..who.len()].clone()
+        who = move less
+    }
+    let colon: u64 = who.len()
+    for i in 0..who.len() { if who.byte(i) == ':' { colon = i }; if who.byte(i) == ']' { colon = who.len() } }
+    let port: str = if colon < who.len() { who[colon + 1..who.len()].clone() } else { "" }
+    for i in 0..port.len() { if !is_digit(port.byte(i)) { return .None } }
+    if port.len() > 0 {
+        let n: Option<f64> = try std.num.parse_f64(port)
+        if (n ?? 1e9) > 65535.0 { return .None }
+        port = "${(n ?? 0.0).to_u64()}"
+    }
+    let host: str = who[0..colon].clone()
+    host = if special { let named: Option<str> = try std.text.from_utf8(unescaped_url(host)); lower(named ?? host) } else { guarded(host, "") }
+    for i in 0..host.len() { if host.byte(i) <= 0x20 || host.byte(i) is '#' | '/' | '<' | '>' | '?' | '@' | '\\' | '^' | '|' || (special && host.byte(i) == '%') || (host.byte(i) is '[' | ']' && !host.starts_with("[")) { return .None } }
+    if u.scheme == "file" { if host == "localhost" { host = "" } } else if host == "" && special { return .None }
+    u.host = move host
+    u.port = if port == usual_port(u.scheme) { "" } else { port }
+    .Some(move u)
+}
+
+/// Past the last slash of a path.
+priv fn last_slash(path: str) -> u64 { let out: u64 = 0; for i in 0..path.len() { if path.byte(i) == '/' { out = i + 1 } }; out }
+
+/// A path without `.` and `..` in it.
+priv fn no_dots(path: str) -> str {
+    if path == "" { return "" }
+    let whole: str = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    let out: Vec<str> = []
+    let parts: Vec<str> = whole.split("/")
+    for i in 0..parts.len() {
+        let one: str = lower(parts[i].replace("%2e", ".").replace("%2E", "."))
+        let ends: bool = i + 1 == parts.len()
+        if one == ".." { let _ = try out.pop(); if ends { out.push("") } } else if one == "." { if ends { out.push("") } } else { out.push(guarded(parts[i].clone(), "`{}^")) }
+    }
+    "/${std.text.join(out, "/")}"
+}
+
+pub fn Url.host_text(u: Url) -> str { if u.port == "" { u.host.clone() } else { "${u.host}:${u.port}" } }
+pub fn Url.origin(u: Url) -> str { if u.scheme is "http" | "https" | "ws" | "wss" | "ftp" { "${u.scheme}://${u.host_text()}" } else { "null" } }
+pub fn Url.text(u: Url) -> str {
+    let out: str = "${u.scheme}:"
+    if u.wide { out.push("//"); if u.user != "" || u.pass != "" { out.push(u.user); if u.pass != "" { out.push(":"); out.push(u.pass) }; out.push("@") }; out.push(u.host_text()) }
+    out.push(u.path)
+    out.push(u.query)
+    out.push(u.hash)
+    out
+}

@@ -17,6 +17,8 @@ pub struct Node {
     pub line: u32 = 0,
     /// There is text in it that is not kept, as in a `<style>`.
     full: bool = false,
+    /// The states a host brings about, such as `HOVER`. A page that nobody works with has none.
+    bits: u16 = 0,
 }
 
 pub struct Dom {
@@ -181,6 +183,14 @@ priv fn read_markup(src: str, page: bool) -> Dom {
     let t: Tree = Tree { plain: !page }
     // A document always has a root, whether or not the text says so.
     t.d.nodes.push(Node { tag: "#document" })
+    read_tags(src, page, mut t)
+    let out: Dom = tidy(move t)
+    settle_acts(mut out)
+    out
+}
+
+/// Reads markup into a tree. With `Tree.whole` nothing is left out that only scripts can see: comments, and the text of a `<script>`.
+priv fn read_tags(src: str, page: bool, mut t: Tree) {
     // Without this line browsers go by the rules of long ago.
     let typed: bool = false
     // Attributes from before CSS, each of which is told once.
@@ -211,7 +221,9 @@ priv fn read_markup(src: str, page: bool) -> Dom {
                 continue
             }
             if same_word(src, i + 2, "doctype") { typed = true }
-            let end: u64 = if src[i..src.len()].starts_with("<!--") { end_of_comment(b, i + 2) } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
+            let said: bool = src[i..src.len()].starts_with("<!--")
+            let end: u64 = if said { end_of_comment(b, i + 2) } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
+            if t.whole { if said { let part: str = src[i + 4..std.num.max(end, i + 4)].clone(); t.put_comment(comment_text(part), line) } else if !same_word(src, i + 2, "doctype") { t.put_comment(src[i + 2..std.num.max(end, i + 3) - 1].clone(), line) } else if t.type_name == "" { t.type_name = src[i + 9..std.num.max(end, i + 10) - 1].trim().clone() } }
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
             continue
@@ -219,6 +231,7 @@ priv fn read_markup(src: str, page: bool) -> Dom {
         // An instruction for XML is a comment here.
         if b[i + 1] == '?' {
             let end: u64 = std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len)
+            if t.whole { t.put_comment(src[i + 1..std.num.max(end, i + 2) - 1].clone(), line) }
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
             continue
@@ -258,12 +271,13 @@ priv fn read_markup(src: str, page: bool) -> Dom {
             attrs.push(Attr { name, value })
         }
         i = std.num.min(j + 1, b.len)
-        if closing { if tag != "" { t.end(tag, here); t.astray = false }; continue }
+        if closing { if tag != "" { t.end(tag, here); t.astray = false; if t.floor > 0 { t.keep_floor() } }; continue }
         // Names of attributes do not mind capitals, but for those of an SVG.
         let drawn: bool = !page || tag is "svg" | "math" || t.drawn()
         if drawn && page { for a in mut attrs { a.name = drawn_name(a.name) } }
         if !drawn { for a in mut attrs { for k in 0..a.name.len() { if a.name.byte(k) >= 'A' && a.name.byte(k) <= 'Z' { a.name = lower(a.name); break } } } }
         if page && (tag == "html" || tag == "body") && !t.in_template() {
+            if t.floor > 0 { continue }
             let had: u32 = if tag == "html" { t.html } else { t.body }
             if tag == "html" { t.open_html(here); if !typed && had == 0 { t.d.odd.push(StyleText { text: "there is no `<!doctype html>` before `<html>`; browsers then go by old rules, and this page is drawn by today's", line: here }) } } else { while t.drawn() { t.pop() }; if t.body == 0 { t.open_body(here) } }
             // A second tag adds the attributes that the first did not have.
@@ -275,23 +289,19 @@ priv fn read_markup(src: str, page: bool) -> Dom {
         // Nothing in a `<template>` is there yet.
         let within: u32 = t.shadow_here()
         let apart: bool = within == NO_NODE
-        if tag == "base" && page && !drawn && within == 0 && t.d.base == "" { let base: str = attr_in(attrs, "href").trim().clone(); if !is_data(base) { t.d.base = base } }
-        if tag == "link" && page && !apart {
-            let rel: Vec<str> = classes_of(lower(attr_in(attrs, "rel")))
-            let link: str = attr_in(attrs, "href").trim().clone()
-            let off: bool = false
-            for a in attrs { if a.name == "disabled" { off = true } }
-            if rel.contains("stylesheet") && !rel.contains("alternate") && !off && link != "" { let media: str = attr_in(attrs, "media"); t.d.css.push(StyleText { text: "", line: here, link, media, within }) }
-        }
+        if t.whole {} else if tag == "base" && page && !drawn && within == 0 && t.d.base == "" { let base: str = attr_in(attrs, "href").trim().clone(); if !is_data(base) { t.d.base = base } }
+        if tag == "link" && page && !apart && !t.whole { add_link(mut t.d, attrs, here, within) }
         let (kind, media): (str, str) = if tag == "style" { (attr_in(attrs, "type"), attr_in(attrs, "media")) } else { ("", "") }
-        if !drawn && !apart { for a in attrs { if is_old(tag, a.name) && !old.contains(a.name) { old.push(a.name.clone()); t.d.odd.push(StyleText { text: "the attribute `${a.name}` of `<$tag>` is left to CSS today, so it does nothing here", line: here }) } } }
+        if !drawn && !apart && !t.whole { for a in attrs { if is_old(tag, a.name) && !old.contains(a.name) { old.push(a.name.clone()); t.d.odd.push(StyleText { text: "the attribute `${a.name}` of `<$tag>` is left to CSS today, so it does nothing here", line: here }) } } }
         let id: u32 = t.start(tag, move attrs, here, self_close)
         t.astray = false
+        if t.floor > 0 { t.keep_floor() }
         if self_close && drawn { continue }
-        if one_of(RAW_TAGS, tag) && !(tag == "textarea" && drawn) {
+        if (one_of(RAW_TAGS, tag) || (tag == "noscript" && t.whole && !drawn)) && !(tag == "textarea" && drawn) {
             let end: u64 = end_of_raw(src, i, tag)
             let part: str = src[i..end].clone()
-            if tag == "style" && !apart { if id != NO_NODE && part != "" { t.d.nodes[id.to_u64()].full = true }; if lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media, within }) } }
+            if t.whole && !(tag is "textarea" | "xmp") { if id != NO_NODE && part != "" { let plain: str = if tag == "title" { unescape(mut t.d, part, line, true) } else { part.clone() }; t.open.push(id); t.put_text(plain, line); t.pop() } }
+            else if tag == "style" && !apart { if id != NO_NODE && part != "" { t.d.nodes[id.to_u64()].full = true }; if lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media, within }) } }
             else if tag is "textarea" | "xmp" && id != NO_NODE {
                 if t.skip_break && part.starts_with("\n") { part = part[1..part.len()].clone() }
                 let plain: str = if tag == "xmp" { part.clone() } else { unescape(mut t.d, part, line, true) }
@@ -303,9 +313,21 @@ priv fn read_markup(src: str, page: bool) -> Dom {
             i = std.num.min(std.bytes.find_byte(b, end, b.len, '>') + 1, b.len)
         }
     }
-    let out: Dom = tidy(move t)
-    settle_acts(mut out)
-    out
+}
+
+/// What is between `<!--` and `-->`.
+priv fn comment_text(s: str) -> str {
+    for end in ["-->", "--!>"] { if s.ends_with(end) { return s[0..s.len() - end.len()].clone() } }
+    // `<!-->` and `<!--->` have nothing in them.
+    if s == ">" || s == "->" { "" } else { s.clone() }
+}
+
+/// The style sheet that a `<link>` asks for, if it does.
+priv fn add_link(mut d: Dom, attrs: Vec<Attr>, line: u32, within: u32) {
+    let rel: Vec<str> = classes_of(lower(attr_in(attrs, "rel")))
+    let link: str = attr_in(attrs, "href").trim().clone()
+    for a in attrs { if a.name == "disabled" { return } }
+    if rel.contains("stylesheet") && !rel.contains("alternate") && link != "" { let media: str = attr_in(attrs, "media"); d.css.push(StyleText { text: "", line, link, media, within }) }
 }
 
 /// Whether an attribute says how things look, which browsers still follow and leech does not.
