@@ -87,8 +87,20 @@ priv fn paint_part(d: Dom, mut f: Flow, w: u64, h: u64, top: f64, words: Words, 
         let s: Style = f.look(id).to_owned()
         let area: Rect = Rect { x: one.x, y: one.y, w: one.w, h: one.h }
         let whole: svg.PathBuf = box_path(Rect { x: 0.0, y: top, w: w.to_f64(), h: h.to_f64() }, Corners {})
+        // What cuts off the root or lets it be seen through does so with this too.
+        let fades: bool = root != NO_NODE && words != .Picked && (f.look(root).opacity < 1.0 || f.look(root).clip.len() > 0)
+        let kept: svg.Canvas = if fades { fresh(mut p) } else { svg.Canvas { width: 0, height: 0, pixels: [] } }
+        if fades { std.mem.swap(mut p.cv, mut kept) }
         fill(mut p, whole, s.background)
         backdrop(mut p, d, mut f, id, s, boxes_for(s, area, s.border, Corners {}), .Some((move whole, Rect { x: 0.0, y: top, w: w.to_f64(), h: h.to_f64() })))
+        if fades {
+            std.mem.swap(mut p.cv, mut kept)
+            let all: Area = Area { x0: 0, y0: 0, x1: w, y1: h }
+            let o: Style = f.look(root).to_owned()
+            if o.clip.len() > 0 { keep_by_shapes(mut p, d, mut f, root, o, mut kept, all) }
+            merge(mut p.cv, kept, all, o.opacity, "normal")
+            hand_back(mut p, move kept, all)
+        }
         let style: u64 = f.frames[id.to_u64()].style.to_u64()
         held = .Some((style, f.styles[style].background, std.mem.replace(mut f.styles[style].back, Layers {})))
         f.styles[style].background = Color { a: 0.0 }
@@ -650,7 +662,7 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     let over: f64 = std.f64.round(f.frames[id.to_u64()].over)
     let r: Rect = Rect { y: box.y + over, h: box.h - over - std.f64.round(f.frames[id.to_u64()].under), ..box }
     if s.display == "table-cell" && s.text.empty_cells == "hide" && s.text.collapse != "collapse" && is_bare(f, id) { return }
-    if s.text.visibility != "visible" || r.w <= 0.0 && r.h <= 0.0 { return }
+    if s.text.visibility != "visible" || r.w <= 0.0 && r.h <= 0.0 && s.shadows.len() == 0 { return }
     let round: Corners = corners(s, r)
     let edge: [f64; 4] = s.border
     let kind: str = if f.frames[id.to_u64()].node != NO_NODE && d.nodes[f.frames[id.to_u64()].node.to_u64()].tag == "button" { "push" } else { f.frames[id.to_u64()].control.clone() }
@@ -667,7 +679,8 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     let apart: bool = mixes_inside(s)
     let ground: svg.Canvas = if apart { fresh(mut p) } else { svg.Canvas { width: 0, height: 0, pixels: [] } }
     if apart { std.mem.swap(mut p.cv, mut ground) }
-    if s.background.a > 0.0 { fill(mut p, if clip == "text" { text_path(p, f, id) } else { clip_of(boxes, clip) }, s.background) }
+    let along: bool = s.back.holds.len() > 0 && s.back.holds[(std.num.max(s.back.pics.len(), 1) - 1) % s.back.holds.len()] == "local" && scrolls(f, id)
+    if s.background.a > 0.0 { fill(mut p, if clip == "text" { text_path(p, f, id) } else if along { clip_along(boxes, boxes_along(f, id, boxes), clip) } else { clip_of(boxes, clip) }, s.background) }
     if long.w != box.w { boxes.long = .Some(three_boxes(boxes_for(s, long, s.border, Corners {}))) }
     backdrop(mut p, d, mut f, id, s, boxes, .None)
     if apart {
@@ -977,13 +990,29 @@ priv fn soft_box(mut p: Painter, r: Rect, c: Corners, sigma: f64) -> Soft {
     out
 }
 
+/// Corners for a shadow that is larger by `by`: small ones grow less, so that a sharp one stays that.
+priv fn spread_out_by(c: Corners, by: f64, r: Rect) -> Corners {
+    let out: Corners = widened(c, by)
+    if by <= 0.0 || is_bent(c) { return out }
+    for k in 0..4 {
+        if c.x[k] <= 0.0 || c.y[k] <= 0.0 { continue }
+        let part: f64 = std.f64.min(1.0, 2.0 * std.f64.min(c.x[k] / std.f64.max(r.w, 0.01), c.y[k] / std.f64.max(r.h, 0.01)))
+        out.x[k] = c.x[k] + by * less_round(c.x[k] / by, part)
+        out.y[k] = c.y[k] + by * less_round(c.y[k] / by, part)
+    }
+    out
+}
+
+/// By how much of the spread a corner grows that is `a` of that, and that takes `part` of its side.
+priv fn less_round(a: f64, part: f64) -> f64 { if a >= 1.0 { return 1.0 }; let q: f64 = 1.0 - a; 1.0 - q * q * q * (1.0 - part * part * part) }
+
 priv fn drop_shadow(mut p: Painter, x: Shadow, r: Rect, round: Corners) {
     if x.color.a <= 0.0 { return }
     let cast: Rect = grown(Rect { x: r.x + x.x, y: r.y + x.y, ..r }, x.spread)
     if cast.w <= 0.0 || cast.h <= 0.0 { return }
     let a: Area = reach_of(p, grown(cast, x.blur * 1.5 + 2.0))
     if no_area(a) { return }
-    let soft: Soft = soft_box(mut p, cast, fitted(widened(round, x.spread), cast), x.blur / 2.0 * p.tf.max_scale())
+    let soft: Soft = soft_box(mut p, cast, fitted(spread_out_by(round, x.spread, r), cast), x.blur / 2.0 * p.tf.max_scale())
     let hole: svg.Canvas = mask_of(mut p, box_path(r, round))
     let c: u32 = packed(x.color)
     // Nothing of it shows under the box itself, and most of that can be stepped over.
@@ -1008,7 +1037,7 @@ priv fn inner_shadow(mut p: Painter, x: Shadow, r: Rect, round: Corners) {
     let a: Area = reach_of(p, grown(r, 1.0))
     if no_area(a) { return }
     let open: Rect = grown(Rect { x: r.x + x.x, y: r.y + x.y, ..r }, -x.spread)
-    let light: Soft = soft_box(mut p, open, fitted(widened(round, -x.spread), open), x.blur / 2.0 * p.tf.max_scale())
+    let light: Soft = soft_box(mut p, open, fitted(spread_out_by(round, -x.spread, r), open), x.blur / 2.0 * p.tf.max_scale())
     let keep: svg.Canvas = mask_of(mut p, box_path(r, round))
     let c: u32 = packed(x.color)
     for y in a.y0..a.y1 { for i in a.x0..a.x1 {

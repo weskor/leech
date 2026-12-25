@@ -88,7 +88,7 @@ priv fn set_ties(mut s: Style, o: Style, name: str, v: str) -> bool {
             if name == "anchor-name" { s.ties[0].names = move out } else { s.ties[0].scope = move out }
             true
         },
-        "position-anchor" => { if low is "auto" | "none" | "normal" { s.ties[0].by = ""; return true }; s.ties[0].by = v.clone(); is_dashed(v) },
+        "position-anchor" => { if low is "auto" | "none" | "normal" { s.ties[0].by = if low == "normal" { "" } else { low }; return true }; s.ties[0].by = v.clone(); is_dashed(v) },
         "position-area" => { if low == "none" { s.ties[0].area.clear(); return true }; match tie_area(low) { .Some(a) => { s.ties[0].area = a; true }, .None => false } },
         "position-try-fallbacks" => {
             let out: Vec<str> = []
@@ -249,6 +249,7 @@ priv fn may_go_by(f: Flow, id: u32, a: Anchor, name: str) -> bool {
         k = next
     }
     if k == NO_NODE && home != NO_NODE { return false }
+    if name == "" { return true }
     // Names stay inside the box that keeps them to itself.
     k = a.frame
     while k != NO_NODE {
@@ -258,9 +259,24 @@ priv fn may_go_by(f: Flow, id: u32, a: Anchor, name: str) -> bool {
     true
 }
 
-/// The box called `name` for box `id`: the last one that can be it.
+/// The box that `id` goes by when it names none: for a popover what opened it, for `::before` and the like their element.
+@inline(never)
+priv fn unnamed_for(f: Flow, id: u32) -> u32 {
+    let node: u32 = NO_NODE
+    for (kid, whose, _) in f.movers { if kid == id { node = whose } }
+    if f.frames[id.to_u64()].node != NO_NODE { for (what, by) in f.openers { if what == f.frames[id.to_u64()].node { node = by } } }
+    if node == NO_NODE { return NO_NODE }
+    for i in 0..f.frames.len() {
+        let one: view Frame = f.frames[i]
+        if one.node == node && one.share_of == NO_NODE && one.what != .Text { return if may_go_by(f, id, Anchor { frame: i.to_u32(), place: 0 }, "") { i.to_u32() } else { NO_NODE } }
+    }
+    NO_NODE
+}
+
+/// The box called `name` for box `id`: the last one that can be it. Without a name only `position-area` finds one by itself.
 priv fn anchor_for(f: Flow, id: u32, name: str) -> u32 {
-    if name == "" { return NO_NODE }
+    if name == "auto" || (name == "" && f.look(id).ties.len() > 0 && f.look(id).ties[0].area.len() > 0) { return unnamed_for(f, id) }
+    if name is "" | "none" { return NO_NODE }
     for n in 0..f.anchors.len() {
         let a: Anchor = f.anchors[f.anchors.len() - 1 - n]
         if f.look(a.frame).ties[0].names.contains(name) && may_go_by(f, id, a, name) { return a.frame }
@@ -313,7 +329,7 @@ priv fn place_tied(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part)
     let line: u32 = line_of(f, d, id)
     if base.ties.len() > 0 {
         let by: str = base.ties[0].by.clone()
-        if by != "" && anchor_for(f, id, by) == NO_NODE { f.css.say(line, "there is no box called `$by` that this one can go by") }
+        if by.starts_with("--") && anchor_for(f, id, by) == NO_NODE { f.css.say(line, "there is no box called `$by` that this one can go by") }
         for (name, text) in base.ties[0].calls {
             let got: Option<str> = fill_calls(text, name, 0) { (who: str, _: str, _: bool) -> Option<f64> => if anchor_for(f, id, if who == "" { by } else { who }) == NO_NODE { .None } else { .Some(0.0) } }
             if got is .None { f.css.say(line, "`$name: $text` finds no box to go by") }
@@ -351,7 +367,54 @@ priv fn place_tied(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part)
     if shown.contains("anchors-visible") && a != NO_NODE { gone = out_of_sight(f, a, holder_of(f, id)) }
     if shown.contains("anchors-valid") && a == NO_NODE { gone = true }
     if shown.contains("no-overflow") && !fits { gone = true }
+    if a != NO_NODE {
+        let along: [bool; 2] = follows_on(base)
+        if along[0] || along[1] || shown.contains("anchors-visible") { f.roped.retain { (r: Roped) -> bool => r.id != id }; f.roped.push(Roped { id, to: a, along, clear: if gone_else(shown, fits) || !shown.contains("anchors-visible") { -1.0 } else { f.styles[spot].opacity } }) }
+    }
     if gone { f.styles[spot].opacity = 0.0 }
+}
+
+/// A box that goes along with the one it is tied to: how far it has gone, on which axes, and how clear it is while that can be seen
+/// (below 0 when it does not depend on that).
+@derive(Copy)
+priv struct Roped { priv id: u32, priv to: u32, priv along: [bool; 2], priv clear: f64, priv x: f64 = 0.0, priv y: f64 = 0.0 }
+
+priv fn gone_else(shown: str, fits: bool) -> bool { shown.contains("no-overflow") && !fits }
+
+/// On which axes a box goes by the one it is tied to, and not only by others that it names.
+priv fn follows_on(s: Style) -> [bool; 2] {
+    let t: view Ties = s.ties[0]
+    if t.area.len() > 0 { return [true, true] }
+    let out: [bool; 2] = [s.justify_self == "anchor-center", s.align_self == "anchor-center"]
+    for (name, text) in t.calls {
+        let mine: bool = false
+        let _ = fill_calls(text, name, 0) { (who: str, _: str, sized: bool) -> Option<f64> => { if !sized && (who == "" || who == t.by) { mine = true }; .Some(0.0) } }
+        if mine { if name is "left" | "right" { out[0] = true } else if name is "top" | "bottom" { out[1] = true } }
+    }
+    out
+}
+
+/// Moves what is tied to boxes that were scrolled, or that stick, to where those are now.
+@inline(never)
+priv fn follow_all(mut f: Flow) {
+    for k in 0..f.roped.len() {
+        let one: Roped = f.roped[k]
+        let around: Vec<u32> = []
+        let at: u32 = one.id
+        while at != NO_NODE { around.push(at); at = if f.frames[at.to_u64()].out { holder_of(f, at) } else { above(f, at) } }
+        let by: [f64; 2] = [0.0, 0.0]
+        at = one.to
+        while at != NO_NODE && !around.contains(at) {
+            if at != one.to { let m: [f64; 2] = f.moved_in.get(at) ?? [0.0, 0.0]; by[0] += m[0]; by[1] += m[1] }
+            for s in f.stuck { if s.id == at { by[0] += s.x; by[1] += s.y } }
+            for r in f.roped { if r.id == at { by[0] += r.x; by[1] += r.y } }
+            at = if f.frames[at.to_u64()].out { holder_of(f, at) } else { above(f, at) }
+        }
+        if !one.along[0] { by[0] = 0.0 }
+        if !one.along[1] { by[1] = 0.0 }
+        if by[0] != one.x || by[1] != one.y { push_down(mut f, one.id, by[0] - one.x, by[1] - one.y, one.id); f.roped[k].x = by[0]; f.roped[k].y = by[1] }
+        if one.clear >= 0.0 { let hidden: bool = out_of_sight(f, one.to, holder_of(f, one.id)); f.styles[f.frames[one.id.to_u64()].style.to_u64()].opacity = if hidden { 0.0 } else { one.clear } }
+    }
 }
 
 /// Whether a box goes by one that moves when the page is scrolled.

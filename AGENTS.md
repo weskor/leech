@@ -104,6 +104,8 @@ Done:
 - `anchor.blood`: boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center`, `@position-try` and the ways to flip, `position-try-order`, `position-visibility`. Such a box waits
   in `Flow.late` until all else has its place (`tie_all`). Then `worked_out` fills in its style for the box it goes by, once for everything there is to try, and `place_out` says whether it fits. A declaration with
   `anchor()` is kept as text in `Ties.calls`. A fixed box tied to one of the page scrolls along with it. `anchors-valid` works here, and not in Chromium. A name that is nowhere is reported.
+  Without a name a popover goes by what opened it (`Dom.openers`), and `::before` and the like by their own element (`unnamed_for`). When the box it goes by is scrolled or sticks, a tied box follows (`Flow.roped`, `follow_all`, called at the end of `pull_all`), and is hidden while that is out of sight. What there is to try is chosen
+  for the page unscrolled only: Chromium chooses again while scrolling. That goes without a report.
 - `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
   along a line. A page gets 100,000 steps of a pixel for lines along shapes (`slides`), then a report. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
@@ -127,6 +129,8 @@ Done:
 - `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used.
 - Whole pixels as in Chromium: a baseline is rounded in two steps (`settled`, `has_box`), a solid or double line under text by itself. Transforms that only move keep the fraction (`only_moves`); other ones, `contain: paint`,
   `contain: layout style`, `content-visibility: auto` and `will-change: transform` put the box on a whole pixel first (`stands_whole`). An inline SVG starts on a whole pixel.
+- What is written with `currentcolor` is passed down as written: `Style.ground_word` for a background, `Shadow.plain` for shadows. The colours of the system are those of Chromium on Linux, light and dark, the old names too (`color_in`).
+- `background-attachment: local` moves along by `Flow.moved_in`. `fixed` does as `scroll` in a box that is transformed. The background of the page is cut off and faded by `clip-path` and `opacity` on `<html>` (`paint_part`). Where shared borders of a table meet, the wider one goes on (`join_corners`).
 - `position: relative` takes percentages from the block around it (`shift_of`), or its part of the grid (`Frame.area`). `Frame.known` is the height percentages refer to, -1 when open.
 - A blurred box that goes past the canvas is drawn on a larger one (`paint_wide`), so strips come out as the whole does. Not with a `backdrop-filter`, a spread over 2,000 pixels, or more than four deep.
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.

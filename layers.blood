@@ -277,12 +277,20 @@ priv fn clip_of(b: Boxes, name: str) -> svg.PathBuf {
     box_path(r, shrunk(b.round, [r.y - o.y, o.x + o.w - r.x - r.w, o.y + o.h - r.y - r.h, r.x - o.x]))
 }
 
+/// Whether a box or one around it has a transform: a background cannot stay with the window there.
+@inline(never)
+priv fn in_turned(f: Flow, id: u32) -> bool {
+    let k: u32 = id
+    while k != NO_NODE { if f.frames[k.to_u64()].what is .Block | .Atom && (moved(f.look(k)) || (f.look(k).marks & 32) != 0) { return true }; k = f.frames[k.to_u64()].up }
+    false
+}
+
 /// Draws layer `k` where `path` covers it; `r` is around that. False when its picture is not there.
 priv fn paint_layer(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: u64, path: svg.PathBuf, r: Rect, boxes: Boxes, usual: str) -> bool {
     let g: view Gradient = l.pics[k]
     if g.kind == "none" { return true }
     let area: Rect = boxes.origin(if l.origins.len() == 0 { usual } else { l.origins[k % l.origins.len()] })
-    if l.holds.len() > 0 && l.holds[k % l.holds.len()] == "fixed" { area = Rect { x: 0.0, y: f.scroll, w: f.css.around.vw * 100.0, h: f.css.around.vh * 100.0 } }
+    if l.holds.len() > 0 && l.holds[k % l.holds.len()] == "fixed" && !in_turned(f, id) { area = Rect { x: 0.0, y: f.scroll, w: f.css.around.vw * 100.0, h: f.css.around.vh * 100.0 } }
     let which: u32 = NO_NODE
     let (nw, nh, ratio): (f64, f64, f64) = (0.0, 0.0, 0.0)
     if g.kind == "url" {
@@ -352,8 +360,36 @@ priv fn mixes_inside(s: Style) -> bool { for x in s.back.mixes { if x != "normal
 priv fn paint_one(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: u64, boxes: Boxes, whole: Option<(svg.PathBuf, Rect)>) {
     if whole is .Some((path, r)) { let _ = paint_layer(mut p, d, mut f, id, l, k, path, r, boxes, "padding-box"); return }
     let clip: str = if l.clips.len() == 0 { "border-box" } else { l.clips[k % l.clips.len()].clone() }
+    if clip != "text" && l.holds.len() > 0 && l.holds[k % l.holds.len()] == "local" && scrolls(f, id) {
+        let along: Boxes = boxes_along(f, id, boxes)
+        let _ = paint_layer(mut p, d, mut f, id, l, k, clip_along(boxes, along, clip), boxes.padding, along, "padding-box")
+        return
+    }
     let path: svg.PathBuf = if clip == "text" { text_path(p, f, id) } else { clip_of(boxes, clip) }
     let _ = paint_layer(mut p, d, mut f, id, l, k, path, boxes.rect(clip), boxes, "padding-box")
+}
+
+/// Whether what is in a box can be scrolled, by scripts too.
+priv fn scrolls(f: Flow, id: u32) -> bool { f.frames[id.to_u64()].what is .Block | .Atom && !(f.look(id).overflow[0] is "visible" | "clip") }
+
+/// The boxes of all that can be scrolled to, where that stands now: what `background-attachment: local` goes by.
+@inline(never)
+priv fn boxes_along(f: Flow, id: u32, b: Boxes) -> Boxes {
+    let s: view Style = f.look(id)
+    let gone: [f64; 2] = f.moved_in.get(id) ?? [0.0, 0.0]
+    let far: [f64; 2] = inner_reach(f, id)
+    let e: Edges = edges(s, b.outer.w)
+    let inside: Rect = Rect { x: b.padding.x + gone[0], y: b.padding.y + gone[1], w: std.f64.max(b.padding.w, std.f64.round(far[0] - gone[0])), h: std.f64.max(b.padding.h, std.f64.round(far[1] - gone[1])) }
+    // From right to left it goes on at the left.
+    if s.text.rtl { inside.x = b.padding.x + b.padding.w - inside.w + gone[0] }
+    Boxes { outer: inset(inside, [-s.border[0], -s.border[1], -s.border[2], -s.border[3]]), padding: inside, content: inset(inside, [e.t - s.border[0], e.r - s.border[1], e.b - s.border[2], e.l - s.border[3]]), round: Corners {} }
+}
+
+/// What is seen of such a background: nothing over the border.
+priv fn clip_along(b: Boxes, along: Boxes, clip: str) -> svg.PathBuf {
+    if clip != "content-box" { return clip_of(b, "padding-box") }
+    let (x, y): (f64, f64) = (std.f64.max(b.padding.x, along.content.x), std.f64.max(b.padding.y, along.content.y))
+    box_path(Rect { x, y, w: std.f64.max(0.0, std.f64.min(b.padding.x + b.padding.w, along.content.x + along.content.w) - x), h: std.f64.max(0.0, std.f64.min(b.padding.y + b.padding.h, along.content.y + along.content.h) - y) }, Corners {})
 }
 
 /// The word that says where the colour of a background ends: that of its last layer.
@@ -412,7 +448,7 @@ priv fn mask_over(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, a: Are
         std.mem.swap(mut p.cv, mut one)
         if whole {
             let line: u32 = line_of(f, d, id)
-            if pointed_at(d, mut f, line, "mask", l.pics[k].url, "mask") is .Some(to) { keep_box(mut one, mut p.art, d, mut f, line, to, r, p.tf, a) } else { wipe(mut one, Area { x0: 0, y0: 0, x1: p.w, y1: p.h }) }
+            if pointed_at(d, mut f, line, "mask", l.pics[k].url, "mask") is .Some(to) { keep_box(mut one, mut p.art, d, mut f, line, to, r, p.tf, a, s.text.zoom) } else { wipe(mut one, Area { x0: 0, y0: 0, x1: p.w, y1: p.h }) }
         } else if l.modes.len() > 0 && l.modes[k % l.modes.len()] == "luminance" { to_luminance(mut one, a) }
         let join: str = if m == 0 || l.joins.len() == 0 { "add" } else { l.joins[k % l.joins.len()].clone() }
         join_masks(mut sum, one, a, join)
