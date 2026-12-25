@@ -5,7 +5,7 @@
 const G = globalThis;
 const hidden = n.hidden;
 // What belongs to an object and nobody gets to see.
-const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
+const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
 const make = Object.create, define = Object.defineProperty;
 
 // ── calling scripts ──
@@ -15,7 +15,9 @@ const make = Object.create, define = Object.defineProperty;
 const S = n.shared();
 S.busy ??= 0;
 const asJob = queueMicrotask;
-function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } } }
+// What wants to run when the promises have had their turn.
+const tidy = { f: null, after: null };
+function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } if (tidy.f) tidy.f(); if (tidy.after) { const f = tidy.after; tidy.after = null; f(); } } }
 // Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
 function afterJobs() {
   if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 2) if (lonely(l[i + 1], l[i])) n.sayLonely(l[i + 1]); }
@@ -28,8 +30,13 @@ function out(f, self, ...args) {
   try { return f.apply(self, args); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
 }
 
+// Runs something as if no script were at work, so that promises get their turn after every listener.
+function freely(f) { const was = S.busy; S.busy = 0; try { f(); checkpoint(); } finally { S.busy = was; } }
+
 let complaining = false;
+const troubles = { n: 0 };
 function complain(e) {
+  troubles.n++;
   let quiet = false;
   const again = complaining;
   if (!again || hired) {
@@ -55,7 +62,7 @@ function listed(C) { n.listed(C.prototype); return C; }
 
 const WRONGS = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
 class DOMException extends Error {
-  constructor(message = '', name = 'Error') { super(); this[OF] = [String(message), String(name)]; }
+  constructor(message = '', name = 'Error') { super(); this[OF] = [message = String(message), name = String(name)]; const t = this.stack; if (typeof t === 'string') define(this, 'stack', { value: `${name}${message && ': '}${message}${t.slice(t.indexOf('\n'))}`, writable: true, configurable: true }); }
   get name() { return this[OF]?.[1] ?? 'Error'; }
   get message() { return this[OF]?.[0] ?? ''; }
   get code() { return WRONGS[this[OF][1]] || 0; }

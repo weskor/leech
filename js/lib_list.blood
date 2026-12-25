@@ -79,7 +79,7 @@ fn listed<H: Host>(mut e: Engine<H>, v: Val) -> (u32, u64) fails { Halt } {
     let _ = held(mut e, .Obj(o))
     let i: u64 = o.to_u64()
     if e.heap.things[i].kind == .Array { return (o, e.heap.things[i].len.to_u64()) }
-    if e.heap.things[i].kind == .View { if is_gone(e, view_of(e, o).0) { fail e.type_error("the bytes of this typed array were handed on") }; return (o, view_len(e, o)) }
+    if e.heap.things[i].kind == .View { if view_out(e, o) { fail e.type_error("the bytes of this typed array were handed on") }; return (o, view_len(e, o)) }
     let l: Val = get(mut e, o, e.k.length, .Obj(o))?
     (o, to_length(mut e, l)?)
 }
@@ -101,7 +101,7 @@ fn item<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> Val fails { Halt } {
 
 fn there<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> bool fails { Halt } {
     let i: u64 = o.to_u64()
-    // Every place in a typed array counts, also those that went away meanwhile.
+    // Every place in a typed array counts, also those that went away meanwhile: but not to those that look for something.
     if e.heap.things[i].kind == .View { return true }
     if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() && e.heap.things[i].items[k] != .Hole { e.heap.moved += 8; return true }
     spend(mut e, LOOKED)?
@@ -219,6 +219,7 @@ fn list_like<H: Host>(mut e: Engine<H>, o: u32, move items: Vec<Val>) -> Val fai
 fn array_slice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (o, n): (u32, u64) = listed(mut e, c.this)?
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 0), e.arg(c, 1), n)?
+    if e.heap.things[o.to_u64()].kind == .View { return view_cut(mut e, o, a, b)? }
     if is_neat(e, o) && b <= e.heap.things[o.to_u64()].items.len() { e.heap.moved += b - a; return list_like(mut e, o, e.heap.things[o.to_u64()].items[a..b].to_vec())? }
     let out: Vec<Val> = []
     not_too_long(mut e, b - a)?
@@ -347,6 +348,8 @@ fn array_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (f, me): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
     if !e.is_callable(f) { let s: str = e.show(f); fail e.type_error("$s is no function") }
     let out: Vec<Val> = []
+    // What `map` of a typed array gives is there before anything is asked.
+    let into: Val = if how == 1 && e.heap.things[o.to_u64()].kind == .View { view_room(mut e, o, n)? } else { .Undef }
     let mark: u64 = e.heap.born.len()
     for j in 0..n {
         let k: u64 = if how is 7 | 8 { n - 1 - j } else { j }
@@ -354,7 +357,7 @@ fn array_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         let v: Val = item(mut e, o, k)?
         let got: Val = call(mut e, f, me, [v, .Num(k.to_f64()), .Obj(o)])?
         match how {
-            1 => { out.push(got); continue },
+            1 => if into is .Obj(x) { view_set(mut e, x, k, got)? } else { out.push(got); continue },
             2 => { if truthy(e.heap, got) { out.push(held(mut e, v)) } else { e.heap.born.truncate(e.heap.born.len() - if got is .Obj(_) | .Str(_) | .Big(_) { 1 } else { 0 }) }; continue },
             3 => if truthy(e.heap, got) { return .Bool(true) },
             4 => if !truthy(e.heap, got) { return .Bool(false) },
@@ -365,6 +368,7 @@ fn array_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         }
         e.heap.born.truncate(mark)
     }
+    if into != .Undef { return into }
     match how { 1 | 2 | 9 => list_like(mut e, o, move out)?, 3 => .Bool(false), 4 => .Bool(true), 6 | 8 => .Num(-1.0), _ => .Undef }
 }
 
@@ -422,10 +426,12 @@ fn array_index<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         if from < 0.0 { from += n.to_f64() }
         if from < 0.0 { return .Num(-1.0) }
         let k: u64 = std.f64.min(from, n.to_f64() - 1.0).to_u64() + 1
+        if e.heap.things[o.to_u64()].kind == .View { k = std.num.min(k, view_len(e, o)) }
         while k > 0 { k -= 1; if there(mut e, o, k)? { let w: Val = item(mut e, o, k)?; if same(mut e, w, v) { return .Num(k.to_f64()) } } }
         return .Num(-1.0)
     }
     let (from, _): (u64, u64) = span(mut e, e.arg(c, 1), .Undef, n)?
+    if !all && e.heap.things[o.to_u64()].kind == .View { n = std.num.min(n, view_len(e, o)) }
     // Numbers and objects can be told apart without asking anybody, up to the first gap.
     if (v is .Obj(_) || v is .Num(x) && x == x) && is_neat(e, o) {
         let (at, found): (u64, bool) = (from, false)
@@ -454,7 +460,7 @@ fn array_fill<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     // A typed array makes a number of it once.
     if e.heap.things[i].kind == .View { v = if is_big(view_of(e, o).3) { held(mut e, to_big(mut e, v)?) } else { .Num(to_number(mut e, v)?) } }
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 1), e.arg(c, 2), n)?
-    if e.heap.things[i].kind == .View && view_len(e, o) < n { fail e.type_error("the bytes of this typed array were handed on") }
+    if e.heap.things[i].kind == .View { if view_out(e, o) { fail e.type_error("the bytes of this typed array were handed on") }; b = std.num.min(b, view_len(e, o)) }
     if e.heap.things[i].kind == .Array && !e.heap.things[i].shut && !e.heap.things[i].frozen && b <= e.heap.things[i].items.len() { for k in a..b { e.heap.things[i].items[k] = v }; return .Obj(o) }
     for k in a..b { put_item(mut e, o, k, v)? }
     .Obj(o)
@@ -467,6 +473,11 @@ fn array_copy<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (to, _): (u64, u64) = span(mut e, e.arg(c, 0), .Undef, n)?
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 1), e.arg(c, 2), n)?
     let m: u64 = std.num.min(b - a, n - to)
+    if m > 0 && e.heap.things[o.to_u64()].kind == .View {
+        if view_out(e, o) { fail e.type_error("the bytes of this typed array were handed on") }
+        let now: u64 = view_len(e, o)
+        m = std.num.min(m, std.num.min(now.saturating_sub(a), now.saturating_sub(to)))
+    }
     if m > 0 && a != to { if e.heap.things[o.to_u64()].kind == .View { let list: Vec<Val> = [view_item(mut e, o, a + k) for k in 0..m]; for k in 0..m { view_set(mut e, o, to + k, list[k])? } } else { move_items(mut e, o, a, to, m)? } }
     .Obj(o)
 }
@@ -605,10 +616,14 @@ fn array_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (o, n): (u32, u64) = listed(mut e, c.this)?
     let k: f64 = to_whole(mut e, e.arg(c, 0))?
     if k < 0.0 { k += n.to_f64() }
-    if k < 0.0 || k >= n.to_f64() { fail e.error(.RangeError, "outside the list") }
+    let new: Val = e.arg(c, 1)
+    // A typed array makes a number of it first, and may be shorter after that.
+    let now: u64 = n
+    if e.heap.things[o.to_u64()].kind == .View { new = if is_big(view_of(e, o).3) { held(mut e, to_big(mut e, new)?) } else { .Num(to_number(mut e, new)?) }; now = view_len(e, o) }
+    if k < 0.0 || k >= now.to_f64() { fail e.error(.RangeError, "outside the list") }
     let out: Vec<Val> = []
     not_too_long(mut e, n)?
-    for j in 0..n { out.push(if j == k.to_u64() { e.arg(c, 1) } else { held(mut e, item(mut e, o, j)?) }) }
+    for j in 0..n { out.push(if j == k.to_u64() { new } else { held(mut e, item(mut e, o, j)?) }) }
     if e.heap.things[o.to_u64()].kind == .View { view_like(mut e, o, out)? } else { e.array(move out) }
 }
 
@@ -620,7 +635,7 @@ fn array_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// js: %View.prototype.values 0 = 0
 /// js: %View.prototype.keys 0 = 1
 /// js: %View.prototype.entries 0 = 2
-fn array_walk<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = to_object(mut e, c.this)?; walker(mut e, .Obj(o), if c.a is .Num(n) { n.to_u8() } else { 0 }, .ArrayIterator) }
+fn array_walk<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = to_object(mut e, c.this)?; if e.heap.things[o.to_u64()].kind == .View && view_out(e, o) { fail e.type_error("the bytes of this typed array were handed on") }; walker(mut e, .Obj(o), if c.a is .Num(n) { n.to_u8() } else { 0 }, .ArrayIterator) }
 
 fn walker<H>(mut e: Engine<H>, over: Val, how: u8, proto: Core) -> Val {
     let up: u32 = e.core_id(proto)
@@ -681,8 +696,121 @@ fn iterator_self<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let
 /// js: Iterator 0 maker
 fn iterator_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if c.target == .Undef || c.target == .Obj(c.me) { fail e.type_error("`Iterator` only stands above other classes") }; let up: u32 = proto_for(mut e, c.target, .Iterator)?; .Obj(e.heap.object(up)) }
 
+/// Several iterators at once, `includes` and `join`, read when somebody asks for it.
+const ZIPPERS: str = "(function (object, step, close, quiet, flat, make, define) {
+    'use strict'
+    // Several at once. All that are open are closed from the last to the first, and what went wrong first is what is told.
+    const endOf = (list, wrong, why) => { for (let k = list.length - 1; k >= 0; k--) try { close(list[k].it) } catch (e) { if (!wrong) { wrong = true; why = e } } if (wrong) throw why }
+    const orEnd = (list, f) => { try { return f() } catch (e) { return endOf(list, true, e) } }
+    const open = (it) => ({ it, next: it.next }), opened = (v) => { const f = v[Symbol.iterator]; if (typeof f !== 'function') throw new TypeError('this cannot be gone over'); return open(object(f.call(v))) }
+    const one = (x) => { const r = step(x.it, x.next); return r.done ? null : { v: r.value } }
+    const add = (list, v) => { define(list, list.length, v, true) }
+    const how = (list, o) => {
+        object(list)
+        if (o === undefined) o = {}; else object(o)
+        let mode = o.mode, fill
+        if (mode === undefined) mode = 'shortest'
+        if (mode !== 'shortest' && mode !== 'longest' && mode !== 'strict') throw new TypeError('`mode` is `shortest`, `longest` or `strict`')
+        if (mode === 'longest') { fill = o.padding; if (fill !== undefined) object(fill) }
+        return { mode, fill }
+    }
+    const zipped = (list, mode, fill, finish) => {
+        const left = []
+        for (let k = 0; k < list.length; k++) add(left, list[k])
+        const drop = (x) => { for (let k = 0; k < left.length; k++) if (left[k] === x) { for (; k + 1 < left.length; k++) left[k] = left[k + 1]; left.length-- } }
+        const from = { return() { endOf(left, false); return from } }
+        return make(from, function* () {
+            const many = list.length
+            if (!many) return
+            for (;;) {
+                const row = []
+                for (let i = 0; i < many; i++) {
+                    const x = list[i]
+                    let r = null
+                    if (x) try { r = one(x) } catch (e) { drop(x); endOf(left, true, e) }
+                    if (x && !r) {
+                        drop(x)
+                        if (mode === 'shortest') { endOf(left, false); return }
+                        if (mode === 'strict') {
+                            if (i) endOf(left, true, new TypeError('these are not equally long'))
+                            for (let k = 1; k < many; k++) {
+                                let done
+                                try { done = step(list[k].it, list[k].next).done } catch (e) { drop(list[k]); endOf(left, true, e) }
+                                if (!done) endOf(left, true, new TypeError('these are not equally long'))
+                                drop(list[k])
+                            }
+                            return
+                        }
+                        if (!left.length) return
+                        list[i] = null
+                    }
+                    add(row, r ? r.v : fill[i])
+                }
+                let went = false
+                try { yield finish(row); went = true } finally { if (!went) endOf(left, false) }
+            }
+        })
+    }
+    const zip = (iterables, o) => {
+        const { mode, fill } = how(iterables, o), list = [], all = opened(iterables), pads = []
+        for (;;) {
+            const r = orEnd(list, () => one(all))
+            if (!r) break
+            add(list, orEnd([all, ...list], () => open(flat(r.v, false))))
+        }
+        if (mode === 'longest') {
+            let from = fill === undefined ? null : orEnd(list, () => opened(fill))
+            for (let k = 0; k < list.length; k++) { const r = from && orEnd(list, () => one(from)); if (!r) from = null; add(pads, r ? r.v : undefined) }
+            if (from) orEnd(list, () => close(from.it))
+        }
+        return zipped(list, mode, pads, (row) => row)
+    }
+    const zipKeyed = (iterables, o) => {
+        const { mode, fill } = how(iterables, o), list = [], keys = [], pads = [], all = Reflect.ownKeys(iterables)
+        for (let k = 0; k < all.length; k++) {
+            const key = all[k], d = orEnd(list, () => Reflect.getOwnPropertyDescriptor(iterables, key))
+            if (!d || !d.enumerable) continue
+            const v = orEnd(list, () => iterables[key])
+            if (v === undefined) continue
+            add(keys, key); add(list, orEnd(list, () => open(flat(v, false))))
+        }
+        if (mode === 'longest') for (let k = 0; k < keys.length; k++) add(pads, fill === undefined ? undefined : orEnd(list, () => fill[keys[k]]))
+        return zipped(list, mode, pads, (row) => { const o = Object.create(null); for (let k = 0; k < keys.length; k++) o[keys[k]] = row[k]; return o })
+    }
+    const includes = (it, what, skip) => {
+        object(it)
+        if (skip === undefined) skip = 0
+        if (typeof skip !== 'number' || skip !== skip || (skip - skip === 0 && Math.trunc(skip) !== skip)) { quiet(it); throw new TypeError('this is no whole number') }
+        if (skip < 0 || (skip > 9007199254740991 && skip !== Infinity)) { quiet(it); throw new RangeError('this is no number from zero on') }
+        const next = it.next
+        let r
+        while (!(r = step(it, next)).done) { const v = r.value; if (skip > 0) { skip--; continue } if (v === what || (v !== v && what !== what)) { close(it); return true } }
+        return false
+    }
+    const join = (it, by) => {
+        object(it)
+        if (by === undefined) by = ','; else try { by = `$${by}` } catch (e) { quiet(it); throw e }
+        const next = it.next
+        let out = '', r, first = true
+        while (!(r = step(it, next)).done) {
+            const v = r.value
+            if (first) first = false; else out += by
+            if (v !== undefined && v !== null) try { out += `$${v}` } catch (e) { quiet(it); throw e }
+        }
+        return out
+    }
+    return { zip, zipKeyed, includes, join }
+})"
+
+/// js: %zippers 0
+fn zippers<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let _ = c.n
+    if e.zippers == NOTHING { let text: str = ZIPPERS.clone(); e.zippers = read_script(mut e, "iterators", text)? }
+    run_code(mut e, e.zippers)?
+}
+
 /// The methods of iterators are written in the language itself.
-const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll) {
+const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll, zippers) {
     'use strict'
     const object = (v) => { if (v === null || typeof v !== 'object' && typeof v !== 'function') throw new TypeError('an iterator has to be an object'); return v }
     const step = (it, next) => object(next.call(it))
@@ -692,13 +820,13 @@ const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll) {
     const count = (it, n) => {
         object(it)
         try { n = +n } catch (e) { quiet(it); throw e }
-        if (n !== n || (n = Math.trunc(n)) < 0) { quiet(it); throw new RangeError('this is no number from zero on') }
+        if (n !== n || (n = Math.trunc(n)) < 0 || (n > 9007199254740991 && n !== Infinity)) { quiet(it); throw new RangeError('this is no number from zero on') }
         return n
     }
     const Helper = Object.create(proto)
     const make = (it, gen) => { const g = gen(it, it.next); const o = Object.create(Helper); state.set(o, { g, it, going: false }); return o }
     const state = new WeakMap()
-    const define = (o, name, value) => Object.defineProperty(o, name, { value, writable: true, configurable: true })
+    const define = (o, name, value, enumerable = false) => Object.defineProperty(o, name, { value, writable: true, enumerable, configurable: true })
     const all = {
         next() { const s = state.get(this); if (!s || !s.g) throw new TypeError('this is no iterator'); s.going = true; return s.g.next() },
         return() { const s = state.get(this); if (!s || !s.g) throw new TypeError('this is no iterator'); if (!s.going) { s.going = true; s.g.return(); close(s.it); return { value: undefined, done: true } } return s.g.return() },
@@ -714,6 +842,9 @@ const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll) {
         finally { if (open) close(it) }
     })
     const over = (it, f) => { const next = it.next; let k = 0, r; while (!(r = step(it, next)).done) { const v = r.value; let out; try { out = f(v, k++) } catch (e) { quiet(it); throw e } if (out) { close(it); return out } } }
+    // What is rarely asked for is read at the first call.
+    let zips
+    const rare = () => zips || (zips = zippers()(object, step, close, quiet, flat, make, define))
     const methods = {
         map(f) { need(this, f); return go(this, function* (v, k) { yield f(v, k) }) },
         filter(f) { need(this, f); return go(this, function* (v, k) { if (f(v, k)) yield v }) },
@@ -756,6 +887,8 @@ const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll) {
         some(f) { need(this, f); return !!over(this, (v, k) => !!f(v, k)) },
         every(f) { need(this, f); return !over(this, (v, k) => !f(v, k)) },
         find(f) { need(this, f); const got = over(this, (v, k) => f(v, k) ? [v] : null); return got ? got[0] : undefined },
+        includes(what, ...rest) { return rare().includes(this, what, rest[0]) },
+        join(by) { return rare().join(this, by) },
     }
     for (const k in methods) define(proto, k, methods[k])
     const Wrap = Object.create(proto)
@@ -773,6 +906,8 @@ const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll) {
             }
         })
     } }.concat)
+    define(Iterator, 'zip', { zip(iterables, ...rest) { return rare().zip(iterables, rest[0]) } }.zip)
+    define(Iterator, 'zipKeyed', { zipKeyed(iterables, ...rest) { return rare().zipKeyed(iterables, rest[0]) } }.zipKeyed)
     // What `using` ends: `Symbol.dispose` and what goes with it.
     const { dispose, asyncDispose } = Symbol, apply = Reflect.apply, put = (o, name, f) => define(o, name, f)
     put(proto, dispose, { [dispose]() { const f = this.return; if (f !== undefined && f !== null) f.call(this) } }[dispose])
