@@ -127,7 +127,7 @@ function writePage(s) {
   if (opened === true) return;
   if (current && current.isConnected) {
     // What a script writes comes right after it.
-    const end = opened.indexOf(current.textContent + '</script'), at = end < 0 ? opened.length : opened.indexOf('>', end) + 1 || opened.length;
+    const text = current.textContent, end = opened.indexOf(text + '</script'), at = end < 0 ? opened.length : opened.indexOf('>', end + text.length) + 1 || opened.length;
     opened = opened.slice(0, at) + s + opened.slice(at);
     current.after(n.read(current.parentNode.nodeType === 1 ? current.parentNode : document.body, s, true, true));
     return;
