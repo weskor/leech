@@ -209,8 +209,8 @@ Done:
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
   `height` and `draw` (any rows) out, `scroll` for fixed and sticky boxes. It lays out when an answer needs it and forgets that on a change.
 - `cabi/`: the C interface over `Page` (`abi.blood`) and `App` (`live.blood`, `leech_live_*`), a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
-  holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
-  handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
+  holds it against the generated one. `try.html` is a host in a browser, over the WebAssembly build, to try pages by hand (see README.md). Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
+  handle, not the host (in WebAssembly it throws). `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
 - `doc.blood`: the page as scripts will change it: `Doc`, a tree of linked `Knot`s with what `Dom` leaves out (comments, the text of scripts, templates, shadows as they are written, what is typed in a field). `doc_of` reads a
   page, `read_piece` a part of one for `innerHTML`, `markup` writes one out, and `dom_of` makes the `Dom` that is laid out and drawn. All 37 bench pages and 20 saved sites gave the same `inspect` through it as straight.
 - `Knot.traits` holds what a shadow root allows (delegates focus, clonable, serializable, declared), whether a tick gave way to another (`GAVE_WAY`) and whether a `<link>` lost its `disabled` (`SWITCHED_ON`). `Knot.owner` is the form the parser gave a field, until it moves.
