@@ -682,7 +682,7 @@ fn iterator_self<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let
 fn iterator_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if c.target == .Undef || c.target == .Obj(c.me) { fail e.type_error("`Iterator` only stands above other classes") }; let up: u32 = proto_for(mut e, c.target, .Iterator)?; .Obj(e.heap.object(up)) }
 
 /// The methods of iterators are written in the language itself.
-const ITERATORS: str = "(function (proto, Iterator, tag) {
+const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll) {
     'use strict'
     const object = (v) => { if (v === null || typeof v !== 'object' && typeof v !== 'function') throw new TypeError('an iterator has to be an object'); return v }
     const step = (it, next) => object(next.call(it))
@@ -762,6 +762,50 @@ const ITERATORS: str = "(function (proto, Iterator, tag) {
     define(Wrap, 'next', { next() { const s = state.get(this); return s.next.call(s.it) } }.next)
     define(Wrap, 'return', { return() { const s = state.get(this), f = s.it.return; return f === undefined ? { value: undefined, done: true } : f.call(s.it) } }.return)
     define(Iterator, 'from', { from(v) { const it = flat(v, true); if (proto.isPrototypeOf(it)) return it; const o = Object.create(Wrap); state.set(o, { it, next: it.next }); return o } }.from)
+    define(Iterator, 'concat', { concat(...all) {
+        const list = all.map(v => { object(v); const f = v[Symbol.iterator]; if (typeof f !== 'function') throw new TypeError('this cannot be gone over'); return { v, f } })
+        return make({}, function* () {
+            for (let k = 0; k < list.length; k++) {
+                const { v, f } = list[k], it = object(f.call(v)), next = it.next
+                let open = false
+                try { for (;;) { open = false; const r = step(it, next); if (r.done) break; const w = r.value; open = true; yield w } }
+                finally { if (open) close(it) }
+            }
+        })
+    } }.concat)
+    // What `using` ends: `Symbol.dispose` and what goes with it.
+    const { dispose, asyncDispose } = Symbol, apply = Reflect.apply, put = (o, name, f) => define(o, name, f)
+    put(proto, dispose, { [dispose]() { const f = this.return; if (f !== undefined && f !== null) f.call(this) } }[dispose])
+    put(later, asyncDispose, { [asyncDispose]() { return (async () => { const f = this.return; if (f !== undefined && f !== null) await f.call(this) })() } }[asyncDispose])
+    const endLater = async (list, wrong, why) => {
+        if (list) for (let k = list.length - 3; k >= 0; k -= 3) {
+            try { const f = list[k + 1], how = list[k + 2]; if (f === undefined) { await undefined; continue } const r = apply(f, list[k], []); if (how) await (how === 1 ? r : undefined) }
+            catch (e) { why = wrong ? new SuppressedError(e, why) : e; wrong = true }
+        }
+        if (wrong) throw why
+    }
+    const bare = (list, f, how) => { list[list.length] = undefined; list[list.length] = f; list[list.length] = how }
+    const its = (o, waits) => { const s = state.get(o); if (!s || s.waits !== waits) throw new TypeError('a method of another class'); return s }
+    const live = (o, waits) => { const s = its(o, waits); if (!s.list) throw new ReferenceError('this has ended already'); return s.list }
+    const called = (f) => { if (typeof f !== 'function') throw new TypeError('this is no function') }
+    const stack = (waits, make) => class {
+        constructor() { state.set(this, { waits, list: [] }) }
+        get disposed() { return !its(this, waits).list }
+        use(value) { keep(live(this, waits), value, waits); return value }
+        adopt(value, onDispose) { const l = live(this, waits); called(onDispose); bare(l, () => onDispose(value), waits ? 1 : 0); return value }
+        defer(onDispose) { const l = live(this, waits); called(onDispose); bare(l, onDispose, waits ? 1 : 0) }
+        move() { const l = live(this, waits), o = make(); state.get(o).list = l; state.get(this).list = null; return o }
+    }
+    const DisposableStack = stack(false, () => new DisposableStack()), AsyncDisposableStack = stack(true, () => new AsyncDisposableStack())
+    put(DisposableStack.prototype, 'dispose', { dispose() { const s = its(this, false), l = s.list; if (l) { s.list = null; endAll(l) } } }.dispose)
+    put(AsyncDisposableStack.prototype, 'disposeAsync', { disposeAsync() { return (async () => { const s = its(this, true), l = s.list; if (l) { s.list = null; await endLater(l, false) } })() } }.disposeAsync)
+    put(DisposableStack.prototype, dispose, DisposableStack.prototype.dispose)
+    put(AsyncDisposableStack.prototype, asyncDispose, AsyncDisposableStack.prototype.disposeAsync)
+    for (const [name, C] of [['DisposableStack', DisposableStack], ['AsyncDisposableStack', AsyncDisposableStack]]) {
+        Object.defineProperty(C, 'name', { value: name, configurable: true })
+        Object.defineProperty(C.prototype, tag, { value: name, configurable: true })
+        define(globalThis, name, C)
+    }
     const odd = (name, value) => Object.defineProperty(proto, name, {
         get() { return value },
         set(v) { object(this); if (this === proto) throw new TypeError('this cannot be changed'); if (Object.hasOwn(this, name)) this[name] = v; else Object.defineProperty(this, name, { value: v, writable: true, enumerable: true, configurable: true }) },
@@ -769,6 +813,7 @@ const ITERATORS: str = "(function (proto, Iterator, tag) {
     })
     odd(tag, 'Iterator')
     odd('constructor', Iterator)
+    return endLater
 })"
 
 // ── Map and Set ────────────────────────────────────────────────────────────────────────────
@@ -799,6 +844,9 @@ fn table_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     out
 }
 
+/// Objects and symbols that are not known by name.
+fn may_be_weak<H>(e: Engine<H>, v: Val) -> bool { match v { .Obj(_) => true, .Sym(s) => !e.heap.symbols[s.to_u64()].known, _ => false } }
+
 fn table_at<H>(mut e: Engine<H>, id: u32, key: Val) -> Option<u64> {
     let hash: u64 = e.heap.hash_of(key)
     let t: u64 = e.heap.pool(id)
@@ -811,7 +859,7 @@ fn table_at<H>(mut e: Engine<H>, id: u32, key: Val) -> Option<u64> {
 
 fn table_put<H>(mut e: Engine<H>, id: u32, key: Val, v: Val) fails { Halt } {
     let i: u64 = id.to_u64()
-    if e.heap.things[i].kind is .WeakMap | .WeakSet && !(key is .Obj(_)) { fail e.type_error("only objects can be held weakly") }
+    if e.heap.things[i].kind is .WeakMap | .WeakSet && !may_be_weak(e, key) { fail e.type_error("this cannot be held weakly") }
     let k: u64 = e.heap.pool(id)
     let at: Option<u64> = table_at(mut e, id, key)
     if at is .Some(x) { e.heap.tables[k].values[x] = v; return }
@@ -829,36 +877,56 @@ fn Engine.entry_from<H>(e: Engine<H>, id: u32, from: u64) -> Option<(u64, Val, V
     if got is .Some((k, serial)) { .Some((serial, e.heap.tables[t].keys[k], e.heap.tables[t].values[k])) } else { .None }
 }
 
+/// The same, for a function that is the method of two classes: `a` is the class of the one with 0, `b` that with 1.
+fn table_of<H>(mut e: Engine<H>, c: Call, a: Kind, b: Kind) -> u32 fails { Halt } { let kind: Kind = if c.a == .Num(0.0) { a } else { b }; this_table(mut e, c.this, kind, kind)? }
+
 fn this_table<H>(mut e: Engine<H>, v: Val, a: Kind, b: Kind) -> u32 fails { Halt } { if v is .Obj(id) && (e.heap.things[id.to_u64()].kind == a || e.heap.things[id.to_u64()].kind == b) { return id }; fail e.type_error("a method of another class than this one") }
 
-/// js: Map.prototype.get 1
-/// js: WeakMap.prototype.get 1
+/// js: Map.prototype.get 1 = 0
+/// js: WeakMap.prototype.get 1 = 1
 fn table_get<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
-    let id: u32 = this_table(mut e, c.this, .Map, .WeakMap)?
+    let id: u32 = table_of(mut e, c, .Map, .WeakMap)?
     let at: Option<u64> = table_at(mut e, id, e.arg(c, 0))
     if at is .Some(x) { e.heap.tables[e.heap.pool(id)].values[x] } else { .Undef }
 }
 
-/// js: Map.prototype.set 2
-/// js: WeakMap.prototype.set 2
-fn table_set<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_table(mut e, c.this, .Map, .WeakMap)?; table_put(mut e, id, e.arg(c, 0), e.arg(c, 1))?; c.this }
+/// js: Map.prototype.set 2 = 0
+/// js: WeakMap.prototype.set 2 = 1
+fn table_set<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = table_of(mut e, c, .Map, .WeakMap)?; table_put(mut e, id, e.arg(c, 0), e.arg(c, 1))?; c.this }
 
-/// js: Set.prototype.add 1
-/// js: WeakSet.prototype.add 1
-fn table_add<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_table(mut e, c.this, .Set, .WeakSet)?; table_put(mut e, id, e.arg(c, 0), e.arg(c, 0))?; c.this }
+/// js: Map.prototype.getOrInsert 2 = 0
+/// js: WeakMap.prototype.getOrInsert 2 = 1
+/// js: Map.prototype.getOrInsertComputed 2 = 2
+/// js: WeakMap.prototype.getOrInsertComputed 2 = 3
+fn table_get_or<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let how: u32 = if c.a is .Num(n) { n.to_u32() } else { 0 }
+    let kind: Kind = if how is 1 | 3 { .WeakMap } else { .Map }
+    let id: u32 = this_table(mut e, c.this, kind, kind)?
+    let (key, v): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    if how >= 2 && !e.is_callable(v) { fail e.type_error("this is no function") }
+    if kind == .WeakMap && !may_be_weak(e, key) { fail e.type_error("this cannot be held weakly") }
+    if table_at(mut e, id, key) is .Some(x) { return e.heap.tables[e.heap.pool(id)].values[x] }
+    if how >= 2 { let one: Val = if key is .Num(n) && n == 0.0 { .Num(0.0) } else { key }; v = held(mut e, call(mut e, v, .Undef, [one])?) }
+    table_put(mut e, id, key, v)?
+    v
+}
+
+/// js: Set.prototype.add 1 = 0
+/// js: WeakSet.prototype.add 1 = 1
+fn table_add<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = table_of(mut e, c, .Set, .WeakSet)?; table_put(mut e, id, e.arg(c, 0), e.arg(c, 0))?; c.this }
 
 /// js: Map.prototype.has 1 = 0
-/// js: WeakMap.prototype.has 1 = 0
-/// js: Set.prototype.has 1 = 1
-/// js: WeakSet.prototype.has 1 = 1
-fn table_has<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = if c.a == .Num(0.0) { this_table(mut e, c.this, .Map, .WeakMap)? } else { this_table(mut e, c.this, .Set, .WeakSet)? }; .Bool(table_at(mut e, id, e.arg(c, 0)) is .Some(_)) }
+/// js: WeakMap.prototype.has 1 = 1
+/// js: Set.prototype.has 1 = 2
+/// js: WeakSet.prototype.has 1 = 3
+fn table_has<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let kind: Kind = match (if c.a is .Num(n) { n.to_u32() } else { 0 }) { 0 => .Map, 1 => .WeakMap, 2 => .Set, _ => .WeakSet }; let id: u32 = this_table(mut e, c.this, kind, kind)?; .Bool(table_at(mut e, id, e.arg(c, 0)) is .Some(_)) }
 
 /// js: Map.prototype.delete 1 = 0
-/// js: WeakMap.prototype.delete 1 = 0
-/// js: Set.prototype.delete 1 = 1
-/// js: WeakSet.prototype.delete 1 = 1
+/// js: WeakMap.prototype.delete 1 = 1
+/// js: Set.prototype.delete 1 = 2
+/// js: WeakSet.prototype.delete 1 = 3
 fn table_remove<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
-    let id: u32 = if c.a == .Num(0.0) { this_table(mut e, c.this, .Map, .WeakMap)? } else { this_table(mut e, c.this, .Set, .WeakSet)? }
+    let kind: Kind = match (if c.a is .Num(n) { n.to_u32() } else { 0 }) { 0 => .Map, 1 => .WeakMap, 2 => .Set, _ => .WeakSet }; let id: u32 = this_table(mut e, c.this, kind, kind)?
     let at: Option<u64> = table_at(mut e, id, e.arg(c, 0))
     let .Some(x) = at else { return .Bool(false) }
     let t: u64 = e.heap.pool(id)
@@ -868,10 +936,10 @@ fn table_remove<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     .Bool(true)
 }
 
-/// js: Map.prototype.clear 0
-/// js: Set.prototype.clear 0
+/// js: Map.prototype.clear 0 = 0
+/// js: Set.prototype.clear 0 = 1
 fn table_clear<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
-    let id: u32 = this_table(mut e, c.this, .Map, .Set)?
+    let id: u32 = table_of(mut e, c, .Map, .Set)?
     // Whoever goes over it now stays where they are, behind all that was there.
     let t: u64 = e.heap.pool(id)
     let next: u64 = e.heap.tables[t].next
@@ -883,10 +951,10 @@ fn table_clear<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// js: get Set.prototype.size 0 = 1
 fn table_size<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = if c.a == .Num(0.0) { this_table(mut e, c.this, .Map, .Map)? } else { this_table(mut e, c.this, .Set, .Set)? }; .Num(e.heap.tables[e.heap.pool(id)].count.to_f64()) }
 
-/// js: Map.prototype.forEach 1
-/// js: Set.prototype.forEach 1
+/// js: Map.prototype.forEach 1 = 0
+/// js: Set.prototype.forEach 1 = 1
 fn table_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
-    let id: u32 = this_table(mut e, c.this, .Map, .Set)?
+    let id: u32 = table_of(mut e, c, .Map, .Set)?
     if !e.is_callable(e.arg(c, 0)) { fail e.type_error("`forEach` needs a function") }
     let k: u64 = 0
     let mark: u64 = e.heap.born.len()
@@ -896,12 +964,14 @@ fn table_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// js: Map.prototype.values 0 = 10
 /// js: Map.prototype.keys 0 = 11
 /// js: Map.prototype.entries 0 = 12
-/// js: Set.prototype.values 0 = 11
-/// js: Set.prototype.entries 0 = 12
+/// js: Set.prototype.values 0 = 21
+/// js: Set.prototype.entries 0 = 22
 fn table_walk<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
-    let id: u32 = this_table(mut e, c.this, .Map, .Set)?
-    let map: bool = e.heap.things[id.to_u64()].kind == .Map
-    let out: Val = walker(mut e, c.this, if c.a is .Num(n) { n.to_u8() } else { 0 }, .ArrayIterator)
+    let how: u8 = if c.a is .Num(n) { n.to_u8() } else { 0 }
+    let map: bool = how < 20
+    let kind: Kind = if map { .Map } else { .Set }
+    let _ = this_table(mut e, c.this, kind, kind)?
+    let out: Val = walker(mut e, c.this, how % 10 + 10, .ArrayIterator)
     let up: u32 = if map { e.map_walk } else { e.set_walk }
     e.heap.set_proto(id_of(out), up)
     out
@@ -970,7 +1040,7 @@ fn set_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// js: WeakRef 1 maker
 fn weak_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     if c.target == .Undef { fail e.type_error("`WeakRef` needs `new`") }
-    if !(e.arg(c, 0) is .Obj(_)) { fail e.type_error("only objects can be held weakly") }
+    if !may_be_weak(e, e.arg(c, 0)) { fail e.type_error("this cannot be held weakly") }
     let up: u32 = proto_for(mut e, c.target, .WeakRef)?
     let id: u32 = e.heap.thing(.WeakRef, up)
     let more: u32 = e.heap.add_more(.Value(e.arg(c, 0)))

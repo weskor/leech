@@ -263,10 +263,10 @@ fn Maker.write_script(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) ->
     // The value of the last statement is that of the script.
     let last: u32 = if list.len > 0 && !m.module { list[list.len - 1] } else { 0 }
     if last != 0 && m.leaves[last.to_u64()].op != .Expr { m.value = m.take(1); m.do(.Undef); m.do_a(.Store, m.value) }
-    for id in list {
+    if m.module { m.list(mut p, mut h, list) } else { for id in list {
         if id == last && m.leaves[id.to_u64()].op == .Expr { m.line = m.leaves[id.to_u64()].line; m.expr(mut p, mut h, m.leaves[id.to_u64()].a); m.do(.Return); continue }
         m.statement(mut p, mut h, id)
-    }
+    } }
     if m.value != NOTHING { m.do_a(.Load, m.value) } else { m.do(.Undef) }
     m.do(.Return)
     let out: u32 = m.done(mut p)
@@ -367,7 +367,7 @@ fn Maker.function(mut m: Maker, mut p: Program, mut h: Heap, id: u32, name: str)
     m.functions(mut p, mut h, list)
     if flag & GENERATOR != 0 { m.do(.Begin) }
     if flag & SHORT != 0 { m.expr_as(mut p, mut h, body, if flag & FIELD != 0 { name } else { "" }); m.do(.Return) } else {
-        for k in list { m.statement(mut p, mut h, k) }
+        m.list(mut p, mut h, list)
         if flag & DERIVED != 0 { m.own(mut p, mut h, "%this") } else { m.do(.Undef) }
         m.do(.Return)
     }
@@ -388,7 +388,74 @@ fn Maker.function(mut m: Maker, mut p: Program, mut h: Heap, id: u32, name: str)
 
 // ── statements ─────────────────────────────────────────────────────────────────────────────
 
-fn Maker.list(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) { for k in list { m.statement(mut p, mut h, k) } }
+fn Maker.list(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) {
+    let how: u32 = 0
+    for k in list { how = std.num.max(how, m.using_in(k)) }
+    if how == 0 { for k in list { m.statement(mut p, mut h, k) }; return }
+    let guard: u64 = m.using_open()
+    for k in list { m.statement(mut p, mut h, k) }
+    m.using_shut(guard, how == 2)
+}
+
+/// Whether a statement is a `using` (1) or `await using` (2).
+fn Maker.using_in(m: Maker, id: u32) -> u32 { if id != 0 && m.leaves[id.to_u64()].op == .Const { m.leaves[id.to_u64()].flag } else { 0 } }
+
+/// What `using` holds has to be ended however it goes on, so the rest stands in a `try` with a `finally` of its own.
+/// Three places: the list of what there is, what comes after the `finally`, and what was thrown.
+fn Maker.using_open(mut m: Maker) -> u64 {
+    let at: u32 = m.take(3)
+    m.do(.Undef)
+    m.do_a(.Store, at)
+    m.usings.push((m.now, at))
+    let guard: u64 = m.leap(.Try)
+    m.works[m.now].exits.push(Exit { last: at + 1 })
+    guard
+}
+
+fn Maker.using_shut(mut m: Maker, guard: u64, waits: bool) {
+    let w: u64 = m.now
+    let (_, at): (u64, u32) = m.usings[m.usings.len() - 1]
+    m.usings.truncate(m.usings.len() - 1)
+    m.do(.EndTry)
+    let got: Option<Exit> = try m.works[w].exits.pop()
+    let .Some(e) = move got else { return }
+    m.last_part(e.goes, guard, at + 1)
+    if waits {
+        // Nothing is waited for when there is nothing.
+        m.do_a(.EndAllAsync, at)
+        let some: u64 = m.leap(.DefinedJump)
+        let none: u64 = m.leap(.Jump)
+        m.land(some)
+        m.do(.Await)
+        m.do(.Pop)
+        m.land(none)
+    } else { m.do_a(.EndAll, at) }
+    m.ways_on(e.ways, at + 1)
+}
+
+/// The start of a `finally`: writes down at `last` how it came here.
+fn Maker.last_part(mut m: Maker, goes: Vec<u64>, outer: u64, last: u32) {
+    m.do_a(.Int, 0)
+    m.do_a(.Store, last)
+    let fine: u64 = m.leap(.Jump)
+    m.land(outer)
+    m.do_a(.Store, last + 1)
+    m.do_a(.Int, 1)
+    m.do_a(.Store, last)
+    m.land(fine)
+    let start: u32 = m.here()
+    for at in goes { m.works[m.now].code[at].a = start }
+}
+
+/// Behind a `finally`: back to where a `return`, `break` or `continue` was on its way.
+fn Maker.ways_on(mut m: Maker, ways: Vec<u64>, last: u32) {
+    for k in 0..ways.len() {
+        m.do_a(.Load, last)
+        m.do_a(.Int, k.to_u32() + 2)
+        m.do(.Same)
+        m.do_a(.IfTrue, ways[k].to_u32())
+    }
+}
 
 /// A statement that a loop, a label or an `if` goes with, which may be a function outside strict code.
 fn Maker.body(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
@@ -413,7 +480,7 @@ fn Maker.statement(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
     let labels: Vec<str> = std.mem.take(mut m.labels)
     match op {
         .Expr => if m.value != NOTHING && m.now == 0 { m.expr(mut p, mut h, a); m.do_a(.Store, m.value) } else { m.effect(mut p, mut h, a) },
-        .Var | .Let | .Const => { for k in m.leaves[i].list.clone() { m.declared(mut p, mut h, k, op) } },
+        .Var | .Let | .Const => { for k in m.leaves[i].list.clone() { m.declared(mut p, mut h, k, op, m.using_in(id)) } },
         .Return => {
             if a == 0 { m.do(.Undef) } else { m.expr(mut p, mut h, a); if m.works[m.now].flag & (ASYNC | GENERATOR) == (ASYNC | GENERATOR) { m.do(.Await) } }
             m.go_back(mut p, mut h)
@@ -517,10 +584,11 @@ fn Maker.statement(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
 /// From here on a variable has a value, unless a `switch` may have jumped past it.
 fn Maker.settle(mut m: Maker, name: u32) { if !m.scopes[m.scope.to_u64()].is_switch { m.names[name.to_u64()].done = true } }
 
-fn Maker.declared(mut m: Maker, mut p: Program, mut h: Heap, id: u32, how: Op) {
+fn Maker.declared(mut m: Maker, mut p: Program, mut h: Heap, id: u32, how: Op, using: u32) {
     let (a, b): (u32, u32) = (m.leaves[id.to_u64()].a, m.leaves[id.to_u64()].b)
     m.line = m.leaves[id.to_u64()].line
     if b == 0 { if how == .Var { return }; m.do(.Undef) } else { m.expr_as(mut p, mut h, b, m.leaves[a.to_u64()].name.clone()) }
+    if using != 0 { let (_, at): (u64, u32) = m.usings[m.usings.len() - 1]; let _ = m.put(.Use, at, using - 1) }
     m.pattern(mut p, mut h, a, how != .Var)
     let names: Vec<str> = []
     names_in(m.leaves, a, mut names)
@@ -650,6 +718,8 @@ fn Maker.for_plain(mut m: Maker, mut p: Program, mut h: Heap, id: u32, move labe
     let used: u32 = m.works[m.now].used
     let inner: u32 = m.opens.get(id) ?? m.scope
     let old: u32 = m.enter(mut p, mut h, inner)
+    let using: u32 = m.using_in(a)
+    let guard: u64 = if using != 0 { m.using_open() } else { 0 }
     if a != 0 { if m.leaves[a.to_u64()].op is .Var | .Let | .Const { m.statement(mut p, mut h, a) } else { m.effect(mut p, mut h, a) } }
     let first: u64 = if b != 0 { m.leap(.Jump) } else { 0 }
     let again: u32 = m.here()
@@ -661,6 +731,7 @@ fn Maker.for_plain(mut m: Maker, mut p: Program, mut h: Heap, id: u32, move labe
     if c != 0 { m.effect(mut p, mut h, c) }
     if b != 0 { m.land(first); m.again_if(mut p, mut h, b, again) } else { m.do_a(.Jump, again) }
     m.end_exit()
+    if using != 0 { m.using_shut(guard, using == 2) }
     m.leave(old, used)
 }
 
@@ -710,9 +781,22 @@ fn Maker.for_of(mut m: Maker, mut p: Program, mut h: Heap, id: u32, move labels:
     if waits { m.do_a(.IterCall, iter); m.do(.Await); step = m.put(.IterTake, iter, 0) } else { step = m.put(.IterStep, iter, 0) }
     // Whatever goes wrong inside ends what is gone over, but not when that itself went wrong.
     let guard: u64 = m.leap(.Try)
-    m.each(mut p, mut h, a, inner)
+    let using: u32 = m.using_in(a)
     m.works[m.now].exits.push(Exit { names: move labels, is_loop: true, iter, waits })
-    m.body(mut p, mut h, c)
+    if using == 0 {
+        m.each(mut p, mut h, a, inner)
+        m.body(mut p, mut h, c)
+    } else {
+        let mine: u32 = m.take(1)
+        m.do_a(.Store, mine)
+        let held: u64 = m.using_open()
+        m.do_a(.Load, mine)
+        let (_, at): (u64, u32) = m.usings[m.usings.len() - 1]
+        let _ = m.put(.Use, at, using - 1)
+        m.each(mut p, mut h, a, inner)
+        m.body(mut p, mut h, c)
+        m.using_shut(held, using == 2)
+    }
     let next: u32 = m.here()
     m.land_goes(next)
     m.do(.EndTry)
@@ -806,16 +890,7 @@ fn Maker.try_out(mut m: Maker, mut p: Program, mut h: Heap, id: u32, move labels
         m.do(.EndTry)
         let got: Option<Exit> = try m.works[w].exits.pop()
         let .Some(e) = move got else { return }
-        m.do_a(.Int, 0)
-        m.do_a(.Store, last)
-        let fine: u64 = m.leap(.Jump)
-        m.land(outer)
-        m.do_a(.Store, last + 1)
-        m.do_a(.Int, 1)
-        m.do_a(.Store, last)
-        m.land(fine)
-        let start: u32 = m.here()
-        for at in e.goes { m.works[w].code[at].a = start }
+        m.last_part(e.goes, outer, last)
         m.statement(mut p, mut h, c)
         m.line = m.leaves[i].line
         m.do_a(.Load, last)
@@ -825,12 +900,7 @@ fn Maker.try_out(mut m: Maker, mut p: Program, mut h: Heap, id: u32, move labels
         m.do_a(.Load, last + 1)
         m.do(.Throw)
         m.land(calm)
-        for k in 0..e.ways.len() {
-            m.do_a(.Load, last)
-            m.do_a(.Int, k.to_u32() + 2)
-            m.do(.Same)
-            m.do_a(.IfTrue, e.ways[k].to_u32())
-        }
+        m.ways_on(e.ways, last)
     }
     m.end_exit()
     m.leave(m.scope, used)
