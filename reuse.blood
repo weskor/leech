@@ -8,15 +8,16 @@ namespace leech
 
 /// What a layout leaves behind.
 struct Spent {
-    priv frames: Vec<Frame>, priv spare: Vec<Frame>, priv styles: Vec<Style>, priv faces: Vec<u32>,
+    priv frames: Vec<Frame>, priv spare: Vec<Frame>, styles: Vec<Style>, priv faces: Vec<u32>,
     /// The pictures behind those of the host.
     priv pictures: Vec<Picture>,
     priv made: Map<u64, str>, priv scaled: Map<u32, Scaled>, priv marked: bool, priv first: u64,
+    priv movers: Vec<(u32, u32, u8)>, priv tinted: Set<u32>, priv sprites: Vec<(u32, Cascade)>,
     /// `Cascade.last`, `Cascade.whose` and the problems that those are the places of.
     priv last: Vec<[u64; 3]>, priv whose: Vec<[u32; 2]>, priv problems: Vec<Problem>,
     /// How many fonts there were.
     fonts: u64,
-    /// The page it was for, once there is another one.
+    /// The page it was for, when there is another one.
     dom: Option<Dom> = .None, ids: Vec<u32> = [],
 }
 
@@ -29,9 +30,35 @@ priv struct Old {
     priv to: Vec<u32>,
 }
 
-/// Takes what the next layout can use. Nothing after a layout that was cut short, and now and then nothing at all, as styles that nobody has any more stay in the list.
-fn spent_of(d: Dom, mut f: Flow, given: u64) -> Option<Spent> {
-    if !f.css.lasting || f.css.apart || d.tops.len() > 0 || f.work > MAX_WORK || f.regrown > MAX_REGROWN || f.slid >= 100_000 || f.styles.len() > f.first + f.first / 5 + 200 { return .None }
+/// Drops the styles that no frame has any more, and none had at the last look at what moves (`Page.before`). The others stay in their order.
+@inline(never)
+priv fn drop_styles(mut f: Flow, mut before: Option<Before>) {
+    let to: Vec<u32> = Vec.filled<u32>(f.styles.len(), NO_NODE)
+    for x in f.frames { to[x.style.to_u64()] = 0; if x.mark != NO_NODE { to[x.mark.to_u64()] = 0 } }
+    let had: Option<Before> = std.mem.replace(mut before, .None)
+    if had is .Some(b) && b.styles.len() == 0 { for (_, slot) in b.all { to[slot.to_u64()] = 0 } }
+    let (styles, faces): (Vec<Style>, Vec<u32>) = (std.mem.take(mut f.styles), std.mem.take(mut f.faces))
+    let k: u64 = 0
+    for s in move styles {
+        if to[k] != NO_NODE { to[k] = f.styles.len().to_u32(); f.styles.push(move s); f.faces.push(faces[k]) }
+        k += 1
+    }
+    for i in 0..f.frames.len() { f.frames[i].style = to[f.frames[i].style.to_u64()]; if f.frames[i].mark != NO_NODE { f.frames[i].mark = to[f.frames[i].mark.to_u64()] } }
+    if move had is .Some(b) { if b.styles.len() == 0 { for i in 0..b.all.len() { let (key, slot): (u64, u32) = b.all[i]; b.all[i] = (key, to[slot.to_u64()]) } }; before = .Some(move b) }
+    for (slot, twin) in std.mem.take(mut f.css.slots) {
+        let now: u32 = to[slot.to_u64()]
+        if twin.to_u64() < f.css.twins.len() && f.css.twins[twin.to_u64()].slot == slot { f.css.twins[twin.to_u64()].slot = now }
+        if now != NO_NODE { f.css.slots.push((now, twin)) }
+    }
+    let tinted: Set<u32> = std.mem.replace(mut f.tinted, Set.new())
+    for slot in tinted.items() { if to[slot.to_u64()] != NO_NODE { let _ = f.tinted.insert(to[slot.to_u64()]) } }
+    f.first = f.styles.len()
+}
+
+/// Takes what the next layout can use, and nothing after a layout that was cut short.
+fn spent_of(d: Dom, mut f: Flow, given: u64, mut before: Option<Before>) -> Option<Spent> {
+    if !f.css.lasting || f.css.apart || d.tops.len() > 0 || f.work > MAX_WORK || f.regrown > MAX_REGROWN || f.slid >= 100_000 { return .None }
+    if f.styles.len() > f.first + f.first / 5 + 20 { drop_styles(mut f, mut before) }
     let more: Vec<Picture> = []
     while f.pictures.len() > given { let last: Option<Picture> = try f.pictures.pop(); if move last is .Some(p) { more.push(move p) } }
     more.reverse()
@@ -39,23 +66,26 @@ fn spent_of(d: Dom, mut f: Flow, given: u64) -> Option<Spent> {
     .Some(Spent {
         frames: std.mem.take(mut f.frames), spare: std.mem.take(mut f.spare), styles: std.mem.take(mut f.styles), faces: std.mem.take(mut f.faces), pictures: move more,
         made: std.mem.replace(mut f.made, Map.new()), scaled: std.mem.replace(mut f.scaled, Map.new()), marked: f.marked, first: f.first,
+        movers: std.mem.take(mut f.movers), tinted: std.mem.replace(mut f.tinted, Set.new()), sprites: std.mem.take(mut f.sprites),
         last: std.mem.take(mut f.last), whose: std.mem.take(mut f.css.whose), problems: f.css.sheet.problems.clone(), fonts: f.fonts.len(),
     })
 }
 
 /// Starts a layout with the styles and the pictures of the one before. The answer has the names of those pictures.
-priv fn take_up(mut f: Flow, d: Dom, mut spent: Option<Spent>) -> Set<str> {
+priv fn take_up(mut f: Flow, mut spent: Option<Spent>) -> Set<str> {
     let there: Set<str> = Set.new()
     let had: Option<Spent> = std.mem.replace(mut spent, .None)
-    let can: bool = f.css.since is .Some(_) && d.tops.len() == 0
-    if can { if move had is .Some(s) { if s.dom is .Some(_) {
+    if move had is .Some(s) {
         f.styles = std.mem.take(mut s.styles)
         f.faces = std.mem.take(mut s.faces)
         f.first = s.first
+        f.known = f.styles.len()
+        f.tinted = std.mem.replace(mut s.tinted, Set.new())
+        f.sprites = std.mem.take(mut s.sprites)
         for p in move std.mem.take(mut s.pictures) { let _ = there.insert(p.name.clone()); f.pictures.push(move p) }
         spent = .Some(move s)
         return there
-    } } }
+    }
     f.css.slots.clear()
     for i in 0..f.css.twins.len() { f.css.twins[i].slot = NO_NODE }
     there
@@ -63,7 +93,7 @@ priv fn take_up(mut f: Flow, d: Dom, mut spent: Option<Spent>) -> Set<str> {
 
 /// Whether a frame, or what is in it, goes by more than itself and the room it gets.
 priv fn stays_out(one: Frame, s: Style) -> bool {
-    one.grown_for >= 0.0 || one.torn || one.left_out || one.share_of != NO_NODE || one.via != NO_NODE || one.torn_in.len() + one.shares.len() + one.guests.len() + one.again.len() > 0
+    one.grown_for >= 0.0 || one.shoved || one.torn || one.left_out || one.share_of != NO_NODE || one.via != NO_NODE || one.torn_in.len() + one.shares.len() + one.guests.len() + one.again.len() > 0
         || one.pieces + one.rules + one.outline > 0 || one.limit > 0 || one.stops || one.veiled || one.spread || one.left_over != HUGE || one.trim[0] || one.trim[1]
         || one.given_rows.len() + one.given_cols.len() + one.row_names.len() + one.col_names.len() > 0
         || s.container != "normal" || s.ties.len() + s.sums.len() + s.trail.len() > 0 || s.clamps || s.column_count > 0.0 || s.column_width != .Auto
@@ -72,8 +102,10 @@ priv fn stays_out(one: Frame, s: Style) -> bool {
 /// Finds out which elements are what they were, with all that is in them.
 priv fn compare_old(d: Dom, mut f: Flow, move was: Spent) {
     let n: u64 = d.nodes.len()
+    // Without another page only what moves on it is elsewhere.
     let tree: Option<Dom> = std.mem.replace(mut was.dom, .None)
-    let .Some(od) = move tree else { return }
+    if tree is .None { was.ids = f.css.names.clone() }
+    let od: view Dom = match tree { .Some(t) => t, .None => d }
     let most: u32 = 0
     for k in was.ids { if k != NO_NODE && k > most { most = k } }
     let by: Vec<u32> = Vec.filled<u32>(most.to_u64() + 1, NO_NODE)
@@ -105,7 +137,7 @@ priv fn compare_old(d: Dom, mut f: Flow, move was: Spent) {
         let one: view Frame = was.frames[k]
         let s: view Style = f.styles[one.style.to_u64()]
         odd.push(odd[k] + (if stays_out(one, s) { 1 } else { 0 }))
-        if one.node == NO_NODE || one.what == .Text || s.display != "list-item" || to[one.node.to_u64()] == NO_NODE { continue }
+        if one.node == NO_NODE || one.what == .Text || s.display != "list-item" || s.text.list_type == "none" || to[one.node.to_u64()] == NO_NODE { continue }
         let now: u32 = to[one.node.to_u64()]
         let nth: i64 = one.nth
         if number_of(d, mut f, now) != nth { same[now.to_u64()] = false }
@@ -140,7 +172,12 @@ priv fn take_over(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: O
     f.old[0].at[k.to_u64()] = NO_NODE
     f.old[0].took[k.to_u64()] = true
     let kid: u32 = f.frames.len().to_u32()
-    for i in at.to_u64()..f.old[0].was.frames[at.to_u64()].ends.to_u64() { move_over(mut f, i, kid.to_i64() - at.to_i64()) }
+    let (end, by): (u32, i64) = (f.old[0].was.frames[at.to_u64()].ends, kid.to_i64() - at.to_i64())
+    for i in at.to_u64()..end.to_u64() { move_over(mut f, i, by) }
+    // They stand in the order of their frames.
+    let (lo, hi): (u64, u64) = (0, f.old[0].was.movers.len())
+    while lo < hi { let mid: u64 = (lo + hi) / 2; if f.old[0].was.movers[mid].0 < at { lo = mid + 1 } else { hi = mid } }
+    while lo < f.old[0].was.movers.len() && f.old[0].was.movers[lo].0 < end { let (m, node, code) = f.old[0].was.movers[lo]; f.movers.push((later(m, by), f.old[0].to[node.to_u64()], code)); lo += 1 }
     f.frames[kid.to_u64()].up = id
     f.marked = f.marked || f.old[0].was.marked
     part_from(mut f, kid)
@@ -237,7 +274,10 @@ priv fn wake(mut f: Flow, id: u32) {
 priv fn say_again(d: Dom, mut f: Flow) {
     if f.old.len() == 0 { return }
     let had: Vec<Old> = std.mem.take(mut f.old)
+    // The same can have been said while counting and here.
+    let told: Set<u64> = Set.new()
     for one in had[0].was.whose {
+        if !told.insert(one[0].to_u64() << 32 | one[1].to_u64()) { continue }
         let node: u32 = had[0].to[one[0].to_u64()]
         let k: u32 = node
         while k != NO_NODE && !had[0].took[k.to_u64()] { k = d.nodes[k.to_u64()].parent }

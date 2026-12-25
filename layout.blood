@@ -152,6 +152,8 @@ pub struct Frame {
     sliced: bool = false,
     held: u64 = 0,
     rest: [f64; 2] = [0.0, 0.0],
+    /// Its own lines were moved by scrolling in it.
+    shoved: bool = false,
 }
 
 /// A wall is an edge of text that keeps its direction to itself. What is hidden is a character that is not drawn.
@@ -251,6 +253,10 @@ priv const MAX_REGROWN: u64 = 300_000
 struct Lit { home: u32, line: u64, lo: f64, hi: f64, y: f64, h: f64, back: Color, ink: Option<Color>, mark: bool = false, ends: bool = false, text: u32 }
 
 pub struct Flow {
+    /// On a live page the files that will not come: an image whose file is neither here nor there is waited for.
+    gone: Option<Set<str>> = .None,
+    /// What the rules in files come to that a `<use>` draws from, by the number of the picture.
+    sprites: Vec<(u32, Cascade)> = [],
     lit: Vec<Lit> = [],
     /// Boxes that rest elsewhere than at their beginning, and how far from it.
     pub rested: Vec<(u32, [f64; 2])> = [],
@@ -303,6 +309,10 @@ pub struct Flow {
     raised: Map<u32, (u32, Option<u32>)> = Map.new(),
     raising: u32 = NO_NODE,
     backs: Vec<(u32, u32)> = [],
+    /// The boxes of pseudo-elements that may move, for a page with scripts: each with its element and its place in `MOVERS`.
+    movers: Vec<(u32, u32, u8)> = [],
+    /// The styles that `repaint.blood` made, which nobody else takes and which it may change.
+    tinted: Set<u32> = Set.new(),
     /// Table cells whose text was put at their top because they go on in another column, and how far it moved.
     lifted: Vec<(u32, f64)> = [],
     /// How boxes are parted over columns, and the lines in the gaps of boxes.
@@ -322,7 +332,8 @@ pub struct Flow {
     /// The empty list in which the next layout puts its frames: two lists take turns, as they are large.
     spare: Vec<Frame> = [],
     first: u64 = 0,
-    /// How many frames were taken over.
+    /// How many frames were taken over, and how many styles.
+    known: u64 = 0,
     taken: u64 = 0,
     /// How much of `Cascade.whose` came from the layout itself, and not from drawing it.
     laid: u64 = 0,
@@ -351,12 +362,12 @@ priv struct Scaled {
 }
 
 /// Lays out the whole page in a window of the given size.
-pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64) -> Flow { lay_over(d, move css, move fonts, move pictures, vw, vh, .None) }
+pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move gone: Option<Set<str>> = .None) -> Flow { lay_over(d, move css, move fonts, move pictures, vw, vh, move gone, .None) }
 
 /// The same with what the layout before this one left.
-fn lay_over(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move spent: Option<Spent>) -> Flow {
-    let f: Flow = Flow { css: move css, fonts: move fonts, pictures: move pictures }
-    let there: Set<str> = take_up(mut f, d, mut spent)
+fn lay_over(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move gone: Option<Set<str>>, move spent: Option<Spent>) -> Flow {
+    let f: Flow = Flow { css: move css, fonts: move fonts, pictures: move pictures, gone: move gone }
+    let there: Set<str> = take_up(mut f, mut spent)
     for name in all_pictures(d, f.css, []) {
         if !is_data(name) || there.contains(name) { continue }
         if move data_bytes(name) is .Some(data) { if move read_picture(name, move data) is .Some(p) { f.pictures.push(move p) } }
@@ -429,6 +440,7 @@ priv fn raise_top(d: Dom, mut f: Flow, node: u32, style: u32, container: Option<
             f.frames[back.to_u64()].out = true
             f.outs += 1
             f.backs.push((back, node))
+            if f.css.lasting { f.movers.push((back, node, 4)) }
             kids.push(back)
         }
     }
@@ -877,11 +889,20 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     // Without its picture an image is the text that stands in for it, in a line like any other text, whatever size was asked
     // for. As a box it keeps its size and the shape its attributes tell, as in Chromium.
     let lost: bool = (n.tag == "img" || is_image_button(n)) && !replaced
+    // A file that is still to come leaves an empty box, without words.
+    if lost && is_awaited(d, f, k) {
+        lost = false
+        replaced = true
+        if s.ratio <= 0.0 && s.width != s.height && (s.width == .Auto || s.height == .Auto) { s.ratio = told_ratio(d, k, NO_NODE) }
+    }
     if lost && (n.attr("alt") ?? "").trim() != "" {
         if what == .Block { if s.ratio <= 0.0 && s.width != s.height && (s.width == .Auto || s.height == .Auto) { s.ratio = told_ratio(d, k, NO_NODE) }; s.display = "block" }
         else if what == .Inline { s.width = .Auto; s.height = .Auto; s.ratio = 0.0 } else { s.display = "inline-block" }
     }
-    if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) { what = .Atom }
+    if lost && what == .Inline && (s.width != .Auto || s.height != .Auto) {
+        // Without words it keeps its size only when both sides are told.
+        if s.width == .Auto || s.height == .Auto { s.width = .Auto; s.height = .Auto; s.ratio = 0.0 } else { what = .Atom }
+    }
     if lost && what != .Inline {
         s.overflow = ["hidden", "hidden"]
         // Without words either it is an empty box, which keeps the shape its attributes tell.
@@ -970,6 +991,7 @@ priv fn add_pseudo(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, name: st
     let own: u32 = add_style(mut f, move s)
     let kid: u32 = add_frame(mut f, NO_NODE, what, own, id)
     f.frames[kid.to_u64()].out = out && !through
+    if f.css.lasting && name is "before" | "after" { f.movers.push((kid, node, if name == "before" { 1u8 } else { 2u8 })) }
     if out && !through { f.outs += 1 }
     fill_pseudo(d, mut f, kid, node, own, name, all)
     if through {
@@ -1031,6 +1053,19 @@ priv fn shown_by(d: Dom, mut f: Flow, node: u32, as_shot: bool) -> (u32, Scaled)
     if got.name == "" { f.css.say(n.line, "`<img>` has no `src`"); return (NO_NODE, Scaled {}) }
     let auto: bool = sized_auto(n)
     (find_shot(mut f, resolved(d.base, got.name), n.line, as_shot), Scaled { dense: got.dense, auto, ratio: if auto { told_ratio(d, node, got.source) } else { 0.0 } })
+}
+
+/// Whether the file of an image may still come: on a live page, until the host says that there is none.
+@inline(never)
+priv fn is_awaited(d: Dom, f: Flow, k: u32) -> bool {
+    let .Some(gone) = f.gone else { return false }
+    let odd: Vec<(u32, str)> = []
+    let got: Choice = choose_file(d, k, f.css.around, mut odd)
+    if got.name == "" { return false }
+    let name: str = resolved(d.base, got.name)
+    if is_data(name) || gone.contains(name) { return false }
+    for x in f.pictures { if x.name == name { return false } }
+    true
 }
 
 /// The same, as the camera wrote it where `image-orientation: none` asks for that.
@@ -2036,6 +2071,7 @@ priv fn let_go(mut f: Flow, id: u32, from: [u64; 2]) {
     let one: view Frame = f.frames[id.to_u64()]
     if (one.mark != NO_NODE && one.mark.to_u64() >= from[1]) || (one.mark_box != NO_NODE && one.mark_box.to_u64() >= from[0]) || (one.legend != NO_NODE && one.legend.to_u64() >= from[0]) { return }
     f.frames.truncate(from[0])
+    while f.movers.len() > 0 && f.movers[f.movers.len() - 1].0.to_u64() >= from[0] { f.movers.truncate(f.movers.len() - 1) }
     f.styles.truncate(from[1])
     f.faces.truncate(from[1])
     f.css.unsettle(from[1])
@@ -2064,6 +2100,7 @@ priv fn drop_old(mut f: Flow) {
         for i in way { state[i] = found }
     }
     for k in 0..state.len() { if state[k] == 2 { let up: u32 = f.frames[k].up; f.frames[k] = Frame { up } } }
+    if f.movers.len() > 0 { f.movers.retain { (m: (u32, u32, u8)) -> bool => state[m.0.to_u64()] != 2 } }
 }
 
 /// Puts the legend of a fieldset in the middle of its upper border; where it is higher, the rest starts below it.
