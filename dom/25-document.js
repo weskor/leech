@@ -36,7 +36,7 @@ class Document extends Node {
   get embeds() { return asKept(this, 'embeds', () => n.tagged(this, 'embed')); }
   get plugins() { return this.embeds; }
   get currentScript() { return this === document ? current : null; }
-  get activeElement() { return this !== document ? null : (focused && seenAs(focused, this)) || this.body; }
+  get activeElement() { return this !== document ? null : (focused?.isConnected && seenAs(focused, this)) || this.body; }
   get scrollingElement() { return this.documentElement; }
   get visibilityState() { return 'visible'; }
   get hidden() { return false; }

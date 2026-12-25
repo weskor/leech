@@ -196,9 +196,9 @@ const COMMANDS = {
   'show-modal': (d, at) => { if (!d.open) openDialog(d, true); }, close: (d, at) => closeDialog(d, at.getAttribute('value') ?? undefined), 'request-close': (d, at) => askToClose(d, at.getAttribute('value') ?? undefined),
   'show-popover': (p, at) => { if (!n.bit(p, 128)) showPopover(p, false, at); }, 'hide-popover': (p, at) => hidePopover(p, true, true, false, at), 'toggle-popover': (p, at) => n.bit(p, 128) ? hidePopover(p, true, true, false, at) : showPopover(p, false, at),
 };
-function pressButton(at, t, from) {
+function pressButton(at, t, from, user) {
   const f = n.form(at);
-  if (f && t === 'submit') { submitForm(f, at); return; }
+  if (f && t === 'submit') { submitForm(f, at, user); return; }
   if (f && t === 'reset') { resetForm(f); return; }
   const to = at.commandForElement;
   if (to) {

@@ -4,38 +4,40 @@ class Window extends EventTarget { constructor() { refuse('Illegal constructor')
 handlers(Window.prototype, HANDLERS); handlers(Window.prototype, WINDOWS);
 class Location { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
 const here = () => new URL(n.address());
-for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } u[k] = v; goTo(u.href, false); }, enumerable: true, configurable: true });
-Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { n.go(n.address(), 'reload', ''); }, toString() { return this.href; } });
+for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } const was = u.hash; u[k] = v; if (k !== 'hash' || u.hash !== was) goTo(u.href, false); }, enumerable: true, configurable: true });
+Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { reload(); }, toString() { return this.href; } });
 const location = new Location(WAIT);
 const bareOf = s => s.replace(/#.*$/s, '');
-function goTo(to, instead) {
-  const from = n.address();
+// A place taken before the page was all there is no step of its own. `o` has more for `setOut`.
+function goTo(to, instead, o) {
+  const from = n.address(), how = instead || (!o?.push && (to === from || (!full && !o?.by))) ? 'replace' : 'push';
   // Another place on the same page needs no other page.
-  if (to.includes('#') && bareOf(to) === bareOf(from)) {
-    if (to !== from) { if (instead) steps[step] = [to, null]; else { steps.length = step + 1; steps.push([to, null]); step++; } n.setAddress(to); }
-    toPlace(true);
-    if (to !== from) later(() => { fire(G, 'popstate', { state: null }, kinds.PopStateEvent); fire(G, 'hashchange', { oldURL: from, newURL: to }, kinds.HashChangeEvent); });
-    return;
-  }
-  n.go(to, instead ? 'replace' : 'get', '');
+  const same = o?.data === undefined && to.includes('#') && bareOf(to) === bareOf(from);
+  setOut({ how, url: to, same, go: same ? () => {
+    settle(how, to, null, nav?.kept);
+    fire(G, 'popstate', { state: null }, kinds.PopStateEvent);
+    if (n.address() === to) toPlace(true);
+    if (to !== from) otherHash(from, to);
+  } : () => n.go(to, how === 'push' ? 'get' : 'replace', ''), ...o });
 }
 let aimed = null;
-function toPlace(scroll) {
+function toPlace(scroll, still) {
   const id = here().hash.slice(1);
   if (aimed) { n.setBit(aimed, 32, false); aimed = null; }
-  if (id === '') { if (scroll) G.scrollTo(0, 0); return; }
+  if (id === '') { if (scroll) G.scrollTo(0, 0); return true; }
   let x = document.getElementById(id);
   if (!x) try { x = document.getElementById(decodeURIComponent(id)); } catch (_) {}
-  if (x) { aimed = x; n.setBit(x, 32, true); openAround(x); x.scrollIntoView(); } else if (id === 'top' && scroll) G.scrollTo(0, 0);
+  if (x) { aimed = x; n.setBit(x, 32, true); if (!still) { openAround(x); x.scrollIntoView(); } } else if (id === 'top' && scroll) G.scrollTo(0, 0);
+  return !!x;
 }
 let steps = [], step = 0;
 class History {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this.scrollRestoration = 'auto'; }
   get length() { return steps.length; }
   get state() { return steps[step][1]; }
-  pushState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps.length = step + 1; steps.push([u, structuredClone(s)]); step++; n.setAddress(u); }
-  replaceState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps[step] = [u, structuredClone(s)]; n.setAddress(u); }
-  go(k = 0) { if (k === 0) { n.go(n.address(), 'reload', ''); return; } const to = step + k; if (to < 0 || to >= steps.length) { if (k < 0) n.go('', 'back', ''); return; } later(() => { const from = n.address(); step = to; n.setAddress(steps[to][0]); fire(G, 'popstate', { state: steps[to][1] }, kinds.PopStateEvent); if (from !== n.address() && bareOf(from) === bareOf(n.address())) { toPlace(true); fire(G, 'hashchange', { oldURL: from, newURL: n.address() }, kinds.HashChangeEvent); } }); }
+  pushState(s, _, to) { pushed('push', s, to); }
+  replaceState(s, _, to) { pushed('replace', s, to); }
+  go(k = 0) { goBy(Math.trunc(k) || 0); }
   back() { this.go(-1); }
   forward() { this.go(1); }
 }
@@ -196,7 +198,7 @@ function atEnd() {
   if (loaded || state === 'loading' || holds > 0) return;
   for (const x of files.keys()) if (x.isConnected && !(x.localName === 'img' && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
-  later(() => { setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
+  later(() => { setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin() {
@@ -271,7 +273,7 @@ hang({
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
-  alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '') { to = String(to); const at = to === '' ? '' : address(to); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
+  alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '') { to = String(to); const at = to === '' ? '' : address(to); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() { nav?.stop(); }, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => {
     if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();

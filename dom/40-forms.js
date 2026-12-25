@@ -386,12 +386,14 @@ define(HTMLFormElement.prototype, 'action', { get() { return this.getAttribute('
 
 const checks = x => x[FACE] ? x[FACE].willValidate : !x[MAKES] && willCheck(x);
 function mustSend(by, form) { const t = by instanceof HTMLElement ? by.localName === 'button' ? by.type : by.localName === 'input' ? n.type(by) : '' : ''; if (t !== 'submit' && t !== 'image') refuse('that is no button that sends a form'); if (n.form(by) !== form) bad('the button is not of this form', 'NotFoundError'); }
-function submitForm(form, by) {
+// `user` is true when a press or a key of someone sends it.
+function submitForm(form, by, user) {
   if (!form.isConnected || form[STOP]) return;
   if (!form.noValidate && !(by && by.formNoValidate)) { form[STOP] = true; try { if (!form.reportValidity()) return; } finally { form[STOP] = false; } }
-  if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by })))) sendForm(form, by);
+  if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by })))) sendForm(form, by, user);
 }
-function sendForm(form, by) {
+const PLAN = Symbol();
+function sendForm(form, by, user) {
   if (!form.isConnected) return;
   const own = (k, usual) => (by && by.hasAttribute('form' + k) ? by.getAttribute('form' + k) : form.getAttribute(k)) ?? usual;
   const method = own('method', 'get').toLowerCase();
@@ -400,10 +402,12 @@ function sendForm(form, by) {
   const data = new FormData(form, by && by.nodeType ? by : null), to = URL.parse(own('action', '') || n.address(), document.baseURI);
   if (!to) return;
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
-  if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); n.go(to.href, 'get', ''); }
-  else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); n.go(to.href, 'post', body, type); }
-  else if (kind === 'text/plain') n.go(to.href, 'post', pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind);
-  else n.go(to.href, 'post', new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded');
+  const from = by && by.nodeType ? by : form, o = { by: from, user, how: to.href === n.address() ? 'replace' : 'push' };
+  // Sent twice before the page hears of it, it goes once.
+  const plan = o => { form[PLAN] = o; later(() => { if (form[PLAN] === o) { form[PLAN] = null; setOut(o); } }); };
+  if (method !== 'post') { const h = to.hash, at = to.href.replace(/[?#].*$/s, '') + '?' + new URLSearchParams(pairs) + h; plan({ ...o, url: at, go: () => n.go(at, 'get', '') }); return; }
+  const [body, type] = kind === 'multipart/form-data' ? bodyOf(data) : kind === 'text/plain' ? [pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind] : [new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded'];
+  plan({ ...o, url: to.href, data, go: () => n.go(to.href, 'post', body, type) });
 }
 class FormData {
   constructor(form, by) {
