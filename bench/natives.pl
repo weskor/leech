@@ -27,7 +27,8 @@ for my $c (sort keys %used) {
 }
 print "\n/// How each one is made (`f` a function, `m` one for `new`, `g` and `s` the halves of a property), how many arguments it says it takes, where it hangs, and a number it is called with.\n";
 print "pub const NATIVES: [str; " . @rows . "] = [\n";
-printf qq{    "%s %d %s%s",\n}, $_->{how}, $_->{length}, $_->{path}, defined $_->{n} ? " $_->{n}" : '' for @rows;
+# In Blood `$` and a name in a text is what that name stands for.
+printf qq{    "%s %d %s%s",\n}, $_->{how}, $_->{length}, $_->{path} =~ s/\$(?=\w)/\\u{24}/r, defined $_->{n} ? " $_->{n}" : '' for @rows;
 my (%by, @order);
 my @views;
 for (@rows) { push @order, $_->{fn} unless $by{$_->{fn}}; push @{ $by{$_->{fn}} }, $_->{id}; push @views, $_->{id} if $_->{list} && $_->{path} =~ /^%View\.prototype\./ }

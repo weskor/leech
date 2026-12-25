@@ -54,14 +54,24 @@ function frameCame(x) {
   if (s === null && (src === '' || isBlank(src))) { if (x.hasAttribute('onload')) { coming.add(x); later(() => frameLoaded(x)); } else fire(x, 'load'); return; }
   loadFrame(x);
 }
-function frameWent(x) { coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; n.closeFrame(x); later(atEnd); }
+function frameWent(x) { comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; n.closeFrame(x); later(atEnd); }
 function loadFrame(x) {
   const src = x.getAttribute('src')?.trim() ?? '';
-  if (x.hasAttribute('srcdoc')) goFrame(x, 'about:srcdoc');
-  else goFrame(x, src === '' ? 'about:blank' : address(src) ?? 'about:blank');
+  const to = x.hasAttribute('srcdoc') ? 'about:srcdoc' : src === '' ? 'about:blank' : address(src) ?? 'about:blank';
+  if (!isLazy(x) || isBlank(to) || n.isBarred('allow-scripts')) { goFrame(x, to); return; }
+  // One with `loading="lazy"` waits until it is near the window, as pictures do.
+  comesNow(x);
+  farOff.set(x, to);
+  nearby ??= new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting) comesNear(e.target); }, { rootMargin: '1250px', scrollMargin: '1250px' });
+  nearby.observe(x);
 }
+const farOff = new Map();
+let nearby = null;
+function comesNow(x) { const to = farOff.get(x); if (to !== undefined) { farOff.delete(x); nearby.unobserve(x); } return to; }
+function comesNear(x) { const to = comesNow(x); if (to !== undefined && x.isConnected) goFrame(x, to); }
 // The page in frame `x` goes to another address. `from` is the window that wants it, whose origin an empty page has.
 function goFrame(x, to, how = 'get', body = '', kind = null, from = -1) {
+  comesNow(x);
   const turn = x[GOES] = (x[GOES] ?? 0) + 1, still = () => x[GOES] === turn && n.frameOf(x) >= 0;
   if (/^javascript:/i.test(to)) { later(() => { if (still()) { const s = n.tellFrame(n.frameOf(x), 'runAddress', to); if (typeof s === 'string') fillFrame(x, s, 'about:blank', from); else if (!loaded) frameLoaded(x); } }); return; }
   coming.add(x);
@@ -181,17 +191,22 @@ function post(w, [v, o, moved], from) {
 }
 function message(v, to, moved, from) {
   const [data, ports] = copied(v, moved), origin = seenOrigin(n.origin(from)), source = windowOf(from);
-  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } const ev = trust(new kinds.MessageEvent('message', { origin, source, ports })); ev[OF].data = data; send(G, ev); });
+  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } deliver(G, data, { origin, source, ports }); });
 }
-// A copy of `v` and the ports that go along.
+// `undefined` stays what it is.
+function deliver(x, data, o) { const ev = trust(new kinds.MessageEvent('message', o)); ev[OF].data = data; send(x, ev); }
+// What can be handed over, and when.
+const HANDED = { MessagePort: x => !!x[OF], ArrayBuffer: x => !x.detached, ImageBitmap: x => !!x[OF], OffscreenCanvas: x => !x[OF]?.kind };
+// A copy of `v`, the ports that go along, and all that does but for buffers.
 function copied(v, moved) {
   const list = moved === undefined || moved === null ? [] : [...moved], went = new Map();
   if (new Set(list).size !== list.length) bad('something is handed over twice', 'DataCloneError');
-  for (const x of list) if (kindIn(x) === 'MessagePort' ? !x[OF] : x.detached || kindIn(x) !== 'ArrayBuffer' && kindIn(x) !== 'ImageBitmap') bad('this cannot be handed over', 'DataCloneError');
-  for (const x of list) if (kindIn(x) === 'MessagePort') went.set(x, null);
+  for (const x of list) if (x === null || typeof x !== 'object') refuse('only objects can be handed over'); else if (HANDED[kindIn(x)]?.(x) !== true) bad('this cannot be handed over', 'DataCloneError');
+  for (const x of list) if (kindIn(x) !== 'ArrayBuffer') went.set(x, null);
   const data = cloned(v, went);
   for (const x of list) if (kindIn(x) === 'ArrayBuffer' && !x.detached) x.transfer();
-  return [data, fixed(list.filter(x => went.has(x)).map(x => went.get(x) ?? movedPort(x)))];
+  const all = list.filter(x => went.has(x)).map(x => went.get(x) ?? cloned(x, new Map([[x, null]])));
+  return [data, Object.freeze(all.filter(x => kindIn(x) === 'MessagePort')), all];
 }
 
 // ── keys ──
