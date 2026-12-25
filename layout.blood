@@ -88,6 +88,10 @@ pub struct Frame {
     spread: bool = false,
     /// How high these columns may be, for one of those anonymous boxes.
     left_over: f64 = HUGE,
+    /// What `line-clamp` on a box around it leaves of its lines, 0 for all; `stops` when the last line is in it, and `veiled` when it comes after.
+    limit: u64 = 0,
+    stops: bool = false,
+    veiled: bool = false,
     /// Where it is drawn again, for the head of a table in columns: how far from its place.
     again: Vec<(f64, f64)> = [],
     /// How it is parted over columns, and the lines in its gaps: places in `Flow.pieces` and `.ruled`, from 1.
@@ -529,7 +533,7 @@ priv fn join_torn(mut f: Flow) {
             let e: Edges = edges(f.look(home), 0.0)
             let (x, _) = shift_of(f, i.to_u32())
             // A block without a height does not count, unless there is nothing else.
-            if one.h <= 0.0 { if r.w == 0.0 && r.h == 0.0 && lone { r.x = f.frames[home.to_u64()].x + e.l; r.y = one.y }; lone = false; continue }
+            if one.h <= 0.0 && !closed(f, k) { if r.w == 0.0 && r.h == 0.0 && lone { r.x = f.frames[home.to_u64()].x + e.l; r.y = one.y }; lone = false; continue }
             lone = false
             r = around_both(r, Rect { x: f.frames[home.to_u64()].x + e.l + (if f.look(i.to_u32()).position == "relative" { x } else { 0.0 }), w: std.f64.max(0.0, f.frames[home.to_u64()].w - e.l - e.r), ..one })
         }
@@ -1678,7 +1682,7 @@ priv fn holds_text(f: Flow, id: u32) -> bool {
 priv fn closed(f: Flow, id: u32) -> bool {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.look(id)
-    if one.out || one.what == .Atom || one.up == NO_NODE || one.fieldset || s.float != "none" || s.display != "block" && s.display != "list-item" && s.display != "inline" { return true }
+    if one.out || one.what == .Atom || one.up == NO_NODE || one.fieldset || one.button || s.float != "none" || s.display != "block" && s.display != "list-item" && s.display != "inline" { return true }
     if !(s.overflow[0] is "visible" | "clip") || s.container != "normal" || (s.holds & 12) != 0 || s.align_content != "normal" || s.column_count > 0.0 || s.column_width != .Auto { return true }
     let over: u32 = f.frames[one.up.to_u64()].node
     over == 0 || f.look(one.up).display is "flex" | "inline-flex" | "grid" | "inline-grid"
@@ -1821,6 +1825,8 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     let tall: Option<f64> = if f.look(id).container == "size" { ch } else { .None }
     let me: u32 = f.css.hold(node, up, names, cw, tall, f.look(id).scope, f.look(id).text.size)
     grow(d, mut f, id, .Some(me))
+    // Whether something floats in it was not known before.
+    f.frames[i].bears = 0
     if again && f.regrown != u64.MAX { f.regrown += f.frames.len() - f.frames[i].grown_at[0] }
 }
 
@@ -1961,6 +1967,7 @@ priv fn lay_by_kind(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     if is_fitting(f, id) { return lay_flex(d, mut f, id, at.e, at.cw, at.ch) }
     if in_columns(f, id) { return lay_columns(d, mut f, id, at) }
     if holds_text(f, id) { return lay_lines(d, mut f, id, at.e, at.cw, at.known) }
+    if f.look(id).clamp > 0 { return lay_clamped(d, mut f, id, at) }
     let out: Flowed = lay_blocks(d, mut f, id, at.e, at.cw, at.known, at.top, at.bottom)
     if f.marked { make_way(mut f, id, at.e.t, mut out) }
     out
@@ -2102,12 +2109,16 @@ priv fn leans_on_height(mut f: Flow, id: u32) -> bool {
 /// Blocks below each other. `top` and `bottom` say whether margins may leave on that side.
 priv fn lay_blocks(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>, top: bool, bottom: bool) -> Flowed {
     let g: Vec<Stack> = stack_begin(f, e, cw, ch, top, bottom)
+    let cut: f64 = -1.0
     for n in 0..f.frames[id.to_u64()].kids.len() {
         let k: u32 = f.frames[id.to_u64()].kids[n]
         if floats(f, k) { lay_beside(d, mut f, k, cw, ch); stack_float(d, mut f, id, k, g[0]); continue }
         if f.frames[k.to_u64()].out { stack_out(mut f, id, k, g[0]); continue }
         if f.floats.len() > 0 || (!shuts(f, k) && bears(mut f, k)) { stack_beside(d, mut f, id, k, mut g[0]) } else { stack_one(d, mut f, id, k, mut g[0]) }
+        if f.frames[k.to_u64()].stops { cut = g[0].y }
     }
+    // What comes after the last line of a `line-clamp` does not count.
+    if cut >= 0.0 { g[0].y = cut; g[0].gap = Meet {} }
     stack_end(mut g[0])
     g[0].out
 }
@@ -2735,7 +2746,9 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     // What `text-box-trim` takes off at the top, and at the bottom of the last line.
     let lift: f64 = 0.0
     let cut: f64 = 0.0
-    let clamp: u64 = f.look(id).clamp
+    let clamp: u64 = if f.frames[me].limit > 0 { f.frames[me].limit } else { f.look(id).clamp }
+    // More follows this block, as `line-clamp` was on a box around it.
+    let goes_on: bool = f.frames[me].stops
     let dotted: bool = f.look(id).ellipsis == "ellipsis" && f.look(id).overflow[0] != "visible"
     for i in 0..cells.len() { cells[i].gone = false }
     for r in 0..rows.len() {
@@ -2788,7 +2801,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
                 }
             }
             let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base, both: true }
-            if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && rows.len() > clamp) { line.dots = .Some(cut_short(f, id, mut cells, order, rtl, e.l + left_room, room, if rtl { begin + wide } else { begin }, base)) }
+            if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) { line.dots = .Some(cut_short(f, id, mut cells, order, rtl, e.l + left_room, room, if rtl { begin + wide } else { begin }, base)) }
             lines.push(line)
             let high: f64 = if r > 0 && r + 1 == rows.len() && hollow_rest(cells, from) { 0.0 } else { up + down }
             place_loose(mut f, cells, from, end, to, side, cw, y, high)
@@ -2842,7 +2855,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             parts.push(p)
         }
         let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base }
-        if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && rows.len() > clamp) {
+        if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) {
             // Glyphs make room from the end until the ellipsis fits.
             let order: Vec<u64> = [k for k in from..to]
             line.dots = .Some(cut_short(f, id, mut cells, order, false, e.l + left_room, room, begin, base))
@@ -2957,17 +2970,19 @@ priv fn cut_short(f: Flow, id: u32, mut cells: Vec<Cell>, order: Vec<u64>, rtl: 
     let (font, glyph) = find_glyph(f, f.frames[id.to_u64()].style, 0x2026)
     let w: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: view Font = f.fonts[font.to_u64()]; one.advance(glyph) * f.look(id).text.size / one.upem }
     let at: f64 = start
+    // The same with the spaces after it, which count when a letter after them is cut off.
+    let wide: f64 = start
     let full: bool = false
     // The first letter always stays, even where the dots then stick out.
     let (first, lead): (bool, bool) = (true, false)
     for k in 0..order.len() {
         let i: u64 = order[if rtl { order.len() - 1 - k } else { k }]
         let c: Cell = cells[i]
-        if !c.gone && c.kind == .Glyph && (first || lead && c.tied) { at = if rtl { c.x } else { c.x + c.w }; first = false; lead = true; continue }
+        if !c.gone && c.kind == .Glyph && (first || lead && c.tied) { at = if rtl { c.x } else { c.x + c.w }; wide = at; first = false; lead = true; continue }
         lead = false
         if c.kind == .Atom { first = false }
         if c.gone || (if rtl { c.x - w < left - HAIR } else { c.x + c.w + w > left + room + HAIR }) { full = true }
-        if full { cells[i].gone = true } else if c.kind != .Space { at = if rtl { c.x } else { c.x + c.w } }
+        if full { cells[i].gone = true; if c.kind is .Glyph | .Atom { at = wide } } else { wide = if rtl { c.x } else { c.x + c.w }; if c.kind != .Space { at = wide } }
     }
     Cell { kind: .Glyph, frame: id, font, glyph, w, x: if rtl { at - w } else { at }, y: base }
 }
