@@ -89,7 +89,7 @@ class Blob {
   bytes() { return Promise.resolve(this[OF].slice()); }
   text() { return Promise.resolve(n.decode(this[OF], false)); }
   slice(a, b, type) { return new Blob([this[OF].slice(a, b)], { type }); }
-  stream() { return new ReadableStream(this[OF]); }
+  stream() { return streamOf(this[OF]); }
 }
 class File extends Blob { constructor(parts, name, o = {}) { super(parts, o); this.name = String(name); this.lastModified = o.lastModified ?? Date.now(); this.webkitRelativePath = ''; } }
 const blobs = new Map();
@@ -100,71 +100,6 @@ class FileReader extends EventTarget {
   abort() { this.readyState = 2; this.result = null; fire(this, 'abort'); }
 }
 handlers(FileReader.prototype, ['load', 'loadend', 'loadstart', 'progress', 'error', 'abort']);
-// All of it is there at once, so a stream is one piece.
-class ReadableStream {
-  constructor(from = {}) {
-    this[LISTS] = []; this[STOP] = false; this[WAIT] = []; this.locked = false;
-    if (from instanceof Uint8Array) { if (from.length) this[LISTS].push(from); this[STOP] = true; return; }
-    const me = this, c = { desiredSize: 1, enqueue(v) { me[LISTS].push(v); me[NOW](); }, close() { me[STOP] = true; me[NOW](); }, error(e) { me[IN] = [e]; me[NOW](); } };
-    this[OF] = [from, c];
-    if (from.start) from.start(c);
-  }
-  [NOW]() { while (this[WAIT].length) { if (this[LISTS].length) this[WAIT].shift()[0]({ value: this[LISTS].shift(), done: false }); else if (this[IN]) this[WAIT].shift()[1](this[IN][0]); else if (this[STOP]) this[WAIT].shift()[0]({ value: undefined, done: true }); else break; } }
-  getReader() { const me = this; if (me.locked) refuse('the stream is being read already'); me.locked = true; return { read: () => new Promise((ok, no) => { me[WAIT].push([ok, no]); me[NOW](); if (me[WAIT].length && me[OF] && me[OF][0].pull) Promise.resolve(me[OF][0].pull(me[OF][1])).catch(e => { me[IN] = [e]; me[NOW](); }); }), releaseLock() { me.locked = false; }, cancel(e) { return me.cancel(e); }, closed: new Promise(() => {}) }; }
-  cancel(e) { this[STOP] = true; this[LISTS] = []; if (this[OF] && this[OF][0].cancel) this[OF][0].cancel(e); this[NOW](); return Promise.resolve(); }
-  async *[Symbol.asyncIterator]() { const r = this.getReader(); for (;;) { const { value, done } = await r.read(); if (done) return; yield value; } }
-  tee() { const l = this[LISTS]; const a = new ReadableStream(), b = new ReadableStream(); for (const x of [a, b]) { x[LISTS] = [...l]; x[STOP] = true; } return [a, b]; }
-  async pipeTo(to, o = {}) {
-    const r = this.getReader(), w = to.getWriter();
-    try { for (;;) { const { value, done } = await r.read(); if (done) break; await w.write(value); } }
-    catch (e) { if (!o.preventAbort) await w.abort(e).catch(() => {}); throw e; } finally { r.releaseLock(); }
-    if (!o.preventClose) await w.close();
-  }
-  pipeThrough(t, o) { this.pipeTo(t.writable, o).catch(() => {}); return t.readable; }
-  static from(all) { const it = all[Symbol.asyncIterator]?.() ?? all[Symbol.iterator](); return new ReadableStream({ async pull(c) { const { value, done } = await it.next(); if (done) c.close(); else c.enqueue(value); } }); }
-}
-// One piece goes in after the other; there is no limit to how many wait.
-class WritableStream {
-  constructor(to = {}) {
-    this.locked = false; this[STOP] = null; this[OF] = to; this[IN] = { error: e => { this[STOP] ??= [e]; }, signal: new AbortSignal(WAIT) };
-    this[WAIT] = to.start ? Promise.resolve(to.start(this[IN])) : Promise.resolve();
-    this[WAIT].catch(e => { this[STOP] ??= [e]; });
-  }
-  [NOW](f) { const p = this[WAIT].then(() => { if (this[STOP]) throw this[STOP][0]; return f(); }); this[WAIT] = p.catch(e => { this[STOP] ??= [e]; }); return p; }
-  getWriter() { return new WritableStreamDefaultWriter(this); }
-  close() { return this[NOW](() => this[OF].close?.()).then(() => { this[STOP] ??= [new TypeError('the stream is closed')]; }); }
-  abort(e) { if (this[STOP]) return Promise.resolve(); this[STOP] = [e]; return Promise.resolve(this[OF].abort?.(e)).then(() => {}); }
-}
-class WritableStreamDefaultWriter {
-  constructor(s) { if (!(s instanceof WritableStream)) refuse('a stream to write to was expected'); if (s.locked) refuse('the stream is being written already'); s.locked = true; this[OF] = s; this[STOP] = Promise.withResolvers(); this[STOP].promise.catch(() => {}); }
-  get closed() { return this[STOP].promise; }
-  get ready() { const s = this[OF]; return s[STOP] ? Promise.reject(s[STOP][0]) : Promise.resolve(); }
-  get desiredSize() { return this[OF][STOP] ? null : 1; }
-  write(v) { const s = this[OF]; if (!s) return Promise.reject(new TypeError('the stream was let go')); return s[NOW](() => s[OF].write?.(v, s[IN])).then(() => {}); }
-  close() { return this[OF].close().then(() => { this[STOP].resolve(); }, e => { this[STOP].reject(e); throw e; }); }
-  abort(e) { this[STOP].reject(e); return this[OF].abort(e); }
-  releaseLock() { if (this[OF]) this[OF].locked = false; this[OF] = null; }
-}
-class CountQueuingStrategy { constructor(o) { this.highWaterMark = o.highWaterMark; } size() { return 1; } }
-class ByteLengthQueuingStrategy { constructor(o) { this.highWaterMark = o.highWaterMark; } size(v) { return v.byteLength; } }
-class TransformStream {
-  constructor(t = {}) {
-    let c;
-    this.readable = new ReadableStream({ start(x) { c = x; } });
-    c.terminate = () => c.close();
-    const started = t.start ? Promise.resolve(t.start(c)) : null;
-    this.writable = new WritableStream({
-      start: () => started,
-      async write(v) { try { if (t.transform) await t.transform(v, c); else c.enqueue(v); } catch (e) { c.error(e); throw e; } },
-      async close() { try { if (t.flush) await t.flush(c); } catch (e) { c.error(e); throw e; } c.close(); },
-      abort(e) { c.error(e); },
-    });
-  }
-}
-class TextDecoderStream extends TransformStream { constructor(name, o) { const d = new TextDecoder(name, o); super({ transform(v, c) { const s = d.decode(v, { stream: true }); if (s) c.enqueue(s); }, flush(c) { const s = d.decode(); if (s) c.enqueue(s); } }); this.encoding = d.encoding; } }
-// Half of a letter waits for the other half.
-class TextEncoderStream extends TransformStream { constructor() { let half = ''; super({ transform(v, c) { let s = half + String(v); half = /[\ud800-\udbff]$/.test(s) ? s.slice(-1) : ''; if (half) s = s.slice(0, -1); if (s) c.enqueue(n.encode(s)); }, flush(c) { if (half) c.enqueue(n.encode('\ufffd')); } }); this.encoding = 'utf-8'; } }
-
 // ── asking for things ──
 
 class Headers {
@@ -194,12 +129,12 @@ function bodyOf(b) {
     return [new Blob(parts)[OF], 'multipart/form-data; boundary=' + edge];
   }
   if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return [bytesOf(b).slice(), null];
-  if (b instanceof ReadableStream) { const l = b[LISTS].map(bytesOf); return [new Blob(l)[OF], null]; }
+  if (isStream(b)) { n.missing('a stream as the body of a request'); refuse('a stream cannot be sent'); }
   return [n.encode(String(b)), 'text/plain;charset=UTF-8'];
 }
 class Body {
-  get body() { const b = this[OF]; if (b === null) return null; return this[IN] || (this[IN] = new ReadableStream(b)); }
-  get bodyUsed() { return !!this[STOP] || !!(this[IN] && this[IN].locked); }
+  get body() { const b = this[OF]; if (b === null) return null; return this[IN] || (this[IN] = streamOf(b)); }
+  get bodyUsed() { return !!this[STOP] || !!(this[IN] && streams.used(this[IN])); }
   async [NOW]() { if (this.bodyUsed) refuse('the body was read already'); this[STOP] = this[OF] !== null; return this[OF] ?? new Uint8Array(0); }
   async bytes() { return (await this[NOW]()).slice(); }
   async arrayBuffer() { return (await this[NOW]()).slice().buffer; }
@@ -225,7 +160,7 @@ class Request extends Body {
   clone() { return new Request(this); }
 }
 class Response extends Body {
-  constructor(b = null, o = {}) { super(); this.status = o.status ?? 200; if (this.status !== 0 && (this.status < 200 || this.status > 599)) throw new RangeError('no such status'); this.statusText = o.statusText ?? ''; this.headers = new Headers(o.headers); this.url = ''; this.type = 'default'; this.redirected = false; if (b instanceof ReadableStream) { this[OF] = null; this[IN] = b; this[NOW] = async () => { const l = []; for await (const x of b) l.push(bytesOf(x)); return new Blob(l)[OF]; }; } else { const [x, type] = bodyOf(b); this[OF] = x; if (type && !this.headers.has('content-type')) this.headers.set('content-type', type); } }
+  constructor(b = null, o = {}) { super(); this.status = o.status ?? 200; if (this.status !== 0 && (this.status < 200 || this.status > 599)) throw new RangeError('no such status'); this.statusText = o.statusText ?? ''; this.headers = new Headers(o.headers); this.url = ''; this.type = 'default'; this.redirected = false; if (isStream(b)) { this[OF] = null; this[IN] = b; this[NOW] = async () => { const l = []; for await (const x of b) l.push(bytesOf(x)); return new Blob(l)[OF]; }; } else { const [x, type] = bodyOf(b); this[OF] = x; if (type && !this.headers.has('content-type')) this.headers.set('content-type', type); } }
   get ok() { return this.status >= 200 && this.status < 300; }
   clone() { if (this.bodyUsed) refuse('the body was read already'); const r = new Response(this[OF], this); r.url = this.url; r.type = this.type; return r; }
   static json(v, o = {}) { const r = new Response(JSON.stringify(v), o); r.headers.set('content-type', 'application/json'); return r; }
