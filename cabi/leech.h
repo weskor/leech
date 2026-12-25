@@ -113,6 +113,9 @@ bool leech_live_motion(uint64_t handle, bool on);
    25 December 2025. Before leech_live_load. */
 bool leech_live_starts(uint64_t handle, double date);
 
+/* What LEECH_KEPT gave at the last visit to the same site. Before leech_live_load. */
+bool leech_live_keep(uint64_t handle, const uint8_t *kept, size_t len);
+
 /* Takes a page, the address it came from, and a window. Its scripts start right away. Fonts stay. */
 bool leech_live_load(uint64_t handle, const uint8_t *html, size_t len, const uint8_t *url, size_t url_len, double width, double height);
 bool leech_live_resize(uint64_t handle, double width, double height);
@@ -124,7 +127,9 @@ double leech_live_run(uint64_t handle, double now);
 enum {
     /* [{"id":1,"kind":"file","url":"https://...","method":"GET","headers":"","body":""}]: what the page wants fetched since
        the last time, `headers` as lines of `name: value` and `body` in base64. Kinds are `file` (a sheet, font or picture),
-       `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a leech_live_answer.
+       `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a leech_live_answer. So does `paste`:
+       a script wants to read the clipboard: hand over what is on it with leech_live_hand, then answer with status 200 and
+       nothing else, or with status 403 when it may not.
        `go` does not: the page wants to go to that address, with `method` saying how: `get`, `replace`, `reload`, `back`, `open`,
        `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`, and as HTML,
        when it has that too, in `body`. Nothing when there is none. */
@@ -140,7 +145,10 @@ enum {
        looks, by the names of CSS; whether the right button or the menu key was pressed and the page has no menu of its own for it; what
        keys someone needs who types on the screen (`text`, `email`, `tel`, `url`, `search`, `decimal`, `numeric`, or `none` when the page has
        its own; empty when nobody types), and what their Enter should say (`go`, `send` .. or empty). */
-    LEECH_HINTS = 10
+    LEECH_HINTS = 10,
+    /* What the site keeps for the next visit, `localStorage` and `indexedDB`, as one text to put away and to hand back with
+       leech_live_keep. Nothing when it keeps nothing. */
+    LEECH_KEPT = 11
 };
 
 /* As leech_ask, with LEECH_REPORT, LEECH_BOXES and those above. */
@@ -165,7 +173,7 @@ bool leech_live_key(uint64_t handle, bool down, const uint8_t *key, size_t key_l
 /* Text that did not come from one key: pasted, or put together by an input method. */
 bool leech_live_text(uint64_t handle, const uint8_t *text, size_t len);
 
-/* Something for the next leech_live_paste or for what leech_live_drag brings: text of a `kind` such as `text/plain` or `text/html`, in UTF-8, or with a `name` a
+/* Something for the next leech_live_paste, for the answer to `paste`, or for what leech_live_drag brings: text of a `kind` such as `text/plain` or `text/html`, in UTF-8, or with a `name` a
    file of that kind. Call it once for each. */
 bool leech_live_hand(uint64_t handle, const uint8_t *kind, size_t kind_len, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
 /* Pastes what was handed over, as control and V do; leech_live_key does not do so by itself and answers false for it. The page

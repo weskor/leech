@@ -55,6 +55,15 @@ fn app_clock(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fai
 /// app: .born
 fn app_born(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Num(e.host.born) }
 
+/// app: .hasKept
+fn app_has_kept(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Bool(e.host.kept != "") }
+/// app: .kept
+fn app_kept(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let _ = c.n
+    let s: str = std.mem.take(mut e.host.kept)
+    leech.js.spend(mut e, s.len / 16)?
+    e.heap.text(s)
+}
 /// app: .runScript
 fn app_run_script(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let name: str = text_arg(mut e, e.arg(c, 0))?
@@ -365,6 +374,7 @@ fn errand(mut l: Live, kind: str, url: str, method: str, headers: str, move body
     let id: u32 = l.asked
     // Only what gets an answer has to find its way back.
     if l.pane != 0 && kind != "go" { l.sent.push((id, l.pane)) }
+    if kind == "paste" { l.reads.push(id) }
     // Each is something the host has to do: thousands at once are a mistake.
     l.doc.work += 2000
     l.asks.push(Errand { id, kind: kind.clone(), url: url.clone(), method: method.clone(), headers: headers.clone(), body })
@@ -1253,6 +1263,147 @@ fn app_path_point(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     number_list(mut e, at)
 }
 
+priv fn is_svg_tag(d: Doc, k: u32, tag: str) -> bool { let n: view Knot = d.knots[k.to_u64()]; n.sort == .Element && n.space == DRAWING && n.tag == tag }
+
+/// How large the view is that percentages in a drawing go by.
+priv fn view_around(l: Live, k: u32) -> [f64; 2] {
+    let at: u32 = l.doc.knots[k.to_u64()].up
+    while at != NO_NODE && !is_svg_tag(l.doc, at, "svg") { at = l.doc.knots[at.to_u64()].up }
+    if at == NO_NODE { return [0.0, 0.0] }
+    let view: Vec<f64> = [plain(x, Around {}) ?? 0.0 for x in (l.doc.attr(at, "viewBox") ?? "").replace(",", " ").split(" ") if x != ""]
+    if view.len() == 4 { return [view[2], view[3]] }
+    let id: u32 = frame_for(l, at)
+    if id != NO_NODE { if l.page.flow is .Some(f) { let r: Rect = frame_rect(f, id); let e: Edges = edges(f.look(id), 0.0); return [r.w - e.l - e.r, r.h - e.t - e.b] } }
+    let n: view Knot = l.doc.knots[at.to_u64()]
+    let whole: Node = Node { tag: n.tag.clone(), attrs: n.attrs.clone() }
+    [far(whole, "width", 0.0, 300.0), far(whole, "height", 0.0, 150.0)]
+}
+
+/// Whether a point is inside a path when it is filled.
+priv fn in_outline(path: svg.PathBuf, x: f64, y: f64, even: bool) -> bool {
+    let lines: Vec<Vec<Leg>> = []
+    let shut: Vec<bool> = []
+    let _ = contours(path, mut lines, mut shut)
+    let round: i64 = 0
+    for legs in lines {
+        if legs.len() == 0 { continue }
+        let was: [f64; 2] = legs[0].a
+        let from: [f64; 2] = was
+        for g in legs {
+            let steps: u64 = if g.flat { 1 } else { 48 }
+            for i in 1..=steps { let to: [f64; 2] = if i == steps { g.d } else { leg_point(g, i.to_f64() / steps.to_f64()) }; round += crossing(was, to, x, y); was = to }
+        }
+        round += crossing(was, from, x, y)
+    }
+    if even { round % 2 != 0 } else { round != 0 }
+}
+priv fn leg_point(g: Leg, t: f64) -> [f64; 2] {
+    let (a, b, c): ([f64; 2], [f64; 2], [f64; 2]) = (part_way(g.a, g.b, t), part_way(g.b, g.c, t), part_way(g.c, g.d, t))
+    part_way(part_way(a, b, t), part_way(b, c, t), t)
+}
+/// What a straight piece adds for a line from the point to the right: up, down or nothing.
+priv fn crossing(a: [f64; 2], b: [f64; 2], x: f64, y: f64) -> i64 {
+    if (a[1] <= y) == (b[1] <= y) { return 0 }
+    if a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) <= x { return 0 }
+    if b[1] > a[1] { 1 } else { -1 }
+}
+
+/// Whether a point is in a shape, or in its line.
+/// app: .inShape
+fn app_in_shape(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let (x, y): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 2))?)
+    let line: bool = leech.js.truthy(e.heap, e.arg(c, 3))
+    if !x.is_finite() || !y.is_finite() { return .Bool(false) }
+    settle_page(mut e)?
+    let reach: [f64; 2] = view_around(e.host, k)
+    let n: view Knot = e.host.doc.knots[k.to_u64()]
+    let one: Node = Node { tag: n.tag.clone(), attrs: n.attrs.clone() }
+    let to: u32 = if k.to_u64() < e.host.to.len() { e.host.to[k.to_u64()] } else { NO_NODE }
+    let s: Style = Style {}
+    if to != NO_NODE && e.host.page.flow is .Some(_) {
+        let .Some(f) = move e.host.page.take_flow() else { return .Bool(false) }
+        s = style_alone(e.host.page.dom, mut f, to)
+        if placed(one, s, reach, f.css.around) is .Some(other) { one = other }
+        e.host.page.flow = .Some(move f)
+    }
+    let .Some(path) = outline_of(one, one.tag, reach) else { return .Bool(false) }
+    leech.js.spend(mut e, path.cmds.len() * 8)?
+    if !line { return .Bool(in_outline(path, x, y, s.text.even)) }
+    let how: svg.StrokeStyle = stroke_style(s.text)
+    if !(how.width > 0.0) { return .Bool(false) }
+    // A line that is there for this alone counts for dashes too.
+    if s.text.stroke is .None { s.text.stroke = .Auto }
+    let (out, left): (svg.PathBuf, u64) = (svg.path_buf_new(64), 10_000)
+    let fine: f64 = std.f64.max(how.width / 200.0, 1e-6)
+    if dashes_of(one, path, s, reach, mut left) is .Some(dashed) { widen(dashed, how, fine, mut out) } else { widen(path, how, fine, mut out) }
+    leech.js.spend(mut e, out.cmds.len() / 4)?
+    .Bool(in_outline(out, x, y, false))
+}
+
+/// The letters of a text in a drawing, or of a part of it, eight numbers each: where it starts and ends on its baseline, how wide it is, how it is
+/// turned, and how far it goes up and down.
+/// app: .drawnLetters
+fn app_drawn_letters(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    settle_page(mut e)?
+    let top: u32 = k
+    while top != NO_NODE && !is_svg_tag(e.host.doc, top, "text") { top = e.host.doc.knots[top.to_u64()].up }
+    if top == NO_NODE || top.to_u64() >= e.host.to.len() || e.host.to[top.to_u64()] == NO_NODE || e.host.to[k.to_u64()] == NO_NODE { return number_list(mut e, []) }
+    let (node, me): (u32, u32) = (e.host.to[top.to_u64()], e.host.to[k.to_u64()])
+    let reach: [f64; 2] = view_around(e.host, top)
+    let scale: f64 = match spot_for(mut e.host, top) { .Some(s) => std.f64.sqrt((s.tf.a * s.tf.a + s.tf.b * s.tf.b + s.tf.c * s.tf.c + s.tf.d * s.tf.d) / 2.0), .None => 1.0 }
+    let .Some(f) = move e.host.page.take_flow() else { return number_list(mut e, []) }
+    let (out, lost): (Vec<f64>, bool) = letters_drawn(e.host.page.dom, mut f, node, me, if scale > 0.0 && scale.is_finite() { scale } else { 1.0 }, reach)
+    e.host.page.flow = .Some(move f)
+    if lost { miss(mut e.host, "the places of letters that a `<textPath>` has no room for") }
+    leech.js.spend(mut e, out.len() * 4)?
+    number_list(mut e, out)
+}
+
+@inline(never)
+priv fn letters_drawn(d: Dom, mut f: Flow, node: u32, me: u32, scale: f64, reach: [f64; 2]) -> (Vec<f64>, bool) {
+    let s: Style = style_alone(d, mut f, node)
+    let (frames, styles, shapes): (u64, u64, u64) = (f.frames.len(), f.styles.len(), f.css.shapes_left)
+    let l: Label = set_label(d, mut f, node, s, scale, reach)
+    f.css.shapes_left = shapes
+    let mine: Vec<bool> = []
+    for one in l.spans { mine.push(one.node == me || (mine.len() > 0 && mine[one.up])) }
+    let (out, lost): (Vec<f64>, bool) = ([], false)
+    // Letters and glyphs go together word by word; where there are fewer glyphs, or more, the letters share them.
+    let letters: Vec<Step> = [x for x in l.row.steps if is_text(x)]
+    let (i, p): (u64, u64) = (0, 0)
+    while i < letters.len() {
+        let (from, frame, blank): (u64, u32, bool) = (i, letters[i].frame, letters[i].kind == .Space)
+        while i < letters.len() && letters[i].frame == frame && (letters[i].kind == .Space) == blank && (i == from || !blank) { i += 1 }
+        let start: u64 = p
+        while p < l.puts.len() && l.puts[p].cell.frame == frame && (l.puts[p].cell.kind == .Space) == blank && (p == start || !blank) { p += 1 }
+        let span: u64 = l.spots[l.owner[(frame - l.first).to_u64()]].span
+        if !mine[span] { continue }
+        if start == p { if l.spans[span].road is .Some(_) { lost = true } }
+        let whole: f64 = 0.0
+        for z in start..p { whole += l.puts[z].cell.w }
+        let many: f64 = (i - from).to_f64()
+        for q in from..i {
+            let (a, b, at, inner): (f64, f64, u64, f64) = (whole * (q - from).to_f64() / many, whole / many, start, 0.0)
+            if p - start == i - from { at = start + q - from; b = l.puts[at].cell.w } else { inner = a; while at + 1 < p && inner >= l.puts[at].cell.w - 1e-9 { inner -= l.puts[at].cell.w; at += 1 } }
+            if start == p { for _ in 0..8 { out.push(0.0) }; continue }
+            let one: view Put = l.puts[at]
+            let (t, back): (svg.Transform, bool) = (seat_of(one), one.cell.level % 2 == 1)
+            // A letter that is read to the left starts at its right.
+            let (x, z): (f64, f64) = if back { (one.cell.w - inner, one.cell.w - inner - b) } else { (inner, inner + b) }
+            let (g, h): (svg.Pt, svg.Pt) = (t.apply(x, 0.0), t.apply(z, 0.0))
+            for v in [g.x, g.y, h.x, h.y, b * one.wide, one.way + one.turn, l.spans[span].above, l.spans[span].below] { out.push(v) }
+            // One beyond 16 bits is two letters to a script.
+            if letters[q].c > 0xFFFF { for v in [h.x, h.y, h.x, h.y, 0.0, one.way + one.turn, l.spans[span].above, l.spans[span].below] { out.push(v) } }
+        }
+    }
+    f.frames.truncate(frames)
+    f.styles.truncate(styles)
+    f.faces.truncate(styles)
+    (move out, lost)
+}
+
 // ── where someone types ─────────────────────────────────────────────────────────────────────
 
 priv fn is_typed_in(d: Doc, k: u32) -> bool { d.is(k, "textarea") || (d.is(k, "input") && lower(d.attr(k, "type") ?? "text") is "text" | "search" | "url" | "tel" | "password" | "") || (d.is(k, "input") && !(lower(d.attr(k, "type") ?? "") is "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file" | "color" | "range" | "hidden" | "number" | "email" | "date" | "time" | "month" | "week" | "datetime-local")) }
@@ -1273,3 +1424,128 @@ fn app_set_caret(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 }
 
 priv fn line_height_of(t: TextStyle) -> f64 { match t.line { .Normal => t.size * 1.2, .Times(n) => n * t.size, .Px(n) => n } }
+
+/// What the classes of drawings have for attributes: the classes, what kind it is (`makeDrawings` in `dom/31-drawings.js` knows them), the names, and what it is when it is not there.
+priv const DRAWN_PARTS: [str; 85] = [
+    "Graphics|T|transform|",
+    "Graphics|SL|requiredExtensions systemLanguage|",
+    "Geometry|N|pathLength|",
+    "SVG Rect Use Image ForeignObject Pattern|L|x y|",
+    "Rect Use Image ForeignObject Pattern|L|width height|",
+    "SVG|L|width height|100%",
+    "Rect Ellipse|L|rx ry|",
+    "Circle Ellipse|L|cx cy|",
+    "Circle|L|r|",
+    "Line|L|x1 y1 x2 y2|",
+    "Polyline Polygon|PL|points animatedPoints|",
+    "SVG Symbol View Marker Pattern|R|viewBox|",
+    "SVG Symbol View Marker Pattern Image FEImage|P|preserveAspectRatio|",
+    "Use Image A Gradient Pattern TextPath Script FEImage MPath|S|href|",
+    "A|S|target|",
+    "TextContent|L|textLength|",
+    "TextContent|E|lengthAdjust|spacing",
+    "TextPositioning|LL|x y dx dy|",
+    "TextPositioning|NL|rotate|",
+    "TextPath|L|startOffset|",
+    "TextPath|E|method|align",
+    "TextPath|E|spacing|exact",
+    "TextPath|E|side|left",
+    "Gradient|E|gradientUnits|objectBoundingBox",
+    "Gradient|T|gradientTransform|",
+    "Gradient|E|spreadMethod|pad",
+    "LinearGradient|L|x1 y1 y2|0%",
+    "LinearGradient|L|x2|100%",
+    "RadialGradient|L|cx cy r fx fy|50%",
+    "RadialGradient|L|fr|0%",
+    "Stop|N|offset|",
+    "Pattern|E|patternUnits|objectBoundingBox",
+    "Pattern|E|patternContentUnits|userSpaceOnUse",
+    "Pattern|T|patternTransform|",
+    "ClipPath|E|clipPathUnits|userSpaceOnUse",
+    "Mask Filter|L|x y|-10%",
+    "Mask Filter|L|width height|120%",
+    "Mask|E|maskUnits|objectBoundingBox",
+    "Mask|E|maskContentUnits|userSpaceOnUse",
+    "Filter|E|filterUnits|objectBoundingBox",
+    "Filter|E|primitiveUnits|userSpaceOnUse",
+    "Marker|L|refX refY|",
+    "Marker|L|markerWidth markerHeight|3",
+    "Marker|E|markerUnits|strokeWidth",
+    "Marker|E|orientType|angle",
+    "Marker|A|orientAngle|",
+    "FEBlend FEColorMatrix FEComponentTransfer FEComposite FEConvolveMatrix FEDiffuseLighting FEDisplacementMap FEDropShadow FEFlood FEGaussianBlur FEImage FEMerge FEMorphology FEOffset FESpecularLighting FETile FETurbulence|F|x y width height result|",
+    "FEBlend FEColorMatrix FEComponentTransfer FEComposite FEConvolveMatrix FEDiffuseLighting FEDisplacementMap FEDropShadow FEGaussianBlur FEMergeNode FEMorphology FEOffset FESpecularLighting FETile|S|in1|",
+    "FEBlend FEComposite FEDisplacementMap|S|in2|",
+    "FEBlend|E|mode|normal",
+    "FEColorMatrix|E|type|matrix",
+    "FEColorMatrix|NL|values|",
+    "ComponentTransferFunction|E|type|identity",
+    "ComponentTransferFunction|NL|tableValues|",
+    "ComponentTransferFunction|N|slope amplitude exponent|1",
+    "ComponentTransferFunction|N|intercept offset|",
+    "FEComposite|E|operator|over",
+    "FEComposite|N|k1 k2 k3 k4|",
+    "FEConvolveMatrix|I|orderX orderY|3",
+    "FEConvolveMatrix|I|targetX targetY|",
+    "FEConvolveMatrix|NL|kernelMatrix|",
+    "FEConvolveMatrix|N|divisor|1",
+    "FEConvolveMatrix|N|bias kernelUnitLengthX kernelUnitLengthY|",
+    "FEConvolveMatrix|E|edgeMode|duplicate",
+    "FEConvolveMatrix|B|preserveAlpha|",
+    "FEDiffuseLighting FESpecularLighting|N|surfaceScale|1",
+    "FEDiffuseLighting FESpecularLighting|N|kernelUnitLengthX kernelUnitLengthY|",
+    "FEDiffuseLighting|N|diffuseConstant|1",
+    "FESpecularLighting|N|specularConstant specularExponent|1",
+    "FEDistantLight|N|azimuth elevation|",
+    "FEPointLight FESpotLight|N|x y z|",
+    "FESpotLight|N|pointsAtX pointsAtY pointsAtZ limitingConeAngle|",
+    "FESpotLight|N|specularExponent|1",
+    "FEDisplacementMap|N|scale|",
+    "FEDisplacementMap|E|xChannelSelector yChannelSelector|A",
+    "FEDropShadow|N|dx dy stdDeviationX stdDeviationY|2",
+    "FEOffset|N|dx dy|",
+    "FEGaussianBlur|N|stdDeviationX stdDeviationY|",
+    "FEGaussianBlur|E|edgeMode|none",
+    "FEMorphology|N|radiusX radiusY|",
+    "FEMorphology|E|operator|erode",
+    "FETurbulence|N|baseFrequencyX baseFrequencyY seed|",
+    "FETurbulence|I|numOctaves|1",
+    "FETurbulence|E|stitchTiles|noStitch",
+    "FETurbulence|E|type|turbulence",
+]
+
+/// Hangs a getter for each of those on the classes. All that have a row share it, as every window makes them again.
+/// app: .drawnParts
+fn app_drawn_parts(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let f: leech.js.Val = leech.js.get_str(mut e, e.arg(c, 2), "drawnPart")?
+    let id: u32 = if f is .Obj(k) { e.native_id(k) } else { 0 }
+    let on: Vec<u32> = []
+    for row in 0..DRAWN_PARTS.len() {
+        let parts: Vec<str> = [p.clone() for p in DRAWN_PARTS[row].split("|")]
+        // Rows of the same classes stand together.
+        if row == 0 || !DRAWN_PARTS[row - 1].starts_with("${parts[0]}|") {
+            on.clear()
+            for w in parts[0].split(" ") { let made: leech.js.Val = leech.js.get_str(mut e, e.arg(c, 0), "SVG${w}Element")?; if leech.js.get_str(mut e, made, "prototype")? is .Obj(at) { on.push(at) } }
+        }
+        let k: u64 = 0
+        for name in parts[2].split(" ") {
+            let get: leech.js.Val = .Obj(e.native("get $name", 0, id, e.arg(c, 1), .Num((row * 16 + k).to_f64()), false))
+            let key: u32 = e.heap.key(name)
+            for at in on { e.define(at, key, leech.js.Prop { flags: leech.js.LIST | leech.js.CHANGE | leech.js.PAIR, a: get, b: .Undef }) }
+            k += 1
+        }
+    }
+    .Undef
+}
+
+/// app: .drawnPart
+fn app_drawn_part(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Num(n) = c.b else { return .Undef }
+    let parts: Vec<str> = [p.clone() for p in DRAWN_PARTS[n.to_u64() / 16].split("|")]
+    let names: Vec<str> = [p.clone() for p in parts[2].split(" ")]
+    let args: [leech.js.Val; 4] = [c.this, e.heap.text(names[n.to_u64() % 16]), e.heap.text(parts[1]), e.heap.text(parts[3])]
+    for k in 1..4u64 { e.stack.push(args[k]) }
+    let out: leech.js.Val = leech.js.call(mut e, c.a, .Undef, args)?
+    for _ in 0..3 { let _ = try e.stack.pop() }
+    out
+}

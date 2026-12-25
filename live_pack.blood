@@ -1,0 +1,68 @@
+/// `CompressionStream` and `DecompressionStream`: gzip, deflate and deflate-raw. `dom/72-packing.js` has the rest.
+namespace leech
+
+/// No more than this comes out of one stream, as a few bytes can say that they stand for very many.
+priv const MOST_UNPACKED: u64 = 268_435_456
+
+/// app: .pack
+fn app_pack(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (kind, data): (str, Vec<u8>) = (text_arg(mut e, e.arg(c, 0))?, buffer_arg(mut e, c, 1)?)
+    leech.js.spend(mut e, data.len() * 4)?
+    given_back(mut e, match kind { "gzip" => std.compress.gzip.compress(data), "deflate" => std.compress.deflate.deflate_zlib(data), _ => std.compress.deflate.deflate(data) })
+}
+
+/// Where the packed bytes start after the head of a gzip file: 0 when more is needed, `None` when it is none.
+priv fn gzip_head(d: [u8]) -> Option<u64> {
+    for (k, want) in [(0u64, 31u8), (1u64, 139u8), (2u64, 8u8)] { if d.len > k && d[k] != want { return .None } }
+    if d.len < 10 { return .Some(0) }
+    let flags: u8 = d[3]
+    if flags & 0xE0 != 0 { return .None }
+    let at: u64 = 10
+    if flags & 4 != 0 { if d.len < at + 2 { return .Some(0) }; at += 2 + d[at].to_u64() + d[at + 1].to_u64() * 256 }
+    // A name, and words about it.
+    for bit in [8u8, 16u8] { if flags & bit != 0 { while at < d.len && d[at] != 0 { at += 1 }; at += 1 } }
+    if flags & 2 != 0 {
+        if d.len < at + 2 { return .Some(0) }
+        if std.hash.crc32(d[..at]) & 0xFFFF != d[at].to_u32() + d[at + 1].to_u32() * 256 { return .None }
+        at += 2
+    }
+    if at > d.len { return .Some(0) }
+    .Some(at)
+}
+priv fn low_first(d: [u8], at: u64) -> u32 { d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16 | d[at + 3].to_u32() << 24 }
+
+/// What comes out of the bytes so far. 0: all of it, 1: there has to come more, 2: this is wrong, or more than the limit.
+priv fn what_came(kind: str, d: [u8], mut out: Vec<u8>) -> (u32, u64) {
+    let head: u64 = 0
+    if kind == "gzip" {
+        let .Some(k) = gzip_head(d) else { return (2, 0) }
+        if k == 0 { return (1, 0) }
+        head = k
+    }
+    let o: std.compress.deflate.Options = std.compress.deflate.Options { max_out: MOST_UNPACKED }
+    let got: std.compress.deflate.InflatePrefix = if kind == "deflate" { std.compress.deflate.inflate_zlib_prefix_into(d, o, mut out) catch { _ => return (2, 0) } } else { std.compress.deflate.inflate_prefix_into(d[head..], o, 32768, mut out) catch { _ => return (2, 0) } }
+    match got {
+        .Complete { written: _, consumed } => {
+            let end: u64 = head + consumed
+            if kind != "gzip" { return (0, end) }
+            if d.len < end + 8 { return (1, 0) }
+            if low_first(d, end) != std.hash.crc32(out) || low_first(d, end + 4).to_u64() != out.len() & 0xFFFF_FFFF { return (2, 0) }
+            (0, end + 8)
+        },
+        .NeedInput { .. } => (1, 0),
+        .PrefixReached { .. } => (2, 0),
+    }
+}
+
+/// `n.unpack(kind, bytes, from)`: what `what_came` says, how many bytes of the input that took, and what came out from `from` on.
+/// app: .unpack
+fn app_unpack(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (kind, data, from): (str, Vec<u8>, u64) = (text_arg(mut e, e.arg(c, 0))?, buffer_arg(mut e, c, 1)?, num_at(mut e, c, 2)?.to_u64())
+    let out: Vec<u8> = []
+    let (how, took): (u32, u64) = what_came(kind, data, mut out)
+    leech.js.spend(mut e, data.len() + out.len())?
+    let more: Vec<u8> = if from < out.len() { out[from..].to_vec() } else { [] }
+    let b: leech.js.Val = given_back(mut e, move more)
+    let list: Vec<leech.js.Val> = [.Num(how.to_f64()), .Num(took.to_f64()), b]
+    e.array(move list)
+}

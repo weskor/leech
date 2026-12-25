@@ -3,12 +3,12 @@
 let editor;
 const edits = () => editor ??= makeEditor();
 const typing = () => focused && n.canType(focused) ? focused : null;
-// What the host hands in for the next paste or drop.
+// What the host hands in for the next paste or drop, or for a script that reads the clipboard.
 let handed = null;
 function hand(type, name, data) { handed ??= new DataTransfer(); if (name) handed.items.add(new File([data], name, { type })); else handed.setData(type, new TextDecoder().decode(data)); }
+function takeHanded() { const all = handed ?? new DataTransfer(); handed = null; return all; }
 function paste() {
-  const all = handed ?? new DataTransfer(), field = focused && n.canType(focused) ? focused : null, r = selection[NOW](), a = r?.startContainer;
-  handed = null;
+  const all = takeHanded(), field = focused && n.canType(focused) ? focused : null, r = selection[NOW](), a = r?.startContainer;
   const to = field ?? (a ? a.nodeType === 1 ? a : a.parentNode : document.body);
   if (!to || !fire(to, 'paste', { bubbles: true, cancelable: true, composed: true, clipboardData: closed(all) }, kinds.ClipboardEvent)) return !!to;
   if (field) { const s = all.getData('text/plain').replace(/\r\n?/g, '\n'); if (s && !field.readOnly) type_in(field, s, 'insertFromPaste'); return !!s; }

@@ -222,7 +222,7 @@ const drawn = {
   transform(a, b, c, d, e, f) { need(arguments.length, 6); const m = [+a, +b, +c, +d, +e, +f]; if (m.every(Number.isFinite)) n.pen(this[OF].h, 3, ...m); },
   setTransform(a, b, c, d, e, f) { if (arguments.length > 1) need(arguments.length, 6); const m = arguments.length > 1 ? [+a, +b, +c, +d, +e, +f] : matrixIn(a); if (m.every(Number.isFinite)) n.pen(this[OF].h, 2, ...m); },
   resetTransform() { n.pen(this[OF].h, 2, 1, 0, 0, 1, 0, 0); },
-  getTransform() { return new DOMMatrix(n.penTurn(this[OF].h)); },
+  getTransform() { return matrixOf(n.penTurn(this[OF].h)); },
 
   beginPath() { n.step(this[OF].h, 0); },
   fill(p, rule) { const r = this[OF], own = p instanceof Path2D; if (!own && arguments.length > 1) refuse('this is no `Path2D`'); rule = winding(own ? rule : p); inked(r, false); n.ink(r.h, false, own ? p[OF].h : null, rule); },
