@@ -40,10 +40,10 @@ function pushed(how, s, to) {
 }
 function goBy(k, user) {
   if (k === 0) { reload(); return; }
-  later(() => { const i = step + k; if (i < 0 || i >= steps.length) { if (k < 0) n.go('', 'back', ''); } else goBackTo(i, user); });
+  later(() => { const i = step + k; if (i < 0 || i >= steps.length) { if (k < 0) { if (n.thisFrame() === 0) n.go('', 'back', ''); else n.missing('going back to another page in an `<iframe>`'); } } else goBackTo(i, user); });
 }
 const goBackTo = (i, user) => setOut({ how: 'traverse', url: steps[i][0], same: true, to: steps[i], user, go: held => landOn(i, held) });
-function reload(o) { setOut({ how: 'reload', url: n.address(), same: false, go: () => n.go(n.address(), 'reload', ''), ...o }); }
+function reload(o) { setOut({ how: 'reload', url: n.address(), same: false, go: () => travel(n.address(), 'reload'), ...o }); }
 // later: n G refuse bad define listed tagged make performance kinds handlers fire send trust later address out trail settle landOn canSay goBackTo reload goTo bareOf toPlace focusOn canFocus document history structuredClone AbortController DOMException EventTarget Event Element FormData OF WAIT
 function makeNavigation() {
   const O = Symbol(), it = { focused: false };

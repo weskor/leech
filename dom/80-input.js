@@ -28,6 +28,9 @@ function focusOn(x, keys, o, always) {
   if (nav) nav.focused = true;
   if (old) { changedLast(old); if (n.menu() === old) n.closeMenu(); if (n.canType(old) && old.localName === 'input') n.showCaret(old, 0); }
   focused = x;
+  // Someone may be in the page of a frame, or go there.
+  if (o !== WAIT && x) { const w = x.localName === 'iframe' ? n.frameOf(x) : -1; if (w >= 0 && n.isNear(w)) n.tellFrame(w, 'takeKeys'); else takeKeys(); }
+  if (focused !== x) return;
   lit(old, false); lit(x, true, o?.focusVisible ?? (keys || byKeys || (x && (n.canType(x) || n.edited(x)))));
   if (old) { fire(old, 'blur', { composed: true, relatedTarget: x, view: G }, FocusEvent); if (focused === x) fire(old, 'focusout', { bubbles: true, composed: true, relatedTarget: x, view: G }, FocusEvent); }
   if (x && focused === x) { fire(x, 'focus', { composed: true, relatedTarget: old, view: G }, FocusEvent); if (focused === x) fire(x, 'focusin', { bubbles: true, composed: true, relatedTarget: old, view: G }, FocusEvent); }
@@ -75,11 +78,10 @@ function startAction(way) {
 function follow(a, ev) {
   const to = a instanceof HTMLElement ? a.href : address(a.getAttribute('href')) ?? '';
   if (/^javascript:/i.test(to)) { try { n.runScript('javascript:', decodeURIComponent(to.slice(11))); } catch (e) { complain(e); } return; }
-  const where = a.getAttribute('target') ?? '';
-  const file = a.hasAttribute('download'), user = ev.isTrusted;
-  if ((where && !/^_(self|parent|top)$/i.test(where)) || ev.ctrlKey || ev.metaKey || ev.shiftKey) { n.go(to, file ? 'download' : 'open', ''); return; }
+  const w = aimAt(a.getAttribute('target') ?? undefined), file = a.hasAttribute('download'), user = ev.isTrusted;
+  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { n.go(to, file ? 'download' : 'open', ''); return; }
   if (file) { setOut({ how: 'push', url: to, by: a, user, file: a.getAttribute('download'), go: () => n.go(to, 'download', '') }); return; }
-  goTo(to, false, { by: a, user });
+  if (w === n.thisFrame()) goTo(to, false, { by: a, user }); else sendWindow(w, to, false);
 }
 // ── the pointer ──
 
@@ -117,9 +119,12 @@ function pointer(kind, x, y, button, mods) {
   const found = n.at(x, y) ?? document.documentElement;
   if (!found) return;
   hover(found, o);
+  // It went on to a frame in here.
+  if (kind === 'enter') return;
   const at = captured && captured.isConnected ? captured : found;
   if (kind === 'move') { mouse(at, 'pointermove', { ...o, ...POINTER, button: -1 }, PointerEvent); mouse(at, 'mousemove', o); if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && pressed.field.isConnected) { const k = n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { picked(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
   if (kind === 'down') {
+    if (at.localName !== 'iframe') takeKeys();
     const goes = mouse(at, 'pointerdown', { ...o, ...POINTER, button, pressure: 0.5 }, PointerEvent);
     const again = lastClick && lastClick.at === found && n.clock() - lastClick.time < 500 && Math.abs(lastClick.x - x) + Math.abs(lastClick.y - y) < 6 ? lastClick.count + 1 : 1;
     pressed = { at: found, count: again, button };
@@ -226,12 +231,18 @@ function optionBy(at, i, k, text) {
 let sought = '', soughtAt = -1e9;
 // Anything but these keys puts someone at the start of the line below.
 function putCaret(at, x, y, count) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return picked(at, 0, v.length); if (count === 2) { const [a, b] = wordAt(v, k); return picked(at, a, b); } if (last.mods.shiftKey) { const [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? b : a; picked(at, Math.min(from, k), Math.max(from, k), k < from ? 'backward' : 'forward'); pressed.from = from; return; } picked(at, k, k); pressed.from = k; }
-function wheel(x, y, dx, dy, mods) {
-  if (n.menu()) { if (n.menuAt(x, y)) { n.menuWheel(dy); return; } n.closeMenu(); }
+// `quiet` is when a frame in here had nothing left to scroll, `fixed` when this page does not scroll by hand.
+function wheel(x, y, dx, dy, mods, quiet, fixed) {
+  if (n.menu()) { if (n.menuAt(x, y)) { n.menuWheel(dy); return true; } n.closeMenu(); }
   const at = n.at(x, y) ?? document.documentElement;
-  if (!at || !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return;
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = z.scrollTop, b = z.scrollLeft; scrollBox(z, b + dx, a + dy); if (z.scrollTop !== a || z.scrollLeft !== b) return; }
+  if (!at) return true;
+  if (!quiet && !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
+  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = z.scrollTop, b = z.scrollLeft; scrollBox(z, b + dx, a + dy); if (z.scrollTop !== a || z.scrollLeft !== b) return true; }
+  if (fixed) return false;
+  const was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
+  // At its end the page around a frame goes on.
+  return G.scrollX !== was[0] || G.scrollY !== was[1];
 }
 
 // ── keys ──
@@ -334,9 +345,12 @@ function nextFocus(back) {
   const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if (canFocus(x) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && !(x.localName === 'input' && n.type(x) === 'radio' && !x.checked && n.group(x).some(y => y.checked))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
   go(from);
   const order = list.map((x, i) => [Math.max(0, parseInt(x.getAttribute('tabindex'), 10) || 0) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);
-  if (!order.length) return;
   const i = order.indexOf(focused);
+  // Past the last one in a frame comes what is after the frame.
+  if (n.thisFrame() > 0 && (back ? i <= 0 && (i === 0 || !order.length) : i === order.length - 1)) { if (focused) focusOn(null, true); n.tellHolder(n.thisFrame(), 'tabOn', back); return; }
+  if (!order.length) return;
   const to = order[i < 0 ? (back ? order.length - 1 : 0) : (i + (back ? order.length - 1 : 1)) % order.length];
+  if (to.localName === 'iframe' && n.frameOf(to) >= 0) { focused = to; n.tellFrame(n.frameOf(to), 'tabIn', back); return; }
   focusOn(to, true);
   if (to.localName === 'input' && TEXTS[n.type(to)]) n.setCaret(to, 0, to.value.length);
   intoView(to, { block: 'nearest' });
