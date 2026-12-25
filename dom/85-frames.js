@@ -65,8 +65,9 @@ function goFrame(x, to, how = 'get', body = '', kind = null, from = -1) {
   const turn = x[GOES] = (x[GOES] ?? 0) + 1, still = () => x[GOES] === turn && n.frameOf(x) >= 0;
   if (/^javascript:/i.test(to)) { later(() => { if (still()) { const s = n.tellFrame(n.frameOf(x), 'runAddress', to); if (typeof s === 'string') fillFrame(x, s, 'about:blank', from); else if (!loaded) frameLoaded(x); } }); return; }
   coming.add(x);
+  if (from < 0 && n.isInside(to)) { n.say('error', `the page \`${to}\` is not shown in an \`<iframe>\` of itself`); to = 'about:blank'; }
   if (/^about:/i.test(to)) { later(() => { if (still()) fillFrame(x, /^about:srcdoc/i.test(to) ? x.getAttribute('srcdoc') ?? '' : '', to, from); }); return; }
-  const done = (status, headers, got, url) => { if (!still()) return; if (status === 0) n.say('error', `the page \`${to}\` of an \`<iframe>\` did not come`); fillFrame(x, status === 0 ? '' : markupOf(headers, got, url || to), status === 0 ? to : url || to, from); };
+  const done = (status, headers, got, url) => { if (!still()) return; url ||= to; if (to.includes('#') && !url.includes('#')) url += to.slice(to.indexOf('#')); if (status === 0) n.say('error', `the page \`${to}\` of an \`<iframe>\` did not come`); fillFrame(x, status === 0 ? '' : markupOf(headers, got, url), status === 0 ? to : url, from); };
   const near = atHand(to);
   if (near) { later(() => done(...near, to)); return; }
   ask('frame', to, how === 'post' ? 'POST' : 'GET', kind ? `content-type: ${kind}` : '', typeof body === 'string' ? body === '' ? null : n.encode(body) : body, done);

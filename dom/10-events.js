@@ -168,7 +168,7 @@ class EventTarget {
 }
 tagged(listed(EventTarget));
 
-const isNode = n.isNode;
+const isNode = x => n.isNode(x) || x instanceof Attr;
 // Whether `at` is in the tree of `r`, or in a shadow in it.
 function within(at, r) { for (let k = n.root(at, false); ; k = n.root(k.host, false)) { if (k === r) return true; if (!n.isShadow(k)) return false; } }
 // What `x` looks like from `at`: the host, when it stands in a shadow that `at` is not in.
