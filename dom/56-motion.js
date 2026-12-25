@@ -234,22 +234,23 @@ function makeMotion() {
   }
   // Between two frames what it said stays, whatever is scrolled meanwhile.
   function known(l) { if (!l.known) measure(l); }
-  function measure(l) { l.known = true; const w = l.way = l.node ? n.lineAt(l.node, l.code, l.view, l.axis, l.inset) : null; l.at = w && w[3] > w[2] ? (w[0] - w[2]) / (w[3] - w[2]) * 100 : null; }
-  // Which part of the way an animation goes by, and where it starts for that.
+  function measure(l) { l.known = true; const had = l.way, w = l.node ? n.lineAt(l.node, l.code, l.view, l.axis, l.inset) : null; l.at = w && w[3] > w[2] ? (w[0] - w[2]) / (w[3] - w[2]) * 100 : null; if (had && w && w.every((x, i) => i === 0 || x === had[i])) had[0] = w[0]; else l.way = w; }
+  // Which part of the way an animation goes by, and where it starts for that. `s.aimed` is the way that was worked out for: another list as soon as an end of it is elsewhere.
   function aim(s) {
-    const l = lineOf(s); if (!l) return; known(l);
+    const l = lineOf(s); if (!l) return; known(l); s.aimed = l.way; s.rests = '';
     const at = s.effect && s.effect[S].at; s.from = l.way ? n.linePlace(l.way, s.first, false, at) : 0; s.to = l.way ? n.linePlace(l.way, s.last1, true, at) : 100;
     if (s.align && s.start !== null && l.at !== null) s.start = s.rate >= 0 ? s.from : s.to;
     steady(s);
   }
   // A frame: where everything is scrolled to now. What moves may also move what it goes by, so it is measured again after a layout, but not for ever.
-  let why = 0, rounds = 0, slid = 0, more = false;
+  // `only`: nothing but the scrolling is another since the last look.
+  let why = 0, rounds = 0, slid = 0, rest = -1, more = false, only = false;
   function tick() {
     if (!lines.length && ![...live].some(s => s.css?.lost)) return;
-    n.settleMoves(); const now = n.lineMark(lines.length > 0); if (now === mark) return; mark = now; const by = n.lineMark(false, 1); if (by === why) rounds++; else { why = by; rounds = 0; } slid = n.lineMark(false, 2);
-    for (const s of live) if (s.css?.at && s.css.word) rewire(s);
+    n.settleMoves(); const now = n.lineMark(lines.length > 0); if (now === mark) return; mark = now; const by = n.lineMark(false, 1); if (by === why) rounds++; else { why = by; rounds = 0; } slid = n.lineMark(false, 2); only = now - slid === rest; rest = now - slid;
+    if (!only) for (const s of live) if (s.css?.at && s.css.word) rewire(s);
     lines = lines.filter(r => { const x = r.deref(); if (x) measure(x[S]); return x; });
-    for (const s of live) aim(s);
+    for (const s of live) if (!only || (lineOf(s) && lineOf(s).way !== s.aimed)) aim(s);
     for (const s of parked) if (timeOf(s) !== null) { parked.delete(s); starting.push(s); }
   }
   // The timeline that `animation-timeline` leads to for an animation of a rule. False when there is none by that name.
@@ -454,6 +455,7 @@ function makeMotion() {
   function spot(e, add) { let l = spots.get(e.at); if (!l && add) spots.set(e.at, l = []); return l ? l[e.code] ??= add ? { all: new Set(), sent: '' } : undefined : undefined; }
   // Works out what an animation does now, with all others on the same element.
   function put(s) {
+    s.rests = '';
     const e = s.effect && s.effect[S]; if (!e || !e.at || e.code < 0) return;
     const does = live.has(s) && !s.gone && !(s.still) && !(s.css && s.css.kind === 'a' && s.css.at && !n.motion() && !lineOf(s)) && farOf(s).p !== null, at = spot(e, does);
     if (!at) return;
@@ -501,11 +503,22 @@ function makeMotion() {
   // It ran its course: the rules have no hold on it any more, but it can still be asked about.
   function off(s) { const l = running.get(s.effect[S].at); if (l) { const k = l.indexOf(s); if (k >= 0) l.splice(k, 1); if (!l.length) running.delete(s.effect[S].at); } s.css.at = false; }
 
+  // Whether it is before or after its stretch and stays there for now. One that is over is held at its end, so there the timeline itself is looked at.
+  const restOf = s => {
+    if (s.wait || s.start === null || !(s.rate > 0)) return '';
+    const at = timeOf(s), p = farOf(s).phase; if (at === null || p === 'active' || (p === 'after' && !((at - s.start) * s.rate > endOf(s) + 1e-6))) return '';
+    return `${p} ${stateOf(s)} ${s.gone}`;
+  };
   // A frame: the time goes on, and what happened by then is told, the oldest first.
   function step(t) {
     time = t; tick(); more = false; settle(true);
     if (!n.motion()) for (const s of live) if (!s.wait && !lineOf(s)) hurry(s);
-    for (const s of [...live]) { if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && !lineOf(s) && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s); }
+    for (const s of [...live]) {
+      // Before and after its stretch scrolling changes nothing of it.
+      if (only && s.rests && lineOf(s) && s.rests === restOf(s)) continue;
+      if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && !lineOf(s) && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s);
+      if (lineOf(s)) s.rests = restOf(s);
+    }
     replace();
     if (done.size && running.size === 0) { done = new Map(); tidy(); }
     n.jobs();
@@ -531,7 +544,7 @@ function makeMotion() {
     if (more || queue.length || starting.length || (lines.length && n.lineMark(true) !== mark && (rounds < 10 || n.lineMark(false, 1) !== why))) return 0;
     let next = -1; const at = t => { next = next < 0 ? t : Math.min(next, t); };
     for (const s of live) {
-      if (s.wait || !s.effect) continue;
+      if (s.wait || !s.effect || (s.rests && lineOf(s))) continue;
       const t = s.effect[S].t, c = farOf(s), now = nowOf(s), long = c.long;
       if (s.css && s.was !== c.phase && now !== null) return 0;
       if (s.still || stateOf(s) !== 'running' || s.rate === 0 || lineOf(s)) continue;
