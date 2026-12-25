@@ -29,7 +29,7 @@ function makePacker() {
       switch (k) {
         case 'Date': return ['D', go(+x)]; case 'RegExp': return ['R', x.source, x.flags];
         case 'Map': return ['M', [...x].map(e => e.map(go))]; case 'Set': return ['S', [...x].map(go)];
-        case 'ArrayBuffer': return ['B', bytes(new Uint8Array(x))]; case 'View': return ['V', x[Symbol.toStringTag] ?? 'DataView', go(x.buffer), x.byteOffset, x.length ?? x.byteLength];
+        case 'ArrayBuffer': return ['B', bytes(new Uint8Array(x)), ...(x.resizable ? [x.maxByteLength] : [])]; case 'View': return ['V', x[Symbol.toStringTag] ?? 'DataView', go(x.buffer), x.byteOffset, ...(n.follows(x) ? [] : [x.length ?? x.byteLength])];
         case 'Error': return ['E', x.name, x.message]; case 'Boxed': return ['X', go(x.valueOf())];
         case 'File': case 'Blob': return ['F', x.type, bytes(bytesIn(x)), ...(k === 'File' ? [x.name, x.lastModified] : [])];
         case 'ImageData': return ['I', go(x.data), x.width, x.height];
@@ -51,7 +51,7 @@ function makePacker() {
         case 'A': return fill(keep(new Array(t[1])), t[2]); case 'O': return fill(keep({}), t[1]);
         case 'D': return keep(new Date(go(t[1]))); case 'R': return keep(new RegExp(t[1], t[2]));
         case 'M': { const y = keep(new Map()); for (const [k, v] of t[1]) y.set(go(k), go(v)); return y; } case 'S': { const y = keep(new Set()); for (const v of t[1]) y.add(go(v)); return y; }
-        case 'B': return keep(Uint8Array.fromBase64(t[1]).buffer); case 'V': return keep(new (VIEWS[t[1]] ?? DataView)(go(t[2]), t[3], t[4]));
+        case 'B': { const b = Uint8Array.fromBase64(t[1]); if (t.length < 3) return keep(b.buffer); const y = keep(new ArrayBuffer(b.length, { maxByteLength: t[2] })); new Uint8Array(y).set(b); return y; } case 'V': return keep(new (VIEWS[t[1]] ?? DataView)(go(t[2]), t[3], t[4]));
         // An error is copied by its name.
         case 'E': return keep(cloned(Object.assign(new (globalThis[t[1]]?.prototype instanceof Error && t[1] !== 'DOMException' ? globalThis[t[1]] : Error)(t[2])))); case 'X': return keep(Object(go(t[1])));
         case 'F': { const b = [Uint8Array.fromBase64(t[2])]; return keep(t.length > 3 ? new File(b, t[3], { type: t[1], lastModified: t[4] }) : new Blob(b, { type: t[1] })); }

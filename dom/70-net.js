@@ -280,9 +280,9 @@ function cloned(v, moved) {
       case 'RegExp': return keep(new RegExp(x.source, x.flags));
       case 'Map': y = keep(new Map()); for (const [k, w] of [...x]) y.set(go(k), go(w)); return y;
       case 'Set': y = keep(new Set()); for (const w of [...x]) y.add(go(w)); return y;
-      case 'ArrayBuffer': if (x.detached) bad('the bytes of this buffer were handed on', 'DataCloneError'); y = keep(new ArrayBuffer(x.byteLength)); new Uint8Array(y).set(new Uint8Array(x)); return y;
-      case 'View': { const C = VIEWS[x[Symbol.toStringTag]]; return keep(C ? new C(go(x.buffer), x.byteOffset, x.length) : new DataView(go(x.buffer), x.byteOffset, x.byteLength)); }
-      case 'Error': y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); if (!Object.hasOwn(x, 'message')) delete y.message; if ('cause' in x) define(y, 'cause', { value: go(x.cause), writable: true, configurable: true }); if (x[OF] && WRONGS[x.name] !== undefined) y = keep(new DOMException(x.message, x.name)); return y;
+      case 'ArrayBuffer': if (x.detached) bad('the bytes of this buffer were handed on', 'DataCloneError'); y = keep(x.resizable ? new ArrayBuffer(x.byteLength, { maxByteLength: x.maxByteLength }) : new ArrayBuffer(x.byteLength)); new Uint8Array(y).set(new Uint8Array(x)); return y;
+      case 'View': { const C = VIEWS[x[Symbol.toStringTag]] ?? DataView, how = n.follows(x); if (how === null) bad('the bytes of this view are gone', 'DataCloneError'); return keep(how ? new C(go(x.buffer), x.byteOffset) : new C(go(x.buffer), x.byteOffset, x.length ?? x.byteLength)); }
+      case 'Error': { if (x[OF] && 'quota' in x) return keep(new QuotaExceededError(x.message, { quota: x.quota ?? undefined, requested: x.requested ?? undefined })); const d = Object.getOwnPropertyDescriptor(x, 'message'), message = d && 'value' in d ? `${d.value}` : x[OF] ? x.message : ''; y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(message)); if (!d || !('value' in d)) delete y.message; if ('cause' in x) define(y, 'cause', { value: go(x.cause), writable: true, configurable: true }); if (x[OF] && WRONGS[x.name] !== undefined) y = keep(new DOMException(x.message, x.name)); return y; }
       case 'Boxed': return keep(Object(x.valueOf()));
       case 'File': return keep(new File([x[OF]], x.name, { type: x.type, lastModified: x.lastModified }));
       case 'Blob': return keep(new Blob([x[OF]], { type: x.type }));
