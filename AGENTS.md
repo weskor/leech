@@ -79,6 +79,9 @@ Done:
 - `style.blood`: matching, the cascade, inheritance, custom properties, a browser sheet, and computed
   values as a typed `Style`. Layout asks for one element at a time, parents first, and passes the
   width of the nearest container.
+- Elements with the same kind, rules, container and surroundings share a style (`Twin` in `style.blood`), and in the layout even the same place in `Flow.styles` (`Cascade.settle_at`, `add_same`). So nothing may change a style in
+  `Flow.styles` that could be somebody else's: what does (tables with shared borders, tied boxes, controls) is kept out by `whole` in `add_one`. What a style newly comes to depend on has to go in `says_nothing`, `is_lonely` or `Twin`.
+  To draw 2,000 rows of four elements again after a change went from 110 to 40 ms of processor time on 25 December 2026.
 - `layout.blood`: blocks with meeting margins, lines of text, flex, positioned boxes, `@container`
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
   controls, `aspect-ratio`, `align-content` on blocks. Boxes hang in one list of `Frame`s; `lay` answers with a height and

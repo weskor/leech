@@ -3,6 +3,7 @@
 namespace leech
 
 /// Computed values that children take over from their parent.
+@derive(Eq)
 pub struct TextStyle {
     pub color: Color = Color {},
     /// Whether `color` is written in a notation that gradients mix in Oklab.
@@ -359,7 +360,7 @@ pub struct Tracks { pub list: Vec<Track> = [], pub auto: str = "", pub from: u64
 @derive(Copy, Eq)
 pub struct GridLine { pub at: i64 = 0, pub span: i64 = 0 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Shadow { pub inset: bool = false, pub x: f64 = 0.0, pub y: f64 = 0.0, pub blur: f64 = 0.0, pub spread: f64 = 0.0, pub color: Color = Color {} }
 
 /// `amount` is pixels for `blur`, degrees for `hue-rotate`, else a factor. `shadow` is for `drop-shadow`.
@@ -510,6 +511,83 @@ priv struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.
 /// A box with a `container-type` and the size it got; a height of -1 is not known. `up` is the one around it.
 priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h: f64, priv scope: u32, priv em: f64 = 16.0 }
 
+/// A style with all it was made from: the element's kind, the rules that hold for it, and what it takes over. Rows of a list and the cells in them
+/// mostly have the same, so it is worked out once.
+priv struct Twin { priv tag: str, priv pseudo: str, priv hits: Vec<Hit>, priv room: [f64; 3], priv lends: bool, priv around: str, priv scope: u32, priv text: TextStyle, priv style: Style, priv next: u32, priv slot: u32 = NO_NODE }
+
+/// How many styles are kept for others, and how many for one set of rules.
+priv const MOST_TWINS: u64 = 4_000
+priv const MOST_ALIKE: u64 = 8
+
+/// Whether nothing but its rules and what is around it says how an element looks.
+priv fn says_nothing(d: Dom, n: Node) -> bool {
+    if n.tag is "svg" | "img" | "video" | "iframe" | "object" | "embed" | "canvas" | "audio" | "select" | "input" | "textarea" | "bdi" { return false }
+    for a in n.attrs { if !(a.name is "class" | "id" | "href" | "title" | "name" | "role" | "target" | "rel" | "for" | "tabindex" | "type") && !a.name.starts_with("data-") && !a.name.starts_with("aria-") && !a.name.starts_with("on") { return false } }
+    !in_drawing(d, n)
+}
+
+/// Whether a declaration takes something from the element or from a value that is not in `TextStyle`.
+priv fn is_lonely(x: Decl) -> bool {
+    let v: str = lower(x.value)
+    if x.name.starts_with("--") { return v.contains("attr(") || v.contains("revert") }
+    v.contains("attr(") || v.contains("revert") || v.contains("sibling-") || (v.contains("inherit") && !(v == "inherit" && passes_down(x.name))) || x.name is "all" | "animation" | "animation-name" | "font-variant-alternates"
+}
+
+priv fn any_lonely(r: Rule) -> bool { for x in r.decls { if is_lonely(x) { return true } }; false }
+
+priv fn mixed_in(k: u64, v: u64) -> u64 { (k * 31 + v) % 288_230_376_151_711_717 }
+
+priv fn twin_key(tag: str, pseudo: str, hits: Vec<Hit>) -> u64 {
+    let k: u64 = 7
+    for i in 0..tag.len() { k = mixed_in(k, tag.byte(i).to_u64()) }
+    k = mixed_in(k, 256)
+    for i in 0..pseudo.len() { k = mixed_in(k, pseudo.byte(i).to_u64()) }
+    for h in hits { k = mixed_in(mixed_in(k, h.rule.to_u64()), h.spec.to_u64()) }
+    k
+}
+
+/// The layout took the last style as it is, and put it at `slot`.
+fn Cascade.settle_at(mut me: Cascade, slot: u32) {
+    if me.twin == NO_NODE { return }
+    me.twins[me.twin.to_u64()].slot = slot
+    me.slots.push((slot, me.twin))
+}
+
+/// The layout took back all its styles from `from` on.
+fn Cascade.unsettle(mut me: Cascade, from: u64) {
+    while me.slots.len() > 0 && me.slots[me.slots.len() - 1].0.to_u64() >= from {
+        let (slot, twin): (u32, u32) = me.slots[me.slots.len() - 1]
+        if twin.to_u64() < me.twins.len() && me.twins[twin.to_u64()].slot == slot { me.twins[twin.to_u64()].slot = NO_NODE }
+        me.slots.truncate(me.slots.len() - 1)
+    }
+}
+
+/// The one that was made from the same.
+priv fn Cascade.twin_of(me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style) -> u32 {
+    let head: Option<u32> = try me.twin_at.get(key)
+    let at: u32 = head ?? NO_NODE
+    let left: u64 = MOST_ALIKE
+    while at != NO_NODE && left > 0 {
+        let t: view Twin = me.twins[at.to_u64()]
+        if t.tag == n.tag && t.pseudo == pseudo && t.scope == base.scope && t.room == room && t.lends == base.lends && t.around == base.display && t.hits == hits && t.text == base.text { return at }
+        at = t.next
+        left -= 1
+    }
+    NO_NODE
+}
+
+@inline(never)
+priv fn Cascade.keep_twin(mut me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style, out: Style) {
+    if me.twins.len() >= MOST_TWINS || out.motions.len() > 0 || out.display == "-webkit-box" { return }
+    for h in hits { if me.lonely[h.rule.to_u64()] { return } }
+    // The newest is looked at first.
+    let had: Option<u32> = try me.twin_at.get(key)
+    let one: Twin = Twin { tag: n.tag.clone(), pseudo: pseudo.clone(), hits: hits.clone(), room, lends: base.lends, around: base.display.clone(), scope: base.scope, text: base.text.clone(), style: out.clone(), next: had ?? NO_NODE }
+    me.twin = me.twins.len().to_u32()
+    me.twin_at.insert(key, me.twin)
+    me.twins.push(move one)
+}
+
 /// Everything needed to style the elements of one document.
 pub struct Cascade {
     /// What names on the page start from.
@@ -550,6 +628,15 @@ pub struct Cascade {
     /// How many pixels clips, masks, patterns and filters of drawings may still go over.
     effects_left: u64 = MAX_EFFECTS,
     watched: bool = false,
+    /// Styles that others can take over, by what they were made from, and which rules make one that goes by more than that.
+    twins: Vec<Twin> = [],
+    twin_at: Map<u64, u32> = Map.new(),
+    lonely: Vec<bool> = [],
+    /// The styles of the layout that are those of a twin just as they are: places in `Flow.styles` in order, each with its twin.
+    slots: Vec<(u32, u32)> = [],
+    /// Which twin the last style is or became, and where the layout has it.
+    twin: u32 = NO_NODE,
+    slot: u32 = NO_NODE,
     /// Values with several parts that were tried before, and whether all of their parts are valid.
     whole: Map<str, bool> = Map.new(),
     /// While the style below a layer is worked out, for `revert`: that layer, and the custom properties of the element.
@@ -563,7 +650,7 @@ pub struct Cascade {
 }
 
 /// One declaration block that applies, and its place in the order.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Hit { priv rule: u32, priv layer: u32, priv spec: u32, priv deep: u32 = 0, priv far: u32 = NO_NODE }
 
 priv const INLINE: u32 = 0xFFFF_FFFF
@@ -609,6 +696,7 @@ pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
     let by_place: bool = false
     let zooms: bool = false
     for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if asks_font(x.value) { by_font = true }; if x.value.contains("sibling-") { by_place = true }; if x.name == "zoom" { zooms = true } } }
+    let lonely: Vec<bool> = [any_lonely(r) for r in sheet.rules]
     let strange: Vec<(u32, str)> = []
     for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if has_if(x.value) { odd_ifs(x.value, x.line, mut strange) } } }
     for (line, q) in strange { sheet.problems.push(Problem { kind: "css", node: NO_NODE, line, text: "unsupported condition `$q` in `if()`" }) }
@@ -616,7 +704,7 @@ pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
     find_has(mut places, d, sheet, author)
     count_nth(mut places, d, sheet, author)
     find_roots(mut places, d, sheet)
-    Cascade { base: d.base.clone(), sheet: move sheet, ranks, author, index: move index, places: move places, by_font, by_place, zooms, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh, cqw: vw, cqh: vh } }
+    Cascade { base: d.base.clone(), sheet: move sheet, ranks, author, index: move index, places: move places, by_font, by_place, zooms, lonely, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh, cqw: vw, cqh: vh } }
 }
 
 /// Whether a value may have a length that goes by the font: a digit with `ch`, `ex`, `lh` or `rlh` behind it.
@@ -925,20 +1013,45 @@ fn Cascade.node_of(mut me: Cascade, d: Dom, id: str) -> Option<u32> {
     match me.ids { .Some(all) => all.get_cloned_str(id), .None => .None }
 }
 
-pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<u32>) -> Style {
+pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<u32>) -> Style { me.style_or_slot(d, node, pseudo, parent, container, false) ?? Style {} }
+
+/// The style, or nothing when `share` is on and the layout has the same one already, at `Cascade.slot`.
+fn Cascade.style_or_slot(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<u32>, share: bool) -> Option<Style> {
     let n: view Node = d.nodes[node.to_u64()]
     let first: Style = Style {}
     if parent is .Some(p) { if p.text.grown != 1.0 { first = p.to_owned(); first.text.regrow(1.0) } }
     let base: view Style = match parent { .Some(p) => if p.text.grown == 1.0 { p } else { first }, .None => first }
-    let out: Style = Style { text: base.text.clone(), scope: base.scope }
+    let hits: Vec<Hit> = []
+    let waits: bool = false
+    find_hits(me, d, node, "*", pseudo, container, base.scope, mut hits, mut waits)
+    find_hits(me, d, node, n.tag, pseudo, container, base.scope, mut hits, mut waits)
+    for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, base.scope, mut hits, mut waits) }
+    if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, base.scope, mut hits, mut waits) }
+    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, base.scope, mut hits, mut waits) } }
+    // The root settles what `rem` is, so nothing from before holds after it.
+    if n.parent == 0 && pseudo == "" { me.twins.clear(); me.twin_at = Map.new(); me.slots.clear() }
+    me.twin = NO_NODE
+    me.slot = NO_NODE
+    let alike: bool = me.floor is .None && !me.watched && !me.by_place && n.parent != 0 && says_nothing(d, n)
+    let key: u64 = if alike { twin_key(n.tag, pseudo, hits) } else { 0 }
+    let room: [f64; 3] = [-1.0, -1.0, 0.0]
+    if alike {
+        if container is .Some(k) { let (w, h) = me.held_by(k); room = [w, h, 1.0] }
+        let one: u32 = me.twin_of(key, n, pseudo, hits, room, base)
+        if one != NO_NODE {
+            me.twin = one
+            let had: view Twin = me.twins[one.to_u64()]
+            if share && had.slot != NO_NODE && had.style.waits == waits { me.slot = had.slot; return .None }
+            let s: Style = had.style.clone()
+            s.waits = waits
+            return .Some(move s)
+        }
+    }
+    let as_found: Vec<Hit> = if alike { hits.clone() } else { [] }
+    let whole: view Style = base
+    let out: Style = Style { text: base.text.clone(), scope: base.scope, waits }
     let drawn: bool = pseudo == "" && in_drawing(d, n)
     if drawn { out.pivot = [ZERO, ZERO]; out.pivot_box = "view-box" }
-    let hits: Vec<Hit> = []
-    find_hits(me, d, node, "*", pseudo, container, base.scope, mut hits, mut out.waits)
-    find_hits(me, d, node, n.tag, pseudo, container, base.scope, mut hits, mut out.waits)
-    for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, base.scope, mut hits, mut out.waits) }
-    if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, base.scope, mut hits, mut out.waits) }
-    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, base.scope, mut hits, mut out.waits) } }
     let own: Vec<Decl> = []
     let hints: Vec<Decl> = []
     let lowest: u32 = 0x3_0000
@@ -1036,7 +1149,8 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
         if out.scope == base.scope { me.scopes.push(Scope { up: base.scope, own: Map.new() }); out.scope = (me.scopes.len() - 1).to_u32() }
         me.scopes[out.scope.to_u64()].names = out.box_name.clone()
     }
-    out
+    if alike { me.keep_twin(key, n, pseudo, as_found, room, whole, out) }
+    .Some(move out)
 }
 
 /// What `zoom` an element asks for: the last one that can be read.
