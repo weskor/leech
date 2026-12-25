@@ -134,6 +134,8 @@ Done:
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
 - `casing.blood`: `text-transform`: a word starts after anything but letters and digits (`hello-world` becomes `Hello-World`, as in Chromium), also over the edges of inline elements, and by the capitals of all of Unicode. Rules for single languages are not there.
 - `told_height` is `asked_height` with limits that ask for the height of the content (`min-height: max-content`): use it wherever there is a `Dom`. On a flex box or grid with a height of its own Chromium takes that height for the content's, and this does not. `safe` and `unsafe` stay in the style as written: ask `align_of` and `justify_of`, and `safely` for the room.
+- Percentages for heights in a cell go by its height only when the cell or the table has a height of its own (`TableWork.set`), as in Chromium; `Room.base` tells the cell what they refer to. `max-width` on a cell holds back what its column asks for.
+- `outline: auto` (`focus_ring`) is a ring of two pixels on the edge of the box whatever width is asked for, a pixel further in on a border, in its own colour or black and white.
 - `counting.blood`: `@counter-style` with every system, and the ready-made styles of the standard but for the longhand ones of Chinese, Japanese, Korean and Ethiopic. A name that is
   nowhere is reported and counts in plain numbers. Of 25 styles on a page of lists all numbers were as wide as Chromium's, but for those in letters no font had.
 - `counters.blood`: `content` with counters, quotation marks and pictures, and `attr()` in any value. Counters go by the order of the page, so
@@ -348,7 +350,10 @@ which Chromium leaves out. 4,500 damaged pages with shadows: no failures.
 Of layout: random pages of nested flex, grid, tables and positioned boxes, counted as wrong when any box is more than half a
 pixel from Chromium's. Of 560 pages 1 is, and 2 when they run from right to left (147 and 150 before the gaps were closed). Of 560
 harsher ones, with heights, percentages, limits, ratios and overflow everywhere, 20 and 32 (337 and 339 before). The scripts
-that make these pages are not kept here. Known differences, left as they are:
+that make these pages are not kept here. Of single declarations, on 25 December 2026: some 445 values of 150 properties, each on a box and on the box around it, in 19 small scenes (33,820 pages): 368 have a box more than 0.6 pixels off. Most of those are what is not there, with a report (`full-width` forms, `each-line`,
+`ruby`, `math`), or `content-visibility`. Of 192 kinds of paint 22 have more than 8 pixels off by over 45 of 255, those looked at by what is reported or by less than a pixel.
+Known differences, left as they are:
+- floats that fill a column, a limit by content on a flex box or grid with a height of its own, `aspect-ratio` on the cells of a table;
 - the narrowest width of `fit-content(80px) auto` under an item that spans both, and of inline grids with items that have a ratio;
 - the width of a flex column whose items get theirs from a ratio, and of one that wraps with percentages for heights;
 - `grid-area` on a positioned box that is not a child of the grid itself, and `fit-content` with `max-height` and a ratio;

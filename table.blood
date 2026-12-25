@@ -250,7 +250,7 @@ priv struct Wish { priv lo: f64 = 0.0, priv hi: f64 = 0.0, priv pct: f64 = 0.0, 
 priv fn table_columns(d: Dom, mut f: Flow, map: TableMap, gap: f64) -> Vec<Wish> {
     let all: Vec<Wish> = [Wish { none: x } for x in map.none]
     for c in 0..std.num.min(map.told.len(), map.cols) {
-        match f.look(map.told[c]).width { .Len { px, pct } => { if pct != 0.0 { all[c].pct = std.f64.max(0.0, pct) } else { all[c].hi = std.f64.max(0.0, px); all[c].firm = true } }, _ => {} }
+        match f.look(map.told[c]).width { .Len { px, pct } if px == 0.0 || pct == 0.0 => { if pct != 0.0 { all[c].pct = std.f64.max(0.0, pct) } else { all[c].hi = std.f64.max(0.0, px); all[c].firm = true } }, _ => {} }
     }
     let order: Vec<u64> = [k for k in 0..map.cells.len()]
     order.sort_by { (a: u64, b: u64) -> Ordering => if map.cells[a].cols == map.cells[b].cols { a.cmp(b) } else { map.cells[a].cols.cmp(map.cells[b].cols) } }
@@ -267,8 +267,11 @@ priv fn cell_wish(f: Flow, map: TableMap, gap: f64, c: TableCell, got: (f64, f64
     let (a, b): (f64, f64) = got
     a = std.f64.max(a + e.l + e.r, match px_of(f.look(c.id).min_width, .None) { .Some(v) => outer(f.look(c.id), v, e.l + e.r), .None => 0.0 })
     b = std.f64.max(a, b + e.l + e.r)
-    let (pct, firm): (f64, bool) = match f.look(c.id).width { .Len { px: _, pct } => (std.f64.max(0.0, pct), pct == 0.0), _ => (0.0, false) }
+    // A sum of pixels and a percentage counts for nothing, as in Chromium.
+    let (pct, firm): (f64, bool) = match f.look(c.id).width { .Len { px, pct } if px != 0.0 && pct != 0.0 => (0.0, false), .Len { px: _, pct } => (std.f64.max(0.0, pct), pct == 0.0), _ => (0.0, false) }
     if px_of(f.look(c.id).width, .None) is .Some(v) { b = std.f64.max(a, outer(f.look(c.id), v, e.l + e.r)) }
+    // What is wider than `max-width` sticks out of the cell or is cut off, and does not make the column wider.
+    if px_of(f.look(c.id).max_width, .None) is .Some(v) { let most: f64 = std.f64.max(outer(f.look(c.id), v, e.l + e.r), match px_of(f.look(c.id).min_width, .None) { .Some(x) => outer(f.look(c.id), x, e.l + e.r), .None => 0.0 }); a = std.f64.min(a, most); b = std.f64.max(a, std.f64.min(b, most)) }
     if c.cols == 1 {
         let one: Wish = all[c.col]
         one.lo = std.f64.max(one.lo, a)
@@ -419,7 +422,10 @@ priv fn cell_base(f: Flow, id: u32, cw: f64) -> f64 { let one: view Frame = f.fr
 priv struct TableWork {
     priv e: Edges, priv cw: f64, priv ch: Option<f64>, priv map: TableMap, priv gx: f64, priv gy: f64,
     /// Where the rows start: below the captions.
-    priv y: f64 = 0.0, priv wide: Vec<f64> = [], priv xs: Vec<f64> = [], priv high: Vec<f64> = [], priv ys: Vec<f64> = [], priv total: f64 = 0.0,
+    priv y: f64 = 0.0,
+    /// Whether its height was asked for.
+    priv set: bool,
+    priv wide: Vec<f64> = [], priv xs: Vec<f64> = [], priv high: Vec<f64> = [], priv ys: Vec<f64> = [], priv total: f64 = 0.0,
     /// How high each cell came out by itself, and how far down the text in each row starts.
     priv tall: Vec<f64> = [], priv bases: Vec<f64> = [], priv lined: bool = false, priv out: Flowed = Flowed {},
 }
@@ -454,14 +460,28 @@ priv fn lay_cell(d: Dom, mut f: Flow, mut g: TableWork, n: u64) { let ask: ToLay
 
 /// The same with the height of its rows.
 @inline(never)
-priv fn lay_cell_whole(d: Dom, mut f: Flow, mut g: TableWork, n: u64) { let ask: ToLay = cell_settle(mut f, g, n); cell_put(mut f, mut g, n, ask.h ?? 0.0, lay(d, mut f, ask.id, ask.w, ask.h, ask.room)) }
+priv fn lay_cell_whole(d: Dom, mut f: Flow, mut g: TableWork, n: u64) {
+    let ask: ToLay = cell_ask(mut f, g, n)
+    let one: TableCell = g.map.cells[n]
+    let leans: bool = leans_on_height(mut f, one.id)
+    // Percentages in a cell go by its height only when that, or the height of the table, was asked for.
+    let firm: bool = leans && (px_of(f.look(one.id).height, .None) is .Some(_) || g.set)
+    let e: Edges = edges(f.look(one.id), g.cw)
+    let inside: Option<f64> = if firm { .Some(std.f64.max(0.0, sum_of(g.high, one.row, one.row + one.rows, g.gy) - e.t - e.b)) } else { .None }
+    // What is in it may come out higher then, before it gets its place up or down.
+    if firm { ask.room.base = inside; g.tall[n] = lay(d, mut f, ask.id, ask.w, .None, ask.room).h }
+    ask = cell_settle(mut f, g, n)
+    ask.room.base = inside
+    ask.room.vague = leans && !firm
+    cell_put(mut f, mut g, n, ask.h ?? 0.0, lay(d, mut f, ask.id, ask.w, ask.h, ask.room))
+}
 
 /// A list of one, to keep it on the heap.
 @inline(never)
 priv fn table_begin(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>) -> Vec<TableWork> {
     f.frames[id.to_u64()].over = 0.0
     f.frames[id.to_u64()].under = 0.0
-    [TableWork { e, cw, ch, map: read_table(d, f, id), gx: f.look(id).text.border_gap[0], gy: f.look(id).text.border_gap[1] }]
+    [TableWork { e, cw, ch, set: f.look(id).height != .Auto, map: read_table(d, f, id), gx: f.look(id).text.border_gap[0], gy: f.look(id).text.border_gap[1] }]
 }
 
 @inline(never)
@@ -528,6 +548,18 @@ priv fn table_rows(f: Flow, mut g: TableWork) {
         let asked: f64 = if one.rows > 1 { let (v, _) = asked_height(f, one.id, f.frames[one.id.to_u64()].w, cw, .None); v ?? 0.0 } else { 0.0 }
         let short: f64 = std.f64.max(asked, g.tall[k] + down) - sum_of(high, one.row, one.row + one.rows, gy)
         if short > 0.0 { raise_rows(f, g.map, mut high, one, short) }
+    }
+    // A group of rows can ask for a height too.
+    let at: u64 = 0
+    while at < rows {
+        let (up, from): (u32, u64) = (g.map.heads[at], at)
+        while at < rows && g.map.heads[at] == up { at += 1 }
+        if up == NO_NODE { continue }
+        let want: f64 = std.f64.max(px_of(f.look(up).height, .None) ?? 0.0, px_of(f.look(up).min_height, .None) ?? 0.0)
+        let have: f64 = 0.0
+        for r in from..at { have += high[r] }
+        let short: f64 = want - have - gy * (at - from - 1).to_f64()
+        if short > 0.0 { for r in from..at { high[r] += if have > 0.0 { short * high[r] / have } else { short / (at - from).to_f64() } } }
     }
     let total: f64 = gy * (rows + 1).to_f64()
     for h in high { total += h }
