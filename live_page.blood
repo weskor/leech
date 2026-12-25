@@ -32,11 +32,15 @@ fn app_show(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fail
     e.heap.text(s)
 }
 
+/// How many bytes the console holds until the host reads it.
+priv const MOST_SAID: u64 = 20_000_000
+
 /// app: .say
 fn app_say(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let kind: str = text_arg(mut e, e.arg(c, 0))?
     let text: str = text_arg(mut e, e.arg(c, 1))?
-    if e.host.lines.len() < 100_000 { e.host.lines.push(Said { kind, text }) }
+    let len: u64 = 100 + text.len()
+    if e.host.loud < MOST_SAID { e.host.lines.push(Said { kind, text }); e.host.loud += len; if e.host.loud >= MOST_SAID { e.host.lines.push(Said { kind: "error", text: "the console is full: what comes now is left out until it has been read" }) } }
     .Undef
 }
 
@@ -358,6 +362,8 @@ fn app_set_address(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.V
 fn errand(mut l: Live, kind: str, url: str, method: str, headers: str, move body: Vec<u8>) -> u32 {
     l.asked += 1
     let id: u32 = l.asked
+    // Each is something the host has to do: thousands at once are a mistake.
+    l.doc.work += 2000
     l.asks.push(Errand { id, kind: kind.clone(), url: url.clone(), method: method.clone(), headers: headers.clone(), body })
     id
 }
@@ -496,18 +502,29 @@ fn laid(mut l: Live) {
     l.frame_of = []
     l.shown = []
     let .Some(f) = move l.page.take_flow() else { return }
+    l.snaps = .Some(f.css.snaps)
     l.frame_of = Vec.filled<u32>(l.page.dom.nodes.len(), NO_NODE)
+    // A layout takes some time also when there is next to nothing on the page.
+    l.doc.work += 5000 + 60 * f.frames.len()
+    for one in l.page.dom.nodes { l.doc.work += 4 * one.text.len() }
     for k in 0..f.frames.len() {
         let one: view Frame = f.frames[k]
         if one.node != NO_NODE && one.share_of == NO_NODE && one.what != .Text && l.frame_of[one.node.to_u64()] == NO_NODE { l.frame_of[one.node.to_u64()] = k.to_u32() }
     }
     let list: Vec<(u32, [f64; 2])> = []
     l.inner.for_each { k, v => list.push((k, v)) }
+    // What rests elsewhere than at its beginning goes on from there.
+    for (id, by) in std.mem.take(mut f.rested) {
+        slide(mut f, id, by[0], by[1])
+        let k: u32 = if f.frames[id.to_u64()].node.to_u64() < l.from.len() { l.from[f.frames[id.to_u64()].node.to_u64()] } else { NO_NODE }
+        if k != NO_NODE && !l.inner.contains(k) { list.push((k, [0.0, 0.0])) }
+    }
     for (k, v) in list {
         let id: u32 = if k.to_u64() < l.to.len() && l.to[k.to_u64()] != NO_NODE { l.frame_of[l.to[k.to_u64()].to_u64()] } else { NO_NODE }
         if id == NO_NODE { let _ = l.inner.remove(k); continue }
         let most: [f64; 2] = room_to_scroll(f, id)
         let at: [f64; 2] = [std.f64.clamp(v[0], 0.0, most[0]), std.f64.clamp(v[1], 0.0, most[1])]
+        at = snapped_to(f, id, at, most)
         l.inner.insert(k, at)
         slide(mut f, id, -at[0], -at[1])
     }
@@ -517,61 +534,8 @@ fn laid(mut l: Live) {
     if l.scroll != 0.0 { l.scroll = l.page.scroll(l.scroll) }
 }
 
-/// How far everything reaches in a box, from the corner inside its borders, and no less than the box itself. Only right before it is scrolled.
-fn inner_reach(f: Flow, id: u32) -> [f64; 2] {
-    let me: view Frame = f.frames[id.to_u64()]
-    let s: view Style = f.look(id)
-    let e: Edges = edges(s, me.w)
-    let out: [f64; 2] = [me.x + s.border[3], me.y + s.border[0]]
-    let corner: [f64; 2] = out
-    let next: Vec<u32> = [id]
-    while next.len() > 0 {
-        let k: u32 = next[next.len() - 1]
-        next.truncate(next.len() - 1)
-        let at: view Frame = f.frames[k.to_u64()]
-        for z in at.lines { out = [std.f64.max(out[0], at.x + z.x + z.w + (if k == id { e.r - s.border[1] } else { 0.0 })), std.f64.max(out[1], at.y + z.y + z.h + (if k == id { e.b - s.border[2] } else { 0.0 }))] }
-        for z in at.kids {
-            let one: view Frame = f.frames[z.to_u64()]
-            if !(one.what is .Block | .Atom | .Inline) || gets_out(f, z, id) { continue }
-            let m: Edges = edges(f.look(z), at.w)
-            let after: bool = k == id && !one.out && one.what == .Block
-            let r: Rect = if one.what != .Inline && moved(f.look(z)) { seen_outside(f, z, frame_rect(f, z)) } else { frame_rect(f, z) }
-            out = [std.f64.max(out[0], r.x + r.w + (if after { m.mr + e.r - s.border[1] } else { 0.0 })), std.f64.max(out[1], r.y + r.h + (if after { m.mb + e.b - s.border[2] } else { 0.0 }))]
-            if !clips(f.look(z)) { next.push(z) }
-        }
-    }
-    [std.f64.max(out[0] - corner[0], me.w - s.border[1] - s.border[3]), std.f64.max(out[1] - corner[1], me.h - s.border[0] - s.border[2])]
-}
-
-priv fn room_to_scroll(f: Flow, id: u32) -> [f64; 2] {
-    let s: view Style = f.look(id)
-    if !(f.frames[id.to_u64()].what is .Block | .Atom) || !(s.overflow[0] is "auto" | "scroll" | "hidden" || f.frames[id.to_u64()].control == "text") { return [0.0, 0.0] }
-    let (r, one): ([f64; 2], view Frame) = (inner_reach(f, id), f.frames[id.to_u64()])
-    [std.f64.max(0.0, std.f64.round(r[0]) - std.f64.round(one.w - s.border[1] - s.border[3])), std.f64.max(0.0, std.f64.round(r[1]) - std.f64.round(one.h - s.border[0] - s.border[2]))]
-}
-
 /// How far the page can be scrolled sideways.
 priv fn room_sideways(f: Flow, w: f64) -> f64 { std.f64.max(0.0, std.f64.round(f.page_right) - w) }
-
-/// Moves what is in a box, and not the box.
-priv fn slide(mut f: Flow, id: u32, x: f64, y: f64) {
-    if x == 0.0 && y == 0.0 { return }
-    let i: u64 = id.to_u64()
-    for k in 0..f.frames[i].cells.len() { f.frames[i].cells[k].x += x; f.frames[i].cells[k].y += y }
-    for k in 0..f.frames[i].lines.len() { f.frames[i].lines[k].x += x; f.frames[i].lines[k].y += y; f.frames[i].lines[k].base += y }
-    for k in 0..f.frames[i].parts.len() { f.frames[i].parts[k].x += x; f.frames[i].parts[k].y += y }
-    for k in 0..f.stuck.len() { if port_of(f, f.stuck[k].id) == id { let had: [f64; 2] = f.stuck[k].gone; f.stuck[k].gone = [had[0] - x, had[1] - y] } }
-    let next: Vec<u32> = f.frames[i].kids.clone()
-    while next.len() > 0 {
-        let k: u32 = next[next.len() - 1]
-        next.truncate(next.len() - 1)
-        if gets_out(f, k, id) { continue }
-        f.frames[k.to_u64()].x += x
-        f.frames[k.to_u64()].y += y
-        for z in f.frames[k.to_u64()].kids { next.push(z) }
-        for z in f.frames[k.to_u64()].guests { next.push(z) }
-    }
-}
 
 /// The frame of a node, or none when it has no box.
 fn frame_for(l: Live, k: u32) -> u32 { if k == NO_NODE || k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { NO_NODE } else { let n: u64 = l.to[k.to_u64()].to_u64(); if n < l.frame_of.len() { l.frame_of[n] } else { NO_NODE } } }
@@ -841,7 +805,8 @@ fn app_offset_parent(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js
 fn app_scrolled(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let at: [f64; 2] = e.host.inner.get(k) ?? [0.0, 0.0]
-    if at == [0.0, 0.0] { return .Num(0.0) }
+    // What was never scrolled needs no layout for that, unless it rests somewhere by itself.
+    if at == [0.0, 0.0] && e.host.snaps == .Some(false) { return .Num(0.0) }
     settle_page(mut e)?
     let at: [f64; 2] = e.host.inner.get(k) ?? [0.0, 0.0]
     .Num(if e.arg(c, 1) == .Num(1.0) { at[1] } else { at[0] })
@@ -865,6 +830,7 @@ fn scroll_inside(mut l: Live, k: u32, id: u32, x: f64, y: f64) -> bool {
     let most: [f64; 2] = room_to_scroll(f, id)
     // Boxes and the page are scrolled by whole pixels, as in Chromium.
     let to: [f64; 2] = [if x > 0.0 { std.f64.round(std.f64.min(x, most[0])) } else { 0.0 }, if y > 0.0 { std.f64.round(std.f64.min(y, most[1])) } else { 0.0 }]
+    to = snapped_to(f, id, to, most)
     slide(mut f, id, -to[0], -to[1])
     pull_all(mut f)
     l.page.flow = .Some(move f)

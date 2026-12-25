@@ -131,6 +131,7 @@ function changed(came, went, set, changes) {
     slotsAround(changes[i + 1], changes[i] === 1);
     if (changes[i] === 0) for (const x of changes[i + 3] ?? []) if (x.nodeType === 1) for (const k of [x, ...n.tagged(x, 'slot')]) if (k.localName === 'slot') slotGone(k);
   }
+  for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x);
   for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); leftPage(x); react(x, 'disconnectedCallback'); }
   for (const x of came) {
     if (!x.isConnected) continue;

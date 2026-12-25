@@ -50,6 +50,8 @@ pub fn make<H: Host>(mut e: Engine<H>, f: Val, args: [Val], target: Val) -> Val 
 /// Calls what lies on the stack from `floor` on: the function, `this` and its arguments.
 fn call_here<H: Host>(mut e: Engine<H>, floor: u64, n: u64, target: Val, makes: bool) -> Val fails { Halt } {
     if e.nested >= e.deepest { e.stack.truncate(floor); fail e.error(.RangeError, "too many functions in each other") }
+    if e.fuel <= CALLED { e.fuel = 0; e.stack.truncate(floor); fail Halt.Stopped }
+    e.fuel -= CALLED
     let watched: bool = e.heap.watched
     e.nested += 1
     e.heap.watched = false
@@ -244,8 +246,29 @@ fn held_top<H>(mut e: Engine<H>) -> Val { let v: Val = top(mut e); held(mut e, v
 /// Steps back and calls are counted, so that a page that never ends can be stopped, and what is not in use is cleaned up here.
 @cold
 fn breathe<H: Host>(mut e: Engine<H>) fails { Halt } {
-    if e.fuel == 0 { e.spent = e.now_at(); fail Halt.Stopped }
-    if e.heap.fresh > e.heap.limit { clean(mut e) }
+    let work: u64 = e.heap.moved / A_STEP
+    e.heap.moved = 0
+    if e.fuel <= work { e.fuel = 0; e.spent = e.now_at(); fail Halt.Stopped }
+    e.fuel -= work
+    if e.heap.fresh <= e.heap.limit { return }
+    clean(mut e)
+    // The stack is in use too, where functions and lists are given a lot.
+    if e.heap.kept + e.wrote + 16 * e.stack.len() > e.most { e.full = true; e.fuel = 0; fail Halt.Stopped }
+}
+
+/// Gives back what was read of regular expressions that no object has any more.
+@cold
+fn sweep_patterns<H>(mut e: Engine<H>) {
+    let used: Vec<bool> = Vec.filled<bool>(e.regexes.len(), false)
+    for t in e.heap.things { if t.kind == .Regex { if e.heap.more[t.more.to_u64()] is .Regex { source: _, flags: _, code } { used[code.to_u64()] = true } } }
+    let gone: Vec<str> = []
+    e.regex_known.for_each { name, k => if !used[k.to_u64()] { gone.push(name.clone()) } }
+    for name in gone {
+        let k: Option<u32> = try e.regex_known.get(name)
+        let _ = e.regex_known.remove(name)
+        if k is .Some(x) { e.regexes[x.to_u64()] = Pattern {}; e.regex_free.push(x) }
+    }
+    e.regex_room = std.num.max(2000u64, 2 * (e.regexes.len() - e.regex_free.len()))
 }
 
 pub fn clean<H: Host>(mut e: Engine<H>) {
@@ -270,6 +293,7 @@ pub fn clean<H: Host>(mut e: Engine<H>) {
     e.heap.follow(mut m)
     while H.host_more(mut e, mut m) { e.heap.follow(mut m) }
     e.heap.sweep()
+    if e.regexes.len() - e.regex_free.len() > e.regex_room { sweep_patterns(mut e) }
     e.cleaned += 1
 }
 
@@ -322,14 +346,14 @@ fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
                 .FreshCell => { let v: Val = if e.stack.all[base + x.a.to_u64()] is .Cell(c) { e.heap.cells[c.to_u64()] } else { .Undef }; let c: u32 = e.heap.cell(v); e.stack.all[base + x.a.to_u64()] = .Cell(c) },
                 .Jump => {
                     let to: u64 = x.a.to_u64()
-                    if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit { e.frames[f].at = at; breathe(mut e)? } }
+                    if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit || e.heap.moved > MOST_MOVED { e.frames[f].at = at; breathe(mut e)? } }
                     at = to
                 },
                 .IfTrue | .IfFalse => {
                     let yes: bool = if x.b == 0 { let n: u64 = e.stack.len() - 1; let yes: bool = is_so(e, n); e.stack.truncate(n); yes } else { is_so(e, low + x.b.to_u64()) }
                     if yes == (x.does == .IfTrue) {
                         let to: u64 = x.a.to_u64()
-                        if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit { e.frames[f].at = at; breathe(mut e)? } }
+                        if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit || e.heap.moved > MOST_MOVED { e.frames[f].at = at; breathe(mut e)? } }
                         at = to
                     }
                 },
@@ -360,7 +384,7 @@ fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
                     if x.a == 0 || x.b == 0 { e.stack.truncate(n - (if x.a == 0 && x.b == 0 { 2 } else { 1 })) }
                     if x.c == 0 { e.stack.push(.Bool(yes)) } else if yes == (x.c < UNLESS) {
                         let to: u64 = (x.c & 0x7FFFFFFF).to_u64() - 1
-                        if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit { e.frames[f].at = at; breathe(mut e)? } }
+                        if to < at { e.fuel -= 1; if e.fuel == 0 || e.heap.fresh > e.heap.limit || e.heap.moved > MOST_MOVED { e.frames[f].at = at; breathe(mut e)? } }
                         at = to
                     }
                 },
@@ -432,8 +456,8 @@ fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
                 },
                 .Call => {
                     e.frames[f].at = at
-                    e.fuel -= 1
-                    if e.fuel == 0 || e.heap.fresh > e.heap.limit { breathe(mut e)? }
+                    e.fuel = if e.fuel > CALLED { e.fuel - CALLED } else { 0 }
+                    if e.fuel == 0 || e.heap.fresh > e.heap.limit || e.heap.moved > MOST_MOVED { breathe(mut e)? }
                     let n: u64 = x.a.to_u64()
                     let bottom: u64 = e.stack.len() - n - 2
                     let got: Entered = enter(mut e, bottom, n, .Undef, false)?
@@ -441,8 +465,8 @@ fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
                 },
                 .New | .Super => {
                     e.frames[f].at = at
-                    e.fuel -= 1
-                    if e.fuel == 0 || e.heap.fresh > e.heap.limit { breathe(mut e)? }
+                    e.fuel = if e.fuel > CALLED { e.fuel - CALLED } else { 0 }
+                    if e.fuel == 0 || e.heap.fresh > e.heap.limit || e.heap.moved > MOST_MOVED { breathe(mut e)? }
                     let n: u64 = x.a.to_u64()
                     let bottom: u64 = e.stack.len() - n - 2
                     if x.does == .Super { super_up(mut e, bottom)? }

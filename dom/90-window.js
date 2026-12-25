@@ -57,20 +57,21 @@ function storage() { const all = new Map(), t = new Storage(WAIT); stores.set(t,
 // ── time ──
 
 // What is due, by time and then by number.
-let timers = [], serial = 0, soon = [], frames = [], idle = [], deep = 0;
+let timers = [], first = 0, serial = 0, soon = [], frames = [], idle = [], deep = 0;
 function timer(f, ms, again, args) {
   if (typeof f !== 'function') { const s = String(f); f = () => n.runScript('timer', s); }
   ms = +ms; ms = ms > 0 ? Math.min(Math.trunc(ms), 2147483647) : 0;
   // Those that make each other wait a little, so that there is an end to a turn.
   if (deep > 4 && ms < 4) ms = 4;
   const t = { id: ++serial, at: n.clock() + ms, ms, f, args, again, deep: deep + 1 };
-  let k = timers.length; while (k > 0 && timers[k - 1].at > t.at) k--;
-  timers.splice(k, 0, t);
+  putTimer(t);
   return t.id;
 }
+// Those before `first` are done with.
+function putTimer(t) { let k = timers.length; while (k > first && timers[k - 1].at > t.at) k--; if (k === timers.length) timers.push(t); else timers.splice(k, 0, t); }
 function setTimeout(f, ms, ...args) { return timer(f, ms, false, args); }
 function setInterval(f, ms, ...args) { return timer(f, ms, true, args); }
-function clearTimeout(id) { const k = timers.findIndex(t => t.id === id); if (k >= 0) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
+function clearTimeout(id) { const k = timers.findIndex(t => t?.id === id); if (k >= first) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
 let now = null;
 const later = f => { soon.push(f); };
 function requestAnimationFrame(f) { if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
@@ -90,11 +91,11 @@ function turn() {
     // Also those of scripts that are no modules, and on a page that has none.
     if (n.importsWait()) moreModules();
     if (soon.length) { const l = soon; soon = []; for (const f of l) { busy++; try { f(); } catch (e) { complain(e); } finally { busy--; checkpoint(); } } if (--left < 0) break; continue; }
-    if (timers.length && timers[0].at <= t0) {
-      const t = timers.shift(); now = t; deep = t.deep;
+    if (timers.length > first && timers[first].at <= t0) {
+      const t = timers[first]; timers[first++] = null; if (first === timers.length) { timers = []; first = 0; } else if (first > 1000 && first * 2 > timers.length) { timers.splice(0, first); first = 0; } now = t; deep = t.deep;
       out(t.f, G, ...t.args);
       deep = 0; now = null;
-      if (t.again) { t.at = n.clock() + Math.max(t.ms, t.deep > 4 ? 4 : 1); t.deep++; let k = timers.length; while (k > 0 && timers[k - 1].at > t.at) k--; timers.splice(k, 0, t); }
+      if (t.again) { t.at = n.clock() + Math.max(t.ms, t.deep > 4 ? 4 : 1); t.deep++; putTimer(t); }
       if (--left < 0) break;
       continue;
     }
@@ -110,7 +111,7 @@ function turn() {
   }
   if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
   if (soon.length || idle.length) return t0;
-  let next = timers.length ? timers[0].at : -1;
+  let next = timers.length > first ? timers[first].at : -1;
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
   return next < 0 ? -1 : Math.max(next, t0);
 }
