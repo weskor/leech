@@ -2,14 +2,19 @@ namespace leech.js
 
 // `JSON`.
 
-struct Cursor { u: Vec<u16>, at: u64 = 0 }
+struct Cursor { u: Vec<u16>, at: u64 = 0,
+    /// Set when someone wants to know how each value was written; one `Written` for each.
+    noted: bool = false, notes: Vec<Written> = [] }
+
+/// A value as it was read: from where to where, and what is in it, by name or in order.
+struct Written { from: u64, to: u64, v: Val, kids: Vec<(u32, u64)> = [] }
 
 fn Cursor.blank(mut c: Cursor) { while c.at < c.u.len() && c.u[c.at] is 32 | 9 | 10 | 13 { c.at += 1 } }
 
 /// js: JSON.parse 2
 fn json_parse<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let t: u32 = arg_text(mut e, c, 0)?
-    let r: Cursor = Cursor { u: e.heap.units(t) }
+    let r: Cursor = Cursor { u: e.heap.units(t), noted: e.is_callable(e.arg(c, 1)) }
     let out: Val = json_value(mut e, mut r, 0)?
     r.blank()
     if r.at < r.u.len() { fail json_wrong(mut e, r) }
@@ -19,7 +24,10 @@ fn json_parse<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     e.put_str(o, "", out)
     let _ = held(mut e, .Obj(o))
     let key: u32 = e.heap.key("")
-    json_revive(mut e, o, key, e.arg(c, 1))?
+    // What was read stays alive, so that no other value can be taken for it.
+    let all: Val = held(mut e, e.array([w.v for w in r.notes]))
+    let _ = all
+    json_revive(mut e, r, o, key, e.arg(c, 1), r.notes.len())?
 }
 
 fn json_wrong<H>(mut e: Engine<H>, r: Cursor) -> Halt {
@@ -29,7 +37,19 @@ fn json_wrong<H>(mut e: Engine<H>, r: Cursor) -> Halt {
     e.error(.SyntaxError, "Unexpected token '$s' in JSON at position ${r.at}")
 }
 
+/// Reads a value, and notes how it was written when that is asked for.
 fn json_value<H: Host>(mut e: Engine<H>, mut r: Cursor, depth: u32) -> Val fails { Halt } {
+    let none: Vec<(u32, u64)> = []
+    if !r.noted { return json_read(mut e, mut r, depth, mut none)? }
+    r.blank()
+    let (from, kids): (u64, Vec<(u32, u64)>) = (r.at, [])
+    let v: Val = json_read(mut e, mut r, depth, mut kids)?
+    e.heap.fresh += 80
+    r.notes.push(Written { from, to: r.at, v, kids: move kids })
+    v
+}
+
+fn json_read<H: Host>(mut e: Engine<H>, mut r: Cursor, depth: u32, mut kids: Vec<(u32, u64)>) -> Val fails { Halt } {
     e.heap.moved += 64
     r.blank()
     if depth > 2000 { fail e.error(.RangeError, "more than 2000 levels in each other") }
@@ -52,6 +72,7 @@ fn json_value<H: Host>(mut e: Engine<H>, mut r: Cursor, depth: u32) -> Val fails
             r.at += 1
             let v: Val = json_value(mut e, mut r, depth + 1)?
             e.put(o, key, v)
+            if r.noted { kids.push((key, r.notes.len())) }
             r.blank()
             if r.at < r.u.len() && r.u[r.at] == 44 { r.at += 1; continue }
             if r.at < r.u.len() && r.u[r.at] == 125 { r.at += 1; return .Obj(o) }
@@ -65,6 +86,7 @@ fn json_value<H: Host>(mut e: Engine<H>, mut r: Cursor, depth: u32) -> Val fails
         if r.at < r.u.len() && r.u[r.at] == 93 { r.at += 1; return held(mut e, e.array([])) }
         loop {
             list.push(json_value(mut e, mut r, depth + 1)?)
+            if r.noted { kids.push((list.len().to_u32() - 1, r.notes.len())) }
             r.blank()
             if r.at < r.u.len() && r.u[r.at] == 44 { r.at += 1; continue }
             if r.at < r.u.len() && r.u[r.at] == 93 { r.at += 1; e.heap.fresh += 16 * list.len(); return held(mut e, e.array(move list)) }
@@ -117,20 +139,49 @@ fn json_text<H: Host>(mut e: Engine<H>, mut r: Cursor) -> Val fails { Halt } {
     }
 }
 
-fn json_revive<H: Host>(mut e: Engine<H>, o: u32, key: u32, f: Val) -> Val fails { Halt } {
+/// `told` is the number of what was written there and one more, or 0 when it is something else by now.
+fn json_revive<H: Host>(mut e: Engine<H>, r: Cursor, o: u32, key: u32, f: Val, told: u64) -> Val fails { Halt } {
     if e.nested > 280 { fail e.error(.RangeError, "too many levels in each other") }
     let v: Val = get(mut e, o, key, .Obj(o))?
+    let about: u32 = e.plain()
+    let _ = held(mut e, .Obj(about))
+    let note: u64 = if told > 0 && same_value(mut e, r.notes[told - 1].v, v) { told } else { 0 }
+    if note > 0 && !(v is .Obj(_)) { let t: Val = e.heap.text_of(r.u[r.notes[note - 1].from..r.notes[note - 1].to]); e.put_str(about, "source", t) }
     if v is .Obj(id) {
+        let places: Map<u32, u64> = Map.new()
+        if note > 0 { for (k, n) in r.notes[note - 1].kids { places.insert(k, n) } }
         let names: Vec<u32> = if is_array(e, v) { let (_, n): (u32, u64) = listed(mut e, v)?; not_too_long(mut e, n)?; [k.to_u32() for k in 0..n] } else { keys_of(mut e, id)? }
         for k in names {
             if is_symbol(k) { continue }
             let p: Option<Prop> = own_any(mut e, id, k)?
-            if p is .Some(q) && q.flags & LIST != 0 { e.nested += 1; let w: Val = json_revive(mut e, id, k, f)?; e.nested -= 1; if w == .Undef { let _ = remove(mut e, id, k)? } else { let _ = define_one(mut e, id, k, Prop { flags: ALL, a: w })? } }
+            if p is .Some(q) && q.flags & LIST != 0 { e.nested += 1; let w: Val = json_revive(mut e, r, id, k, f, places.get(k) ?? 0)?; e.nested -= 1; if w == .Undef { let _ = remove(mut e, id, k)? } else { let _ = define_one(mut e, id, k, Prop { flags: ALL, a: w })? } }
         }
     }
     let name: Val = held(mut e, e.heap.key_value(key))
-    call(mut e, f, .Obj(o), [name, v])?
+    call(mut e, f, .Obj(o), [name, v, .Obj(about)])?
 }
+
+/// js: JSON.rawJSON 1
+fn json_raw<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let t: u32 = arg_text(mut e, c, 0)?
+    let u: Vec<u16> = e.heap.units(t)
+    if u.len() == 0 || u[0] is 9 | 10 | 13 | 32 | 91 | 123 || u[u.len() - 1] is 9 | 10 | 13 | 32 { fail e.error(.SyntaxError, "raw JSON is one plain value and nothing around it") }
+    let r: Cursor = Cursor { u: move u }
+    let _ = json_value(mut e, mut r, 0)?
+    if r.at < r.u.len() { fail json_wrong(mut e, r) }
+    let o: u32 = e.heap.object(NOTHING)
+    let key: u32 = e.heap.key("rawJSON")
+    e.heap.put_new(o, key, LIST, .Str(t), .Undef)
+    e.heap.things[o.to_u64()].shut = true
+    // That is how it is known: `fixed` means nothing else for a plain object.
+    e.heap.things[o.to_u64()].fixed = true
+    .Obj(o)
+}
+
+fn is_raw<H>(e: Engine<H>, v: Val) -> bool { v is .Obj(id) && e.kind(v) == .Plain && e.heap.things[id.to_u64()].fixed }
+
+/// js: JSON.isRawJSON 1
+fn json_is_raw<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { .Bool(is_raw(e, e.arg(c, 0))) }
 
 struct Writer { out: Vec<u16> = [], gap: Vec<u16> = [], f: Val = .Undef, only: Option<Vec<u32>> = .None, stack: Vec<u32> = [] }
 
@@ -171,6 +222,7 @@ fn json_put<H: Host>(mut e: Engine<H>, mut w: Writer, holder: Val, key: u32, val
         .Big(_) => fail e.type_error("a BigInt cannot be written as JSON"),
         .Obj(id) => {
             if e.is_callable(v) { return false }
+            if is_raw(e, v) { let s: Val = get_str(mut e, v, "rawJSON")?; if s is .Str(t) { for x in e.heap.units(t) { w.out.push(x) } }; return true }
             if w.stack.contains(id) { fail e.type_error("Converting circular structure to JSON") }
             if w.stack.len() > 1500 { fail e.error(.RangeError, "too many levels in each other") }
             w.stack.push(id)
