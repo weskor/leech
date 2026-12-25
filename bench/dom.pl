@@ -46,6 +46,8 @@ for my $r (@rows) {
       my $get = $get{$type} or die "$r->{fn}: $type";
       $get =~ s/V/$from/g;
       $set .= "let $name: $type = $get; ";
+      # `:invalid` goes by marks that only scripts can make.
+      $set .= 'judged(mut e, k, sel)?; ' if $name eq 'sel';
       $pass .= ", $name";
     }
     my %give = ('' => '.Undef', 'u32' => 'node_value_of(mut e, r)', 'bool' => '.Bool(r)', 'f64' => '.Num(r)', 'str' => 'e.heap.text(r)', 'Option<str>' => 'match r { .Some(s) => e.heap.text(s), .None => .Null }', 'Vec<u32>' => 'node_list(mut e, r)', 'Vec<str>' => 'text_list(mut e, r)');

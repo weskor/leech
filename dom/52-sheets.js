@@ -4,9 +4,60 @@
 // it are `[OF]` that text (null once changed), `[MAKES]` what stands before the braces, `[LISTS]` the rules in it, `[IN]` the element
 // that carries its declarations, and `[WAIT]` whether it was read.
 const spacedOut = s => s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\s+/g, m => /^\s/.test(m) ? ' ' : m).trim();
-const tidyPick = s => spacedOut(s).replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[[^\]]*\]|\s*([,>~+])\s*(?![^(]*n[^(]*\))/g, (m, c) => !c ? m : c === ',' ? ', ' : ` ${c} `).replace(/([\w)\]]|^)::?(before|after|first-line|first-letter)\b/gi, (m, a, b) => `${a}::${b.toLowerCase()}`).trim();
+// A selector as browsers write it out. `named` says that names without a space of their own have one, so that `*|` tells something.
+const PICKERS = new Set(['is', 'not', 'where', 'has', 'host', 'host-context', 'slotted', '-webkit-any', 'current', 'cue']);
+const nthText = s => {
+  const m = /^\s*([-+]?\d*n(?:\s*[-+]\s*\d+)?|[-+]?\d+|even|odd)(?:\s+of\s+([\s\S]+))?\s*$/i.exec(s);
+  if (!m) return null;
+  const t = m[1].toLowerCase().replace(/\s+/g, ''), k = t === 'even' ? [2, 0] : t === 'odd' ? [2, 1] : t.includes('n') ? t.split('n').map((x, i) => i ? +x || 0 : x === '' || x === '+' ? 1 : x === '-' ? -1 : +x) : [0, +t];
+  return [!k[0] ? String(k[1]) : (k[0] === 1 ? 'n' : k[0] === -1 ? '-n' : k[0] + 'n') + (k[1] > 0 ? '+' + k[1] : k[1] || ''), m[2]];
+};
+function tidyPick(s, named = false) {
+  const NAME = /(?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\[^\n])+/iy;
+  let i = 0, out = '';
+  const name = () => { NAME.lastIndex = i; const m = NAME.exec(s); if (!m) return null; i = NAME.lastIndex; return CSS.escape(m[0].replace(/\\(?:([\da-f]{1,6})\s?|(.))/gi, (x, hex, c) => hex ? String.fromCodePoint(parseInt(hex, 16) || 65533) : c)); };
+  // Up to the bracket that closes the one before `i`.
+  const within = () => { const from = i; for (let depth = 1; i < s.length; i++) { const c = s[i]; if (c === '\\') i++; else if (c === '"' || c === "'") { while (++i < s.length && s[i] !== c) if (s[i] === '\\') i++; } else if (c === '(' || c === '[') depth++; else if ((c === ')' || c === ']') && !--depth) return s.slice(from, i++); } return s.slice(from); };
+  s = spacedOut(s);
+  while (i < s.length) {
+    const c = s[i];
+    if (c === ' ') { i++; if (i < s.length && !/[,>+~|]/.test(s[i]) && out && !/[ ]$/.test(out)) { out += ' '; } continue; }
+    if (c === ',') { out = out.trimEnd() + ', '; i++; continue; }
+    if (c === '>' || c === '+' || c === '~' || (c === '|' && s[i + 1] === '|')) { const l = c === '|' ? 2 : 1; out = out.trimEnd(); out += (out && !/[ ]$/.test(out) ? ' ' : '') + s.slice(i, i + l) + ' '; i += l; continue; }
+    if (c === '.') { i++; const k = name(); if (k === null) return s; out += '.' + k; continue; }
+    if (c === '#') { i++; const k = name(); if (k === null) return s; out += '#' + k; continue; }
+    if (c === '&' || c === '%') { out += c; i++; continue; }
+    if (c === '[') {
+      i++;
+      const m = /^\s*(\*\||(?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\.)*\|(?!=))?((?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\.)+)\s*(?:([~|^$*]?=)\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\\.|[^\s"'])+)\s*([is])?)?\s*$/is.exec(within());
+      if (!m) return s;
+      const flat = x => tidyPick(x);
+      out += `[${m[1] && m[1] !== '|' ? (m[1] === '*|' ? m[1] : flat(m[1].slice(0, -1)) + '|') : ''}${flat(m[2])}${m[3] ? m[3] + quoted(/^["']/.test(m[4]) ? unquoted(m[4]) : m[4].replace(/\\(.)/g, '$1')) + (m[5] ? ' ' + m[5].toLowerCase() : '') : ''}]`;
+      continue;
+    }
+    if (c === ':') {
+      const two = s[i + 1] === ':'; i += two ? 2 : 1;
+      const k = name()?.toLowerCase(); if (!k) return s;
+      out += (two || /^(before|after|first-line|first-letter)$/.test(k) ? '::' : ':') + k;
+      if (s[i] === '(') {
+        i++; const x = within().trim(), nth = /^nth-/.test(k) && nthText(x);
+        out += `(${nth ? nth[0] + (nth[1] ? ' of ' + tidyPick(nth[1], named) : '') : PICKERS.has(k) ? tidyPick(x, named) : x.replace(/\s*,\s*/g, ', ')})`;
+      }
+      continue;
+    }
+    // A name of an element or `*`, with a space before it or not.
+    const one = () => s[i] === '*' ? (i++, '*') : name();
+    let space = null, k = s[i] === '|' ? '' : one();
+    if (k === null) return s;
+    if (s[i] === '|' && s[i + 1] !== '|') { space = k; i++; k = one(); if (k === null) return s; }
+    const before = space === null || (space === '*' && !named) ? '' : space + '|';
+    if (k !== '*' || before || i >= s.length || /[\s,>+~|)]/.test(s[i])) out += before + k;
+   
+  }
+  return out.trim();
+}
 const quoted = s => '"' + String(s).replace(/["\\]/g, '\\$&') + '"', unquoted = s => /^(["']).*\1$/s.test(s = s.trim()) ? s.slice(1, -1).replace(/\\(.)/g, '$1') : s;
-const readRule = r => { if (r[WAIT]) return r; r[WAIT] = true; const [head, ...items] = n.ruleParts(r[OF]); r[MAKES] = head; r[LISTS] = []; items.forEach((t, k) => { const own = t.slice(1); if (t[0] === 'r') r[LISTS].push(ruleFrom(own, r[SPACED], r)); else if (k === 0) r[STOP] = own; else { const d = ruleOf(CSSNestedDeclarations, own, r[SPACED], r); d[WAIT] = true; d[MAKES] = ''; d[LISTS] = []; d[STOP] = own; r[LISTS].push(d); } }); return r; };
+const readRule = r => { if (r[WAIT]) return r; r[WAIT] = true; const [head, ...items] = n.ruleParts(r[OF]); r[MAKES] = head; r[LISTS] = []; items.forEach((t, k) => { const own = t.slice(1); if (t[0] === 'r') { if (!/^@(import|namespace|charset)\b/i.test(own)) r[LISTS].push(ruleFrom(own, r[SPACED], r)); } else if (k === 0) r[STOP] = own; else { const d = ruleOf(CSSNestedDeclarations, own, r[SPACED], r); d[WAIT] = true; d[MAKES] = ''; d[LISTS] = []; d[STOP] = own; r[LISTS].push(d); } }); return r; };
 function ruleOf(C, text, sheet, up) { const r = make(C.prototype); r[OF] = text; r[SPACED] = sheet; r[QUIET] = up; return r; }
 // Something in a rule changed: it and all around it are written anew.
 function touched(r) { for (let x = r; x; x = x[QUIET]) { readRule(x); x[OF] = null; } if (r[SPACED]) write(r[SPACED]); }
@@ -14,7 +65,13 @@ function touched(r) { for (let x = r; x; x = x[QUIET]) { readRule(x); x[OF] = nu
 function carrier(r) { if (!r[IN]) { readRule(r); const free = r instanceof CSSFontFaceRule || r instanceof CSSPageRule, at = r[IN] = n.element(free ? 'cssface' : 'cssrule', 0); if (r[STOP]) styleOf(at).cssText = r[STOP]; at[MAKES] = r; } return r[IN]; }
 const ruleChanged = at => { if (at[MAKES]) touched(at[MAKES]); };
 const inner = r => r[IN] ? n.styleText(styleOf(r[IN])) : r[STOP] ? styleOf(carrier(r)).cssText : '';
-const written = r => r[OF] ?? r.cssText;
+// A sheet that was brought in and then changed stands in the page itself from there on, and so do those after it.
+const written = r => r instanceof CSSImportRule && r[SPACED]?.[NOW] && r.styleSheet ? broughtIn(r) : r[OF] ?? r.cssText;
+function broughtIn(r) {
+  const m = r.media.mediaText, l = r.layerName; let s = seenFrom(sourceOf(r[IN]), r[IN][HEARS][1]);
+  if (l !== null) s = `@layer ${l} {\n${s}\n}`;
+  return m ? `@media ${m} {\n${s}\n}` : s;
+}
 const inBlock = list => list.map(x => '\n  ' + x.cssText.replace(/\n(?=.)/g, '\n  ')).join('') + '\n';
 const headless = r => readRule(r)[MAKES].replace(/^@[\w-]+\s*/, '');
 
@@ -39,7 +96,7 @@ function putRule(x, list, text, at, sheet, up) {
   const r = ruleFrom(found[0], sheet, up), o = ORDER(r);
   if (r instanceof CSSStyleRule) readRule(r), goodPick(r[MAKES], !!up);
   if (up && (o === 1 || o === 2)) bad('that cannot stand in another rule', 'HierarchyRequestError');
-  if (!up && o === 1 && !sheet[OF]) bad('a sheet that was made here can have no `@import`', 'SyntaxError');
+  if (!up && o === 1 && isMade(sheet)) bad('a sheet that was made here can have no `@import`', 'SyntaxError');
   if (!up && ((o === 1 || o === 2 || o === 3) && list.slice(at).some(z => ORDER(z) !== 0 && ORDER(z) < o) || (o === 1 || o === 2) && list.slice(0, at).some(z => ORDER(z) > o))) bad('the rule cannot stand here', 'HierarchyRequestError');
   if (o === 2 && list.some(z => ORDER(z) === 3 || ORDER(z) === 0)) bad('`@namespace` has to come before other rules', 'InvalidStateError');
   list.splice(at, 0, r);
@@ -48,7 +105,8 @@ function putRule(x, list, text, at, sheet, up) {
 function dropRule(list, at) { at = at >>> 0; if (at >= list.length) bad('there is no such rule', 'IndexSizeError'); const [r] = list.splice(at, 1); loose(r); r[QUIET] = null; return r; }
 // Out of its sheet, with all that is in it.
 const loose = r => { r[SPACED] = null; for (const x of r[LISTS] ?? []) loose(x); };
-const goodPick = (s, inside) => { s = s.trim(); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&/g, '*').replace(/\*(?=[a-z])/gi, '')).join(','); n.find(document, s); };
+const hasSpace = s => !!s && listIn(s).some(r => r instanceof CSSNamespaceRule && !r.prefix);
+const goodPick = (s, inside) => { s = s.trim().replace(/(^|[\s>+~(,])\*\|(?=[\w*])/g, '$1'); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&/g, '*').replace(/\*(?=[a-z])/gi, '')).join(','); n.find(document, s); };
 
 class CSSGroupingRule extends CSSRule {
   get cssRules() { return rulesOf(this); }
@@ -58,7 +116,7 @@ class CSSGroupingRule extends CSSRule {
   set cssText(v) {}
 }
 class CSSStyleRule extends CSSGroupingRule {
-  get selectorText() { return tidyPick(readRule(this)[MAKES]); }
+  get selectorText() { return tidyPick(readRule(this)[MAKES], hasSpace(this[SPACED])); }
   set selectorText(v) { try { goodPick(String(v), !!this[QUIET]); } catch (_) { return; } readRule(this)[MAKES] = String(v); touched(this); }
   get style() { return styleOf(carrier(this)); }
   set style(v) { this.style.cssText = v; }
@@ -94,10 +152,22 @@ class CSSScopeRule extends CSSGroupingRule {
 class CSSStartingStyleRule extends CSSGroupingRule {}
 class CSSImportRule extends CSSRule {
   get href() { const m = /^(?:url\(\s*)?(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s)]*))/i.exec(headless(this)); return m[1] ?? m[2] ?? m[3]; }
-  get styleSheet() { return null; }
+  get styleSheet() {
+    if (this[IN]) return this[IN];
+    if (!this[SPACED]) return null;
+    const cond = this.supportsText;
+    if (cond !== null && !n.supports(cond)) return null;
+    // One that brings in itself is left out there.
+    const [from, up] = baseOf(this[SPACED]), got = n.importedText(from, this.href);
+    if (!got || up.includes(got[1])) return null;
+    const s = sheetWith(null);
+    s[HEARS] = [this, /^data:/i.test(got[1]) ? from : got[1]]; s[MAKES] = got[0]; s[FACE].media = this.media;
+    return this[IN] = s;
+  }
   get layerName() { const m = /^\s*layer(?:\(\s*([^)]*?)\s*\))?(?=\s|;|$)/i.exec(this[HEARS]()); return m ? m[1] ?? '' : null; }
   get supportsText() { const m = /(?:^|\s)supports\(((?:[^()]|\([^()]*\))*)\)/i.exec(this[HEARS]()); return m ? m[1].trim() : null; }
-  get media() { const all = this[FACE] || (this[FACE] = make(null)); return all.media ??= mediaOf(() => this[HEARS]().replace(/^\s*layer(\([^)]*\))?(?=\s|$)/i, '').replace(/(^|\s)supports\((?:[^()]|\([^()]*\))*\)/i, ''), () => {}); }
+  get media() { const all = this[FACE] || (this[FACE] = make(null)); return all.media ??= mediaOf(() => this[HEARS]().replace(/^\s*layer(\([^)]*\))?(?=\s|$)/i, '').replace(/(^|\s)supports\((?:[^()]|\([^()]*\))*\)/i, ''), v => { const l = this.layerName, s = this.supportsText; this[MAKES] = `@import url(${quoted(this.href)})${l === null ? '' : l ? ` layer(${l})` : ' layer'}${s === null ? '' : ` supports(${s})`} ${v}`; touched(this); }); }
+  set media(v) { this.media.mediaText = v; }
   // What stands behind the address.
   [HEARS]() { return headless(this).replace(/^(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')/i, ''); }
   get cssText() { const l = this.layerName, s = this.supportsText, m = this.media.mediaText; return `@import url(${quoted(this.href)})${l === null ? '' : l ? ` layer(${l})` : ' layer'}${s === null ? '' : ` supports(${s})`}${m ? ' ' + m : ''};`; }
@@ -165,19 +235,32 @@ const mediaOf = (from, to) => { const m = make(MediaList.prototype); m[OF] = [fr
 class StyleSheet {
   constructor() { refuse('Illegal constructor'); }
   get type() { return 'text/css'; }
-  get ownerNode() { return this[OF] ?? null; }
-  get href() { return this[OF]?.localName === 'link' ? this[OF].href : null; }
+  get ownerNode() { const at = this[OF]; return at && at.isConnected && sheets.get(at) === this ? at : null; }
+  get href() { return this[HEARS] ? address(this[HEARS][1]) ?? this[HEARS][1] : this[OF]?.localName === 'link' ? this[OF].href : null; }
   get title() { return this[OF]?.getAttribute('title') || null; }
-  get parentStyleSheet() { return null; }
+  get parentStyleSheet() { return this[HEARS]?.[0][SPACED] ?? null; }
   get media() { return this[FACE].media; }
   set media(v) { this.media.mediaText = v; }
   get disabled() { return this[WAIT]; }
   set disabled(v) { v = !!v; if (v !== this[WAIT]) { this[WAIT] = v; write(this); } }
 }
-const listIn = s => { if (!s[LISTS]) s[LISTS] = n.rules(s[MAKES] ??= n.sheetText(s[OF])).map(t => ruleFrom(t, s, null)); return s[LISTS]; };
+const listIn = s => { if (!s[LISTS]) s[LISTS] = inPlace(n.rules(s[MAKES] ??= n.sheetText(s[OF])), s); return s[LISTS]; };
+// Without those that have nothing to say or come too late.
+function inPlace(all, s) {
+  let late = 0;
+  return all.map(t => ruleFrom(t, s, null)).filter(r => {
+    const o = ORDER(r);
+    if ((o === 1 || o === 2) && (late > o || !(o === 1 ? /^(url\(|["'])/i : /^([\w-]+\s+)?(url\((?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*')\s*$/i).test(headless(r)))) return false;
+    late = Math.max(late, o);
+    return true;
+  });
+}
+// The name of the file a sheet is from, as the page would say it, and those of all that brought it in.
+function baseOf(s) { const up = []; for (let x = s; x?.[HEARS]; x = x[HEARS][0][SPACED]) up.push(x[HEARS][1]); return [s[HEARS] ? s[HEARS][1] : s[OF]?.localName === 'link' ? s[OF].getAttribute('href') ?? '' : '', up]; }
+const isMade = s => !s[OF] && !s[HEARS];
 class CSSStyleSheet extends StyleSheet {
   constructor(o) { return sheetWith(null, o); }
-  get ownerRule() { return null; }
+  get ownerRule() { const r = this[HEARS]?.[0]; return r && r[SPACED] ? r : null; }
   get cssRules() { return rulesOf(this); }
   get rules() { return this.cssRules; }
   insertRule(text, at = 0) { if (!arguments.length) refuse('`insertRule` takes a rule'); at = putRule(this, listIn(this), text, at, this, null); write(this); return at; }
@@ -190,7 +273,7 @@ class CSSStyleSheet extends StyleSheet {
   addRule(sel = 'undefined', body = 'undefined', at) { this.insertRule(`${sel} { ${body} }`, at ?? listIn(this).length); return -1; }
   removeRule(at = 0) { this.deleteRule(at); }
   replaceSync(text) {
-    if (this[OF]) bad('only sheets made by a script can be replaced', 'NotAllowedError');
+    if (!isMade(this)) bad('only sheets made by a script can be replaced', 'NotAllowedError');
     text = String(text);
     for (const r of this[LISTS] ?? []) loose(r);
     this[LISTS] = n.rules(text).filter(t => !/^(\s|\/\*[\s\S]*?\*\/)*@import/i.test(t) && /[{;]/.test(t)).map(t => ruleFrom(t, this, null));
@@ -208,10 +291,11 @@ function sheetWith(node, o) {
 
 // What rules were put in goes where the page is styled from, once all are in.
 const unwritten = new Set();
-function write(sheet) { n.owe(); unwritten.add(sheet); }
-const sourceOf = s => { const all = s[LISTS] ? s[LISTS].map(written).join('\n') : s[MAKES] ?? '', m = s[OF] ? '' : s.media.mediaText; return s[WAIT] ? '' : m ? `@media ${m} {\n${all}\n}` : all; };
+function write(sheet) { n.owe(); if (sheet[HEARS]) { const up = sheet[HEARS][0][SPACED]; sheet[NOW] ??= false; if (up) { up[NOW] = true; write(up); } return; } unwritten.add(sheet); }
+const sourceOf = s => { const all = s[LISTS] ? s[LISTS].map(written).join('\n') : s[MAKES] ?? '', m = isMade(s) ? s.media.mediaText : ''; return s[WAIT] ? '' : m ? `@media ${m} {\n${all}\n}` : all; };
 // `:invalid` goes by a mark, as only scripts can tell for a pattern.
-function markFaults() { const look = r => { for (const x of n.find(r, '*')) { const s = n.shadowOf(x); if (s) look(s); if (n.canForm(x)) { const f = checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } } }; if (n.wantsFaults()) look(document); }
+const judge = r => { for (const x of n.find(r, '*')) { const s = n.shadowOf(x); if (s) judge(s); if (n.canForm(x)) { const f = checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } } };
+function markFaults() { if (n.wantsFaults()) judge(document); }
 // Names of files in a sheet of its own are seen from there, and not from the page.
 const seenFrom = (text, base) => text.replace(/url\(\s*(["']?)([^"')]*)\1\s*\)|(@import\s+)(["'])([^"']*)\4/gi, (m, q, a, imp, r, b) => { const at = (a ?? b).trim(); if (!at || at[0] === '#' || /^data:/i.test(at)) return m; const to = n.url(at, base); return to ? `${imp ?? ''}url("${to[8]}")` : m; });
 function writeSheets() {
@@ -220,12 +304,14 @@ function writeSheets() {
   unwritten.clear();
 }
 const adopted = new WeakMap(), adoptedFor = r => adopted.get(r) || (adopted.set(r, watchedList(r, [])), adopted.get(r));
-function mayAdopt(r, s) { if (!(s instanceof CSSStyleSheet)) refuse('`adoptedStyleSheets` takes sheets'); if (s[OF]) bad('only sheets made by a script can be adopted', 'NotAllowedError'); if (!s[IN].includes(r)) s[IN].push(r); return s; }
+function mayAdopt(r, s) { if (!(s instanceof CSSStyleSheet)) refuse('`adoptedStyleSheets` takes sheets'); if (!isMade(s)) bad('only sheets made by a script can be adopted', 'NotAllowedError'); if (!s[IN].includes(r)) s[IN].push(r); return s; }
 const watchedList = (r, list) => new Proxy(list, { set(t, k, v) { if (k !== 'length' && /^\d+$/.test(String(k))) mayAdopt(r, v); t[k] = v; putAdopted(r, t); return true; }, deleteProperty(t, k) { delete t[k]; putAdopted(r, t); return true; } });
 function adopt(r, list) { list = [...list]; for (const s of list) mayAdopt(r, s); const now = adoptedFor(r); now.length = 0; if (list.length) now.push(...list); else putAdopted(r, list); }
 function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n')); }
 const sheets = new WeakMap();
 // The sheet of a `<style>` or `<link>`: a new one when its text is another.
+// Whether something it brings in is still on its way.
+function waitsIn(s, depth = 0) { return depth < 8 && listIn(s).some(r => r instanceof CSSImportRule && (n.waitsFor(baseOf(s)[0], r.href) || (r.styleSheet && waitsIn(r.styleSheet, depth + 1)))); }
 function sheetOf(at) { const key = at.localName === 'style' ? at.textContent : at.getAttribute('href'); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }
 class StyleSheetList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } }
 StyleSheetList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];

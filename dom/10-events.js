@@ -206,7 +206,7 @@ function wayOf(target, ev) {
 
 function send(target, ev, act) {
   const s = ev[OF], way = wayOf(target, ev);
-  if (!way) return true;
+  if (!way) { s.target = s.relatedTarget = null; ev[STOP] = ev[NOW] = false; return !s.defaultPrevented; }
   const { list, aims, others } = way, last = list.length;
   ev[PATH] = list; ev[SPACED] = way.doors;
   // What a click does is known before anyone hears of it, as a box is ticked by then.
@@ -215,7 +215,9 @@ function send(target, ev, act) {
   let aim = null;
   const seen = aims.map(x => aim = x ?? aim);
   for (let i = last - 1; i >= 0; i--) { if (ev[STOP]) break; hearAt(list[i], seen[i], others[i], ev, true, aims[i] ? 2 : 1); }
-  for (let i = 0; i < last; i++) { if (ev[STOP]) break; if (aims[i]) hearAt(list[i], seen[i], others[i], ev, false, 2); else if (s.bubbles) hearAt(list[i], seen[i], others[i], ev, false, 3); }
+  // What a form does stays inside it, also where a script has put one form in another.
+  const own = s.trusted && (s.type === 'submit' || s.type === 'reset');
+  for (let i = 0; i < last; i++) { if (ev[STOP] || (own && i && list[i].localName === 'form')) break; if (aims[i]) hearAt(list[i], seen[i], others[i], ev, false, 2); else if (s.bubbles) hearAt(list[i], seen[i], others[i], ev, false, 3); }
   s.eventPhase = 0; s.currentTarget = null; ev[PATH] = null; ev[STOP] = ev[NOW] = false;
   s.target = seen[last - 1]; if (other) s.relatedTarget = others[last - 1];
   if (way.hides) { s.target = null; if (other) s.relatedTarget = null; }

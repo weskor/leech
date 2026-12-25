@@ -166,13 +166,14 @@ function watchFile(x) {
   const tag = x.localName;
   if (tag === 'link' && !/\b(stylesheet|preload|modulepreload|icon)\b/i.test(x.getAttribute('rel') ?? '')) return;
   const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
+  if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
   if (!src && !(tag === 'img' && x.getAttribute('srcset'))) return;
   x[WAIT] = undefined;
   if (tag === 'link' && !/\bstylesheet\b/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
   files.set(x, true);
   later(lookAtFiles);
 }
-function lookAtFiles() { for (const x of files.keys()) { const s = n.fileState(x); if (s === 0) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style', s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
 function filesCame() { lookAtFiles(); }
 
 function setState(s) { state = s; fire(document, 'readystatechange'); }
@@ -215,7 +216,7 @@ function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) =
 const console = { log: (...l) => say('log', l), info: (...l) => say('info', l), debug: (...l) => say('debug', l), warn: (...l) => say('warn', l), error: (...l) => say('error', l), dir: v => say('log', [v]), dirxml: (...l) => say('log', l), table: v => say('log', [v]), trace: (...l) => say('log', ['Trace:', ...l]), assert: (ok, ...l) => { if (!ok) say('error', ['Assertion failed:', ...l]); }, group: (...l) => { if (l.length) say('log', l); indent += '  '; }, groupCollapsed: (...l) => console.group(...l), groupEnd: () => { indent = indent.slice(2); }, count: (k = 'default') => { counts.set(k, (counts.get(k) ?? 0) + 1); say('log', [`${k}: ${counts.get(k)}`]); }, countReset: (k = 'default') => counts.delete(k), time: (k = 'default') => clocks.set(k, n.clock()), timeLog: (k = 'default') => say('log', [`${k}: ${n.clock() - (clocks.get(k) ?? 0)} ms`]), timeEnd: (k = 'default') => { console.timeLog(k); clocks.delete(k); }, clear() {} };
 
 function Image(w, h) { const x = n.element('img', 0); if (w !== undefined) x.width = w; if (h !== undefined) x.height = h; return x; }
-function Option(text = '', value, chosen, now) { const x = n.element('option', 0); if (text !== '') x.textContent = text; if (value !== undefined) x.setAttribute('value', value); if (chosen) x.setAttribute('selected', ''); if (now) x.selected = true; return x; }
+function Option(text = '', value, chosen, now) { const x = n.element('option', 0); if (text !== '') x.textContent = text; if (value !== undefined) x.setAttribute('value', value); if (chosen) x.setAttribute('selected', ''); n.leaveTicked(x, !!now); return x; }
 function Audio(src) { const x = n.element('audio', 0); if (src !== undefined) x.src = src; return x; }
 Image.prototype = classes.HTMLImageElement.prototype; Option.prototype = classes.HTMLOptionElement.prototype; Audio.prototype = classes.HTMLAudioElement.prototype;
 
@@ -228,7 +229,7 @@ const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { valu
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, CSS, MediaQueryList, Animation, KeyframeEffect,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, CSS, MediaQueryList, Animation, KeyframeEffect,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
@@ -259,4 +260,4 @@ G.origin = location.origin;
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };
