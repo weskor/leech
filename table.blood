@@ -323,11 +323,13 @@ priv fn column_starts(map: TableMap, wide: Vec<f64>, gap: f64) -> Vec<f64> {
 }
 
 @inline(never)
-priv fn table_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
+/// `parts` says whether percentages of its columns count.
+priv fn table_spans(d: Dom, mut f: Flow, id: u32, parts: bool) -> (f64, f64) {
     let map: Vec<TableMap> = [read_table(d, f, id)]
     let gap: f64 = f.look(id).text.border_gap[0]
     if fixes(f, id) { return fixed_spans(f, id, map[0], gap) }
     let all: Vec<Wish> = table_columns(d, mut f, map[0], gap)
+    if !parts { for n in 0..all.len() { all[n].pct = 0.0 } }
     let (a, b): (f64, f64) = sum_wishes(all, if map[0].cols == 0 { 0.0 } else { gaps_of(map[0], gap) })
     // Captions stand beside the border as well.
     for n in 0..map[0].captions.len() {
@@ -344,7 +346,34 @@ priv fn table_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 priv fn fixed_spans(f: Flow, id: u32, map: TableMap, gap: f64) -> (f64, f64) {
     let wide: f64 = if map.cols == 0 { 0.0 } else { gaps_of(map, gap) }
     for v in fixed_columns(f, map, gap, 0.0) { wide += v }
+    // One that takes a part of the room makes the box around it as wide as it can be.
+    if asks_part(f.look(id).width) { return (wide, 1e6) }
     (wide, std.f64.max(wide, px_of(f.look(id).width, .None) ?? wide))
+}
+
+/// Whether percentages of its columns do not count for how wide a table wants to be: in a cell, a flex box or a grid that sizes itself by it, as in Chromium.
+priv fn passes_parts(f: Flow, id: u32) -> bool {
+    let k: u32 = id
+    while f.frames[k.to_u64()].up != NO_NODE && !f.frames[k.to_u64()].out {
+        k = f.frames[k.to_u64()].up
+        if f.look(k).display is "flex" | "inline-flex" | "table-cell" || is_grid(f.look(k).display) { return true }
+        if px_of(f.look(k).width, .None) is .Some(_) { return false }
+    }
+    false
+}
+
+/// How high the captions of a table `w` wide are together, which its own height leaves out.
+@inline(never)
+priv fn captions_high(d: Dom, mut f: Flow, id: u32, w: f64) -> f64 {
+    let out: f64 = 0.0
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids {
+        if f.look(k).display != "table-caption" { continue }
+        let ask: ToLay = caption_ask(d, mut f, id, k, w)
+        let m: Edges = edges_in(f, id, k, w)
+        out += lay(d, mut f, k, ask.w, ask.h, ask.room).h + m.mt + m.mb
+    }
+    out
 }
 
 @inline(never)
@@ -439,7 +468,7 @@ priv fn lay_table(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f6
     lay_captions(d, mut f, id, g[0], true)
     if table_widths(d, mut f, id, mut g[0]) {
         for n in 0..g[0].map.cells.len() { lay_cell(d, mut f, mut g[0], n) }
-        table_rows(f, mut g[0])
+        table_rows(f, mut g[0], f.frames[id.to_u64()].under)
         for n in 0..g[0].map.cells.len() { lay_cell_whole(d, mut f, mut g[0], n) }
         table_end(mut f, id, mut g[0])
     }
@@ -449,8 +478,10 @@ priv fn lay_table(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f6
 @inline(never)
 priv fn lay_captions(d: Dom, mut f: Flow, id: u32, g: TableWork, low: bool) {
     for n in 0..g.map.captions.len() {
-        let ask: ToLay = caption_ask(f, id, g, n, low)
-        if ask.id != NO_NODE { caption_put(mut f, id, ask, lay(d, mut f, ask.id, ask.w, .None, ask.room), low) }
+        let k: u32 = g.map.captions[n]
+        if (f.look(k).text.caption_side == "bottom") != low { continue }
+        let ask: ToLay = caption_ask(d, mut f, id, k, g.cw + g.e.l + g.e.r)
+        caption_put(mut f, id, ask, lay(d, mut f, ask.id, ask.w, ask.h, ask.room), low)
     }
 }
 
@@ -485,12 +516,12 @@ priv fn table_begin(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<
 }
 
 @inline(never)
-priv fn caption_ask(f: Flow, id: u32, g: TableWork, n: u64, low: bool) -> ToLay {
-    let k: u32 = g.map.captions[n]
-    if (f.look(k).text.caption_side == "bottom") != low { return ToLay {} }
-    let full: f64 = g.cw + g.e.l + g.e.r
+priv fn caption_ask(d: Dom, mut f: Flow, id: u32, k: u32, full: f64) -> ToLay {
     let m: Edges = edges_in(f, id, k, full)
-    ToLay { id: k, w: full - m.ml - m.mr, room: Room { cb: full } }
+    let (lo, hi) = limits_of(d, mut f, k, full, .None)
+    let w: f64 = within(asked_width(d, mut f, k, full, .None) ?? (full - m.ml - m.mr), lo, hi)
+    let (h, room) = told_height(d, mut f, k, w, full, .None)
+    ToLay { id: k, w, h, room }
 }
 
 @inline(never)
@@ -538,7 +569,7 @@ priv fn cell_told(f: Flow, mut g: TableWork, n: u64, told: Flowed) {
 
 /// Sizes the rows.
 @inline(never)
-priv fn table_rows(f: Flow, mut g: TableWork) {
+priv fn table_rows(f: Flow, mut g: TableWork, below: f64) {
     let (cw, gy): (f64, f64) = (g.cw, g.gy)
     let high: Vec<f64> = std.mem.take(mut g.high)
     let rows: u64 = g.map.rows.len()
@@ -565,7 +596,7 @@ priv fn table_rows(f: Flow, mut g: TableWork) {
     for h in high { total += h }
     if g.ch is .Some(v) {
         // A table that is higher than its rows makes them all higher.
-        let spare: f64 = v - (g.y - g.e.t) - total
+        let spare: f64 = v - (g.y - g.e.t) - below - total
         let sum: f64 = total - gy * (rows + 1).to_f64()
         if spare > 0.0 { for r in 0..rows { high[r] += if sum > 0.0 { spare * high[r] / sum } else { spare / rows.to_f64() } }; total += spare }
     }
