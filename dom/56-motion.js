@@ -194,9 +194,11 @@ function makeMotion() {
       else if (s.start !== null && s.next !== null) { const at = (time - s.start) * s.rate; apply(s); if (s.rate === 0) { s.hold = at; s.start = time; } else s.start = time - at / s.rate; }
     } else { const at = nowOf(s); if (s.start !== null && s.hold === null) s.hold = at; apply(s); s.start = null; }
     s.wait = null; s.ready.over = true; s.ready.ok(s.me);
-    if (!n.motion() && s.start !== null && s.rate !== 0 && !s.still) { const e = endOf(s); if (e === Infinity) s.still = true; else { s.start = time - e / Math.abs(s.rate); if (s.rate < 0) s.start = time; } }
+    if (!n.motion()) hurry(s);
     ends(s, false, false);
   }
+  // Without motion it is at its end at once.
+  function hurry(s) { if (s.start === null || s.rate === 0 || s.still || s.hold !== null) return; const e = endOf(s); if (e === Infinity) s.still = true; else { s.start = time - e / Math.abs(s.rate); if (s.rate < 0) s.start = time; } }
   function wake(s) { if (s.wait || stateOf(s) !== 'idle') live.add(s); }
   function play(s, rewind) {
     const was = s.wait, r = speed(s), at = nowOf(s), end = endOf(s); let seek = null;
@@ -364,6 +366,7 @@ function makeMotion() {
   // A frame: the time goes on, and what happened by then is told, the oldest first.
   function step(t) {
     time = t; settle();
+    if (!n.motion()) for (const s of live) if (!s.wait) hurry(s);
     for (const s of [...live]) { if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s); }
     replace();
     if (done.size && running.size === 0) { done = new Map(); tidy(); }

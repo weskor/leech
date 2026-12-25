@@ -5,8 +5,8 @@ class URL {
   constructor(text, base) { const p = n.url(String(text), base === undefined ? null : String(base)); if (!p) throw new TypeError(`\`${text}\` is not an address`); this[OF] = p; }
   static parse(text, base) { try { return new URL(text, base); } catch (_) { return null; } }
   static canParse(text, base) { return URL.parse(text, base) !== null; }
-  static createObjectURL(b) { const key = 'blob:' + G.location.origin + '/' + crypto.randomUUID(); blobs.set(key, b); return key; }
-  static revokeObjectURL(key) { blobs.delete(key); }
+  static createObjectURL(b) { const key = 'blob:' + G.location.origin + '/' + crypto.randomUUID(); S.blobs.set(key, b); return key; }
+  static revokeObjectURL(key) { S.blobs.delete(key); }
   get href() { return this[OF][8]; }
   set href(v) { const p = n.url(String(v), null); if (!p) throw new TypeError(`\`${v}\` is not an address`); this[OF] = p; this[IN]?.[NOW](p[6].slice(1)); }
   get origin() { return this[OF][9]; }
@@ -92,7 +92,7 @@ class Blob {
   stream() { return new ReadableStream(this[OF]); }
 }
 class File extends Blob { constructor(parts, name, o = {}) { super(parts, o); this.name = String(name); this.lastModified = o.lastModified ?? Date.now(); this.webkitRelativePath = ''; } }
-const blobs = new Map();
+S.blobs ??= new Map();
 class FileReader extends EventTarget {
   constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
   [NOW](b, f) { this.readyState = 1; later(() => { if (this.readyState !== 1) return; this.result = f(b[OF]); this.readyState = 2; fire(this, 'load'); fire(this, 'loadend'); }); }
@@ -240,7 +240,7 @@ const headed = h => [...h].map(([k, v]) => `${k}: ${v}`).join('\r\n');
 const unheaded = s => { const h = new Headers(); for (const l of s.split(/\r?\n/)) { const k = l.indexOf(':'); if (k > 0) try { h.append(l.slice(0, k), l.slice(k + 1)); } catch (_) {} } return h; };
 // `data:` and `blob:` need nobody.
 function atHand(url) {
-  if (url.startsWith('blob:')) { const b = blobs.get(url); return b ? [200, `content-type: ${b.type}`, b[OF]] : [0, '', new Uint8Array(0)]; }
+  if (url.startsWith('blob:')) { const b = S.blobs.get(url); return b ? [200, `content-type: ${b.type}`, b[OF]] : [0, '', new Uint8Array(0)]; }
   if (url.startsWith('data:')) { const k = url.indexOf(','), type = url.slice(5, k), rest = url.slice(k + 1); return [200, `content-type: ${type.replace(/;base64$/i, '') || 'text/plain;charset=US-ASCII'}`, /;base64$/i.test(type) ? n.fromBase64(plus(rest.replace(/\+/g, '%2B'))) ?? new Uint8Array(0) : n.encode(plus(rest.replace(/\+/g, '%2B')))]; }
   return null;
 }
@@ -300,36 +300,65 @@ handlers(EventSource.prototype, ['open', 'message', 'error']);
 // One that does not answer: the page goes on, and hears that it failed.
 class Worker extends EventTarget { constructor(url) { super(); n.missing('`Worker`'); if (address(String(url)) === null) bad(`\`${url}\` is not an address`, 'SyntaxError'); later(() => fire(this, 'error')); } postMessage() {} terminate() {} }
 handlers(Worker.prototype, ['message', 'messageerror', 'error']);
-class MessagePort extends EventTarget { postMessage(v) { const to = this[OF]; if (!to) return; const data = structuredClone(v); later(() => fire(to, 'message', { data }, kinds.MessageEvent)); } start() {} close() { this[OF] = null; } }
-handlers(MessagePort.prototype, ['message', 'messageerror']);
-class MessageChannel { constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1[OF] = this.port2; this.port2[OF] = this.port1; } }
-class BroadcastChannel extends EventTarget { constructor(name) { super(); this.name = String(name); channels.push(this); } postMessage(v) { const data = structuredClone(v); for (const c of channels) if (c !== this && c.name === this.name) later(() => fire(c, 'message', { data }, kinds.MessageEvent)); } close() { drop(channels, this); } }
-handlers(BroadcastChannel.prototype, ['message']);
-const channels = [];
+// The two ends of a channel know each other. What comes before anyone listens waits in `[WAIT]`.
+class MessagePort extends EventTarget {
+  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); this[WAIT] = []; this[OF] = null; this[HEARS] = make(null); }
+  postMessage(v, o) {
+    if (!arguments.length) refuse('`postMessage` takes a message');
+    const moved = Array.isArray(o) ? o : o?.transfer, to = this[OF];
+    if (moved && [...moved].includes(this)) bad('a port cannot go through itself', 'DataCloneError');
+    if (to && to !== this) to[NOW](v, moved); else copied(v, moved);
+  }
+  start() { if (this[WAIT]) { const l = this[WAIT]; this[WAIT] = null; for (const x of l) this[STOP](x); } }
+  close() { const to = this[OF]; this[OF] = null; if (to && to !== this) { to[OF] = null; } }
+  [NOW](v, moved) { const x = copied(v, moved); if (this[WAIT]) this[WAIT].push(x); else this[STOP](x); }
+  [STOP]([data, ports]) { later(() => { fire(this, 'message', { data, ports }, kinds.MessageEvent); }); }
+}
+handlers(MessagePort.prototype, ['message', 'messageerror', 'close']);
+{ const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage'); define(MessagePort.prototype, 'onmessage', { ...d, set(f) { d.set.call(this, f); this.start(); } }); }
+// The end of a channel that another window had, as one of this window.
+function movedPort(x) { const y = new MessagePort(WAIT), other = x[OF]; if (other && other !== x) { y[OF] = other; other[OF] = y; } if (x[WAIT]) y[WAIT] = x[WAIT]; x[OF] = null; return y; }
+class MessageChannel { constructor() { const a = this.port1 = new MessagePort(WAIT), b = this.port2 = new MessagePort(WAIT); a[OF] = b; b[OF] = a; } }
+S.channels ??= [];
+class BroadcastChannel extends EventTarget {
+  constructor(name) { if (!arguments.length) refuse('a channel needs a name'); super(); define(this, 'name', { value: String(name), enumerable: true }); this[OF] = n.origin(); this[IN] = n.thisFrame(); S.channels.push(this); }
+  postMessage(v) { if (this[STOP]) bad('the channel is closed', 'InvalidStateError'); cloned(v); for (const c of [...S.channels]) if (c !== this && c.name === this.name && c[OF] === this[OF] && n.isOpen(c[IN])) c[NOW](v, this[OF]); }
+  close() { this[STOP] = true; drop(S.channels, this); }
+  [NOW](v, from) { const data = cloned(v); later(() => { if (!this[STOP]) fire(this, 'message', { data, origin: seenOrigin(from) }, kinds.MessageEvent); }); }
+}
+handlers(BroadcastChannel.prototype, ['message', 'messageerror']);
 
-function structuredClone(v, o) {
-  const seen = new Map(), moved = [...(Array.isArray(o) ? o : o?.transfer ?? [])];
-  for (const x of moved) if (!(x instanceof ArrayBuffer) || x.detached || moved.indexOf(x) !== moved.lastIndexOf(x)) bad('this cannot be handed on', 'DataCloneError');
+const kindIn = x => x === null || typeof x !== 'object' ? '' : n.kindOf(x) || String(x[Symbol.toStringTag] ?? '');
+const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, ...(typeof Float16Array === 'function' ? { Float16Array } : {}) };
+function structuredClone(v, o) { return copied(v, Array.isArray(o) ? o : o?.transfer)[0]; }
+// A copy made of the classes of this window, whichever one `v` is from. `moved` has the ports that go along, and gets what they become.
+function cloned(v, moved) {
+  const seen = new Map();
   const go = x => {
     if (typeof x === 'symbol' || typeof x === 'function') bad('this cannot be cloned', 'DataCloneError');
     if (typeof x !== 'object' || x === null) return x;
     if (seen.has(x)) return seen.get(x);
     let y;
     const keep = z => { seen.set(x, z); return z; };
+    if (isNode(x) || isWindow(x)) bad('this cannot be cloned', 'DataCloneError');
     if (Array.isArray(x)) { y = keep(new Array(x.length)); for (const k of Object.keys(x)) y[k] = go(x[k]); return y; }
-    if (x instanceof Date) return keep(new Date(+x));
-    if (x instanceof RegExp) return keep(new RegExp(x.source, x.flags));
-    if (x instanceof Map) { y = keep(new Map()); for (const [k, w] of x) y.set(go(k), go(w)); return y; }
-    if (x instanceof Set) { y = keep(new Set()); for (const w of x) y.add(go(w)); return y; }
-    if (x instanceof ArrayBuffer) return keep(moved.includes(x) ? x.transfer() : x.slice(0));
-    if (ArrayBuffer.isView(x)) { const at = x.byteOffset, len = x instanceof DataView ? x.byteLength : x.length; return keep(new x.constructor(go(x.buffer), at, len)); }
-    if (x instanceof Error) { y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); return y; }
-    if (x instanceof Boolean || x instanceof Number || x instanceof String) return keep(Object(x.valueOf()));
-    if (x instanceof File) return keep(new File([x], x.name, x)); if (x instanceof Blob) return keep(new Blob([x], { type: x.type }));
-    if (isNode(x) || x === G || x instanceof Promise || x instanceof WeakMap || x instanceof WeakSet || x instanceof Event) bad('this cannot be cloned', 'DataCloneError');
-    y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;
+    switch (kindIn(x)) {
+      case 'Date': return keep(new Date(+x));
+      case 'RegExp': return keep(new RegExp(x.source, x.flags));
+      case 'Map': y = keep(new Map()); for (const [k, w] of [...x]) y.set(go(k), go(w)); return y;
+      case 'Set': y = keep(new Set()); for (const w of [...x]) y.add(go(w)); return y;
+      case 'ArrayBuffer': if (x.detached) bad('the bytes of this buffer were handed on', 'DataCloneError'); y = keep(new ArrayBuffer(x.byteLength)); new Uint8Array(y).set(new Uint8Array(x)); return y;
+      case 'View': { const C = VIEWS[x[Symbol.toStringTag]]; return keep(C ? new C(go(x.buffer), x.byteOffset, x.length) : new DataView(go(x.buffer), x.byteOffset, x.byteLength)); }
+      case 'Error': y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); if (x[OF] && WRONGS[x.name] !== undefined) y = keep(new DOMException(x.message, x.name)); return y;
+      case 'Boxed': return keep(Object(x.valueOf()));
+      case 'File': return keep(new File([x[OF]], x.name, { type: x.type, lastModified: x.lastModified }));
+      case 'Blob': return keep(new Blob([x[OF]], { type: x.type }));
+      case 'ImageData': return keep(new ImageData(go(x.data), x.width, x.height));
+      case 'MessagePort': if (moved?.has(x)) { y = keep(movedPort(x)); moved.set(x, y); return y; } break;
+      case 'ImageBitmap': case 'Object': case '': case 'Arguments': y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;
+    }
+    if (typeof x[Symbol.toStringTag] !== 'string' || !(kindIn(x) in shown) && !['Promise', 'WeakMap', 'WeakSet', 'WeakRef'].includes(kindIn(x))) { y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y; }
+    bad('this cannot be cloned', 'DataCloneError');
   };
-  const out = go(v);
-  for (const x of moved) if (!x.detached) x.transfer();
-  return out;
+  return go(v);
 }
