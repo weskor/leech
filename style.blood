@@ -147,6 +147,7 @@ pub enum Line { Normal, Times(f64), Px(f64) }
 pub enum Ink { None, Auto, Is(Color) }
 
 /// Sides are top, right, bottom, left; corners start top left and go clockwise.
+@derive(Eq)
 pub struct Style {
     pub text: TextStyle = TextStyle {},
     pub display: str = "inline",
@@ -321,6 +322,10 @@ pub struct Style {
     pub intrinsic: [f64; 2] = [0.0, 0.0],
     /// The animations, when there are any: at most one list of them.
     pub motions: Vec<Motions> = [],
+    /// The transitions, the same.
+    pub transits: Vec<Transits> = [],
+    /// Which colours are written in a notation that is mixed in Oklab, a bit each (`vivid_bit`).
+    vivid: u32 = 0,
     pub fixed_table: bool = false,
     /// `backface-visibility: hidden`.
     pub one_sided: bool = false,
@@ -361,6 +366,7 @@ pub struct Track { pub min: Size, pub max: Size, pub cap: Size = .Auto }
 
 /// Grid tracks. `repeat(auto-fill, …)` leaves its tracks at `[from, to)` to be repeated by layout.
 /// `auto` is also where `subgrid` is kept. `names` are those of the lines, by the track they come before.
+@derive(Eq)
 pub struct Tracks { pub list: Vec<Track> = [], pub auto: str = "", pub from: u64 = 0, pub to: u64 = 0, pub names: Vec<(u64, str)> = [] }
 
 /// A line number, a span, or neither for `auto`. A name that goes with it is in `Style.line_names`.
@@ -371,8 +377,10 @@ pub struct GridLine { pub at: i64 = 0, pub span: i64 = 0 }
 pub struct Shadow { pub inset: bool = false, pub x: f64 = 0.0, pub y: f64 = 0.0, pub blur: f64 = 0.0, pub spread: f64 = 0.0, pub color: Color = Color {} }
 
 /// `amount` is pixels for `blur`, degrees for `hue-rotate`, else a factor. `shadow` is for `drop-shadow`.
+@derive(Eq)
 pub struct Filter { pub name: str, pub amount: f64 = 0.0, pub shadow: Shadow = Shadow {}, pub from: str = "" }
 
+@derive(Eq)
 pub struct Placing { pub name: str, pub at: Size = .Auto, pub path: str = "" }
 
 /// A place or measure of a shape. A bare number is as good as pixels.
@@ -398,7 +406,7 @@ priv fn spot(mut to: Vec<Placing>, from: Vec<Placing>, name: str, v: str, c: Aro
 }
 
 /// One function of `transform`.
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum Move {
     By { x: Size, y: Size },
     Scale { x: f64, y: f64 },
@@ -409,16 +417,22 @@ pub enum Move {
     Rise { x: Size, y: Size, z: f64 },
     /// In three dimensions, as four columns of four.
     Solid([f64; 16]),
+    /// About a line in space, in degrees; larger in three directions; and seen from so near.
+    About { axis: [f64; 3], turn: f64 },
+    Deep([f64; 3]),
+    Near(f64),
 }
 
 /// One colour of a gradient. In a conic gradient 100% is a full turn.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Stop { pub color: Color, pub at: Option<Size> }
 
 /// `fit` is `cover`, `contain`, or empty for a width and a height.
+@derive(Eq)
 pub struct BackSize { pub fit: str = "", pub w: Size = .Auto, pub h: Size = .Auto }
 
 /// An image in a background or mask: a gradient, or a picture by its name.
+@derive(Eq)
 pub struct Gradient {
     /// `linear`, `radial`, `conic` or `url`.
     pub kind: str = "linear",
@@ -549,7 +563,7 @@ struct Kept {
 
 /// Whether the style of an element can go from before the layout to it. The layout changes the styles of controls and what is drawn, which others then take over.
 priv fn Cascade.lasts(me: Cascade, d: Dom, n: Node, pseudo: str) -> bool {
-    if me.watched || d.tops.len() > 0 || !(pseudo is "" | "before" | "after" | "marker") { return false }
+    if me.watched || me.starting || d.tops.len() > 0 || !(pseudo is "" | "before" | "after" | "marker") { return false }
     if me.floor is .Some(_) { return false }
     if n.parent == NO_NODE { return false }
     // The layout changes the text of these before anything in them takes it over.
@@ -648,13 +662,13 @@ priv fn says_nothing(d: Dom, n: Node) -> bool {
 }
 
 /// Whether a declaration takes something from the element or from a value that is not in `TextStyle`.
-priv fn is_lonely(x: Decl) -> bool {
+priv fn is_lonely(x: Decl, moving: bool) -> bool {
     let v: str = lower(x.value)
     if x.name.starts_with("--") { return v.contains("attr(") || v.contains("revert") }
-    v.contains("attr(") || v.contains("revert") || v.contains("sibling-") || (v.contains("inherit") && !(v == "inherit" && passes_down(x.name))) || x.name is "all" | "animation" | "animation-name" | "font-variant-alternates"
+    v.contains("attr(") || v.contains("revert") || v.contains("sibling-") || (v.contains("inherit") && !(v == "inherit" && passes_down(x.name))) || x.name is "all" | "font-variant-alternates" || (!moving && x.name is "animation" | "animation-name")
 }
 
-priv fn any_lonely(r: Rule) -> bool { for x in r.decls { if is_lonely(x) { return true } }; false }
+priv fn any_lonely(r: Rule, moving: bool) -> bool { for x in r.decls { if is_lonely(x, moving) { return true } }; false }
 
 priv fn mixed_in(k: u64, v: u64) -> u64 { (k * 31 + v) % 288_230_376_151_711_717 }
 
@@ -699,7 +713,7 @@ priv fn Cascade.twin_of(me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<H
 
 @inline(never)
 priv fn Cascade.keep_twin(mut me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style, out: Style) {
-    if me.twins.len() >= MOST_TWINS || out.motions.len() > 0 || out.display == "-webkit-box" { return }
+    if me.twins.len() >= MOST_TWINS || (out.motions.len() > 0 && !me.sheet.moving) || out.display == "-webkit-box" { return }
     for h in hits { if me.lonely[h.rule.to_u64()] { return } }
     // The newest is looked at first.
     let had: Option<u32> = try me.twin_at.get(key)
@@ -788,6 +802,9 @@ pub struct Cascade {
     /// Those styles of the element that is being styled, from the lowest up.
     unders: Vec<(u32, Style)> = [],
     won: Vec<Won> = [],
+    /// What moves on the page, and whether what is styled now is how something starts.
+    moving: Moving = Moving {},
+    starting: bool = false,
 }
 
 /// One declaration block that applies, and its place in the order.
@@ -800,10 +817,10 @@ priv const HINTS: u32 = 0xFFFF_FFFE
 pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade { Cascade.with(d, [], vw, vh) }
 
 /// The same with the style sheets the host gave.
-pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade { Cascade.over(d, read_all(d, given, vw, vh)) }
+pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade { Cascade.over(d, read_all(d, given, vw, vh, false)) }
 
 /// The sheets of a page as they were read, and what they were read for: with the same page in the same window they serve again.
-struct Reading { sheet: Sheet, author: u64, css: Vec<StyleText>, base: str, window: [f64; 2], split: bool, told: u64, odd: u64 = 0, facts: Option<Facts> = .None }
+struct Reading { sheet: Sheet, author: u64, css: Vec<StyleText>, base: str, window: [f64; 2], split: bool, told: u64, odd: u64 = 0, facts: Option<Facts> = .None, movers: Option<Movers> = .None }
 
 fn Reading.serves(me: Reading, d: Dom, vw: f64, vh: f64) -> bool {
     // Where a `@scope` without an element of its own starts, goes by the tree.
@@ -820,8 +837,8 @@ fn Cascade.reading(move me: Cascade) -> Reading {
     move out
 }
 
-fn read_all(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Reading {
-    let sheet: Sheet = Sheet {}
+fn read_all(d: Dom, given: Vec<Given>, vw: f64, vh: f64, moving: bool) -> Reading {
+    let sheet: Sheet = Sheet { moving }
     parse_css(mut sheet, BROWSER_CSS, 1, vw, vh)
     let author: u64 = sheet.rules.len()
     for r in mut sheet.rules { r.tree = ALL_TREES }
@@ -875,7 +892,7 @@ fn Cascade.over(d: Dom, move read: Reading) -> Cascade {
     let by_place: bool = false
     let zooms: bool = false
     for i in author..sheet.rules.len() { for x in sheet.rules[i].decls { if asks_font(x.value) { by_font = true }; if x.value.contains("sibling-") { by_place = true }; if x.name == "zoom" { zooms = true } } }
-    let lonely: Vec<bool> = [any_lonely(r) for r in sheet.rules]
+    let lonely: Vec<bool> = [any_lonely(r, sheet.moving) for r in sheet.rules]
     for n in d.nodes { if n.attr("style") is .Some(s) && s.contains("sibling-") { by_place = true }; if n.attr("style") is .Some(s) && s.contains("zoom") { zooms = true }; if !by_font && n.attr("style") is .Some(s) && asks_font(s) { by_font = true } }
     find_has(mut places, d, sheet, author)
     count_nth(mut places, d, sheet, author)
@@ -1335,7 +1352,9 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
     if me.floor is .None { me.odd_one = false }
     if n.attr("style") is .Some(v) && v.contains("inherit") { me.odd_one = true }
     for h in hits { if me.lonely[h.rule.to_u64()] { me.odd_one = true } }
-    let alike: bool = me.floor is .None && !me.watched && !me.by_place && n.parent != 0 && says_nothing(d, n)
+    let mover: u64 = if me.moving.over.len() > 0 && me.floor is .None && !me.starting { me.mover_key(node, pseudo) } else { u64.MAX }
+    let moves: bool = mover != u64.MAX && me.moving.over.contains(mover)
+    let alike: bool = !moves && !me.starting && me.floor is .None && !me.watched && !me.by_place && n.parent != 0 && says_nothing(d, n)
     let key: u64 = if alike { twin_key(n.tag, pseudo, hits) } else { 0 }
     let room: [f64; 3] = [-1.0, -1.0, 0.0]
     if alike {
@@ -1387,7 +1406,7 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
         for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, dec.name, dec.name, dec, from, rule, me.sheet.place_of(dec.line)) } }
     }
     if me.floor is .Some((_, scope)) { out.scope = scope } else {
-        me.set_custom(own, hints, order, mut out, base, n, container)
+        me.set_custom(own, hints, order, mut out, base, n, container, if moves { me.customs_between(mover, own, hints, order, base) } else { [] })
         me.sink(d, node, pseudo, .Some(base), container, own, hints, order, hits, out.scope)
     }
     let tried: Map<str, bool> = std.mem.take(mut me.whole)
@@ -1423,6 +1442,8 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
         if dec.name == "color-scheme" { let _ = me.take(mut out, base, around, dec, dec.name, n, rule, hits, mut tried); around.dark = out.text.dark; above.dark = out.text.dark }
         if dec.name is "font" | "font-size" | "color" | "direction" | "all" || (me.by_font && dec.name is "font-family" | "font-weight" | "font-style" | "line-height") { let _ = me.take(mut out, base, around, dec, dec.name, n, rule, hits, mut tried) }
     }
+    // Lengths go by the size that letters have on their way.
+    if moves { let quiet: Vec<(u32, str)> = []; me.move_pieces(mover, true, own, hints, order, mut out, base, around, n, mut quiet, mut tried) }
     around.em = out.text.size
     if me.floor is .None { if me.unders.len() > 0 { me.floor_em = out.text.size; me.sink(d, node, pseudo, .Some(base), container, own, hints, order, hits, out.scope); me.floor_em = 0.0 } } else if me.floor_em > 0.0 { around.em = me.floor_em }
     if n.parent == 0 && pseudo == "" { around.rem = out.text.size / out.text.zoom; me.around.rem = around.rem }
@@ -1445,6 +1466,13 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
         }
     }
     if out.motions.len() > 0 { me.move_on(own, hints, order, mut out, base, around, n, mut bad, mut tried) }
+    if moves {
+        // Where it would be if nothing moved.
+        let goal: Style = out.clone()
+        finish(mut goal, base, n, pseudo)
+        me.moving.settle_goal(mover, move goal)
+        me.move_pieces(mover, false, own, hints, order, mut out, base, around, n, mut bad, mut tried)
+    }
     me.whole = move tried
     for (line, text) in bad { me.say(line, text) }
     finish(mut out, base, n, pseudo)
@@ -1576,6 +1604,7 @@ priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, containe
     for at in list.view_of() {
         let (rule, k): (u32, u32) = at
         let r: view Rule = c.sheet.rules[rule.to_u64()]
+        if r.start && !c.starting { continue }
         let s: view Selector = r.sels[k.to_u64()]
         let far: u32 = NO_NODE
         if r.zone == NO_NODE { if match_from(d, c.places, s, s.parts.len() - 1, node, r.tree, NO_NODE) != 0 { continue } } else { far = hops_of(d, c.places, c.sheet, r.zone, s, node, r.tree); if far == NO_NODE { continue } }
@@ -1874,9 +1903,10 @@ priv fn is_disabled(d: Dom, n: Node) -> bool {
 /// How long one value may get through `var()`, so that doubling cannot use up all memory.
 priv const MAX_VALUE: u64 = 65_536
 
-priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, parent: Style, n: Node, container: Option<u32>) {
+priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, parent: Style, n: Node, container: Option<u32>, more: Vec<(str, str)>) {
     let raw: Map<str, str> = Map.new()
     for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; raw.insert(dec.name.clone(), if dec.value.contains("attr(") { replace_attrs(dec.value, n, 0) ?? "initial" } else { dec.value.clone() }) } }
+    for (name, v) in more { raw.insert(name.clone(), v.clone()) }
     if raw.len() == 0 { return }
     let done: Map<str, Option<str>> = Map.new()
     let around: Around = me.around
@@ -2249,7 +2279,7 @@ priv enum Set1 { Yes, No, Unknown }
 
 /// Properties that change nothing in a still picture.
 priv const LIST_KINDS: str = "none disc circle square decimal decimal-leading-zero lower-alpha upper-alpha lower-latin upper-latin lower-roman upper-roman lower-greek disclosure-open disclosure-closed"
-priv const QUIET: str = "cursor user-select touch-action caret-color scroll-behavior scroll-margin scroll-padding scroll-snap-type scroll-snap-align overscroll-behavior transition transition-property transition-duration transition-delay transition-timing-function transition-behavior -webkit-tap-highlight-color text-size-adjust -webkit-font-smoothing text-rendering print-color-adjust -webkit-print-color-adjust speak -webkit-touch-callout -webkit-user-drag -webkit-overflow-scrolling -webkit-text-decoration-skip scrollbar-width scrollbar-color scroll-timeline scroll-timeline-name view-timeline view-timeline-name view-transition-name view-transition-class interactivity caret-animation scroll-snap-stop scroll-initial-target overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block user-modify -webkit-user-modify app-region -webkit-app-region animation-duration animation-timing-function animation-range animation-range-start animation-range-end animation-composition perspective-origin -webkit-box-flex -webkit-box-align -webkit-box-pack -webkit-box-direction -webkit-box-ordinal-group page overflow-anchor scrollbar-gutter -webkit-text-decoration-skip-ink"
+priv const QUIET: str = "cursor user-select touch-action caret-color scroll-behavior scroll-margin scroll-padding scroll-snap-type scroll-snap-align overscroll-behavior -webkit-tap-highlight-color text-size-adjust -webkit-font-smoothing text-rendering print-color-adjust -webkit-print-color-adjust speak -webkit-touch-callout -webkit-user-drag -webkit-overflow-scrolling -webkit-text-decoration-skip scrollbar-width scrollbar-color scroll-timeline scroll-timeline-name view-timeline view-timeline-name view-transition-name view-transition-class interactivity caret-animation scroll-snap-stop scroll-initial-target overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block user-modify -webkit-user-modify app-region -webkit-app-region animation-duration animation-timing-function animation-range animation-range-start animation-range-end animation-composition perspective-origin -webkit-box-flex -webkit-box-align -webkit-box-pack -webkit-box-direction -webkit-box-ordinal-group page overflow-anchor scrollbar-gutter -webkit-text-decoration-skip-ink"
 
 priv fn mark(mut to: u8, from: u8, bit: u8, on: bool, v: str) { to = (to & ~bit) | (if v == "inherit" { from & bit } else if on { bit } else { 0 }) }
 
@@ -2807,7 +2837,14 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             s.motions = [move one]
             true
         },
-        _ if name.starts_with("animation-") && name is "animation-name" | "animation-iteration-count" | "animation-delay" | "animation-direction" | "animation-fill-mode" | "animation-play-state" | "animation-timeline" | "animation-range" | "animation-range-start" | "animation-range-end" => {
+        "transition" | "transition-property" | "transition-duration" | "transition-delay" | "transition-timing-function" | "transition-behavior" => {
+            if v == "inherit" { s.transits = o.transits.clone(); return .Yes }
+            let one: Transits = if s.transits.len() > 0 { s.transits[0].clone() } else { Transits {} }
+            if !set_transit(mut one, if name.len() > 11 { name[11..name.len()].clone() } else { "" }, v) { return .No }
+            s.transits = [move one]
+            true
+        },
+        _ if name.starts_with("animation-") && name is "animation-duration" | "animation-timing-function" | "animation-composition" | "animation-name" | "animation-iteration-count" | "animation-delay" | "animation-direction" | "animation-fill-mode" | "animation-play-state" | "animation-timeline" | "animation-range" | "animation-range-start" | "animation-range-end" => {
             if v == "inherit" { s.motions = o.motions.clone(); return .Yes }
             if s.motions.len() == 0 { s.motions = [Motions {}] }
             set_motion(mut s.motions[0], name[10..name.len()].clone(), v)
@@ -2977,6 +3014,7 @@ priv fn has_word(list: str, w: str) -> bool {
 }
 
 /// A calculation with a size that is only known once the box is laid out: `which` of the six sizes, or 6 for `flex-basis`.
+@derive(Eq)
 pub struct Sum { priv which: u64, priv text: str, priv c: Around }
 
 /// Takes a `calc-size()` apart: answers with what it starts from, and keeps the calculation in `Style.sums`. Where that starts from

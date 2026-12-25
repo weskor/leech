@@ -98,20 +98,26 @@ function turn() {
     }
     break;
   }
-  const seen = n.seen(), wants = frames.length > 0 || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
+  const seen = n.seen(), wants = frames.length > 0 || stirs(t0) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
   if (wants && t0 - lastFrame >= 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
+    if (motion) motion.step(t0);
     const l = frames; frames = [];
     for (const x of l) out(x.f, G, t0);
     if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
   }
   if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
+  // What changed sets off, and gets its time.
+  n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
   if (soon.length || idle.length) return t0;
   let next = timers.length ? timers[0].at : -1;
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
+  const move = motion ? motion.due() : -1;
+  if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
   return next < 0 ? -1 : Math.max(next, t0);
 }
+function stirs(t) { if (!motion) return false; const at = motion.due(); return at >= 0 && at <= t; }
 
 // ── scripts of the page ──
 
@@ -229,7 +235,7 @@ const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { valu
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList, Animation, KeyframeEffect,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
@@ -260,4 +266,4 @@ G.origin = location.origin;
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };

@@ -1,0 +1,466 @@
+/// What moves on a page with scripts. `dom/56-motion.js` says what time it is for every transition and animation, and leaves here, for each
+/// element, which properties are how far on their way between what: `Stride`. The cascade puts those over what the rules say (`move_pieces`), so that
+/// layout, `inspect` and `getComputedStyle` all see the same. `due_moves` holds each element against what it was the last time and says what is new.
+namespace leech
+
+/// One end of a way: what the rules say, a declaration (a shorthand of several longhands as well), or that of a style kept in `Moving.held`.
+@derive(Eq)
+enum End { Under, Said(str, str), Held(u32) }
+
+/// `over` says of both ends whether they come on top of what is there: 0 not, 1 added, 2 accumulated. A `firm` one is a transition, which goes before all rules.
+@derive(Eq)
+struct Stride { name: str, a: End, b: End, t: f64, over: [u8; 2] = [0, 0], firm: bool = false }
+
+struct Moving {
+    /// By `mover_key`.
+    over: Map<u64, Vec<Stride>> = Map.new(),
+    /// What such elements would look like if they stood still.
+    goals: Map<u64, Style> = Map.new(),
+    held: Map<u32, Style> = Map.new(),
+    count: u32 = 0,
+    /// What became of `goals` since the last look at the page: what they were, and which are new.
+    was: Map<u64, Style> = Map.new(),
+    novel: Set<u64> = Set.new(),
+}
+
+fn Moving.settle_goal(mut me: Moving, key: u64, move s: Style) {
+    let had: Option<Style> = move me.goals.remove(key)
+    match move had { .Some(old) => { if !me.was.contains(key) && !me.novel.contains(key) && old != s { me.was.insert(key, move old) } }, .None => { if !me.was.contains(key) { let _ = me.novel.insert(key) } } }
+    me.goals.insert(key, move s)
+}
+
+/// The pseudo-elements that can move by themselves.
+const MOVERS: [str; 5] = ["", "before", "after", "marker", "backdrop"]
+
+fn Cascade.mover_key(me: Cascade, node: u32, pseudo: str) -> u64 {
+    let k: u32 = if me.names.len() == 0 { node } else if node.to_u64() < me.names.len() { me.names[node.to_u64()] } else { NO_NODE }
+    if k == NO_NODE { return u64.MAX }
+    for i in 0..MOVERS.len { if MOVERS[i] == pseudo { return k.to_u64() * 8 + i } }
+    u64.MAX
+}
+
+/// One end as a style of its own, next to what is under it.
+@inline(never)
+priv fn Cascade.end_of(me: Cascade, x: End, over: u8, under: Style, base: Style, c: Around, n: Node, line: u32, mut bad: Vec<(u32, str)>, mut tried: Map<str, bool>) -> Style {
+    let (name, said): (str, str) = match x {
+        .Under => return under.clone(),
+        .Held(k) => return match me.moving.held.get_view(k) { .Some(s) => s.to_owned(), .None => under.clone() },
+        .Said(p, v) => (p.clone(), v.clone()),
+    }
+    let out: Style = under.clone()
+    out.vivid = 0
+    let dec: Decl = Decl { name: name.clone(), value: said, important: false, line }
+    modernize(mut dec)
+    let to: str = if dec.turns && under.text.rtl { turned(dec.name) } else { dec.name.clone() }
+    match apply(mut out, base, c, dec, to, me.scopes, me.sheet, n, mut tried) {
+        .Fine => {},
+        .Value(v) => bad.push((line, "`${dec.name}: $v` is not a supported value")),
+        .Name => bad.push((line, "`${dec.name}` is not supported")),
+    }
+    if over > 0 { let top: Style = out.clone(); for p in moved_parts(to) { let _ = lies_between(p, mut out, under, top, Mix { p: 1.0, q: 1.0, over }) } }
+    out
+}
+
+/// Puts what moves over what the rules say. With `letters` only what other values go by: the size and the colour of text.
+@inline(never)
+fn Cascade.move_pieces(me: Cascade, key: u64, letters: bool, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, base: Style, c: Around, n: Node, mut bad: Vec<(u32, str)>, mut tried: Map<str, bool>) {
+    let .Some(list) = me.moving.over.get_view(key) else { return }
+    let strong: Vec<str> = []
+    for (rule, k, custom) in order { if !custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; if dec.important { strong.push(dec.name.clone()) } } }
+    for x in list.view_of() {
+        if x.name.starts_with("--") || (letters && !(x.name is "font-size" | "color" | "font" | "line-height" | "font-weight" | "font-family")) { continue }
+        let to: str = modern_name(x.name)
+        if !x.firm { let lost: bool = false; for name in strong { if overlap(name, to) { lost = true } }; if lost { continue } }
+        let under: Style = out.clone()
+        let a: Style = me.end_of(x.a, x.over[0], under, base, c, n, n.line, mut bad, mut tried)
+        let b: Style = me.end_of(x.b, x.over[1], under, base, c, n, n.line, mut bad, mut tried)
+        // Names for the start and end of a line follow the direction.
+        let one: Decl = Decl { name: x.name.clone(), value: "", important: false, line: 0 }
+        modernize(mut one)
+        if one.turns && out.text.rtl { to = turned(to) }
+        for p in moved_parts(to) { let _ = lies_between(p, mut out, a, b, midway(x.t)) }
+        // While it moves it stands apart, as with `will-change`.
+        if to is "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "offset" { out.marks = out.marks | 8 }
+        if to is "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "opacity" | "mask" | "clip-path" | "mix-blend-mode" { out.marks = out.marks | 16 }
+    }
+}
+
+/// The names `lies_between` knows for what one property sets.
+priv fn moved_parts(name: str) -> Vec<str> {
+    if has_word(MOVABLE, name) { return [name.clone()] }
+    match name {
+        "margin" | "padding" => ["$name-top", "$name-right", "$name-bottom", "$name-left"],
+        "margin-inline" | "padding-inline" => ["${name[0..name.len() - 7]}-left", "${name[0..name.len() - 7]}-right"],
+        "margin-block" | "padding-block" => ["${name[0..name.len() - 6]}-top", "${name[0..name.len() - 6]}-bottom"],
+        "inset" => ["top", "right", "bottom", "left"], "inset-inline" => ["left", "right"], "inset-block" => ["top", "bottom"],
+        "border-width" | "border-style" | "border-color" => { let end: str = name[6..].clone(); ["border-top$end", "border-right$end", "border-bottom$end", "border-left$end"] },
+        "border-top" | "border-right" | "border-bottom" | "border-left" | "outline" | "column-rule" => ["$name-width", "$name-style", "$name-color"],
+        "border" => { let all: Vec<str> = []; for s in ["top", "right", "bottom", "left"] { for p in ["width", "style", "color"] { all.push("border-$s-$p") } }; all.push("border-image"); all },
+        "border-radius" => ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
+        "background" => ["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip", "background-attachment"],
+        "background-position-x" | "background-position-y" => ["background-position"],
+        "overflow" => ["overflow-x", "overflow-y"], "gap" => ["row-gap", "column-gap"], "flex" => ["flex-grow", "flex-shrink", "flex-basis"], "flex-flow" => ["flex-direction", "flex-wrap"],
+        "place-content" => ["align-content", "justify-content"], "place-items" => ["align-items", "justify-items"], "place-self" => ["align-self", "justify-self"],
+        "font" => ["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-variant"],
+        "text-decoration" => ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"],
+        "list-style" => ["list-style-type", "list-style-position", "list-style-image"], "columns" => ["column-count", "column-width"], "container" => [],
+        "font-variant-numeric" | "font-variant-ligatures" | "font-variant-caps" | "font-variant-east-asian" | "font-variant-position" | "font-variant-alternates" => ["font-variant"],
+        "word-wrap" => ["overflow-wrap"], "white-space-collapse" => ["white-space"], "text-wrap-mode" => ["white-space", "text-wrap"], "text-wrap-style" => ["text-wrap"], "font-width" => ["font-stretch"],
+        "offset-path" | "offset-distance" | "offset-rotate" | "offset-position" | "offset-anchor" => ["offset"],
+        "mask-image" | "mask-size" | "mask-position" | "mask-repeat" | "mask-origin" | "mask-clip" | "mask-mode" | "mask-composite" => ["mask"],
+        "border-image-source" | "border-image-slice" | "border-image-width" | "border-image-outset" | "border-image-repeat" => ["border-image"],
+        "grid-row" | "grid-column" | "grid-area" | "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => ["grid-lines"],
+        "grid-template" | "grid" => ["grid-template-rows", "grid-template-columns", "grid-template-areas"],
+        "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry" | "d" => ["spots"], "marker" | "marker-start" | "marker-mid" | "marker-end" => ["markers"],
+        "shape-margin" | "shape-image-threshold" => ["shape-outside"], "-webkit-text-stroke" | "-webkit-text-stroke-width" | "-webkit-text-stroke-color" | "-webkit-text-fill-color" => ["text-stroke"],
+        "counter-reset" | "counter-increment" | "counter-set" => ["counters"],
+        _ if name.starts_with("corner-") => ["corner-shape"],
+        _ => [],
+    }
+}
+
+/// The custom properties that move, each written as what lies between its two ends.
+@inline(never)
+fn Cascade.customs_between(me: Cascade, key: u64, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, base: Style) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(list) = me.moving.over.get_view(key) else { return out }
+    for x in list.view_of() {
+        if !x.name.starts_with("--") { continue }
+        let under: str = inherited(me.scopes, me.sheet, base.scope, x.name, true) ?? ""
+        for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; if dec.name == x.name { under = dec.value.clone() } } }
+        for (name, v) in out { if name == x.name { under = v.clone() } }
+        let (a, b): (str, str) = (match x.a { .Said(_, v) => v.clone(), _ => under.clone() }, match x.b { .Said(_, v) => v.clone(), _ => under.clone() })
+        let kind: str = match me.sheet.props.get_view_str(x.name) { .Some(p) => p.syntax.clone(), .None => "*" }
+        out.push((x.name.clone(), custom_between(kind, a, b, x.t)))
+    }
+    out
+}
+
+fn custom_between(kind: str, a: str, b: str, t: f64) -> str {
+    if a == b || t == 0.0 { return a.clone() }
+    if t == 1.0 { return b.clone() }
+    let jump: str = if t >= 0.5 { b.clone() } else { a.clone() }
+    if a == "" || b == "" { return jump }
+    let (p, q): (str, str) = (short_f(1.0 - t), short_f(t))
+    match kind {
+        "<color>" => {
+            if t < 0.0 || t > 1.0 { return jump }
+            "color-mix(in ${if is_vivid(a) || is_vivid(b) { "oklab" } else { "srgb" }}, $a ${short_f(100.0 - t * 100.0)}%, $b ${short_f(t * 100.0)}%)"
+        },
+        "<length>" | "<length-percentage>" | "<percentage>" | "<number>" | "<angle>" | "<time>" | "<integer>" => {
+            let sum: str = "$a * $p + $b * $q"
+            if a.contains("(") || b.contains("(") { sum = "($a) * $p + ($b) * $q" }
+            if kind == "<integer>" { return if plain("round($sum, 1)", Around {}) is .Some(x) { short(x) } else { "round($sum, 1)" } }
+            // Said in one number where nothing in it goes by the element.
+            if !sum.contains("em") && !sum.contains("var(") && num("calc($sum)", Around {}) is .Some(x) && !x.cut {
+                if x.kind == .Number { return short_f(x.v) }
+                if x.kind == .Angle { return "${short_f(x.v)}deg" }
+                if x.kind == .Time { return "${short_f(x.v)}s" }
+                if x.kind == .Length && !(sum.contains("v") || sum.contains("c") || sum.contains("h")) { if x.pct == 0.0 { return "${short_f(x.v)}px" }; if x.v == 0.0 { return "${short_f(x.pct)}%" } }
+            }
+            "calc($sum)"
+        },
+        _ => jump,
+    }
+}
+
+// ── what changed ────────────────────────────────────────────────────────────────────────────
+
+/// The styles of a layout by the element, or its pseudo-element, they were for.
+struct Before { styles: Vec<Style>, at: Map<u64, u32> }
+
+fn before_of(names: Vec<u32>, frames: Vec<Frame>, move styles: Vec<Style>, movers: Vec<(u32, u32, u8)>) -> Before {
+    let at: Map<u64, u32> = Map.new()
+    for x in frames { if x.node != NO_NODE && x.share_of == NO_NODE && x.what != .Text && x.node.to_u64() < names.len() && names[x.node.to_u64()] != NO_NODE { let key: u64 = names[x.node.to_u64()].to_u64() * 8; if !at.contains(key) { at.insert(key, x.style) } } }
+    for (id, node, code) in movers { if node.to_u64() < names.len() && names[node.to_u64()] != NO_NODE { at.insert(names[node.to_u64()].to_u64() * 8 + code.to_u64(), frames[id.to_u64()].style) } }
+    Before { styles: move styles, at }
+}
+
+/// What rules of the page say about moving: what an element needs to have for them (`keys_of`), whether there are any, and any `@starting-style`.
+struct Movers { keys: Set<str>, runs: bool, starts: bool }
+
+fn speaks_of_moving(name: str) -> bool { name.starts_with("transition") || name.starts_with("animation") }
+
+priv fn movers_of(sheet: Sheet, author: u64) -> Movers {
+    let out: Movers = Movers { keys: Set.new(), runs: false, starts: false }
+    for i in author..sheet.rules.len() {
+        let r: view Rule = sheet.rules[i]
+        if r.start { out.starts = true }
+        let any: bool = false
+        for x in r.decls { if speaks_of_moving(x.name) { any = true } }
+        if !any { continue }
+        out.runs = true
+        for sel in r.sels { if sel.pseudo == "" { for key in keys_of(sel, sel.parts.len() - 1, sheet.lists) { let _ = out.keys.insert(key.clone()) } } }
+    }
+    out
+}
+
+priv fn is_inner_mover(m: Movers, d: Dom, n: Node) -> bool {
+    if !in_drawing(d, n) { return false }
+    if n.attr("style") is .Some(s) && (s.contains("transition") || s.contains("animation")) { return true }
+    if m.keys.contains("*") || m.keys.contains(n.tag) { return true }
+    for c in n.classes { if m.keys.contains(".$c") { return true } }
+    if n.attr("id") is .Some(id) && m.keys.contains("#$id") { return true }
+    let up: u32 = n.parent
+    if up == NO_NODE { return false }
+    let u: view Node = d.nodes[up.to_u64()]
+    if m.keys.contains("^${u.tag}") { return true }
+    for c in u.classes { if m.keys.contains("^.$c") { return true } }
+    false
+}
+
+/// Whether an element would go somewhere slowly.
+priv fn has_runs(s: Style) -> bool {
+    if s.transits.len() == 0 || s.transits[0].names.len() == 0 { return false }
+    let t: view Transits = s.transits[0]
+    let (a, b): (f64, f64) = (0.0, 0.0)
+    for x in t.lengths { a = std.f64.max(a, x) }
+    for x in t.delays { b = std.f64.max(b, x) }
+    a + b > 0.0
+}
+priv fn has_acts(s: Style) -> bool { if s.motions.len() == 0 { return false }; for x in s.motions[0].names { if x != "none" { return true } }; false }
+
+/// Something scripts have to hear of. `Gone`: the element is not there any more. `Look`: it changed while something moves on it. `Turn`: a property is another one than
+/// it was, with places in `Moving.held` for what it was, how it stands now and where it goes. `Act`: its animations.
+enum Due { Gone(u32, u8), Look(u32, u8), Turn { knot: u32, code: u8, name: str, met: Met, was: u32, now: u32, to: u32, texts: Option<(str, str)> }, Act(u32, u8, bool) }
+
+/// What is remembered between two looks at the page.
+struct Watch {
+    epoch: u64 = 0,
+    reads: u64 = 0,
+    /// Whose moves scripts keep, and what elements in drawings looked like, which have no boxes.
+    mine: Set<u64> = Set.new(),
+    inner: Map<u64, Style> = Map.new(),
+}
+
+/// The properties a style lets go slowly, by their longhands, and whether those may jump.
+fn slow_ones(s: Style, sheet: Sheet) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    if s.transits.len() == 0 { return out }
+    let t: view Transits = s.transits[0]
+    for back in 0..t.names.len() {
+        // A later one goes before those ahead of it.
+        let k: u64 = t.names.len() - 1 - back
+        let all: Vec<str> = []
+        if t.names[k] == "all" { all = split_plain(MOVABLE, ' '); for p in sheet.props.keys() { all.push(p.clone()) } } else if t.names[k].starts_with("--") { all = [t.names[k].clone()] } else {
+            let one: Decl = Decl { name: t.names[k].clone(), value: "", important: false, line: 0 }
+            modernize(mut one)
+            all = moved_parts(if one.turns && s.text.rtl { turned(one.name) } else { one.name })
+        }
+        for p in all { let had: bool = false; if back > 0 { for (x, _) in out { if x == p { had = true } } }; if !had { out.push((p.clone(), k)) } }
+    }
+    out
+}
+
+priv const HANDED: str = "border-collapse border-spacing caption-side clip-rule color color-interpolation-filters direction dominant-baseline empty-cells fill fill-opacity fill-rule font-family font-feature-settings font-kerning font-optical-sizing font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight hyphens image-rendering letter-spacing line-height list-style-image list-style-position list-style-type markers orphans overflow-wrap paint-order pointer-events quotes stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size text-align text-align-last text-anchor text-indent text-shadow text-stroke text-transform text-underline-offset text-wrap visibility white-space widows word-break word-spacing"
+
+/// Whether a value only goes along with that of something around it that is on its way.
+priv fn goes_along(f: Flow, d: Dom, up: Style, node: u32, code: u8, name: str, s: Style, mut scratch: Style) -> bool {
+    if f.css.moving.over.len() == 0 || !has_word(HANDED, name) { return false }
+    if lies_between(name, mut scratch, up, s, midway(0.5)) != .Same { return false }
+    let at: u32 = if code > 0 { node } else { d.nodes[node.to_u64()].parent }
+    while at != NO_NODE {
+        if at.to_u64() < f.css.names.len() && f.css.names[at.to_u64()] != NO_NODE { if f.css.moving.over.get_view(f.css.names[at.to_u64()].to_u64() * 8) is .Some(list) { for x in list.view_of() { if x.name == name || moved_parts(x.name).contains(name) { return true } } } }
+        at = d.nodes[at.to_u64()].parent
+    }
+    false
+}
+
+/// What of a style became another. `now` is how it stands, with all that moves on it. `needs` is a property without which the others do not count.
+priv fn changes_of(mut f: Flow, d: Dom, node: u32, code: u8, old: Style, new: Style, now: Style, up: Style, busy: bool, needs: str, mut out: Vec<Due>) -> bool {
+    let knot: u32 = f.css.names[node.to_u64()]
+    let list: Vec<(str, u64)> = slow_ones(new, f.css.sheet)
+    if busy {
+        // What moves and is not to move any more has to be known as well.
+        if f.css.moving.over.get_view(knot.to_u64() * 8 + code.to_u64()) is .Some(all) { for x in all.view_of() { if x.firm { let had: bool = false; for (p, _) in list { if p == x.name { had = true } }; if !had { list.push((x.name.clone(), 0)) } } } }
+    }
+    if needs != "" { let ok: bool = false; for (p, k) in list { if p == needs && new.transits[0].jumps[k % new.transits[0].jumps.len()] && slow_time(new, k) > 0.0 { ok = true } }; if !ok { return false } }
+    let scratch: Style = new.clone()
+    let held: [u32; 3] = [0, 0, 0]
+    for (p, k) in list {
+        if p.starts_with("--") {
+            let (a, b): (str, str) = (inherited(f.css.scopes, f.css.sheet, old.scope, p, false) ?? "", inherited(f.css.scopes, f.css.sheet, new.scope, p, false) ?? "")
+            if a == b { continue }
+            let kind: str = match f.css.sheet.props.get_view_str(p) { .Some(x) => x.syntax.clone(), .None => "*" }
+            out.push(.Turn { knot, code, name: p.clone(), met: if kind is "<color>" | "<length>" | "<length-percentage>" | "<percentage>" | "<number>" | "<angle>" | "<time>" | "<integer>" { .Mixed } else { .Jumped }, was: 0, now: 0, to: 0, texts: .Some((a, b)) })
+            continue
+        }
+        let met: Met = lies_between(p, mut scratch, old, new, midway(0.5))
+        if met is .Same | .Unknown || goes_along(f, d, up, node, code, p, new, mut scratch) { continue }
+        if !busy && (slow_time(new, k) <= 0.0 || (met == .Jumped && !new.transits[0].jumps[k % new.transits[0].jumps.len()])) { continue }
+        if held[0] == 0 { held = [f.css.moving.keep(old), f.css.moving.keep(now), f.css.moving.keep(new)] }
+        out.push(.Turn { knot, code, name: p.clone(), met, was: held[0], now: held[1], to: held[2], texts: .None })
+    }
+    true
+}
+
+/// The duration and the delay of the `k`th entry of `transition`.
+fn slow_time(s: Style, k: u64) -> f64 { let t: view Transits = s.transits[0]; std.f64.max(t.lengths[k % t.lengths.len()], 0.0) + t.delays[k % t.delays.len()] }
+
+fn Moving.keep(mut me: Moving, s: Style) -> u32 { me.count += 1; me.held.insert(me.count, s.clone()); me.count }
+
+/// Where an element goes, whatever moves on it.
+priv fn goal_of(css: Cascade, key: u64, s: view Style) -> view Style { if css.moving.over.contains(key) { if css.moving.goals.get_view(key) is .Some(g) { return g } }; s }
+
+/// How it was the last time, or nothing when it was not there.
+priv fn goal_before(css: Cascade, before: Option<Before>, key: u64) -> Option<view Style> {
+    if css.moving.was.get_view(key) is .Some(s) { return .Some(s) }
+    if css.moving.over.contains(key) && !css.moving.novel.contains(key) { if css.moving.goals.get_view(key) is .Some(s) { return .Some(s) } }
+    if before is .Some(b) { let slot: Option<u32> = try b.at.get(key); if slot is .Some(k) { return .Some(b.styles[k.to_u64()]) } }
+    .None
+}
+
+/// Holds the page against the last time. Only right after a layout. When nothing but the time went on there is nothing to say.
+fn due_moves(mut l: Live) -> Vec<Due> {
+    let out: Vec<Due> = []
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return out }
+    let before: Option<Before> = std.mem.replace(mut l.page.before, .None)
+    if l.watch.epoch != l.page.epoch {
+        l.watch.epoch = l.page.epoch
+        look_around(mut l, mut f, before, mut out)
+        l.watch.reads = l.page.reads
+    }
+    f.css.moving.was = Map.new()
+    f.css.moving.novel = Set.new()
+    l.page.flow = .Some(move f)
+    out
+}
+
+priv fn look_around(mut l: Live, mut f: Flow, before: Option<Before>, mut out: Vec<Due>) {
+    if f.css.read.movers is .None { f.css.read.movers = .Some(movers_of(f.css.sheet, f.css.author)) }
+    let (runs, starts): (bool, bool) = match f.css.read.movers { .Some(m) => (m.runs, m.starts), .None => (false, false) }
+    if !runs { for n in l.page.dom.nodes { if n.attr("style") is .Some(s) && (s.contains("transition") || s.contains("animation")) { runs = true; break } } }
+    l.page.stirs = runs || l.watch.mine.len() > 0
+    // A page that waits for its sheets was not seen yet.
+    l.page.blank = false
+    for name in f.css.sheet.wants { if !l.page.gone.contains(name) { l.page.blank = true } }
+    if !l.page.stirs || l.page.blank { return }
+    let fresh: bool = l.watch.reads != l.page.reads
+    let there: Set<u64> = Set.new()
+    let same: Set<u64> = Set.new()
+    let all: Vec<(u32, u32, u8)> = []
+    for i in 0..l.frame_of.len() { if l.frame_of[i] != NO_NODE { all.push((l.frame_of[i], i.to_u32(), 0)) } }
+    for x in f.movers { all.push(x) }
+    for (id, node, code) in all {
+        let s: view Style = f.look(id)
+        if s.transits.len() == 0 && s.motions.len() == 0 && l.watch.mine.len() == 0 { continue }
+        let knot: u32 = f.css.names[node.to_u64()]
+        if knot == NO_NODE { continue }
+        let key: u64 = knot.to_u64() * 8 + code.to_u64()
+        let busy: bool = l.watch.mine.contains(key)
+        if busy { let _ = there.insert(key) }
+        if !busy && !has_runs(s) && s.motions.len() == 0 { continue }
+        // Two elements that shared a style and do so again need only one look.
+        let pair: u64 = 0
+        if !busy && !fresh && !f.css.moving.over.contains(key) && before is .Some(b) { let slot: Option<u32> = try b.at.get(key); if slot is .Some(k) { pair = (k.to_u64() + 1) << 32 | f.frames[id.to_u64()].style.to_u64() } }
+        if pair != 0 && same.contains(pair) { continue }
+        let new: view Style = goal_of(f.css, key, s)
+        let was: Option<view Style> = goal_before(f.css, before, key)
+        if was is .Some(old) { if old == new && !fresh && !(busy && old.transits != new.transits) { if pair != 0 { let _ = same.insert(pair) }; continue } }
+        look_closer(mut l, mut f, before, id, node, code, key, busy, fresh, starts, mut out)
+        if l.watch.mine.contains(key) { let _ = there.insert(key) }
+    }
+    look_for_gone(mut l, mut f, before, mut there, mut out)
+    look_in_drawings(mut l, mut f, starts, mut there, mut out)
+    let left: Vec<u64> = [k for k in l.watch.mine.items() if !there.contains(k)]
+    for k in left { let _ = l.watch.mine.remove(k); out.push(.Gone((k / 8).to_u32(), (k % 8).to_u8())) }
+}
+
+@inline(never)
+priv fn look_closer(mut l: Live, mut f: Flow, before: Option<Before>, id: u32, node: u32, code: u8, key: u64, busy: bool, fresh: bool, starts: bool, mut out: Vec<Due>) {
+    let now: Style = f.look(id).to_owned()
+    let new: Style = goal_of(f.css, key, now).to_owned()
+    let up: Style = if f.frames[id.to_u64()].up == NO_NODE { Style {} } else { f.look(f.frames[id.to_u64()].up).to_owned() }
+    let old: Option<Style> = match goal_before(f.css, before, key) { .Some(s) => .Some(s.to_owned()), .None => .None }
+    look_between(mut l, mut f, old, new, now, up, node, code, key, busy, fresh, starts, mut out)
+}
+
+priv fn look_between(mut l: Live, mut f: Flow, old: Option<Style>, new: Style, now: Style, up: Style, node: u32, code: u8, key: u64, busy: bool, fresh: bool, starts: bool, mut out: Vec<Due>) {
+    let knot: u32 = f.css.names[node.to_u64()]
+    let acts: bool = match old { .Some(s) => s.motions != new.motions && (has_acts(s) || has_acts(new)), .None => has_acts(new) }
+    if acts || (fresh && has_acts(new)) { out.push(.Act(knot, code, fresh)); let _ = l.watch.mine.insert(key) }
+    if busy { out.push(.Look(knot, code)) }
+    let many: u64 = out.len()
+    if old is .Some(s) { let _ = changes_of(mut f, l.page.dom, node, code, s, new, now, up, busy, "", mut out) } else if starts && has_runs(new) {
+        // It was not there: does a `@starting-style` say what it comes from?
+        f.css.starting = true
+        let from: Style = f.css.style(l.page.dom, node, MOVERS[code.to_u64()], .Some(up), .None)
+        f.css.starting = false
+        let _ = changes_of(mut f, l.page.dom, node, code, from, new, new, up, busy, "", mut out)
+    }
+    if out.len() > many { let _ = l.watch.mine.insert(key) }
+}
+
+/// What has no box any more, but may take its time to go.
+@inline(never)
+priv fn look_for_gone(mut l: Live, mut f: Flow, before: Option<Before>, mut there: Set<u64>, mut out: Vec<Due>) {
+    let .Some(b) = before else { return }
+    for i in 0..l.frame_of.len() {
+        if l.frame_of[i] != NO_NODE || l.page.dom.nodes[i].tag == "" || f.css.names[i] == NO_NODE { continue }
+        let key: u64 = f.css.names[i].to_u64() * 8
+        let slot: Option<u32> = try b.at.get(key)
+        let .Some(k) = slot else { continue }
+        let up: u32 = l.page.dom.nodes[i].parent
+        if up == NO_NODE || l.frame_of[up.to_u64()] == NO_NODE || !has_runs(b.styles[k.to_u64()]) { continue }
+        let new: Style = style_alone(l.page.dom, mut f, i.to_u32())
+        if new.display != "none" || !has_runs(new) { continue }
+        let old: Style = match goal_before(f.css, before, key) { .Some(s) => s.to_owned(), .None => continue }
+        let now: Style = old.clone()
+        let around: Style = f.look(l.frame_of[up.to_u64()]).to_owned()
+        if changes_of(mut f, l.page.dom, i.to_u32(), 0, old, new, now, around, l.watch.mine.contains(key), "display", mut out) { let _ = there.insert(key); let _ = l.watch.mine.insert(key) }
+    }
+}
+
+/// The parts of drawings have no boxes, so that they are looked up by their rules.
+@inline(never)
+priv fn look_in_drawings(mut l: Live, mut f: Flow, starts: bool, mut there: Set<u64>, mut out: Vec<Due>) {
+    let all: Vec<u32> = []
+    if f.css.read.movers is .Some(m) { for i in 0..l.page.dom.nodes.len() { if l.frame_of[i] == NO_NODE && f.css.names[i] != NO_NODE && l.page.dom.nodes[i].tag != "" && is_inner_mover(m, l.page.dom, l.page.dom.nodes[i]) { all.push(i.to_u32()) } } }
+    let kept: Map<u64, Style> = std.mem.replace(mut l.watch.inner, Map.new())
+    for i in all {
+        let at: u32 = l.page.dom.nodes[i.to_u64()].parent
+        while at != NO_NODE && l.frame_of[at.to_u64()] == NO_NODE { at = l.page.dom.nodes[at.to_u64()].parent }
+        if at == NO_NODE || l.page.dom.nodes[at.to_u64()].tag != "svg" { continue }
+        let key: u64 = f.css.names[i.to_u64()].to_u64() * 8
+        let now: Style = style_alone(l.page.dom, mut f, i)
+        let new: Style = goal_of(f.css, key, now).to_owned()
+        let busy: bool = l.watch.mine.contains(key)
+        let old: Option<Style> = move kept.remove(key)
+        let same: bool = match old { .Some(s) => s == new, .None => false }
+        if !same && (busy || has_runs(new) || new.motions.len() > 0) { look_between(mut l, mut f, old, new, now, f.look(at).to_owned(), i, 0, key, busy, false, starts, mut out) }
+        if busy { let _ = there.insert(key) }
+        if l.watch.mine.contains(key) { let _ = there.insert(key) }
+        l.watch.inner.insert(key, move new)
+    }
+}
+
+fn Moving.keep_only(mut me: Moving, wanted: Set<u32>) {
+    let gone: Vec<u32> = [k for k in me.held.keys() if !wanted.contains(k)]
+    for k in gone { let _ = me.held.remove(k) }
+}
+
+/// Puts other moves on an element, by its key, or none. Only its own style is worked out again, and what is handed down from it.
+fn set_moves(mut l: Live, key: u64, move list: Vec<Stride>) {
+    let m: Moving = l.page.lend_moving()
+    let same: bool = match m.over.get_view(key) { .Some(had) => had == list, .None => list.len() == 0 }
+    l.page.give_moving(move m, .None)
+    if same { return }
+    l.page.unlaid()
+    l.doc.inked += 1
+    m = l.page.lend_moving()
+    put_moves(mut m, key, move list)
+    l.page.give_moving(move m, .Some(key))
+}
+
+priv fn put_moves(mut m: Moving, key: u64, move list: Vec<Stride>) {
+    if list.len() > 0 { m.over.insert(key, move list); return }
+    let _ = m.over.remove(key)
+    let _ = m.novel.remove(key)
+    if move m.goals.remove(key) is .Some(s) { if !m.was.contains(key) { m.was.insert(key, move s) } }
+}
+
+/// Has the style of an element, or of a pseudo-element of it, made again.
+fn Cascade.restyle(mut me: Cascade, key: u64) {
+    if key % 8 > 3 { return }
+    for at in [key, key + 4] { if move me.kept.remove(at) is .Some(k) { k.stale = true; me.kept.insert(at, move k) } }
+}

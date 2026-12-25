@@ -51,7 +51,7 @@ class Document extends Node {
   get styleSheets() { return sheetsIn(this); }
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
-  get timeline() { return { currentTime: n.clock() }; }
+  get timeline() { return inMotion().clock; }
   hasFocus() { return true; }
   createElement(tag, o) {
     tag = String(tag);
@@ -87,7 +87,7 @@ class Document extends Node {
   caretRangeFromPoint() { return null; }
   caretPositionFromPoint() { return null; }
   getSelection() { return selection; }
-  getAnimations() { return []; }
+  getAnimations() { return motionsOf(this); }
   execCommand(name) { n.missing(`execCommand('${name}')`); return false; }
   queryCommandSupported() { return false; }
   queryCommandEnabled() { return false; }

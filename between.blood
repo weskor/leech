@@ -1,0 +1,643 @@
+/// What lies between two values of a property, as in a transition or an animation: `between` works it out on two styles, a property at a
+/// time. Numbers, lengths, colours, transforms, shadows, filters and shapes have a middle; of the rest one or the other counts.
+namespace leech
+
+/// `a` times `p` and `b` times `q`. With `over` they come on top of each other: 1 puts lists one after the other, 2 adds what is in them.
+@derive(Copy, Eq)
+struct Mix { p: f64, q: f64, over: u8 = 0 }
+
+/// The two were the same, there is something in between, one of the two was taken, or it is not a property that moves.
+@derive(Copy, Eq)
+enum Met { Same, Mixed, Jumped, Unknown }
+
+fn midway(t: f64) -> Mix { Mix { p: 1.0 - t, q: t } }
+
+/// All that can move, but for custom properties. Longhands only.
+const MOVABLE: str = "accent-color align-content align-items align-self aspect-ratio backdrop-filter background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-repeat background-size baseline-shift border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-image border-left-color border-left-style border-left-width border-right-color border-right-style border-right-width border-spacing border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width bottom box-shadow box-sizing caption-side clear clip clip-path clip-rule color color-interpolation-filters column-count column-fill column-gap column-rule-color column-rule-style column-rule-width column-span column-width content content-visibility corner-shape counters d direction display dominant-baseline empty-cells fill fill-opacity fill-rule filter flex-basis flex-direction flex-grow flex-shrink flex-wrap float flood-color flood-opacity font-family font-feature-settings font-kerning font-optical-sizing font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight grid-auto-columns grid-auto-flow grid-auto-rows grid-lines grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering isolation justify-content justify-items justify-self left letter-spacing lighting-color line-height list-style-image list-style-position list-style-type margin-bottom margin-left margin-right margin-top markers mask max-height max-width min-height min-width mix-blend-mode object-fit object-position offset opacity order orphans outline-color outline-offset outline-style outline-width overflow-wrap overflow-x overflow-y padding-bottom padding-left padding-right padding-top paint-order perspective perspective-origin pointer-events position quotes resize right rotate row-gap scale shape-outside spots stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size text-align text-align-last text-anchor text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-shadow text-stroke text-transform text-underline-offset text-wrap top transform transform-origin transform-style translate unicode-bidi vector-effect vertical-align visibility white-space widows width word-break word-spacing z-index"
+
+/// Which bit of `Style.vivid` a colour has.
+priv fn vivid_bit(name: str) -> u32 {
+    match name {
+        "background-color" | "background" => 1, "border-top-color" | "border-top" => 2, "border-right-color" | "border-right" => 4, "border-bottom-color" | "border-bottom" => 8, "border-left-color" | "border-left" => 16, "border-color" | "border" => 30, "outline-color" | "outline" => 32,
+        "text-decoration-color" | "text-decoration" => 64, "fill" => 128, "stroke" => 256, "stop-color" => 512, "flood-color" => 1024, "lighting-color" => 2048, "column-rule-color" => 4096, "accent-color" => 8192, "box-shadow" => 16384, "text-shadow" => 32768, "-webkit-text-fill-color" => 65536, _ => 0,
+    }
+}
+
+// ── of one kind each ────────────────────────────────────────────────────────────────────────
+
+priv fn pick_one<T: std.Eq + std.Clone>(mut to: T, a: T, b: T, m: Mix) -> Met {
+    if a == b { to = a.clone(); return .Same }
+    to = if m.over > 0 || m.q >= 0.5 { b.clone() } else { a.clone() }
+    .Jumped
+}
+
+priv fn summed_up(a: f64, b: f64, m: Mix) -> f64 { if a == b && m.over == 0 { a } else { a * m.p + b * m.q } }
+
+priv fn nums(mut to: f64, a: f64, b: f64, m: Mix, lo: f64 = -1e30, hi: f64 = 1e30) -> Met {
+    to = std.f64.clamp(summed_up(a, b, m), lo, hi)
+    if a == b { .Same } else { .Mixed }
+}
+
+priv fn mixed_size(a: Size, b: Size, m: Mix) -> Option<Size> {
+    match (a, b) {
+        (.Len { px: x, pct: s }, .Len { px: y, pct: t }) => .Some(.Len { px: summed_up(x, y, m), pct: summed_up(s, t, m) }),
+        (.Fr(x), .Fr(y)) => .Some(.Fr(summed_up(x, y, m))),
+        _ => .None,
+    }
+}
+
+/// `least` is for what cannot be below zero.
+priv fn sizes_met(mut to: Size, a: Size, b: Size, m: Mix, least: bool = false) -> Met {
+    if a == b && m.over == 0 { to = a; return .Same }
+    let .Some(x) = mixed_size(a, b, m) else { return pick_one(mut to, a, b, m) }
+    to = x
+    if least { if x is .Len { px, pct } { if pct == 0.0 && px < 0.0 { to = ZERO } else if px == 0.0 && pct < 0.0 { to = ZERO } else if px < 0.0 || pct < 0.0 { to = .Bound { px: px.to_f32(), pct: pct.to_f32(), lo: [0.0, 0.0], hi: [1e30, 0.0] } } } }
+    if a == b { .Same } else { .Mixed }
+}
+
+priv fn worst(a: Met, b: Met) -> Met { if a == .Jumped || b == .Jumped { .Jumped } else if a == .Mixed || b == .Mixed { .Mixed } else { a } }
+
+priv fn two_sizes(mut to: [Size; 2], a: [Size; 2], b: [Size; 2], m: Mix, least: bool = false) -> Met {
+    let (x, y): (Size, Size) = (to[0], to[1])
+    let out: Met = worst(sizes_met(mut x, a[0], b[0], m, least), sizes_met(mut y, a[1], b[1], m, least))
+    if out == .Jumped { return pick_one(mut to, a, b, m) }
+    to = [x, y]
+    out
+}
+
+/// Colours in the newer notations are mixed in Oklab, the others in sRGB.
+priv fn mixed_color(a: Color, b: Color, m: Mix, lab: bool) -> Color {
+    if m.over > 0 { return Color { r: a.r + b.r, g: a.g + b.g, b: a.b + b.b, a: std.f64.min(1.0, a.a + b.a) } }
+    if a == b { return a }
+    let out: Color = blend(if lab { "oklab" } else { "srgb" }, a, b, m.q)
+    out.a = std.f64.clamp(out.a, 0.0, 1.0)
+    out
+}
+priv fn colors_met(mut to: Color, a: Color, b: Color, m: Mix, lab: bool) -> Met { to = mixed_color(a, b, m, lab); if a == b { .Same } else { .Mixed } }
+
+/// `mine` are the colours of the text on both sides.
+priv fn inks_met(mut to: Ink, a: Ink, b: Ink, mine: [Color; 2], m: Mix, lab: bool) -> Met {
+    if a == b && m.over == 0 { to = a; return .Same }
+    if a == .None || b == .None { return pick_one(mut to, a, b, m) }
+    to = .Is(mixed_color(ink_color(a, mine[0]), ink_color(b, mine[1]), m, lab))
+    if ink_color(a, mine[0]) == ink_color(b, mine[1]) { .Same } else { .Mixed }
+}
+
+priv fn no_shadow(like: Shadow) -> Shadow { Shadow { inset: like.inset, color: Color { a: 0.0 } } }
+
+priv fn shadows_met(mut to: Vec<Shadow>, a: Vec<Shadow>, b: Vec<Shadow>, m: Mix, lab: bool) -> Met {
+    if m.over == 1 { let out: Vec<Shadow> = a.clone(); for x in b { out.push(x) }; to = move out; return .Mixed }
+    if a == b && m.over == 0 { to = a.clone(); return .Same }
+    let out: Vec<Shadow> = []
+    for k in 0..std.num.max(a.len(), b.len()) {
+        let x: Shadow = if k < a.len() { a[k] } else { no_shadow(b[k]) }
+        let y: Shadow = if k < b.len() { b[k] } else { no_shadow(a[k]) }
+        if x.inset != y.inset { return pick_one(mut to, a, b, m) }
+        out.push(Shadow { inset: x.inset, x: summed_up(x.x, y.x, m), y: summed_up(x.y, y.y, m), blur: std.f64.max(0.0, summed_up(x.blur, y.blur, m)), spread: summed_up(x.spread, y.spread, m), color: mixed_color(x.color, y.color, m, lab) })
+    }
+    to = move out
+    .Mixed
+}
+
+priv fn no_filter(name: str) -> Filter { Filter { name: name.clone(), amount: if name is "brightness" | "contrast" | "opacity" | "saturate" { 1.0 } else { 0.0 }, shadow: Shadow { color: Color { a: 0.0 } } } }
+
+priv fn filters_met(mut to: Vec<Filter>, a: Vec<Filter>, b: Vec<Filter>, m: Mix) -> Met {
+    if m.over == 1 { let out: Vec<Filter> = a.clone(); for x in b { out.push(x.clone()) }; to = move out; return .Mixed }
+    if a == b && m.over == 0 { to = a.clone(); return .Same }
+    let out: Vec<Filter> = []
+    for k in 0..std.num.max(a.len(), b.len()) {
+        let x: Filter = if k < a.len() { a[k].clone() } else { no_filter(b[k].name) }
+        let y: Filter = if k < b.len() { b[k].clone() } else { no_filter(a[k].name) }
+        if x.name != y.name || x.name == "url" { return pick_one(mut to, a, b, m) }
+        let start: f64 = no_filter(x.name).amount
+        let v: f64 = if m.over == 2 { x.amount + y.amount - start } else { summed_up(x.amount, y.amount, m) }
+        let most: f64 = if x.name is "grayscale" | "invert" | "opacity" | "sepia" { 1.0 } else { 1e30 }
+        let s: Shadow = Shadow { x: summed_up(x.shadow.x, y.shadow.x, m), y: summed_up(x.shadow.y, y.shadow.y, m), blur: std.f64.max(0.0, summed_up(x.shadow.blur, y.shadow.blur, m)), color: mixed_color(x.shadow.color, y.shadow.color, m, false) }
+        out.push(Filter { name: x.name.clone(), amount: std.f64.clamp(v, if x.name == "hue-rotate" { -1e30 } else { 0.0 }, most), shadow: s })
+    }
+    to = move out
+    .Mixed
+}
+
+// ── transforms ──────────────────────────────────────────────────────────────────────────────
+
+/// The step of the same kind that does nothing.
+priv fn still(v: Move) -> Move {
+    match v {
+        .By { .. } => .By { x: ZERO, y: ZERO }, .Scale { .. } => .Scale { x: 1.0, y: 1.0 }, .Turn(_) => .Turn(0.0), .Skew { .. } => .Skew { x: 0.0, y: 0.0 }, .Matrix(_) => .Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        .Rise { .. } => .Rise { x: ZERO, y: ZERO, z: 0.0 }, .Solid(_) => .Solid(lifted_by(0.0)), .About { axis, turn: _ } => .About { axis, turn: 0.0 }, .Deep(_) => .Deep([1.0, 1.0, 1.0]), .Near(_) => .Near(1e30),
+    }
+}
+
+priv fn times_of(a: f64, b: f64, m: Mix) -> f64 { if m.over == 2 { a + b - 1.0 } else { summed_up(a, b, m) } }
+
+/// Two steps of a transform that are of one kind, or can be said as one.
+priv fn moves_mixed(a: Move, b: Move, m: Mix) -> Option<Move> {
+    match (a, b) {
+        (.By { x: x, y: y }, .By { x: u, y: v }) => { let (.Some(p), .Some(q)) = (mixed_size(x, u, m), mixed_size(y, v, m)) else { return .None }; .Some(.By { x: p, y: q }) },
+        (.Rise { x: x, y: y, z: z }, .Rise { x: u, y: v, z: w }) => { let (.Some(p), .Some(q)) = (mixed_size(x, u, m), mixed_size(y, v, m)) else { return .None }; .Some(.Rise { x: p, y: q, z: summed_up(z, w, m) }) },
+        (.By { x, y }, .Rise { .. }) => moves_mixed(.Rise { x, y, z: 0.0 }, b, m),
+        (.Rise { .. }, .By { x, y }) => moves_mixed(a, .Rise { x, y, z: 0.0 }, m),
+        (.Scale { x: x, y: y }, .Scale { x: u, y: v }) => .Some(.Scale { x: times_of(x, u, m), y: times_of(y, v, m) }),
+        (.Deep(p), .Deep(q)) => .Some(.Deep([times_of(p[0], q[0], m), times_of(p[1], q[1], m), times_of(p[2], q[2], m)])),
+        (.Scale { x, y }, .Deep(_)) => moves_mixed(.Deep([x, y, 1.0]), b, m),
+        (.Deep(_), .Scale { x, y }) => moves_mixed(a, .Deep([x, y, 1.0]), m),
+        (.Turn(x), .Turn(y)) => .Some(.Turn(summed_up(x, y, m))),
+        (.Turn(x), .About { .. }) => moves_mixed(.About { axis: [0.0, 0.0, 1.0], turn: x }, b, m),
+        (.About { .. }, .Turn(x)) => moves_mixed(a, .About { axis: [0.0, 0.0, 1.0], turn: x }, m),
+        (.About { axis: p, turn: x }, .About { axis: q, turn: y }) => {
+            let (h, k): (f64, f64) = (std.f64.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]), std.f64.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]))
+            if x == 0.0 || h == 0.0 { return .Some(.About { axis: q, turn: summed_up(0.0, y, m) }) }
+            if y == 0.0 || k == 0.0 { return .Some(.About { axis: p, turn: summed_up(x, 0.0, m) }) }
+            if (p[0] / h - q[0] / k).abs() + (p[1] / h - q[1] / k).abs() + (p[2] / h - q[2] / k).abs() > 1e-6 { return .None }
+            .Some(.About { axis: p, turn: summed_up(x, y, m) })
+        },
+        (.Skew { x: x, y: y }, .Skew { x: u, y: v }) => .Some(.Skew { x: summed_up(x, u, m), y: summed_up(y, v, m) }),
+        (.Near(x), .Near(y)) => { let far: f64 = summed_up(1.0 / std.f64.max(x, 1.0), 1.0 / std.f64.max(y, 1.0), m); .Some(.Near(if far <= 0.0 { 1e30 } else { 1.0 / far })) },
+        (.Matrix(p), .Matrix(q)) => mixed_matrix(p, q, m),
+        _ => .None,
+    }
+}
+
+/// A flat transform taken apart: how far it shifts, how it scales, its turn in degrees, and what is left.
+priv fn taken_apart(m: [f64; 6]) -> Option<[f64; 9]> {
+    let (a, b, c, d): (f64, f64, f64, f64) = (m[0], m[1], m[2], m[3])
+    let det: f64 = a * d - b * c
+    if det == 0.0 || !std.f64.is_finite(det) { return .None }
+    let (x, y): (f64, f64) = (std.f64.sqrt(a * a + b * b), std.f64.sqrt(c * c + d * d))
+    // A mirror turns over the side that is pushed over most.
+    if det < 0.0 { if a < d { x = -x } else { y = -y } }
+    if x != 0.0 { a = a / x; b = b / x }
+    if y != 0.0 { c = c / y; d = d / y }
+    let turn: f64 = std.f64.atan2(b, a)
+    if turn != 0.0 {
+        let (sn, cs): (f64, f64) = (-b, a)
+        let (p, q, r, s): (f64, f64, f64, f64) = (a, b, c, d)
+        a = cs * p + sn * r
+        b = cs * q + sn * s
+        c = -sn * p + cs * r
+        d = -sn * q + cs * s
+    }
+    .Some([m[4], m[5], x, y, turn * 180.0 / std.f64.PI, a, b, c, d])
+}
+
+priv fn mixed_matrix(a: [f64; 6], b: [f64; 6], m: Mix) -> Option<Move> {
+    let .Some(p) = taken_apart(a) else { return .None }
+    let .Some(q) = taken_apart(b) else { return .None }
+    if (p[2] < 0.0 && q[3] < 0.0) || (p[3] < 0.0 && q[2] < 0.0) { p[2] = -p[2]; p[3] = -p[3]; p[4] += if p[4] < 0.0 { 180.0 } else { -180.0 } }
+    if p[4] == 0.0 { p[4] = TAU_DEG }
+    if q[4] == 0.0 { q[4] = TAU_DEG }
+    if (p[4] - q[4]).abs() > 180.0 { if p[4] > q[4] { p[4] -= TAU_DEG } else { q[4] -= TAU_DEG } }
+    let v: [f64; 9] = p
+    for k in 0..9 { v[k] = if (k is 2 | 3 | 5 | 8) && m.over == 2 { p[k] + q[k] - 1.0 } else { summed_up(p[k], q[k], m) } }
+    let r: f64 = v[4] * std.f64.PI / 180.0
+    let (cs, sn): (f64, f64) = (std.f64.cos(r), std.f64.sin(r))
+    let rest: [f64; 4] = [v[5], v[6], v[7], v[8]]
+    // The turn comes first and then what was left, each side as long as it should be.
+    let (a0, b0): (f64, f64) = (cs * rest[0] - sn * rest[1], sn * rest[0] + cs * rest[1])
+    let (c0, d0): (f64, f64) = (cs * rest[2] - sn * rest[3], sn * rest[2] + cs * rest[3])
+    .Some(.Matrix([a0 * v[2], b0 * v[2], c0 * v[3], d0 * v[3], v[0], v[1]]))
+}
+
+/// What a row of steps comes to as one flat matrix, when it is flat and does not go by the size of the box.
+priv fn one_matrix(list: [Move]) -> Option<[f64; 6]> {
+    let out: svg.Transform = svg.tf_identity()
+    for v in list {
+        if v is .Solid(_) | .Rise { .. } | .About { .. } | .Deep(_) | .Near(_) { return .None }
+        if v is .By { x, y } { for z in [x, y] { if !(z is .Len { pct, .. } && pct == 0.0) { return .None } } }
+        out = svg.tf_mul(out, flat_move(v, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }))
+    }
+    .Some([out.a, out.b, out.c, out.d, out.e, out.f])
+}
+
+priv fn transforms_met(mut to: Vec<Move>, a: Vec<Move>, b: Vec<Move>, m: Mix) -> Met {
+    if m.over == 1 { let out: Vec<Move> = a.clone(); for x in b { out.push(x) }; to = move out; return .Mixed }
+    if a == b && m.over == 0 { to = a.clone(); return .Same }
+    let out: Vec<Move> = []
+    let most: u64 = std.num.max(a.len(), b.len())
+    for k in 0..most {
+        let x: Move = if k < a.len() { a[k] } else { still(b[k]) }
+        let y: Move = if k < b.len() { b[k] } else { still(a[k]) }
+        if moves_mixed(x, y, m) is .Some(v) { out.push(v); continue }
+        // From here on they have nothing in common, so what is left counts as one step.
+        let (p, q): (Option<[f64; 6]>, Option<[f64; 6]>) = (one_matrix(a.view_of()[std.num.min(k, a.len())..a.len()]), one_matrix(b.view_of()[std.num.min(k, b.len())..b.len()]))
+        let (.Some(p), .Some(q)) = (p, q) else { return pick_one(mut to, a, b, m) }
+        let .Some(v) = mixed_matrix(p, q, m) else { return pick_one(mut to, a, b, m) }
+        out.push(v)
+        break
+    }
+    to = move out
+    .Mixed
+}
+
+priv fn shapes_met(mut to: Vec<Shape>, a: Vec<Shape>, b: Vec<Shape>, m: Mix) -> Met {
+    if a == b { to = a.clone(); return .Same }
+    if a.len() != 1 || b.len() != 1 { return pick_one(mut to, a, b, m) }
+    let x: view Shape = a[0]
+    let y: view Shape = b[0]
+    let alike: bool = x.kind == y.kind && x.against == y.against && x.even == y.even && x.points.len() == y.points.len() && x.steps.len() == y.steps.len() && x.extents == y.extents && !(x.kind is "url" | "box")
+    if !alike { return pick_one(mut to, a, b, m) }
+    let out: Shape = b[0].clone()
+    let ok: Met = .Mixed
+    for k in 0..x.points.len() { let v: [Size; 2] = [ZERO, ZERO]; ok = worst(ok, two_sizes(mut v, x.points[k], y.points[k], m)); out.points[k] = v }
+    for k in 0..4 { let v: Size = ZERO; ok = worst(ok, sizes_met(mut v, x.sides[k], y.sides[k], m)); out.sides[k] = v; let r: [Size; 2] = [ZERO, ZERO]; ok = worst(ok, two_sizes(mut r, x.round[k], y.round[k], m, true)); out.round[k] = r }
+    let (r, c): ([Size; 2], [Size; 2]) = ([ZERO, ZERO], [ZERO, ZERO])
+    ok = worst(ok, worst(two_sizes(mut r, x.radii, y.radii, m, true), two_sizes(mut c, x.center, y.center, m)))
+    out.radii = r
+    out.center = c
+    if x.path != y.path { let .Some(p) = paths_mixed(x.path, y.path, m) else { return pick_one(mut to, a, b, m) }; out.path = p }
+    for k in 0..x.steps.len() {
+        let (p, q): (Stretch, Stretch) = (x.steps[k], y.steps[k])
+        if p.kind != q.kind || p.by != q.by || p.many != q.many || p.from != q.from || p.large != q.large || p.clock != q.clock { return pick_one(mut to, a, b, m) }
+        let v: [Size; 2] = [ZERO, ZERO]
+        ok = worst(ok, two_sizes(mut v, p.to, q.to, m)); q.to = v
+        ok = worst(ok, two_sizes(mut v, p.radii, q.radii, m)); q.radii = v
+        for j in 0..2 { ok = worst(ok, two_sizes(mut v, p.steer[j], q.steer[j], m)); q.steer[j] = v }
+        q.turn = summed_up(p.turn, q.turn, m)
+        out.steps[k] = q
+    }
+    if ok == .Jumped { return pick_one(mut to, a, b, m) }
+    to = [move out]
+    .Mixed
+}
+
+/// Two paths with the same letters in the same order: every number by itself.
+priv fn paths_mixed(a: str, b: str, m: Mix) -> Option<str> {
+    let (x, y): (Vec<str>, Vec<str>) = (path_parts(a), path_parts(b))
+    if x.len() != y.len() { return .None }
+    let out: str = ""
+    let (step, nth): (u8, u64) = (0, 0)
+    for k in 0..x.len() {
+        if x[k] == y[k] && is_letter(x[k].byte(0)) { step = x[k].byte(0) | 32; nth = 0; out.push(x[k]); continue }
+        let (p, q): (Option<f64>, Option<f64>) = (try std.num.parse_f64(x[k]), try std.num.parse_f64(y[k]))
+        let (.Some(p), .Some(q)) = (p, q) else { return .None }
+        // Whether an arc is the large one cannot be half true.
+        let flag: bool = step == 'a' && (nth % 7 is 3 | 4)
+        nth += 1
+        out.push(" ${short_f(if flag { if m.q >= 0.5 { q } else { p } } else { summed_up(p, q, m) })}")
+    }
+    .Some(out)
+}
+priv fn is_letter(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' }
+priv fn short_f(v: f64) -> str { let k: f64 = std.f64.round(std.f64.clamp(v, -1e9, 1e9) * 1e5) / 1e5; "$k" }
+
+/// The letters and numbers of a path.
+priv fn path_parts(s: str) -> Vec<str> {
+    let b: [u8] = s
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let (step, nth): (u8, u64) = (0, 0)
+    while i < b.len {
+        let c: u8 = b[i]
+        if is_letter(c) { out.push(s[i..i + 1].clone()); step = c | 32; nth = 0; i += 1; continue }
+        if !(is_digit(c) || c is '-' | '+' | '.') { i += 1; if c >= 128 { return [] }; continue }
+        let from: u64 = i
+        // The flags of an arc can stand against what follows.
+        if step == 'a' && (nth % 7 is 3 | 4) && is_digit(c) { i += 1 } else {
+            if c is '-' | '+' { i += 1 }
+            let dot: bool = false
+            while i < b.len && (is_digit(b[i]) || (b[i] == '.' && !dot) || ((b[i] | 32) == 'e' && i > from) || ((b[i] is '-' | '+') && (b[i - 1] | 32) == 'e')) { if b[i] == '.' { dot = true }; i += 1 }
+            if i == from { i += 1 }
+        }
+        nth += 1
+        out.push(s[from..i].clone())
+    }
+    out
+}
+
+priv fn places_met(mut to: Vec<[Size; 2]>, a: Vec<[Size; 2]>, b: Vec<[Size; 2]>, m: Mix) -> Met {
+    if a == b && m.over == 0 { to = a.clone(); return .Same }
+    let (x, y): (Vec<[Size; 2]>, Vec<[Size; 2]>) = (if a.len() == 0 { [[ZERO, ZERO]] } else { a.clone() }, if b.len() == 0 { [[ZERO, ZERO]] } else { b.clone() })
+    let out: Vec<[Size; 2]> = []
+    // Lists of different lengths start over until they fit.
+    let many: u64 = x.len()
+    while many % y.len() != 0 && many < 64 { many += x.len() }
+    for k in 0..many { let v: [Size; 2] = [ZERO, ZERO]; if two_sizes(mut v, x[k % x.len()], y[k % y.len()], m) == .Jumped { return pick_one(mut to, a, b, m) }; out.push(v) }
+    to = move out
+    .Mixed
+}
+
+priv fn back_sizes_met(mut to: Vec<BackSize>, a: Vec<BackSize>, b: Vec<BackSize>, m: Mix) -> Met {
+    if a == b || a.len() != b.len() { return pick_one(mut to, a, b, m) }
+    let out: Vec<BackSize> = []
+    for k in 0..a.len() {
+        if a[k].fit != "" || b[k].fit != "" { return pick_one(mut to, a, b, m) }
+        let v: [Size; 2] = [ZERO, ZERO]
+        if two_sizes(mut v, [a[k].w, a[k].h], [b[k].w, b[k].h], m, true) == .Jumped { return pick_one(mut to, a, b, m) }
+        out.push(BackSize { w: v[0], h: v[1] })
+    }
+    to = move out
+    .Mixed
+}
+
+priv fn tracks_met(mut to: Tracks, a: Tracks, b: Tracks, m: Mix) -> Met {
+    if a == b || a.auto != b.auto || a.from != b.from || a.to != b.to || a.list.len() != b.list.len() || a.list.len() == 0 { return pick_one(mut to, a, b, m) }
+    let out: Tracks = b.clone()
+    for k in 0..a.list.len() {
+        let (x, y): (Track, Track) = (a.list[k], b.list[k])
+        if x == y { continue }
+        let (lo, hi, cap): (Size, Size, Size) = (ZERO, ZERO, .Auto)
+        if sizes_met(mut lo, x.min, y.min, m, true) == .Jumped || sizes_met(mut hi, x.max, y.max, m, true) == .Jumped || sizes_met(mut cap, x.cap, y.cap, m, true) == .Jumped { return pick_one(mut to, a, b, m) }
+        out.list[k] = Track { min: lo, max: hi, cap }
+    }
+    to = move out
+    .Mixed
+}
+
+/// Something is there as long as one of the two shows it.
+priv fn shown_met(mut to: str, a: str, b: str, m: Mix, gone: str) -> Met {
+    if a == b { to = a.clone(); return .Same }
+    if a != gone && b != gone { return pick_one(mut to, a, b, m) }
+    to = if a == gone { if m.q > 0.0 { b.clone() } else { a.clone() } } else if m.q >= 1.0 { b.clone() } else { a.clone() }
+    .Jumped
+}
+
+// ── a property ──────────────────────────────────────────────────────────────────────────────
+
+/// Puts in `s` what property `name` is between `a` and `b`.
+fn lies_between(name: str, mut s: Style, a: Style, b: Style, m: Mix) -> Met {
+    let lab: bool = ((a.vivid | b.vivid) & vivid_bit(name)) != 0
+    let mine: [Color; 2] = [a.text.color, b.text.color]
+    if lab { s.vivid = s.vivid | vivid_bit(name) }
+    match name {
+        "border-top-width" => nums(mut s.border[0], a.border[0], b.border[0], m, 0.0), "border-top-color" => inks_met(mut s.border_color[0], a.border_color[0], b.border_color[0], mine, m, lab), "border-top-style" => pick_one(mut s.border_style[0], a.border_style[0], b.border_style[0], m),
+        "top" => sizes_met(mut s.inset[0], a.inset[0], b.inset[0], m), "margin-top" => sizes_met(mut s.margin[0], a.margin[0], b.margin[0], m), "padding-top" => sizes_met(mut s.padding[0], a.padding[0], b.padding[0], m, true),
+        "border-right-width" => nums(mut s.border[1], a.border[1], b.border[1], m, 0.0), "border-right-color" => inks_met(mut s.border_color[1], a.border_color[1], b.border_color[1], mine, m, lab), "border-right-style" => pick_one(mut s.border_style[1], a.border_style[1], b.border_style[1], m),
+        "right" => sizes_met(mut s.inset[1], a.inset[1], b.inset[1], m), "margin-right" => sizes_met(mut s.margin[1], a.margin[1], b.margin[1], m), "padding-right" => sizes_met(mut s.padding[1], a.padding[1], b.padding[1], m, true),
+        "border-bottom-width" => nums(mut s.border[2], a.border[2], b.border[2], m, 0.0), "border-bottom-color" => inks_met(mut s.border_color[2], a.border_color[2], b.border_color[2], mine, m, lab), "border-bottom-style" => pick_one(mut s.border_style[2], a.border_style[2], b.border_style[2], m),
+        "bottom" => sizes_met(mut s.inset[2], a.inset[2], b.inset[2], m), "margin-bottom" => sizes_met(mut s.margin[2], a.margin[2], b.margin[2], m), "padding-bottom" => sizes_met(mut s.padding[2], a.padding[2], b.padding[2], m, true),
+        "border-left-width" => nums(mut s.border[3], a.border[3], b.border[3], m, 0.0), "border-left-color" => inks_met(mut s.border_color[3], a.border_color[3], b.border_color[3], mine, m, lab), "border-left-style" => pick_one(mut s.border_style[3], a.border_style[3], b.border_style[3], m),
+        "left" => sizes_met(mut s.inset[3], a.inset[3], b.inset[3], m), "margin-left" => sizes_met(mut s.margin[3], a.margin[3], b.margin[3], m), "padding-left" => sizes_met(mut s.padding[3], a.padding[3], b.padding[3], m, true),
+        "border-top-left-radius" => two_sizes(mut s.radius[0], a.radius[0], b.radius[0], m, true),
+        "border-top-right-radius" => two_sizes(mut s.radius[1], a.radius[1], b.radius[1], m, true),
+        "border-bottom-right-radius" => two_sizes(mut s.radius[2], a.radius[2], b.radius[2], m, true),
+        "border-bottom-left-radius" => two_sizes(mut s.radius[3], a.radius[3], b.radius[3], m, true),
+        "opacity" => nums(mut s.opacity, a.opacity, b.opacity, m, 0.0, 1.0),
+        "transform" => transforms_met(mut s.moves, a.moves, b.moves, m),
+        "translate" => {
+            s.marks = s.marks | (a.marks & 1) | (b.marks & 1)
+            s.rise = summed_up(a.rise, b.rise, m)
+            worst(two_sizes(mut s.translate, a.translate, b.translate, m), if a.rise == b.rise { .Same } else { .Mixed })
+        },
+        "rotate" => {
+            s.marks = s.marks | (a.marks & 2) | (b.marks & 2)
+            let axis: [f64; 3] = if a.rotate == 0.0 { b.axis } else { a.axis }
+            if a.rotate != 0.0 && b.rotate != 0.0 && a.axis != b.axis { let x: ([f64; 3], f64) = (axis, 0.0); let out: Met = pick_one(mut x, (a.axis, a.rotate), (b.axis, b.rotate), m); s.axis = x.0; s.rotate = x.1; return out }
+            s.axis = axis
+            nums(mut s.rotate, a.rotate, b.rotate, m)
+        },
+        "scale" => {
+            s.marks = s.marks | (a.marks & 4) | (b.marks & 4)
+            let same: bool = a.scale == b.scale && a.scale_z == b.scale_z
+            s.scale = if m.over == 1 { [a.scale[0] * b.scale[0], a.scale[1] * b.scale[1]] } else { [times_of(a.scale[0], b.scale[0], m), times_of(a.scale[1], b.scale[1], m)] }
+            s.scale_z = if m.over == 1 { a.scale_z * b.scale_z } else { times_of(a.scale_z, b.scale_z, m) }
+            if same { .Same } else { .Mixed }
+        },
+        "color" => { let v: bool = a.text.vivid || b.text.vivid; s.text.vivid = v; colors_met(mut s.text.color, a.text.color, b.text.color, m, v) },
+        "background-color" => colors_met(mut s.background, a.background, b.background, m, lab),
+        "outline-color" => inks_met(mut s.outline_color, a.outline_color, b.outline_color, mine, m, lab),
+        "text-decoration-color" => inks_met(mut s.decoration_color, a.decoration_color, b.decoration_color, mine, m, lab),
+        "column-rule-color" => inks_met(mut s.rule_color, a.rule_color, b.rule_color, mine, m, lab),
+        "accent-color" => if a.accent == .Auto || b.accent == .Auto { pick_one(mut s.accent, a.accent, b.accent, m) } else { inks_met(mut s.accent, a.accent, b.accent, mine, m, lab) },
+        "stop-color" => { s.stop_vivid = a.stop_vivid || b.stop_vivid; inks_met(mut s.stop_color, a.stop_color, b.stop_color, mine, m, lab) },
+        "flood-color" => inks_met(mut s.flood, a.flood, b.flood, mine, m, lab),
+        "lighting-color" => inks_met(mut s.lighting, a.lighting, b.lighting, mine, m, lab),
+        "fill" => if a.text.fill_from != b.text.fill_from { let jump: Met = pick_one(mut s.text.fill_from, a.text.fill_from, b.text.fill_from, m); let _ = pick_one(mut s.text.fill, a.text.fill, b.text.fill, m); jump } else { inks_met(mut s.text.fill, a.text.fill, b.text.fill, mine, m, lab) },
+        "stroke" => if a.text.stroke_from != b.text.stroke_from { let jump: Met = pick_one(mut s.text.stroke_from, a.text.stroke_from, b.text.stroke_from, m); let _ = pick_one(mut s.text.stroke, a.text.stroke, b.text.stroke, m); jump } else { inks_met(mut s.text.stroke, a.text.stroke, b.text.stroke, mine, m, lab) },
+        "text-stroke" => worst(nums(mut s.text.rim, a.text.rim, b.text.rim, m, 0.0), worst(inks_met(mut s.text.rim_ink, a.text.rim_ink, b.text.rim_ink, mine, m, false), inks_met(mut s.text.letters, a.text.letters, b.text.letters, mine, m, lab))),
+        "box-shadow" => shadows_met(mut s.shadows, a.shadows, b.shadows, m, lab),
+        "text-shadow" => shadows_met(mut s.text.shadows, a.text.shadows, b.text.shadows, m, lab),
+        "filter" => filters_met(mut s.filters, a.filters, b.filters, m),
+        "backdrop-filter" => filters_met(mut s.backdrop, a.backdrop, b.backdrop, m),
+        "clip-path" => shapes_met(mut s.clip, a.clip, b.clip, m),
+        "clip" => shapes_met(mut s.old_clip, a.old_clip, b.old_clip, m),
+        "width" => sized_met(mut s, a, b, 0, m), "min-width" => sized_met(mut s, a, b, 1, m), "max-width" => sized_met(mut s, a, b, 2, m),
+        "height" => sized_met(mut s, a, b, 3, m), "min-height" => sized_met(mut s, a, b, 4, m), "max-height" => sized_met(mut s, a, b, 5, m),
+        "flex-basis" => { s.from_none = if m.q >= 0.5 { b.from_none } else { a.from_none }; sized_met(mut s, a, b, 6, m) },
+        "flex-grow" => nums(mut s.grow, a.grow, b.grow, m, 0.0),
+        "flex-shrink" => nums(mut s.shrink, a.shrink, b.shrink, m, 0.0),
+        "aspect-ratio" => {
+            if a.ratio <= 0.0 || b.ratio <= 0.0 || a.soft_ratio != b.soft_ratio { let x: (f64, bool) = (0.0, false); let out: Met = pick_one(mut x, (a.ratio, a.soft_ratio), (b.ratio, b.soft_ratio), m); s.ratio = x.0; s.soft_ratio = x.1; return out }
+            s.soft_ratio = a.soft_ratio
+            if a.ratio == b.ratio { s.ratio = a.ratio; return .Same }
+            s.ratio = std.f64.exp(summed_up(std.f64.ln(a.ratio), std.f64.ln(b.ratio), m))
+            .Mixed
+        },
+        "row-gap" => sizes_met(mut s.gap[0], a.gap[0], b.gap[0], m, true),
+        "column-gap" => sizes_met(mut s.gap[1], a.gap[1], b.gap[1], m, true),
+        "outline-width" => nums(mut s.outline, a.outline, b.outline, m, 0.0),
+        "outline-offset" => nums(mut s.outline_offset, a.outline_offset, b.outline_offset, m),
+        "column-rule-width" => nums(mut s.rule, a.rule, b.rule, m, 0.0),
+        "column-width" => sizes_met(mut s.column_width, a.column_width, b.column_width, m, true),
+        "column-count" => if a.column_count == 0.0 || b.column_count == 0.0 { pick_one(mut s.column_count, a.column_count, b.column_count, m) } else { let out: Met = nums(mut s.column_count, a.column_count, b.column_count, m, 1.0); s.column_count = std.f64.round(s.column_count); out },
+        "order" => { let v: f64 = 0.0; let out: Met = nums(mut v, a.order.to_f64(), b.order.to_f64(), m); s.order = std.f64.floor(v + 0.5).to_i64(); out },
+        "z-index" => { let (.Some(x), .Some(y)) = (a.z, b.z) else { return pick_one(mut s.z, a.z, b.z, m) }; let v: f64 = 0.0; let out: Met = nums(mut v, x.to_f64(), y.to_f64(), m); s.z = .Some(std.f64.floor(v + 0.5).to_i64()); out },
+        "orphans" => counts_met(mut s.text.orphans, a.text.orphans, b.text.orphans, m), "widows" => counts_met(mut s.text.widows, a.text.widows, b.text.widows, m),
+        "background-position" => places_met(mut s.back.places, a.back.places, b.back.places, m),
+        "background-size" => back_sizes_met(mut s.back.sizes, a.back.sizes, b.back.sizes, m),
+        "background-image" => pick_one(mut s.back.pics, a.back.pics, b.back.pics, m),
+        "background-repeat" => pick_one(mut s.back.repeats, a.back.repeats, b.back.repeats, m),
+        "background-origin" => pick_one(mut s.back.origins, a.back.origins, b.back.origins, m),
+        "background-clip" => pick_one(mut s.back.clips, a.back.clips, b.back.clips, m),
+        "background-attachment" => pick_one(mut s.back.holds, a.back.holds, b.back.holds, m),
+        "background-blend-mode" => pick_one(mut s.back.mixes, a.back.mixes, b.back.mixes, m),
+        "mask" => masks_met(mut s, a, b, m),
+        "object-position" => two_sizes(mut s.fit_at, a.fit_at, b.fit_at, m),
+        "transform-origin" => { s.pivot_z = summed_up(a.pivot_z, b.pivot_z, m); worst(two_sizes(mut s.pivot, a.pivot, b.pivot, m), if a.pivot_z == b.pivot_z { .Same } else { .Mixed }) },
+        "perspective-origin" => two_sizes(mut s.eye, a.eye, b.eye, m),
+        "perspective" => if a.afar < 0.0 || b.afar < 0.0 { pick_one(mut s.afar, a.afar, b.afar, m) } else { nums(mut s.afar, a.afar, b.afar, m, 0.0) },
+        "grid-template-columns" => tracks_met(mut s.columns, a.columns, b.columns, m),
+        "grid-template-rows" => tracks_met(mut s.rows, a.rows, b.rows, m),
+        "offset" => trails_met(mut s.trail, a.trail, b.trail, m),
+        "display" => shown_met(mut s.display, a.display, b.display, m, "none"),
+        "visibility" => {
+            if a.text.visibility == b.text.visibility { s.text.visibility = a.text.visibility.clone(); return .Same }
+            if a.text.visibility != "visible" && b.text.visibility != "visible" { return pick_one(mut s.text.visibility, a.text.visibility, b.text.visibility, m) }
+            s.text.visibility = if m.q <= 0.0 { a.text.visibility.clone() } else if m.q >= 1.0 { b.text.visibility.clone() } else { "visible" }
+            .Mixed
+        },
+        "content-visibility" => shown_met(mut s.reveal, a.reveal, b.reveal, m, "hidden"),
+        "d" | "spots" => spots_met(mut s, a, b, m),
+        _ => between_letters(name, mut s, a, b, m, lab),
+    }
+}
+
+
+priv fn counts_met(mut to: u64, a: u64, b: u64, m: Mix) -> Met { let v: f64 = 0.0; let out: Met = nums(mut v, a.to_f64(), b.to_f64(), m, 1.0, 1e9); to = std.f64.floor(v + 0.5).to_u64(); out }
+
+/// The sizes with a `calc-size()` or `stretch` in them only jump.
+priv fn sized_met(mut s: Style, a: Style, b: Style, which: u64, m: Mix) -> Met {
+    let (x, y): (Size, Size) = match which { 0 => (a.width, b.width), 1 => (a.min_width, b.min_width), 2 => (a.max_width, b.max_width), 3 => (a.height, b.height), 4 => (a.min_height, b.min_height), 5 => (a.max_height, b.max_height), _ => (a.basis, b.basis) }
+    let (p, q): (Vec<Sum>, Vec<Sum>) = ([z.clone() for z in a.sums if z.which == which], [z.clone() for z in b.sums if z.which == which])
+    let (f, g): (bool, bool) = (which < 6 && a.fills[std.num.min(which, 5)], which < 6 && b.fills[std.num.min(which, 5)])
+    let v: Size = ZERO
+    let out: Met = if p.len() + q.len() > 0 || f || g { pick_one(mut v, x, y, m) } else { sizes_met(mut v, x, y, m, true) }
+    if out == .Same && (p != q || f != g) { out = .Jumped }
+    let late: bool = m.over > 0 || m.q >= 0.5
+    s.sums.retain { (z: Sum) -> bool => z.which != which }
+    for z in if late { q } else { p } { s.sums.push(z.clone()) }
+    if which < 6 { s.fills[which] = if late { g } else { f } }
+    match which { 0 => { s.width = v }, 1 => { s.min_width = v }, 2 => { s.max_width = v }, 3 => { s.height = v }, 4 => { s.min_height = v }, 5 => { s.max_height = v }, _ => { s.basis = v } }
+    out
+}
+
+@inline(never)
+priv fn masks_met(mut s: Style, a: Style, b: Style, m: Mix) -> Met {
+    if a.mask == b.mask || a.mask.len() != 1 || b.mask.len() != 1 { return pick_one(mut s.mask, a.mask, b.mask, m) }
+    let (x, y): (Layers, Layers) = (a.mask[0].clone(), b.mask[0].clone())
+    let out: Layers = if m.q >= 0.5 { y.clone() } else { x.clone() }
+    let met: Met = worst(places_met(mut out.places, x.places, y.places, m), back_sizes_met(mut out.sizes, x.sizes, y.sizes, m))
+    s.mask = [move out]
+    x.places = []; y.places = []; x.sizes = []; y.sizes = []
+    if x == y { met } else { .Jumped }
+}
+
+@inline(never)
+priv fn trails_met(mut to: Vec<Trail>, a: Vec<Trail>, b: Vec<Trail>, m: Mix) -> Met {
+    if a == b || a.len() != 1 || b.len() != 1 { return pick_one(mut to, a, b, m) }
+    let out: Trail = b[0].clone()
+    let ok: Met = .Mixed
+    ok = worst(ok, sizes_met(mut out.far, a[0].far, b[0].far, m))
+    ok = worst(ok, two_sizes(mut out.from, a[0].from, b[0].from, m))
+    out.turn = summed_up(a[0].turn, b[0].turn, m)
+    out.angle = summed_up(a[0].angle, b[0].angle, m)
+    if a[0].way != b[0].way { ok = worst(ok, shapes_met(mut out.way, a[0].way, b[0].way, m)) }
+    if ok == .Jumped || a[0].follows != b[0].follows || a[0].start != b[0].start { return pick_one(mut to, a, b, m) }
+    to = [move out]
+    .Mixed
+}
+
+priv fn dashes_met(mut to: Vec<Size>, a: Vec<Size>, b: Vec<Size>, m: Mix) -> Met {
+    if a == b || a.len() == 0 || b.len() == 0 { return pick_one(mut to, a, b, m) }
+    let many: u64 = a.len()
+    while many % b.len() != 0 && many < 1000 { many += a.len() }
+    let out: Vec<Size> = []
+    for k in 0..many { let v: Size = ZERO; let _ = sizes_met(mut v, a[k % a.len()], b[k % b.len()], m, true); out.push(v) }
+    to = move out
+    .Mixed
+}
+
+/// Where the shapes of a drawing are, each by its own name.
+@inline(never)
+priv fn spots_met(mut s: Style, a: Style, b: Style, m: Mix) -> Met {
+    if a.spots == b.spots || a.spots.len() != b.spots.len() { return pick_one(mut s.spots, a.spots, b.spots, m) }
+    let out: Vec<Placing> = []
+    for x in a.spots {
+        let found: bool = false
+        for y in b.spots { if x.name == y.name {
+            found = true
+            let at: Size = ZERO
+            if sizes_met(mut at, x.at, y.at, m) == .Jumped { return pick_one(mut s.spots, a.spots, b.spots, m) }
+            let path: str = y.path.clone()
+            if x.path != y.path { let .Some(p) = paths_mixed(x.path, y.path, m) else { return pick_one(mut s.spots, a.spots, b.spots, m) }; path = p }
+            out.push(Placing { name: x.name.clone(), at, path })
+        } }
+        if !found { return pick_one(mut s.spots, a.spots, b.spots, m) }
+    }
+    s.spots = move out
+    .Mixed
+}
+
+/// What is about text, and all that only jumps.
+@inline(never)
+priv fn between_letters(name: str, mut s: Style, a: Style, b: Style, m: Mix, lab: bool) -> Met {
+    let _ = lab
+    let x: view TextStyle = a.text
+    let y: view TextStyle = b.text
+    match name {
+        "font-size" => nums(mut s.text.size, x.size, y.size, m, 0.0),
+        "font-weight" => nums(mut s.text.weight, x.weight, y.weight, m, 1.0, 1000.0),
+        "font-stretch" => nums(mut s.text.stretch, x.stretch, y.stretch, m, 0.0),
+        "line-height" => match (x.line, y.line) {
+            (.Times(p), .Times(q)) => { let v: f64 = 0.0; let out: Met = nums(mut v, p, q, m, 0.0); s.text.line = .Times(v); out },
+            (.Px(p), .Px(q)) => { let v: f64 = 0.0; let out: Met = nums(mut v, p, q, m, 0.0); s.text.line = .Px(v); out },
+            (.Times(p), .Px(q)) => { let v: f64 = 0.0; let out: Met = nums(mut v, p * x.size, q, m, 0.0); s.text.line = .Px(v); if p * x.size == q { .Mixed } else { out } },
+            (.Px(p), .Times(q)) => { let v: f64 = 0.0; let out: Met = nums(mut v, p, q * y.size, m, 0.0); s.text.line = .Px(v); if p == q * y.size { .Mixed } else { out } },
+            _ => pick_one(mut s.text.line, x.line, y.line, m),
+        },
+        "letter-spacing" => sizes_met(mut s.text.letter_gap, x.letter_gap, y.letter_gap, m),
+        "word-spacing" => sizes_met(mut s.text.word_gap, x.word_gap, y.word_gap, m),
+        "text-indent" => sizes_met(mut s.text.indent, x.indent, y.indent, m),
+        "tab-size" => nums(mut s.text.tab, x.tab, y.tab, m, 0.0),
+        "border-spacing" => { let v: [f64; 2] = [0.0, 0.0]; let out: Met = worst(nums(mut v[0], x.border_gap[0], y.border_gap[0], m, 0.0), nums(mut v[1], x.border_gap[1], y.border_gap[1], m, 0.0)); s.text.border_gap = v; out },
+        "fill-opacity" => nums(mut s.text.fill_opacity, x.fill_opacity, y.fill_opacity, m, 0.0, 1.0),
+        "stroke-opacity" => nums(mut s.text.stroke_opacity, x.stroke_opacity, y.stroke_opacity, m, 0.0, 1.0),
+        "stop-opacity" => nums(mut s.stop_opacity, a.stop_opacity, b.stop_opacity, m, 0.0, 1.0),
+        "flood-opacity" => nums(mut s.flood_opacity, a.flood_opacity, b.flood_opacity, m, 0.0, 1.0),
+        "stroke-width" => nums(mut s.text.stroke_width, x.stroke_width, y.stroke_width, m, 0.0),
+        "stroke-miterlimit" => nums(mut s.text.miter, x.miter, y.miter, m, 0.0),
+        "stroke-dashoffset" => sizes_met(mut s.text.dash_from, x.dash_from, y.dash_from, m),
+        "stroke-dasharray" => dashes_met(mut s.text.dash, x.dash, y.dash, m),
+        "baseline-shift" => if a.base_word != b.base_word { let jump: Met = pick_one(mut s.base_word, a.base_word, b.base_word, m); let _ = pick_one(mut s.base_shift, a.base_shift, b.base_shift, m); jump } else { sizes_met(mut s.base_shift, a.base_shift, b.base_shift, m) },
+        "vertical-align" => {
+            if (a.vertical == "length" || a.vertical == "baseline") && (b.vertical == "length" || b.vertical == "baseline") && a.vertical != b.vertical || (a.vertical == "length" && b.vertical == "length") {
+                let (p, q): (Size, Size) = (if a.vertical == "length" { a.raise } else { ZERO }, if b.vertical == "length" { b.raise } else { ZERO })
+                s.vertical = "length"
+                return sizes_met(mut s.raise, p, q, m)
+            }
+            pick_one(mut s.vertical, a.vertical, b.vertical, m)
+        },
+        "text-decoration-thickness" => sizes_met(mut s.decoration_width, a.decoration_width, b.decoration_width, m, true),
+        "text-underline-offset" => sizes_met(mut s.text.underline_offset, x.underline_offset, y.underline_offset, m),
+        "font-variation-settings" => axes_met(mut s.text.vary, x.vary, y.vary, m),
+        "font-family" => pick_one(mut s.text.family, x.family, y.family, m),
+        "font-style" => {
+            if x.slant.starts_with("oblique") && y.slant.starts_with("oblique") && x.slant != y.slant { let (p, q): (f64, f64) = (lean_of(x.slant), lean_of(y.slant)); s.text.slant = "oblique ${short(summed_up(p, q, m))}deg"; return .Mixed }
+            pick_one(mut s.text.slant, x.slant, y.slant, m)
+        },
+        "font-variant" => {
+            let v: Vec<str> = []
+            let out: Met = pick_one(mut v, [x.numeric.clone(), x.joins.clone(), x.caps.clone(), x.east.clone(), x.raised.clone(), x.alternates.clone()], [y.numeric.clone(), y.joins.clone(), y.caps.clone(), y.east.clone(), y.raised.clone(), y.alternates.clone()], m)
+            s.text.numeric = v[0].clone(); s.text.joins = v[1].clone(); s.text.caps = v[2].clone(); s.text.east = v[3].clone(); s.text.raised = v[4].clone(); s.text.alternates = v[5].clone()
+            out
+        },
+        "font-kerning" => pick_one(mut s.text.kern, x.kern, y.kern, m), "font-feature-settings" => pick_one(mut s.text.features, x.features, y.features, m), "font-optical-sizing" => pick_one(mut s.text.optical, x.optical, y.optical, m),
+        "font-size-adjust" => pick_one(mut s.text.adjust, x.adjust, y.adjust, m),
+        "position" => pick_one(mut s.position, a.position, b.position, m), "float" => pick_one(mut s.float, a.float, b.float, m), "clear" => pick_one(mut s.clear, a.clear, b.clear, m), "box-sizing" => pick_one(mut s.sizing, a.sizing, b.sizing, m),
+        "overflow-x" => pick_one(mut s.overflow[0], a.overflow[0], b.overflow[0], m), "overflow-y" => pick_one(mut s.overflow[1], a.overflow[1], b.overflow[1], m),
+        "flex-direction" => pick_one(mut s.direction, a.direction, b.direction, m), "flex-wrap" => pick_one(mut s.flex_wrap, a.flex_wrap, b.flex_wrap, m),
+        "align-items" => pick_one(mut s.align_items, a.align_items, b.align_items, m), "align-self" => pick_one(mut s.align_self, a.align_self, b.align_self, m), "align-content" => pick_one(mut s.align_content, a.align_content, b.align_content, m),
+        "justify-items" => pick_one(mut s.justify_items, a.justify_items, b.justify_items, m), "justify-self" => pick_one(mut s.justify_self, a.justify_self, b.justify_self, m), "justify-content" => pick_one(mut s.justify_content, a.justify_content, b.justify_content, m),
+        "text-align" => pick_one(mut s.text.align, x.align, y.align, m), "text-align-last" => pick_one(mut s.text.align_last, x.align_last, y.align_last, m), "text-transform" => pick_one(mut s.text.transform, x.transform, y.transform, m),
+        "white-space" => { let v: (str, bool) = ("", false); let out: Met = pick_one(mut v, (x.space.clone(), x.nowrap), (y.space.clone(), y.nowrap), m); s.text.space = v.0.clone(); s.text.nowrap = v.1; out },
+        "text-wrap" => pick_one(mut s.text.wrap, x.wrap, y.wrap, m), "word-break" => pick_one(mut s.text.word_break, x.word_break, y.word_break, m), "overflow-wrap" => pick_one(mut s.text.over_wrap, x.over_wrap, y.over_wrap, m), "hyphens" => pick_one(mut s.text.hyphens, x.hyphens, y.hyphens, m),
+        "pointer-events" => pick_one(mut s.text.deaf, x.deaf, y.deaf, m), "direction" => pick_one(mut s.text.rtl, x.rtl, y.rtl, m), "unicode-bidi" => pick_one(mut s.bidi, a.bidi, b.bidi, m), "quotes" => pick_one(mut s.text.quotes, x.quotes, y.quotes, m),
+        "list-style-type" => pick_one(mut s.text.list_type, x.list_type, y.list_type, m), "list-style-position" => pick_one(mut s.text.list_position, x.list_position, y.list_position, m), "list-style-image" => pick_one(mut s.text.list_image, x.list_image, y.list_image, m),
+        "border-collapse" => pick_one(mut s.text.collapse, x.collapse, y.collapse, m), "caption-side" => pick_one(mut s.text.caption_side, x.caption_side, y.caption_side, m), "empty-cells" => pick_one(mut s.text.empty_cells, x.empty_cells, y.empty_cells, m), "image-rendering" => pick_one(mut s.text.grain, x.grain, y.grain, m),
+        "text-decoration-line" => pick_one(mut s.decoration, a.decoration, b.decoration, m), "text-decoration-style" => pick_one(mut s.decoration_style, a.decoration_style, b.decoration_style, m), "outline-style" => pick_one(mut s.outline_style, a.outline_style, b.outline_style, m), "text-overflow" => pick_one(mut s.ellipsis, a.ellipsis, b.ellipsis, m),
+        "object-fit" => pick_one(mut s.fit, a.fit, b.fit, m), "mix-blend-mode" => pick_one(mut s.blend, a.blend, b.blend, m), "isolation" => pick_one(mut s.isolation, a.isolation, b.isolation, m), "resize" => pick_one(mut s.resize, a.resize, b.resize, m),
+        "transform-style" => pick_one(mut s.solid, a.solid, b.solid, m), "border-image" => pick_one(mut s.edging, a.edging, b.edging, m), "content" => pick_one(mut s.content, a.content, b.content, m), "counters" => pick_one(mut s.counters, a.counters, b.counters, m),
+        "corner-shape" => { let out: Met = .Same; for k in 0..4 { out = worst(out, nums(mut s.bend[k], a.bend[k], b.bend[k], m)) }; out },
+        "column-fill" => pick_one(mut s.column_fill, a.column_fill, b.column_fill, m), "column-span" => pick_one(mut s.span_all, a.span_all, b.span_all, m), "column-rule-style" => pick_one(mut s.rule_style, a.rule_style, b.rule_style, m),
+        "grid-auto-flow" => pick_one(mut s.flow, a.flow, b.flow, m), "grid-auto-columns" => tracks_met(mut s.auto_columns, a.auto_columns, b.auto_columns, m), "grid-auto-rows" => tracks_met(mut s.auto_rows, a.auto_rows, b.auto_rows, m),
+        "grid-template-areas" => pick_one(mut s.areas, a.areas, b.areas, m), "grid-lines" => { let out: Met = pick_one(mut s.lines, a.lines, b.lines, m); worst(out, pick_one(mut s.line_names, a.line_names, b.line_names, m)) },
+        "shape-outside" => pick_one(mut s.wrap, a.wrap, b.wrap, m), "vector-effect" => pick_one(mut s.steady, a.steady, b.steady, m),
+        "clip-rule" => pick_one(mut s.text.clip_even, x.clip_even, y.clip_even, m), "fill-rule" => pick_one(mut s.text.even, x.even, y.even, m), "stroke-linecap" => pick_one(mut s.text.line_cap, x.line_cap, y.line_cap, m), "stroke-linejoin" => pick_one(mut s.text.line_join, x.line_join, y.line_join, m),
+        "markers" => pick_one(mut s.text.arrows, x.arrows, y.arrows, m), "paint-order" => pick_one(mut s.text.stroke_first, x.stroke_first, y.stroke_first, m), "text-anchor" => pick_one(mut s.text.anchor, x.anchor, y.anchor, m), "dominant-baseline" => pick_one(mut s.text.base, x.base, y.base, m),
+        "color-interpolation-filters" => pick_one(mut s.text.linear_filters, x.linear_filters, y.linear_filters, m),
+        _ => .Unknown,
+    }
+}
+
+/// How far a slanted letter leans, in degrees.
+priv fn lean_of(s: str) -> f64 { if s.len() > 8 { angle(s[8..s.len()].trim().clone(), Around {}) ?? 14.0 } else { 14.0 } }
+
+/// `font-variation-settings` with the same axes on both sides.
+priv fn axes_met(mut to: str, a: str, b: str, m: Mix) -> Met {
+    let (x, y): (Vec<str>, Vec<str>) = (split_top(a, ','), split_top(b, ','))
+    if a == b || x.len() != y.len() { return pick_one(mut to, a, b, m) }
+    let out: Vec<str> = []
+    for p in x {
+        let (u, had): (Vec<str>, bool) = (split_top(p, ' '), false)
+        for q in y {
+            let v: Vec<str> = split_top(q, ' ')
+            if u.len() != 2 || v.len() != 2 || u[0] != v[0] { continue }
+            let (.Some(k), .Some(l)) = (plain(u[1], Around {}), plain(v[1], Around {})) else { continue }
+            had = true
+            out.push("${u[0]} ${short(summed_up(k, l, m))}")
+        }
+        if !had { return pick_one(mut to, a, b, m) }
+    }
+    to = std.text.join(out, ", ")
+    .Mixed
+}
