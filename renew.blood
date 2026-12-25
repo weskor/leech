@@ -1,0 +1,197 @@
+/// Styles after a change. The new page is held against the one before it, element by element, and what no rule can see a difference in keeps its style.
+/// What an element hands down has a number (`Kept.look`): its kids are styled again only when that is another one.
+namespace leech
+
+/// What the rules of a page look at besides the element itself.
+struct Facts {
+    /// The parts of selectors that stand before the last, by what an element needs to have for them. When a change makes no difference to these, it makes none to what is in the element or behind it.
+    above: Map<str, Vec<Compound>> = Map.new(),
+    /// Whether any go by the element before.
+    next: bool = false,
+    nth: Vec<(i64, i64, bool, bool)> = [],
+    states: Vec<State> = [],
+    langs: bool = false,
+}
+
+priv fn has_part(f: Facts, key: str, one: Compound) -> bool {
+    let .Some(all) = f.above.get_view_str(key) else { return false }
+    for x in all.view_of() { if x == one { return true } }
+    false
+}
+
+@inline(never)
+priv fn add_part(mut f: Facts, simples: Vec<Simple>) {
+    let key: str = key_for(Selector { parts: [Compound { simples: simples.clone(), comb: ' ' }], pseudo: "", spec: 0, odd: "" })
+    let one: Compound = Compound { simples: simples.clone(), comb: ' ' }
+    if has_part(f, key, one) { return }
+    let at: u64 = f.above.ensure(key.clone(), [])
+    f.above.push_at(at, move one)
+}
+
+priv fn note_facts(mut f: Facts, sels: Vec<Selector>, lists: Vec<Vec<Selector>>) {
+    for i in 0..sels.len() { for k in 0..sels[i].parts.len() {
+        if sels[i].parts[k].comb is '+' | '~' { f.next = true }
+        // The last part of a list is about the element that the list is about.
+        if k + 1 < sels[i].parts.len() { add_part(mut f, sels[i].parts[k].simples) }
+        for j in 0..sels[i].parts[k].simples.len() { note_one(mut f, sels[i].parts[k].simples[j], lists) }
+    } }
+}
+
+priv fn note_one(mut f: Facts, one: Simple, lists: Vec<Vec<Selector>>) {
+    match one {
+        .Is(l) | .Not(l) => note_facts(mut f, l, lists),
+        .Known { at, not: _ } => note_facts(mut f, lists[at.to_u64()], lists),
+        .Nth { a, b, last, of_type } => { let x: (i64, i64, bool, bool) = (a, b, last, of_type); if !f.nth.contains(x) { f.nth.push(x) } },
+        .State(v) => { let s: State = v; if !(s is .Hover | .Active | .Focused | .FocusSeen | .FocusIn | .Aimed | .Modal | .Popped | .Link | .Open | .Required | .Optional | .Checked) && !f.states.contains(s) { f.states.push(s) } },
+        .Lang(_) => { f.langs = true },
+        _ => {},
+    }
+}
+
+/// Which old element a new one is, when it still looks as it did (`Good`), has to be looked at by itself (`Own`), or with all that is in it (`Whole`).
+@derive(Copy, Eq)
+priv enum Same { Good, Own, Whole }
+
+/// Whether a part of a selector that stands before the last says something else of an element than it did.
+priv fn seen_apart(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32) -> bool {
+    let (a, b): (view Node, view Node) = (od.nodes[o.to_u64()], nd.nodes[n.to_u64()])
+    let keys: Vec<str> = ["*", b.tag.clone()]
+    for c in a.classes { keys.push(".$c") }
+    for c in b.classes { let k: str = ".$c"; if !keys.contains(k) { keys.push(k) } }
+    if a.attr("id") is .Some(id) { keys.push("#$id") }
+    if b.attr("id") is .Some(id) { let k: str = "#$id"; if !keys.contains(k) { keys.push(k) } }
+    for key in keys {
+        let .Some(all) = f.above.get_view_str(key) else { continue }
+        for c in all.view_of() { if match_simples(od, op, c.simples, o, 0, NO_NODE) != match_simples(nd, np, c.simples, n, 0, NO_NODE) { return true } }
+    }
+    false
+}
+
+priv fn same_attrs(a: Vec<Attr>, b: Vec<Attr>) -> bool {
+    if a.len() != b.len() { return false }
+    for k in 0..a.len() { if a[k].name != b[k].name || a[k].value != b[k].value { return false } }
+    true
+}
+
+priv fn fits_nth(s: Spot, a: i64, b: i64, last: bool, of_type: bool) -> bool {
+    let at: i64 = (if of_type { if last { s.type_last } else { s.type_nth } } else if last { s.last } else { s.nth }).to_i64()
+    if a == 0 { at == b } else { (at - b) % a == 0 && (at - b) / a >= 0 }
+}
+
+/// What an element is itself, and how rules see it by what is around it.
+priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32) -> bool {
+    let (i, k): (u64, u64) = (o.to_u64(), n.to_u64())
+    let (a, b): (view Node, view Node) = (od.nodes[i], nd.nodes[k])
+    if a.bits != b.bits || a.full != b.full || a.line != b.line || a.marks != b.marks || (a.kids.len() == 0) != (b.kids.len() == 0) || !same_attrs(a.attrs, b.attrs) { return false }
+    for r in f.nth { if fits_nth(op.spots[i], r.0, r.1, r.2, r.3) != fits_nth(np.spots[k], r.0, r.1, r.2, r.3) { return false } }
+    for s in f.states { if in_state(od, a, o, s) != in_state(nd, b, n, s) { return false } }
+    for j in 0..np.known.len() { if op.known[j][i] != np.known[j][k] { return false } }
+    for text in np.has.keys() { if np.has.get_view_str(text) is .Some(now) { if op.has.get_view_str(text) is .Some(was) { if was[i] != now[k] { return false } } } }
+    for text in np.nth.keys() { if np.nth.get_view_str(text) is .Some(now) { if op.nth.get_view_str(text) is .Some(was) { if was[i] != now[k] { return false } } } }
+    // These go by what is in them, or beside them.
+    !(b.tag == "bdi" || b.attr("dir") == .Some("auto") || (b.tag == "img" && nd.nodes[b.parent.to_u64()].tag == "picture"))
+}
+
+/// Goes through the new page. The answer has the old element for each new one, and how much of it is as it was; nothing when all has to be styled again.
+priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: Vec<u32>, now: Vec<u32>) -> Option<Vec<Same>> {
+    let most: u32 = 0
+    for k in was { if k != NO_NODE && k > most { most = k } }
+    let old: Vec<u32> = Vec.filled<u32>(most.to_u64() + 1, NO_NODE)
+    for i in 0..was.len() { if was[i] != NO_NODE { old[was[i].to_u64()] = i.to_u32() } }
+    let out: Vec<Same> = Vec.filled<Same>(nd.nodes.len(), .Whole)
+    // Those behind which the elements beside them have to be looked at too.
+    let pushes: Vec<bool> = if f.next { Vec.filled<bool>(out.len(), false) } else { [] }
+    for i in 1..out.len() {
+        let n: view Node = nd.nodes[i]
+        if n.tag == "" { continue }
+        let k: u32 = i.to_u32()
+        let o: u32 = if now[i] == NO_NODE || now[i] > most { NO_NODE } else { old[now[i].to_u64()] }
+        let kept: bool = o != NO_NODE && od.nodes[o.to_u64()].tag == n.tag && was[od.nodes[o.to_u64()].parent.to_u64()] == now[n.parent.to_u64()]
+        let how: Same = if !kept || (n.parent != 0 && out[n.parent.to_u64()] == .Whole) { .Whole } else if alike_itself(od, op, nd, np, f, o, k) { .Good } else { .Own }
+        if n.parent == 0 && how != .Good { return .None }
+        if how == .Own && (seen_apart(od, op, nd, np, f, o, k) || (f.langs && od.nodes[o.to_u64()].attr("lang") != n.attr("lang"))) { how = .Whole }
+        if f.next {
+            let (a, b): (u32, u32) = (if kept { op.spots[o.to_u64()].before } else { NO_NODE }, np.spots[i].before)
+            let changed: bool = kept && (if a == NO_NODE || b == NO_NODE { a != b } else { was[a.to_u64()] != now[b.to_u64()] || pushes[b.to_u64()] })
+            if changed { how = .Whole }
+            pushes[i] = how == .Whole
+        }
+        out[i] = how
+    }
+    .Some(move out)
+}
+
+/// The same cascade for the page as it is now: `was` and `now` say which element is which, by numbers that stay.
+fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u32>) -> Cascade {
+    let plain: bool = me.lasting && !od.split() && !nd.split() && me.sheet.zones.len() == 0 && !me.by_place && was.len() == od.nodes.len() && now.len() == nd.nodes.len() && me.scopes.len() < 20_000 + 4 * nd.nodes.len() && me.marks.len() < 10_000
+    let flags: [bool; 4] = [me.by_font, me.by_place, me.zooms, me.by_room]
+    let (rem, rlh): (f64, f64) = (me.around.rem, me.around.rlh)
+    let places: Places = std.mem.replace(mut me.places, Places { spots: [] })
+    let twins: Vec<Twin> = std.mem.take(mut me.twins)
+    let twin_at: Map<u64, u32> = std.mem.replace(mut me.twin_at, Map.new())
+    let kept: Map<u64, Kept> = std.mem.replace(mut me.kept, Map.new())
+    let marks: Map<str, u64> = std.mem.replace(mut me.marks, Map.new())
+    let scopes: Vec<Scope> = std.mem.take(mut me.scopes)
+    let whole: Map<str, bool> = std.mem.replace(mut me.whole, Map.new())
+    let looks: u64 = me.looks
+    let faces: Vec<Font> = std.mem.take(mut me.faces)
+    let zeros: Vec<f64> = std.mem.take(mut me.zeros)
+    let lasting: bool = me.lasting
+    let new: Cascade = Cascade.over(nd, move me.reading())
+    new.lasting = lasting
+    new.keeping = lasting
+    new.names = now.clone()
+    new.whole = move whole
+    new.looks = looks
+    new.faces = move faces
+    new.zeros = move zeros
+    if !plain || flags != [new.by_font, new.by_place, new.zooms, new.by_room] { return move new }
+    if new.read.facts is .None {
+        let f: Facts = Facts {}
+        for r in new.sheet.rules { note_facts(mut f, r.sels, new.sheet.lists) }
+        new.read.facts = .Some(move f)
+    }
+    let .Some(facts) = std.mem.replace(mut new.read.facts, .None) else { return move new }
+    let all: Option<Vec<Same>> = compare_pages(od, places, nd, new.places, facts, was, now)
+    new.read.facts = .Some(move facts)
+    let .Some(how) = move all else { return move new }
+    // What is gone, and what has to be made again as a whole.
+    let there: Set<u32> = Set.new()
+    for i in 0..how.len() { if now[i] != NO_NODE && how[i] != .Whole { let _ = there.insert(now[i]) } }
+    for k in was { if k != NO_NODE && !there.contains(k) { for p in 0u64..8 { let _ = kept.remove(k.to_u64() * 8 + p) } } }
+    for i in 0..how.len() { if how[i] == .Own { for p in 0u64..8 { let key: u64 = now[i].to_u64() * 8 + p; if move kept.remove(key) is .Some(k) { k.stale = true; kept.insert(key, move k) } } } }
+    for i in 0..twins.len() { twins[i].slot = NO_NODE }
+    new.twins = move twins
+    new.twin_at = move twin_at
+    new.kept = move kept
+    new.marks = move marks
+    new.scopes = move scopes
+    new.around.rem = rem
+    new.around.rlh = rlh
+    move new
+}
+
+/// The same cascade for another layout of the same page.
+fn Cascade.again(mut me: Cascade) {
+    let said: Vec<Problem> = std.mem.take(mut me.sheet.problems)
+    for k in 0..me.read.odd + me.read.told { me.sheet.problems.push(said[k].clone()) }
+    me.said = Set.new()
+    me.holders.clear()
+    me.held = Map.new()
+    me.last.clear()
+    me.shapes_left = MAX_SHAPES
+    me.dashes_left = MAX_DASHES
+    me.effects_left = MAX_EFFECTS
+    me.watched = false
+    me.won.clear()
+    me.slots.clear()
+    for i in 0..me.twins.len() { me.twins[i].slot = NO_NODE }
+    me.keeping = me.lasting
+}
+
+/// Two sets of custom properties that say the same, in the same place.
+priv fn same_scope(a: Scope, b: Scope) -> bool {
+    if a.up != b.up || a.names != b.names || a.own.len() != b.own.len() { return false }
+    for k in a.own.keys() { if a.own.get_view_str(k) is .Some(x) { if b.own.get_view_str(k) is .Some(y) { if x != y { return false } } else { return false } } }
+    true
+}
