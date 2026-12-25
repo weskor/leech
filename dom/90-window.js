@@ -109,7 +109,8 @@ function turn() {
   }
   if (idle.length && !soon.length) { const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
   // What changed sets off, and gets its time.
-  n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
+  // What stands behind a script that has yet to come does not move before it did.
+  if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
   if (soon.length || idle.length) return t0;
   let next = timers.length ? timers[0].at : -1;
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);

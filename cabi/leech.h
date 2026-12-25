@@ -105,6 +105,11 @@ bool leech_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
    leech_live_load. They are not fit for keys and secrets. */
 bool leech_live_seed(uint64_t handle, uint64_t seed);
 
+/* Whether transitions and animations move with the time, as they do unless this says otherwise; then leech_live_run asks to
+   be called again every 16 ms while something moves. Without motion the page is told so (`prefers-reduced-motion: reduce`),
+   and all that would move stands where it ends. Stays that way for the pages that follow. */
+bool leech_live_motion(uint64_t handle, bool on);
+
 /* Takes a page, the address it came from, and a window. Its scripts start right away. Fonts stay. */
 bool leech_live_load(uint64_t handle, const uint8_t *html, size_t len, const uint8_t *url, size_t url_len, double width, double height);
 bool leech_live_resize(uint64_t handle, double width, double height);

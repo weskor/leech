@@ -49,7 +49,7 @@ function makeMotion() {
     out.p = n.ease(t.easing, turned ? 1 - one : one, (out.phase === 'before' && !turned) || (out.phase === 'after' && turned));
     return out;
   }
-  const farOf = s => computed(s.effect[S].t, nowOf(s), speed(s) < 0);
+  const farOf = s => s.effect ? computed(s.effect[S].t, nowOf(s), speed(s) < 0) : { phase: 'idle', p: null, nth: null, active: null, end: 0, long: 0 };
 
   // ── keyframes ──
 
@@ -254,7 +254,8 @@ function makeMotion() {
     get id() { return this[S].id; } set id(v) { this[S].id = String(v); }
     get effect() { return this[S].effect; }
     set effect(v) { const s = this[S]; if (v === s.effect) return; if (v !== null && !(v instanceof AnimationEffect)) refuse('that is no effect'); if (s.effect) { drop(s); s.effect[S].by = null; } if (v && v[S].by) v[S].by.effect = null; s.effect = v; if (v) v[S].by = this; ends(s, false, false); wake(s); put(s); }
-    get timeline() { return this[S].clock; } set timeline(v) { const s = this[S]; if (v === s.clock) return; const at = nowOf(s); s.clock = v; if (v === null) { s.hold = at; } else if (at !== null && s.start !== null) setNow(s, at); ends(s, false, false); }
+    get timeline() { return this[S].clock; }
+    set timeline(v) { const s = this[S]; if (v === s.clock) return; if (v !== null && !(v instanceof AnimationTimeline)) refuse('that is no timeline'); calm(); s.clock = v; if (s.start !== null) s.hold = null; if (v && s.wait) starting.push(s); ends(s, false, false); wake(s); put(s); }
     get startTime() { return fresh(this).start; }
     set startTime(v) { const s = fresh(this); if (v !== null) { v = +v; if (!Number.isFinite(v)) refuse('a time is a number'); } calm(); const at = nowOf(s); apply(s); s.start = v; if (v !== null) { if (s.rate !== 0) s.hold = null; } else s.hold = at; s.prev = null; if (s.wait) settled(s); ends(s, true, false); wake(s); put(s); }
     get currentTime() { const s = fresh(this); if (!s.wait) calm(); return nowOf(s); } set currentTime(v) { const s = fresh(this); calm(); seek(s, v); }
@@ -277,7 +278,7 @@ function makeMotion() {
       if (s.wait && s.start !== null) { if (s.wait === 'pause') s.hold = null; settled(s); }
       wake(s); ends(s, true, true); put(s);
     }
-    reverse() { const s = fresh(this); if (!s.clock) wrongState('it has no timeline'); calm(); const had = s.next; s.next = -speed(s); try { play(s, true); } catch (e) { s.next = had; throw e; } }
+    reverse() { const s = fresh(this); if (!s.clock) wrongState('it has no timeline'); calm(); const had = s.next; s.next = 0 - speed(s); try { play(s, true); } catch (e) { s.next = had; throw e; } }
     updatePlaybackRate(v) {
       const s = fresh(this), was = stateOf(s); v = +v; if (!Number.isFinite(v)) refuse('a rate is a number'); calm();
       const free = s.start === null || !s.clock ? null : (time - s.start) * s.rate; s.next = v; if (s.wait) return;
@@ -286,9 +287,15 @@ function makeMotion() {
     persist() { const s = this[S]; s.stays = true; if (s.gone) { s.gone = false; wake(s); put(s); } }
     commitStyles() {
       const s = fresh(this), e = s.effect && s.effect[S]; if (!e || !e.at) return;
-      if (e.code) bad('a pseudo-element has no `style`', 'NoModificationAllowedError'); if (!e.at.isConnected) wrongState('the element is not on the page');
-      if (farOf(s).p === null) return;
+      if (e.code || !e.at.style) bad('it has no `style`', 'NoModificationAllowedError'); if (!e.at.isConnected) wrongState('the element is not on the page');
+      for (let x = e.at; x; x = x.parentElement) if (G.getComputedStyle(x).display === 'none') wrongState('the element is not shown');
+      // As it is with those below it, and at its end also when it does not stay there.
+      const own = computed({ ...e.t, fill: 'both' }, nowOf(s), speed(s) < 0).p; if (own === null) return;
+      const at = spot(e, true), rows = [];
+      for (const x of [...new Set([...at.all, s])].sort(order)) { const p = x === s ? own : farOf(x).p; if (p !== null) steps(x.effect[S], p, rank(x) === 0, rows); if (x === s) break; }
+      n.moveSet(e.at, 0, rows); at.sent = null;
       const css = G.getComputedStyle(e.at), all = [...tracksOf(e).keys()].map(k => [k, css.getPropertyValue(k)]);
+      send(e.at, 0, at);
       for (const [k, v] of all) if (v !== '') e.at.style.setProperty(k, v);
     }
   }
@@ -330,7 +337,7 @@ function makeMotion() {
   function tell(s, gone) {
     const e = s.effect[S], c = s.css, at = nowOf(s), f = gone ? { phase: 'idle', long: lasts(e.t) } : computed(e.t, at, speed(s) < 0), was = s.was, t = e.t, long = f.long;
     let now = f.phase; if (c.kind === 't' && s.wait && (was === 'idle' || was === 'before') && now === 'active' && at <= Math.max(0, t.delay)) now = 'before';
-    const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: x / 1000, pseudoElement: PSEUDO[e.code] }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => fire(e.at, type, o, kinds[C])]); };
+    const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: x / 1000, pseudoElement: PSEUDO[e.code], animation: s.me }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => fire(e.at, type, o, kinds[C])]); };
     const place = x => s.start === null || s.rate === 0 ? time : s.start + x / s.rate, A = place(t.delay), Z = place(t.delay + long);
     if (c.kind === 't') {
       if (was === 'idle' && now !== 'idle') on('transitionrun', from, s.start ?? time);
@@ -354,7 +361,7 @@ function makeMotion() {
   // A frame: the time goes on, and what happened by then is told, the oldest first.
   function step(t) {
     time = t; settle();
-    for (const s of [...live]) { if (!s.wait) ends(s, false, false); if (s.css) tell(s, false); put(s); if (!s.wait && !s.css?.at && stateOf(s) === 'finished' && farOf(s).p === null) live.delete(s); else if (s.css?.kind === 'a' && stateOf(s) === 'finished' && farOf(s).p === null) live.delete(s); }
+    for (const s of [...live]) { if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s); }
     replace();
     if (done.size && running.size === 0) { done = new Map(); tidy(); }
     n.jobs();
@@ -377,10 +384,11 @@ function makeMotion() {
     if (queue.length || starting.length) return 0;
     let next = -1; const at = t => { next = next < 0 ? t : Math.min(next, t); };
     for (const s of live) {
-      if (s.still || s.wait || stateOf(s) !== 'running' || s.rate === 0 || !s.effect) continue;
+      if (s.wait || !s.effect) continue;
       const t = s.effect[S].t, c = farOf(s), now = nowOf(s), long = c.long;
+      if (s.css && s.was !== c.phase && now !== null) return 0;
+      if (s.still || stateOf(s) !== 'running' || s.rate === 0) continue;
       if (c.phase === 'active') return 0;
-      if (s.css && s.was !== c.phase) return 0;
       const goal = s.rate > 0 ? (c.phase === 'before' ? Math.max(0, t.delay) : c.end) : c.phase === 'after' ? Math.max(0, t.delay + long) : 0;
       if (goal !== Infinity) at(time + (goal - now) / s.rate);
     }
@@ -411,6 +419,8 @@ function makeMotion() {
   }
   const stop = s => { cancel(s); off(s); };
   function turn([, el, code, name, met, was, now, to]) {
+    // What an animation holds does not change by what is under it.
+    for (const s of spots.get(el)?.[code]?.all ?? []) if (rank(s) > 0 && farOf(s).p !== null && tracksOf(s.effect[S]).has(name)) return;
     let r = transit(el, code, name); if (r && stateOf(r) === 'finished') { tell(r, false); r = undefined; }
     const m = n.runsOn(el, code, name), can = m && Math.max(m[0], 0) + m[1] > 0 && (met || m[3]);
     if (r) {
@@ -460,7 +470,7 @@ function makeMotion() {
     calm(); slow = new Map();
     for (const row of rows) try {
       const [what, el, code] = row;
-      if (what === 0) { for (const s of [...running.get(el) ?? []]) if (s.effect[S].code === code) stop(s); const l = acting.get(el); if (l && l[code]) { for (const s of l[code]) { cancel(s); s.css.at = false; } l[code] = []; if (l.every(x => !x || !x.length)) acting.delete(el); } if (code === 0) done.delete(el); }
+      if (what === 0) { for (const s of [...running.get(el) ?? []]) if (s.effect[S].code === code) stop(s); const l = acting.get(el); if (l && l[code]) { for (const s of l[code]) { if (stateOf(s) === 'finished' && s.was === 'after') drop(s); else cancel(s); s.css.at = false; } l[code] = []; if (l.every(x => !x || !x.length)) acting.delete(el); } if (code === 0) done.delete(el); }
       else if (what === 1) { for (const s of [...running.get(el) ?? []]) if (s.effect[S].code === code && !n.runsOn(el, code, s.css.name)) stop(s); const l = done.get(el); if (l) done.set(el, l.filter(x => x[0] !== code || n.runsOn(el, code, x[1]))); }
       else if (what === 2) turn(row);
       else act(el, code, row[3]);
