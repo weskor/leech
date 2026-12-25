@@ -226,11 +226,13 @@ Done:
 - `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:target`, `:modal` and `:popover-open` go by `Node.bits`, which only a `Doc` sets.
 - `url.blood`: addresses by the steps of the URL standard, and what one part of them becomes when it is set (`Url.with`). Names of hosts in other letters become `xn--`; which characters a name may have goes by the tables of `js/letters_data.blood`, not by a table for names.
 - `dom/52-sheets.js`: the rules of sheets as scripts see and change them. A rule keeps its text until somebody asks what is in it. The declarations of one hang on an element that is nowhere (`cssrule`, or `cssface` where any name goes). What was changed is written to the tree before the next layout (`writeSheets`).
+- `dom/76-intl.js`: `Intl` and the `toLocale…` functions: English in full; of Dutch, German, French, Spanish, Italian and Portuguese numbers, money, dates, lists and plurals; Greenwich and fixed offsets only. What else is asked for is
+  said. A comment `// later: NAMES` above a function in `dom/*.js` has `bench/dom.pl` pack its body as a text that is read at the first call; NAMES are what it takes from the shared scope.
 - `js/`: a JavaScript engine by itself, a package that knows nothing of pages. `lex` and `parse` give leaves, `code` finds what belongs to which scope, `emit` writes steps for a machine with a stack, `run` runs them, `flow` has what
   stops half way (generators, `await`, promises), `module` scripts and modules, `heap` all values with their hidden shapes and the cleaning up. Values are numbers of places in the heap (`Val`), so whatever is in the hands of
   Blood code while a script can run has to be on the stack or `held`. The library is in `lib_*`, `regex`, `letters`, `big`, `view` and `proxy`: a comment `/// js: PATH LENGTH` right above a function declares it, and
   `perl bench/natives.pl > js/natives.blood` has to be run after that. The host is a trait (`Host`); work is counted in `Engine.fuel`. `js/run`: `leech-js run FILE`, `leech-js module FILE`.
-  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl`, `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
+  Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
 - `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
@@ -394,10 +396,12 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 `eval` (and was `with`, which came after), the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Calls take about as long as in Node without its compiler, loops over numbers four times as long.
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
-driven by the same clicks and keys as Chromium: the console and the markup are the same on all but Chart.js, which needs `Intl`, D3, where an attribute stands in another place, and a line of React's about its tools.
+driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
 Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,632 and 2,355, `dom/ranges` 40,064 and 37, `dom/traversal` 1,598 and 12,
 `selection` 33,520 and 159, `dom/events` 583 and 134, `html/dom` 56,226 and 6,516 (6,040 of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 3,697 and 1,135, `custom-elements` 2,667 and 1,975 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
 `shadow-dom` 1,884 and 6,917 (nearly all `getHTML`), `domparsing` 274 and 2,362 (nearly all new ways to stream and to clean markup). `url` 8,921 and 301, `css/cssom` 3,246 and 644, `css/cssom-view` 865 and 858. `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
+
+Of `Intl`: of `intl402` in test262, for the classes that are here, 664 pass, 196 fail and 65 are left out. Of 16,000 random cases beside Node 26 880 differ, most of them with a report.
 
 Of canvases: 5,200 random scripts of 3 to 9 steps on 100 by 100, with every mode, clips, shadows, filters, gradients, patterns and text, against Chromium's pixels without hinting: 49 have more than 20 pixels off by over a quarter of the
 scale, allowing a shift of one pixel, 12 more than 100. Those looked at were Chromium leaving the standard: it draws nothing for an empty shape where `copy` and the like have to clear, goes on elsewhere after `closePath` on a single point, and puts a dot at a line that goes

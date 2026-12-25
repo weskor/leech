@@ -70,7 +70,17 @@ my $src = '';
 for my $file (sort glob 'dom/*.js') {
   open my $f, '<', $file or die $file;
   # Comments that have a line for themselves and the space before a line do nothing for a machine.
-  while (<$f>) { next if m{^\s*//} || /^\s*$/; s/^\s+//; $src .= $_ }
+  # Below `// later: NAMES` stands a function that is seldom needed: its lines go along as a text, read at the first call, with the NAMES it takes from this scope.
+  my ($later, $body);
+  while (<$f>) {
+    if (m{^// later: (.+)$}) { $later = $1; next }
+    if (defined $later && !defined $body && /^function (\w+)\(\) \{$/) { $src .= "function $1() { return new Later("; $body = ''; next }
+    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $body =~ s/([\\'])/\\$1/g; $body =~ s/\n/\\n/g; $src .= "'$names', '$body')($names); }\n"; undef $later; undef $body; next }
+    next if m{^\s*//} || /^\s*$/;
+    s/^\s+//;
+    if (defined $body) { $body .= $_ } else { $src .= $_ }
+  }
+  die "$file: what comes later has no end" if defined $later;
 }
 $src =~ s/([\\"])/\\$1/g; $src =~ s/\$/\$\$/g; $src =~ s/\n/\\n/g; $src =~ s/\t/\\t/g;
 print "/// The scripts of dom/*.js, one after the other.\nconst DOM_SCRIPT: str = \"$src\"\n";
