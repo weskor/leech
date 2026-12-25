@@ -98,10 +98,6 @@ pub struct Frame {
     drop: f64 = 0.0,
     /// The box around it trims its first or its last line, which are those of this one.
     trim: [bool; 2] = [false, false],
-    /// The columns are made by anonymous boxes in this one, as something in it spans them all.
-    spread: bool = false,
-    /// How high these columns may be, for one of those anonymous boxes.
-    left_over: f64 = HUGE,
     /// What `line-clamp` on a box around it leaves of its lines, 0 for all; `stops` when the last line is in it, and `veiled` when it comes after.
     limit: u64 = 0,
     stops: bool = false,
@@ -335,11 +331,26 @@ pub struct Flow {
     roped: Vec<Roped> = [],
     /// Table cells whose text was put at their top because they go on in another column, and how far it moved.
     lifted: Vec<(u32, f64)> = [],
+    talls: Vec<Tall> = [],
     /// How boxes are parted over columns, and the lines in the gaps of boxes.
     pieces: Vec<Pieces> = [],
     ruled: Vec<Vec<GapLine>> = [],
     /// How much the boxes keep free at the end of which column, for their edge below.
-    kept: Map<u32, (f64, f64)> = Map.new(),
+    kept: Map<u32, (f64, u64)> = Map.new(),
+    /// Where columns stand, and how many boxes were looked at to find out. What is known of boxes with columns and of those in them: what is in
+    /// them (`mark_inside`), where they stand among the columns, the box whose columns they lie across, and those out of the flow that are cut too.
+    plans: Vec<Pillars> = [],
+    cut_work: u64 = 0,
+    avoids: bool = false,
+    broad: Map<u32, Spread> = Map.new(),
+    inside: Map<u32, u8> = Map.new(),
+    spots: Map<u32, Moored> = Map.new(),
+    across: Map<u32, u32> = Map.new(),
+    loose: Set<u32> = Set.new(),
+    /// How far a box out of the flow starts below its place in the flow, and how high it is.
+    reached: Map<u32, (f64, f64)> = Map.new(),
+    foresees: bool = false,
+    deepest: f64 = 0.0,
     /// The text of pseudo-elements that count or quote.
     made: Map<u64, str> = Map.new(),
     /// The numbers of the items of every list that was asked for one.
@@ -391,6 +402,8 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     lay_guests(d, mut f, vw, vh)
     tie_all(d, mut f, vw, vh)
     if f.regrown > 0 { drop_old(mut f) }
+    forget_columns(mut f, 0)
+    f.plans.clear()
     join_torn(mut f)
     lead_all(d, mut f)
     for k in 0..f.stuck.len() { f.stuck[k].ends = scroll_ends(f, f.stuck[k].id) }
@@ -518,7 +531,6 @@ priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<u32>, move kids:
     if boxes || blocks { kids = wrap_runs(mut f, id, kids, boxes) }
     // They are drawn in this order too.
     if boxes { for k in kids { if f.look(k).order != 0 { kids = by_order(f, kids); break } } }
-    if in_columns(f, id) && blocks { kids = part_by_spans(mut f, id, kids) }
     f.frames[id.to_u64()].kids = move kids
     for side in 0..2 { if trims(f, id, side) { hand_trim(mut f, id, side) } }
     if is_table(f, id) { ready_table(d, mut f, id) }
@@ -1836,7 +1848,7 @@ priv fn outer_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if alone(f.look(id)) && !is_table(f, id) { return bare_spans(f, id) }
     let (lo, hi) = spans_inside(d, mut f, id)
-    if in_columns(f, id) { spans_of_columns(f.look(id), lo, hi) } else { (lo, hi) }
+    if in_columns(f, id) { spans_of_columns(d, mut f, id, lo, hi) } else { (lo, hi) }
 }
 
 /// The same for a box that does not go by what is in it: what it says itself, or its columns when they are empty.
@@ -1845,7 +1857,7 @@ priv fn bare_spans(f: Flow, id: u32) -> (f64, f64) {
     let own: f64 = f.look(id).intrinsic[0]
     if own > 0.0 { return (own, own) }
     if is_grid(f.look(id).display) { let w: f64 = empty_grid(f, id)[0]; return (w, w) }
-    if in_columns(f, id) { spans_of_columns(f.look(id), 0.0, 0.0) } else { (0.0, 0.0) }
+    if in_columns(f, id) { width_of_columns(f, id, 0.0, 0.0) } else { (0.0, 0.0) }
 }
 
 /// The height of a box with `contain: size`, without its edges.
@@ -2038,7 +2050,7 @@ priv fn block_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let aside: [f64; 2] = [0.0, 0.0]
     for n in 0..f.frames[id.to_u64()].kids.len() {
         let k: u32 = f.frames[id.to_u64()].kids[n]
-        if f.frames[k.to_u64()].out { continue }
+        if f.frames[k.to_u64()].out || (f.look(k).span_all && spanned_by(f, k) != NO_NODE) { continue }
         let (a, b) = outer_spans(d, mut f, k)
         lo = std.f64.max(lo, a)
         if !widen_by(f, id, k, b, mut hi, mut aside) { aside = [0.0, 0.0] }
@@ -2296,6 +2308,7 @@ priv fn let_go(mut f: Flow, id: u32, from: [u64; 2]) {
     let one: view Frame = f.frames[id.to_u64()]
     if (one.mark != NO_NODE && one.mark.to_u64() >= from[1]) || (one.mark_box != NO_NODE && one.mark_box.to_u64() >= from[0]) || (one.legend != NO_NODE && one.legend.to_u64() >= from[0]) { return }
     f.frames.truncate(from[0])
+    forget_columns(mut f, from[0])
     while f.movers.len() > 0 && f.movers[f.movers.len() - 1].0.to_u64() >= from[0] { f.movers.truncate(f.movers.len() - 1) }
     f.styles.truncate(from[1])
     f.faces.truncate(from[1])
@@ -2590,6 +2603,7 @@ priv fn lay_blocks(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f
         let k: u32 = f.frames[id.to_u64()].kids[n]
         if floats(f, k) { lay_beside(d, mut f, k, cw, ch); stack_float(d, mut f, id, k, g[0]); continue }
         if f.frames[k.to_u64()].out { stack_out(mut f, id, k, g[0]); continue }
+        if f.look(k).span_all && spanned_by(f, k) != NO_NODE { stack_across(d, mut f, id, k, mut g[0]); continue }
         if f.floats.len() > 0 || (!shuts(f, k) && bears(mut f, k)) { stack_beside(d, mut f, id, k, mut g[0]) } else { stack_one(d, mut f, id, k, mut g[0]) }
         if f.frames[k.to_u64()].stops { cut = g[0].y }
     }
@@ -2677,6 +2691,27 @@ priv fn stack_near(mut f: Flow, k: u32, mut g: Stack, n: Near) {
     stand(mut g, n.told, is_table(f, k))
 }
 
+/// A box over all columns is as wide as they are together, and takes no room among what is in them.
+@inline(never)
+priv fn stack_across(d: Dom, mut f: Flow, id: u32, k: u32, mut g: Stack) {
+    let owner: u32 = spanned_by(f, k)
+    let cw: f64 = if f.broad.get_cloned(owner) is .Some(b) { b.cw } else { g.cw }
+    // It comes below all floats before it.
+    if !(g.start && g.top) { g.y += g.gap.value() }
+    g.gap = Meet {}
+    for q in f.floats { g.y = std.f64.max(g.y, q.y + q.h - f.at[1] - g.e.t) }
+    let held: Vec<Floated> = std.mem.take(mut f.floats)
+    let (low, at): (f64, [f64; 2]) = (f.low, f.at)
+    f.low = NO_LOW
+    let own: Vec<Stack> = stack_begin(f, Edges { t: 0.0, b: 0.0, ..g.e }, cw, g.ch, false, false)
+    let ask: ToLay = stack_ask(d, mut f, id, k, own[0])
+    let _ = lay(d, mut f, k, ask.w, ask.h, ask.room)
+    f.floats = move held
+    f.low = low
+    f.at = at
+    f.frames[k.to_u64()].y = g.e.t + g.y
+}
+
 /// Goes on below a block that stands at `y`. The lines of a table are never the last ones of what is around it.
 priv fn stand(mut g: Stack, told: Flowed, table: bool) {
     if told.first > NO_BASE && g.out.first <= NO_BASE { g.out.first = g.e.t + g.y + told.first }
@@ -2703,11 +2738,6 @@ priv fn stack_ask(d: Dom, mut f: Flow, id: u32, k: u32, g: Stack) -> ToLay {
     if f.look(k).fills[3] || f.look(k).fills[4] || f.look(k).fills[5] { fill_down(mut kh, mut room, f, id, k, g.e, m) }
     // A block that only holds lines is not there for percentages.
     if f.frames[i].node == NO_NODE && f.frames[i].what == .Block { room.base = ch }
-    if f.frames[id.to_u64()].spread {
-        let most: f64 = std.f64.min(ch ?? HUGE, px_or(f.look(id).max_height, ch ?? -1.0, HUGE))
-        let left: f64 = if most < HUGE { std.f64.max(1.0, most - g.y - g.gap.value()) } else { HUGE }
-        if f.frames[i].left_over != left { f.frames[i].left_over = left; f.frames[i].asked_w = -1.0 }
-    }
     ToLay { id: k, w, h: kh, room }
 }
 
@@ -4218,15 +4248,24 @@ priv fn settle_one(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, mut block: Pa
         if ties && f.now != id { f.late.push(Late { id, ox, oy, around }); return false }
         let fixed: bool = f.look(id).position == "fixed"
         let by: Part = if fixed { window_or(mut f, id, vw, vh) } else { block }
+        let berth: Option<Moored> = if ties { .None } else { berth_of(f, by.frame) }
         if area_in(f, own_of(f, by.frame), id) is .Some(a) {
-            by = Part { x: if starts_right(f, by.frame) { by.x + by.w - a[0] - a[2] } else { by.x + a[0] }, y: by.y + a[1], w: a[2], h: a[3], ..by }
+            // Of a grid that is cut over columns only a piece is left by now: its part is one of the whole.
+            let (mw, mh): (f64, f64) = if berth is .Some(at) { (f.frames[by.frame.to_u64()].w - at.w, f.frames[by.frame.to_u64()].h - at.h) } else { (0.0, 0.0) }
+            by = Part { x: if starts_right(f, by.frame) { by.x + by.w - mw - a[0] - a[2] } else { by.x + a[0] }, y: by.y + a[1], w: a[2] + mw, h: a[3] + mh, ..by }
         }
-        if ties { place_tied(d, mut f, id, ox, oy, by) } else { let _ = place_out(d, mut f, id, ox, oy, by, .None) }
+        // Where it would have stood is of no use to what goes by it.
+        let own: Option<Moored> = if f.spots.len() > 0 { f.spots.get_cloned(id) } else { Option.None }
+        if own is .Some(_) { let _ = f.spots.remove(id) }
+        if ties { place_tied(d, mut f, id, ox, oy, by) }
+        else if berth is .Some(at) { place_loose_in(d, mut f, id, ox, oy, by, at, own) }
+        else { if f.plans.len() > 0 { say_whole(d, mut f, id, by.frame) }; let _ = place_out(d, mut f, id, ox, oy, by, .None) }
     } else {
         if f.look(id).position == "sticky" && f.frames[i].what == .Inline && f.frames[i].node != NO_NODE { f.css.say(d.nodes[f.frames[i].node.to_u64()].line, "`position: sticky` on an inline element is not supported") }
         if f.look(id).position == "sticky" && !(f.frames[i].what is .Text | .Inline) { f.stuck.push(Stuck { id, x: 0.0, y: 0.0, ends: [0.0, 0.0] }) }
         f.frames[i].x += ox
         f.frames[i].y += oy
+        if f.across.get_cloned(id) is .Some(up) { f.frames[i].x = across_from(f, id, up) }
         if f.look(id).position == "relative" && f.frames[i].what != .Inline {
             let (x, y) = shift_of(f, id)
             f.frames[i].x += x
@@ -4235,7 +4274,7 @@ priv fn settle_one(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, mut block: Pa
     }
     let x: f64 = f.frames[i].x
     let y: f64 = f.frames[i].y
-    if f.frames[i].what == .Inline && f.frames[i].hold is .None && holds_out(f.look(id)) { if ends_in_lines(f, id, ox, oy) is .Some(p) { f.frames[i].hold = .Some(p) } }
+    if f.frames[i].what == .Inline && f.frames[i].hold is .None && holds_out(f.look(id)) && berth_of(f, id) is .None { if ends_in_lines(f, id, ox, oy) is .Some(p) { f.frames[i].hold = .Some(p) } }
     let s: view Style = f.look(id)
     if keeps_in(f, id, false) {
         block = if f.frames[i].hold is .Some(p) { p } else { Part { frame: id, x: x + s.border[3], y: y + s.border[0], w: f.frames[i].w - s.border[3] - s.border[1], h: f.frames[i].h - s.border[0] - s.border[2], first: true, last: true } }
@@ -4255,7 +4294,7 @@ priv fn shift_of(f: Flow, id: u32) -> (f64, f64) {
     let e: Edges = edges(f.look(k), one.asked_for[3])
     // Rows and what is around them have only the height they ask for.
     let high: f64 = if one.known < 0.0 && f.look(k).display.starts_with("table-") { px_of(f.look(k).height, .None) ?? -1.0 } else { one.known }
-    moved_by(f, id, std.f64.max(0.0, one.w - e.l - e.r), high)
+    moved_by(f, id, std.f64.max(0.0, (if one.pieces > 0 { f.pieces[one.pieces.to_u64() - 1].wide } else { one.w }) - e.l - e.r), high)
 }
 
 /// The same for a block `w` wide and `h` high; below zero when that hangs on what is inside, and then percentages do nothing.

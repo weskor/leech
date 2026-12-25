@@ -109,9 +109,10 @@ Done:
   for the page unscrolled only: Chromium chooses again while scrolling. That goes without a report.
 - `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
   along a line. A page gets 100,000 steps of a pixel for lines along shapes (`slides`), then a report. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
-- `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
-  and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are parted too: between their lines, rows and items, and the head of a table with `break-inside: avoid`
-  stands on top of every column (`Frame.again`). `column-height` and `column-wrap` let columns go on in a row below (`RowPlan`).
+- `columns.blood`: `columns`, `column-fill`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one long column, then cut and moved: `all_of` goes over it to measure, and once more with `Cutting.real` to place. Columns that are balanced get higher by the least that was missing (`Cutting.low`) as long as a break is unwanted (`bad`)
+  or there are too many (`full`). Flex, grid, tables and floats are parted too, and the head of a table with `break-inside: avoid` stands on top of every column (`Frame.again`). Borders and padding are never parted; a margin is cut off at the end of a column, but goes on in grids and flex columns. A box over two columns is painted once per piece.
+- `slots.blood`: the columns themselves (`Pillars`: slots, rows, boxes over all columns). `column-height` and `column-wrap` let columns go on in a row below. Columns in columns are only asked for their height (`is_held`) and cut when those around them are. `mark_inside` says what is in a box, so that most are passed over whole; `foresee` may not nest (`Flow.foresees`). Boxes out of the flow go by the long column and are cut after it (`cut_loose`); `column-span` works at any depth.
+  Reported: `text-box` on a box with columns (only the first and last are trimmed), boxes placed by one that is parted, lines in the gaps of parted flex boxes and grids, floats that go on with lines beside them, boxes that go by a torn inline element, `overflow-x: clip` by itself.
 - `gap.blood`: lines in the gaps of columns, grids and flex boxes: `column-rule`, `row-rule`, `rule`, `rule-break`, `rule-overlap`. `rule-inset` and `-visibility-items` only with their first value.
 - An inline element with an effect (`filter`, `mask`, `clip-path`, `opacity`, `mix-blend-mode`, `z-index` ..) is drawn as one thing over all its lines, out of the block that holds them: `paint_apart` in `clip.blood`, `drawn_by` in `paint.blood`.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
@@ -124,7 +125,7 @@ Done:
   `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths by Chromium's steps (`Wish`), `<col>`, `table-layout: fixed`, spans,
   shared borders, captions, and rows and cells for what stands loose in a table.
 - `repeat.blood`: `box-decoration-break: clone` on inline boxes, by putting the ends in as cells of their own. On purpose different: a line leaves room for both ends, as the standard
-  says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
+  says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns inline boxes are always sliced (blocks are not).
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
   What counts in a list is what is drawn as an item, whatever element it is, as in Chromium (`count_items`), so that asks for the styles of a list before its boxes are there. A marker stands beside the first line, so it moves with floats before the item (`pushed_by_floats`). `::before` and `::after` can be items, with the number 0.
@@ -206,7 +207,7 @@ Done:
   cut off at its box.
 - The sides of a border (`border_side`) meet along the line from the outer corner to the inner one. Sides of one colour are drawn as one, and where two colours share a pixel their shares add up to one, so nothing shines through. Of 480 random boxes with four different sides 82
   are off, those looked at by a few pixels or by where dashes start.
-- Percentages in padding and margins go by the block around it, also when painting: `Frame.refer` keeps that width, and `pads(f, id)`, `refer_of` and `settled_style` answer with it. Use those, never `edges(s, 0.0)`. `columns.blood` and `gap.blood` do not yet.
+- Percentages in padding and margins go by the block around it, also when painting: `Frame.refer` keeps that width, and `pads(f, id)`, `refer_of` and `settled_style` answer with it. Use those, never `edges(s, 0.0)`.
 - Text is painted line by line, in each line first the boxes of its inline elements (`parts_shown`, `paint_piece`), so a line lies over the one before it. A line with a box that can reach back over the text before it (`leans_back`) is painted box by box (`paint_leaning`).
 - `z-index` counts for boxes with a `position` and for items of flex boxes and grids only. `contain: paint` cuts off as `overflow: clip` does. `contain: style` keeps counters, quotation marks and the numbers of lists to itself (`Made.fence`).
 - A box that begins at its right or bottom (`goes_back` in `snap.blood`: `dir=rtl`, `row-reverse`, `column-reverse`, `wrap-reverse`) is scrolled by numbers below 0. Ask `scroll_span` for from where to where, and never hold against 0. 160 random ones gave the numbers of Chromium.
@@ -434,6 +435,9 @@ Of flex boxes, grids and tables in columns, on 25 December 2026: of 1,080 random
 the height of the columns. Of 432 random paragraphs with effects on inline elements one has more than 60 of its 20,000 pixels off by a third of the scale, allowing a shift of one pixel; of 432 boxes with lines in their gaps none, and of 420
 drawings with lines under, over and through text 4.
 
+Of columns in web-platform-tests, on 25 December 2026, reference tests passed and failed, whether the Chromium of this machine passes them or not: `css-multicol` 378 and 82 (293 and 167 before), `css-break` 747 and 299 (413 and 633), `css-gaps` 127 and 417 (most of those reported). Of 540 random pages of columns 243 have a box off (332 before): text 10 of 60, cards 12, tables 16, floats 27,
+boxes out of the flow 31, over all columns 31, flex 34, mixed 35, grids 47. Many of these were looked at while fixing. Known differences: items that stick out of grid rows, balancing steps a pixel apart, tables with captions or a height of their own.
+
 Of lines along shapes: 1,200 random boxes with a float of 21 shapes, half with a margin, borders and round corners too: 69 are off, most of them by a pixel or less, as Chromium takes `path()` and `shape()` by
 whole pixels and this does not. Of `corner-shape`: 80 random boxes looked at beside Chromium's; the dashes on bent borders start somewhere else.
 
@@ -635,4 +639,6 @@ and net, providers supplied by the host, a very fast cold start.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
 - `./check.sh` runs a dozen test builds side by side. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
 - `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
+- What `slots.blood` knows of frames (`Flow.broad`, `spots`, `across`, `loose`, `inside`) is let go in `forget_columns`: a new map that points at frames has to go in there.
+- The last line of a block can hold nothing but what is out of the flow (`hollow_rest`): it has no height and doesn't count for `widows`.
 - Reports must be true: say what was measured, where, and what was not tried.

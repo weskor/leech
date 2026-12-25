@@ -1,0 +1,576 @@
+/// Where columns stand. All that is in the columns of a box is one long column at first (see `columns.blood`), and a `Pillars` says
+/// which part of that each column shows and where. Columns in columns have a plan of their own: a row of them for every column
+/// around them. A box over all columns stands between two rows.
+namespace leech
+
+/// A column: where it starts and ends in the long one, and where its corner is, seen from that of the outermost columns. Then in
+/// which column it stands itself.
+@derive(Copy)
+priv struct Slot { priv from: f64, priv to: f64, priv x: f64, priv y: f64, priv over: u64 = 0, priv tight: bool = false }
+
+/// Columns beside each other: the first of them, how many there are, how high they may be and how high they are shown.
+@derive(Copy)
+priv struct RowPlan { priv first: u64, priv used: u64 = 0, priv high: f64, priv shown: f64 = 0.0, priv x: f64, priv y: f64, priv over: u64, priv tight: bool = false }
+
+/// A box over all columns: the first column after it, and where it stands in the columns around.
+@derive(Copy)
+priv struct Spanned { priv frame: u32, priv next: u64, priv y: f64, priv over: u64, priv cut: Option<Cutout> = .None, priv by: Option<Cutting> = .None }
+
+/// The columns of a box: `step` from one to the next, `root` the box with the outermost ones and `outer` the plan around this one.
+priv struct Pillars { priv slots: Vec<Slot> = [], priv rows: Vec<RowPlan>, priv spans: Vec<Spanned> = [], priv step: f64 = 0.0, priv root: u32 = NO_NODE, priv outer: u64 = NO_PLAN }
+
+priv const NO_PLAN: u64 = u64.MAX
+/// More columns than this are not made for one box.
+priv const MOST_COLUMNS: u64 = 5_000
+/// So many boxes are looked at for a page to find out how high columns have to be.
+priv const MOST_CUT: u64 = 20_000_000
+
+/// What is known of a box with columns once it is laid out as one: how wide it is inside, how high what is in it, how high that may be,
+/// what is above it, and the height that percentages refer to.
+@derive(Copy)
+priv struct Spread { priv cw: f64, priv long: f64, priv limit: f64, priv top: f64, priv known: f64 }
+
+priv fn broad_of(f: Flow, id: u32) -> Spread { f.broad.get_cloned(id) ?? Spread { cw: 0.0, long: 0.0, limit: HUGE, top: 0.0, known: 0.0 } }
+
+/// Where a box stands in the long column that others may go by: its plan and column there, how far down it starts, its size in one
+/// piece, and the corner of the box around its pieces. An inline box starts `dx` further than the leftmost of its lines.
+@derive(Copy)
+priv struct Moored { priv plan: u64, priv col: u64, priv y: f64, priv w: f64, priv h: f64, priv x0: f64, priv y0: f64, priv dx: f64 = 0.0 }
+
+/// That of a box that boxes out of the flow go by, when those are to be cut along with it.
+priv fn berth_of(f: Flow, k: u32) -> Option<Moored> { if f.spots.len() == 0 || !(can_part(f, k) || f.frames[k.to_u64()].what == .Inline) { Option.None } else { f.spots.get_cloned(k) } }
+
+/// A piece of a box in one column: its corner, seen from that of the box, how high it is and how much of the box came before it.
+@derive(Copy)
+priv struct Slice { priv x: f64, priv y: f64, priv h: f64, priv at: f64 }
+
+/// How a box that goes on in the next column is painted: as one that is `whole` high, a part of it in each column.
+priv struct Pieces { priv wide: f64, priv whole: f64, priv list: Vec<Slice> }
+
+/// Column `col` of a plan. There are always more to the side of the last.
+priv fn slot(mut f: Flow, p: u64, col: u64) -> Slot {
+    while f.plans[p].slots.len() <= col && f.plans[p].slots.len() < MOST_COLUMNS { add_slot(mut f, p) }
+    f.plans[p].slots[std.num.min(col, f.plans[p].slots.len() - 1)]
+}
+
+@inline(never)
+priv fn add_slot(mut f: Flow, p: u64) {
+    let n: u64 = f.plans[p].slots.len()
+    let r: RowPlan = f.plans[p].rows[f.plans[p].rows.len() - 1]
+    let from: f64 = if n > 0 { f.plans[p].slots[n - 1].to } else { 0.0 }
+    let more: f64 = if n + 1 >= MOST_COLUMNS { HUGE } else { r.high }
+    f.plans[p].slots.push(Slot { from, to: from + more, x: r.x + (n - r.first).to_f64() * f.plans[p].step, y: r.y, over: r.over, tight: r.tight })
+}
+
+/// The box with columns that `k` spans all of, if it does: nothing in between may keep to itself.
+priv fn spanned_by(f: Flow, k: u32) -> u32 {
+    if !f.look(k).span_all || f.frames[k.to_u64()].what != .Block || f.frames[k.to_u64()].out || floats(f, k) { return NO_NODE }
+    let up: u32 = f.frames[k.to_u64()].up
+    while up != NO_NODE {
+        if in_columns(f, up) { return up }
+        if !is_plain(f, up) || closed(f, up) || f.look(up).span_all || clips(f.look(up)) || holds_fixed(f.look(up)) { return NO_NODE }
+        up = f.frames[up.to_u64()].up
+    }
+    NO_NODE
+}
+
+/// Whether the columns of a box are cut together with others around them.
+priv fn is_held(f: Flow, id: u32) -> bool {
+    let k: u32 = id
+    while can_part(f, k) {
+        if f.frames[k.to_u64()].out { return f.loose.contains(k) }
+        let up: u32 = f.frames[k.to_u64()].up
+        if up == NO_NODE { return false }
+        if in_columns(f, up) { return true }
+        k = up
+    }
+    false
+}
+
+/// Remembers which boxes have something in them that has to be looked at when they are cut: 1 for columns and boxes over all of
+/// them, 2 for what is out of the flow or holds that, 4 for what sticks out below the box around it,
+/// 8 for a break that is asked for.
+@inline(never)
+priv fn mark_inside(mut f: Flow, id: u32) {
+    let next: Vec<u32> = [id]
+    f.avoids = false
+    while next.len() > 0 {
+        let k: u32 = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.what is .Text | .Break { continue }
+        if holds_on(f.look(k).break_before) || holds_on(f.look(k).break_after) { f.avoids = true }
+        let kind: u8 = if one.what == .Block && (in_columns(f, k) || spanned_by(f, k) != NO_NODE) { 1 } else { 0 }
+        if one.out || holds_out(f.look(k)) { kind += 2 }
+        if one.what == .Block && !one.out && k != id && one.up != NO_NODE && f.frames[one.up.to_u64()].what == .Block && one.y + one.h > f.frames[one.up.to_u64()].h + HAIR { kind |= 4 }
+        if one.lines.len() > 0 { let l: LineBox = one.lines[one.lines.len() - 1]; if l.y + l.h > one.h + HAIR { kind |= 4 } }
+        if k == id || one.what == .Inline || can_part(f, k) { for z in one.kids { next.push(z) } }
+        mark_up(mut f, k, kind, id)
+        if k != id && one.what == .Block { for after in [false, true] { if is_break(if after { f.look(k).break_after } else { f.look(k).break_before }) { let up: u32 = asked_in(f, k, id, after); mark_up(mut f, up, 8, id) } } }
+    }
+}
+
+/// The box in which a break is asked for by `k`: the one before the first box in another goes before that.
+@inline(never)
+priv fn asked_in(f: Flow, k: u32, id: u32, after: bool) -> u32 {
+    let (at, up): (u32, u32) = (k, f.frames[k.to_u64()].up)
+    while up != NO_NODE && up != id && passes_breaks(f, up) && kid_at_end(f, up, after) == at { at = up; up = f.frames[up.to_u64()].up }
+    up
+}
+
+priv fn mark_up(mut f: Flow, k: u32, kind: u8, id: u32) {
+    let up: u32 = k
+    while kind > 0 && up != NO_NODE {
+        let have: u8 = f.inside.get(up) ?? 0
+        let now: u8 = have | kind
+        if now == have { break }
+        f.inside.insert(up, now)
+        if up == id { break }
+        up = f.frames[up.to_u64()].up
+    }
+}
+
+/// Finds out how far down boxes out of the flow go that go by a box in these columns, as columns that are made as high as each other
+/// have to hold them too.
+@inline(never)
+priv fn foresee(d: Dom, mut f: Flow, id: u32) {
+    f.reached = Map.new()
+    // Not for columns in a box that is being laid out for this.
+    if f.foresees || f.look(id).column_fill != "balance" { return }
+    f.inside.clear()
+    mark_inside(mut f, id)
+    if ((f.inside.get(id) ?? 0) & 2) == 0 { return }
+    let all: Vec<u32> = [k for k in f.inside.keys() if f.frames[k.to_u64()].out && f.look(k).position == "absolute" && !waits_for(f.look(k))]
+    let found: Map<u32, (f64, f64)> = Map.new()
+    f.foresees = true
+    for k in all {
+        // Where the box around it is that it goes by, seen from that.
+        let (x, y): (f64, f64) = (0.0, 0.0)
+        let up: u32 = f.frames[k.to_u64()].up
+        while up != NO_NODE && up != id && !holds_out(f.look(up)) { x -= f.frames[up.to_u64()].x; y -= f.frames[up.to_u64()].y; up = f.frames[up.to_u64()].up }
+        if up == NO_NODE || up == id || f.frames[up.to_u64()].what != .Block || found.len() >= 1000 { continue }
+        let one: view Frame = f.frames[up.to_u64()]
+        let b: [f64; 4] = f.look(up).border
+        let (left, top, w, h): (f64, f64, f64, f64) = (f.frames[k.to_u64()].x, f.frames[k.to_u64()].y, f.frames[k.to_u64()].w, f.frames[k.to_u64()].h)
+        let block: Part = Part { frame: up, x: b[3], y: b[0], w: one.w - b[3] - b[1], h: one.h - b[0] - b[2], first: true, last: true }
+        let _ = place_out(d, mut f, k, -x, -y, block, .None)
+        found.insert(k, (f.frames[k.to_u64()].y + y - top, f.frames[k.to_u64()].h))
+        f.frames[k.to_u64()].x = left
+        f.frames[k.to_u64()].y = top
+        f.frames[k.to_u64()].w = w
+        f.frames[k.to_u64()].h = h
+        f.frames[k.to_u64()].asked_w = -1.0
+    }
+    f.reached = move found
+    f.foresees = false
+}
+
+/// How far a box out of the flow fills the columns whose place in the flow is at `y`.
+@inline(never)
+priv fn reach_out(mut f: Flow, mut c: Cutting, k: u32, y: f64, col: u64) {
+    if f.reached.get_cloned(k) is .Some(t) {
+        let (down, h): (f64, f64) = t
+        let (at, own): (f64, u64) = (y + down, col)
+        while own > 0 && at < slot(mut f, c.plan, own).from { own -= 1 }
+        while own + 1 < MOST_COLUMNS && at >= slot(mut f, c.plan, own).to - HAIR && at > slot(mut f, c.plan, own).from + HAIR { own += 1 }
+        let need: f64 = std.f64.min(h, least_of(f, k, HUGE, 0.0, 0))
+        let edge: f64 = low_of(mut f, c, own)
+        if at + need > edge + HAIR && at > slot(mut f, c.plan, own).from + HAIR { c.low = std.f64.min(c.low, at + need - edge); own += 1; at = slot(mut f, c.plan, own).from }
+        let _ = cut_ends(mut f, mut c, k, at, h, 0.0, own, own)
+    }
+}
+
+/// Lays out what is in columns as one long column, and cuts it.
+priv fn lay_columns(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
+    let (_, wide, _) = columns_in(f.look(id), at.cw)
+    f.broad.insert(id, Spread { cw: at.cw, long: 0.0, limit: HUGE, top: at.e.t, known: at.known ?? 0.0 })
+    let out: Flowed = if holds_text(f, id) { lay_lines(d, mut f, id, at.e, wide, at.known) } else { lay_blocks(d, mut f, id, at.e, wide, at.known, false, false) }
+    set_columns(d, mut f, id, at, out)
+}
+
+@inline(never)
+priv fn set_columns(d: Dom, mut f: Flow, id: u32, at: Inner, told: Flowed) -> Flowed {
+    let out: Flowed = told
+    let e: Edges = at.e
+    // What sticks out below is a float, and those are parted too.
+    if f.low > NO_LOW { out.h = std.f64.max(out.h, f.low - e.t); f.low = NO_LOW }
+    let limit: f64 = at.ch ?? HUGE
+    if px_of(f.look(id).max_height, at.known) is .Some(v) { limit = std.f64.min(limit, if f.look(id).sizing == "border-box" { std.f64.max(0.0, v - e.t - e.b) } else { v }) }
+    if px_of(f.look(id).min_height, at.known) is .Some(v) { limit = std.f64.max(limit, if f.look(id).sizing == "border-box" { std.f64.max(0.0, v - e.t - e.b) } else { v }) }
+    f.broad.insert(id, Spread { cw: at.cw, long: out.h, limit, top: e.t, known: at.known ?? 0.0 })
+    // With columns around it, it is only asked how high it would be; it is cut when those are.
+    let held: bool = is_held(f, id)
+    if !held { foresee(d, mut f, id) }
+    let from: u64 = f.plans.len()
+    f.plans.push(Pillars { rows: [RowPlan { first: 0, high: HUGE, x: 0.0, y: 0.0, over: 0 }], root: id })
+    f.inside.clear()
+    mark_inside(mut f, id)
+    let o: Cutting = Cutting { plan: from, forced: false, real: !held, guess: held }
+    let (low, _): (f64, u64) = cut_columns(d, mut f, mut o, id, 0.0, 0)
+    if !held {
+        f.lifted.clear()
+        f.kept.clear()
+        f.talls.clear()
+        move_inside(mut f, id, 0.0, e.t)
+        move_rules(mut f, id, pads(f, id).l, e.t)
+        if f.plans[from + 1].slots.len() > 1 && (trims(f, id, 0) || trims(f, id, 1)) { report(mut f, d, id, "trimming the lines of every column with `text-box` is not done, only of the first and the last") }
+        // The last line has moved up along with its column.
+        let (first, last): (u64, u64) = (if out.first > NO_BASE { slot_at(f, from + 1, out.first - e.t) } else { u64.MAX }, if out.last > NO_BASE { slot_at(f, from + 1, out.last - e.t) } else { 0 })
+        if out.last > NO_BASE { out.last = e.t + seen_down(f, from + 1, last, out.last - e.t) }
+        if out.first > NO_BASE { out.first = e.t + seen_down(f, from + 1, first, out.first - e.t) }
+        // Text in boxes over all columns counts too.
+        for t in f.plans[from + 1].spans {
+            let own: Flowed = f.frames[t.frame.to_u64()].told
+            if own.first <= NO_BASE { continue }
+            if t.next <= first { out.first = e.t + t.y + own.first; first = 0 }
+            if t.next > last || out.last <= NO_BASE { out.last = e.t + t.y + own.last }
+        }
+    } else { f.plans.truncate(from) }
+    out.h = low
+    out
+}
+
+/// The last column that starts above `y` in the long one.
+priv fn slot_at(f: Flow, p: u64, y: f64) -> u64 {
+    let out: u64 = 0
+    for n in 0..f.plans[p].slots.len() { if y >= f.plans[p].slots[n].from { out = n } }
+    out
+}
+
+/// How far down something is seen in column `n` that is `y` down the long one.
+priv fn seen_down(f: Flow, p: u64, n: u64, y: f64) -> f64 { if n >= f.plans[p].slots.len() { y } else { let s: Slot = f.plans[p].slots[n]; s.y + y - s.from } }
+
+/// A box with columns while its rows are found: how far down the columns around it they have come and in which of those, how much
+/// higher they may get, and what each part of the content needs.
+priv struct Shelving {
+    priv id: u32, priv y: f64, priv col: u64, priv left: f64, priv count: u64, priv even: bool, priv tall: Option<f64>, priv wraps: bool, priv between: f64, priv top: f64,
+    priv parts: Vec<Portion>, priv margin: f64 = 0.0, priv full: u64 = 0, priv spans: u64 = 0, priv ask: bool = false, priv from: f64 = 0.0,
+}
+
+/// What is between two breaks that are asked for, in the long column before that is cut, and how many boxes over all columns came before it.
+@derive(Copy)
+priv struct Portion { priv from: f64, priv to: f64, priv after: u64 }
+
+/// Puts what is in a box with columns in rows of them. That starts `y` down the long column of `o`, in column `col` of that. Answers
+/// where it ends there.
+@inline(never)
+priv fn cut_columns(d: Dom, mut f: Flow, mut o: Cutting, id: u32, y: f64, col: u64) -> (f64, u64) {
+    let b: Spread = broad_of(f, id)
+    let (count, wide, gap) = columns_in(f.look(id), b.cw)
+    let s: view Style = f.look(id)
+    // How high the columns are to be, when that is said, and whether what does not fit goes on in a row below.
+    let tall: Option<f64> = match px_of(s.column_high, .None) { .Some(h) => .Some(std.f64.max(1.0, h)), .None => if s.column_wrap == "wrap" && b.limit < HUGE { .Some(std.f64.max(1.0, b.limit)) } else { .None } }
+    let between: f64 = if s.gap[0] == .Auto { s.text.size } else { std.f64.max(0.0, px_or(s.gap[0], b.known, 0.0)) }
+    let g: Vec<Shelving> = [Shelving { id, y, col, left: b.limit, count: count.to_u64(), even: s.column_fill == "balance", tall, wraps: tall is .Some(_) && s.column_wrap != "nowrap", between, top: b.top, parts: [] }]
+    if tall is .Some(_) { g[0].left = HUGE }
+    g[0].from = y
+    let p: u64 = f.plans.len()
+    let (step, root): (f64, u32) = (if starts_right(f, id) { -(wide + gap) } else { wide + gap }, f.plans[o.plan].root)
+    f.plans.push(Pillars { rows: [], step, root, outer: o.plan })
+    // The parts between breaks that are asked for.
+    let after: u64 = 0
+    let from: f64 = 0.0
+    f.deepest = 0.0
+    survey(d, mut f, id, -b.top, mut g[0].parts, mut from, mut after, 0)
+    g[0].parts.push(Portion { from, to: std.f64.max(b.long, f.deepest), after })
+    g[0].spans = after
+    let c: Cutting = Cutting { plan: p, forced: g[0].parts.len() > after + 1, real: false }
+    let held: u64 = f.lifted.len()
+    while set_section(d, mut f, mut o, mut c, mut g[0]) && f.plans[p].spans.len() < MOST_COLUMNS { place_span(d, mut f, mut o, c.hit, mut g[0], p) }
+    if !o.real {
+        f.plans.truncate(p)
+        return (g[0].y + g[0].margin, g[0].col)
+    }
+    // Once more, to know what goes on to the next column with the edge of its box.
+    all_of(d, mut f, mut c, g[0])
+    drop_cells(mut f, held)
+    for n in 0..f.plans[p].spans.len() {
+        let t: Spanned = f.plans[p].spans[n]
+        let (h, k): (f64, u32) = (f.frames[t.frame.to_u64()].h, t.frame)
+        // Its place is given when it is come by, as those of what is around it are counted from the places they had.
+        f.plans[p].spans[n].cut = .Some(cut_one(d, mut f, mut o, k, t.y, h, t.over))
+        f.plans[p].spans[n].by = .Some(o)
+        if f.frames[k.to_u64()].up != id { f.across.insert(k, id) }
+    }
+    c.real = true
+    all_of(d, mut f, mut c, g[0])
+    f.lifted.truncate(held)
+    if f.plans[p].slots.len() >= MOST_COLUMNS { report(mut f, d, id, "only $MOST_COLUMNS columns are made for one box; what is left stands in the last") }
+    if has_rules(f.look(id)) { rule_columns(d, mut f, id, b, p, wide, gap) }
+    (g[0].y + g[0].margin, g[0].col)
+}
+
+/// Goes through all that is in the columns, now that it is known where they are.
+@inline(never)
+priv fn all_of(d: Dom, mut f: Flow, mut c: Cutting, g: Shelving) {
+    c.low = HUGE
+    c.bad = false
+    c.spans = 0
+    c.over = false
+    c.most = u64.MAX
+    c.redo = MOST_AGAIN
+    c.hung = [0.0, 0.0]
+    c.hung_was = [HUGE, HUGE]
+    c.hung_top = NO_LOW
+    let _ = cut_box(d, mut f, mut c, g.id, -g.top, 0)
+}
+
+/// The rows up to the next box over all columns, or to the end. Answers whether there is such a box.
+@inline(never)
+priv fn set_section(d: Dom, mut f: Flow, mut o: Cutting, mut c: Cutting, mut g: Shelving) -> bool {
+    let p: u64 = c.plan
+    let done: f64 = 0.0
+    let sec: u64 = f.plans[p].spans.len()
+    // Before a box over all columns they are always as even as can be.
+    let even: bool = g.even || sec < g.spans || o.guess
+    // The margin below a box over all columns, which meets that of the next one when there is nothing in between.
+    let margin: f64 = g.margin
+    let before: f64 = g.y
+    g.y += margin
+    g.margin = 0.0
+    loop {
+        let first: u64 = f.plans[p].slots.len()
+        let at: Slot = slot(mut f, o.plan, g.col)
+        // Whether nothing around these columns has an end.
+        let open: bool = at.to - at.from >= HUGE
+        let room: f64 = foot_of(mut f, o, g.col) - g.y
+        let fresh: bool = g.y <= start_of(mut f, o, g.col) + HAIR
+        if !open && !fresh && room < 1.0 && g.left > room { next_shelf(mut f, o, mut g); continue }
+        // Rows of a given height stand at even distances, also below a box over all columns, which can take a part of one.
+        let taken: f64 = on_step(mut g)
+        let avail: f64 = std.f64.max(1.0, std.f64.min((g.tall ?? HUGE) - taken, std.f64.min(room, g.left)))
+        let last: bool = !g.wraps && (open || g.left <= room + HAIR)
+        f.plans[p].rows.push(RowPlan { first, high: avail, x: at.x, y: at.y + g.y - at.from, over: g.col })
+        let (most, r): (u64, u64) = (first + g.count, f.plans[p].rows.len() - 1)
+        // Without an end they are as high as the highest part between two breaks.
+        let endless: bool = !even && open && g.left >= HUGE / 2.0 && g.tall is .None && c.forced
+        if endless { most = u64.MAX }
+        let high: f64 = if even || endless { std.f64.min(avail, std.f64.max(1.0, needed(g, sec, done, if endless { 1 } else { g.count }))) } else { avail }
+        for tries in 0..400 {
+            c.short = !last && !fresh && high >= avail && !open
+            walk_through(d, mut f, mut c, g, r, high, high >= avail, most)
+            if (!c.full && !c.bad) || c.low >= HUGE || high >= avail { break }
+            if f.cut_work > MOST_CUT { if f.cut_work < u64.MAX / 2 { f.cut_work = u64.MAX / 2; report(mut f, d, g.id, "the columns of this page take too much work to be made as high as each other") }; high = avail; continue }
+            high = std.f64.min(avail, high + std.f64.max(c.low, if tries < 60 { 0.016 } else { high * 0.02 }))
+        }
+        if c.full && !last {
+            // This row is full, and the rest goes on in the next one.
+            if !open { o.low = std.f64.min(o.low, c.low) }
+            f.plans[p].slots.truncate(most)
+            f.plans[p].rows[r].used = g.count
+            f.plans[p].rows[r].shown = avail
+            done += avail * g.count.to_f64()
+            g.left -= avail
+            g.full += 1
+            if g.wraps && g.y + 2.0 * avail + g.between <= foot_of(mut f, o, g.col) + HAIR { g.y += avail + g.between } else { next_shelf(mut f, o, mut g) }
+            if f.plans[p].slots.len() < MOST_COLUMNS { continue }
+            return false
+        }
+        c.short = false
+        if c.full { walk_through(d, mut f, mut c, g, r, high, true, u64.MAX) }
+        let hit: bool = c.hit != NO_NODE
+        if g.ask && c.far > first && !open { g.ask = false; f.plans[p].rows.truncate(r); f.plans[p].slots.truncate(first); next_shelf(mut f, o, mut g); continue }
+        if c.far <= first {
+            // Nothing stands in it, but what is out of the flow can.
+            f.plans[p].slots.truncate(first)
+            if hit { f.plans[p].rows.truncate(r) } else if even { f.plans[p].rows[r].high = HUGE }
+            if first == (if sec > 0 { f.plans[p].spans[sec - 1].next } else { 0 }) { g.y = before; g.margin = margin }
+            // Margins that meet through empty boxes still take their room.
+            if !hit && sec == 0 && first == 0 {
+                let low: f64 = high
+                for k in f.frames[g.id.to_u64()].kids { if !f.frames[k.to_u64()].out { low = std.f64.max(low, f.frames[k.to_u64()].y - g.top) } }
+                g.y += std.f64.min(std.f64.min(avail, broad_of(f, g.id).long), low)
+            }
+            return hit
+        }
+        f.plans[p].rows[r].used = c.far - first
+        let shown: f64 = if g.tall is .Some(h) { if hit { high } else { std.f64.min(h, avail) } } else if (even || endless) && high > 1.0 { high } else if c.split && high < HUGE && !hit { high } else { std.f64.min(high, std.f64.max(c.deep, c.tail)) }
+        f.plans[p].rows[r].shown = if g.tall is .Some(_) || g.left < HUGE { high } else { shown }
+        g.y += shown
+        g.left = std.f64.max(0.0, g.left - shown)
+        if hit {
+            f.plans[p].slots.truncate(c.far)
+            let end: f64 = std.f64.max(f.plans[p].slots[c.far - 1].from, std.f64.min(f.plans[p].slots[c.far - 1].to, c.end))
+            f.plans[p].slots[c.far - 1].to = end
+        }
+        return hit
+    }
+}
+
+/// How much of a row of a given height is taken where the next one is to start. One in the gap between two goes on to the next.
+priv fn on_step(mut g: Shelving) -> f64 {
+    if g.tall is .Some(h) {
+        if !g.wraps { return 0.0 }
+        let rest: f64 = (g.y - g.from) - std.f64.floor((g.y - g.from + HAIR) / (h + g.between)) * (h + g.between)
+        if rest < h - HAIR { return std.f64.max(0.0, rest) }
+        g.y += h + g.between - rest
+    }
+    0.0
+}
+
+/// Goes on in the next of the columns around.
+priv fn next_shelf(mut f: Flow, o: Cutting, mut g: Shelving) { g.col += 1; g.y = start_of(mut f, o, g.col); g.from = g.y }
+
+/// Goes through what is in the columns to see whether it fits in those of row `r` when they are `high`.
+@inline(never)
+priv fn walk_through(d: Dom, mut f: Flow, mut c: Cutting, g: Shelving, r: u64, high: f64, tight: bool, most: u64) {
+    let p: u64 = c.plan
+    f.plans[p].rows[r].high = high
+    f.plans[p].rows[r].tight = tight
+    f.plans[p].slots.truncate(f.plans[p].rows[r].first)
+    let held: u64 = f.lifted.len()
+    all_reset(mut c, most)
+    let (more, to): (f64, u64) = cut_box(d, mut f, mut c, g.id, -g.top, 0)
+    c.tail = if c.over || f.plans[p].spans.len() > 0 { 0.0 } else { broad_of(f, g.id).long + more - slot(mut f, p, to).from }
+    drop_cells(mut f, held)
+    f.work += 1
+}
+
+priv fn all_reset(mut c: Cutting, most: u64) {
+    c.low = HUGE
+    c.bad = false
+    c.stuck = false
+    c.split = false
+    c.spans = 0
+    c.over = false
+    c.full = false
+    c.hit = NO_NODE
+    c.most = most
+    c.far = 0
+    c.deep = 0.0
+    c.end = 0.0
+    c.redo = MOST_AGAIN
+    c.hung = [0.0, 0.0]
+    c.hung_was = [HUGE, HUGE]
+    c.hung_top = NO_LOW
+}
+
+/// The least that `of` columns can be high: each part between breaks gets one, and the highest ones get what is left. `done` went in rows before.
+@inline(never)
+priv fn needed(g: Shelving, sec: u64, done: f64, of: u64) -> f64 {
+    let parts: Vec<f64> = [std.f64.max(0.0, p.to - p.from) for p in g.parts if p.after == sec]
+    if parts.len() == 0 { return 0.0 }
+    let count: u64 = std.num.min(of, 1000)
+    if done > 0.0 || parts.len() == 1 { let all: f64 = 0.0; for p in parts { all += p }; return std.f64.max(0.0, all - done) / count.to_f64() }
+    let shares: Vec<f64> = Vec.filled(parts.len(), 1.0)
+    for _ in parts.len()..count {
+        let best: u64 = 0
+        for k in 1..parts.len() { if parts[k] / shares[k] > parts[best] / shares[best] { best = k } }
+        shares[best] += 1.0
+    }
+    let need: f64 = 0.0
+    for k in 0..parts.len() { need = std.f64.max(need, parts[k] / shares[k]) }
+    need
+}
+
+/// Gives a box over all columns its place below the rows before it.
+@inline(never)
+priv fn place_span(d: Dom, mut f: Flow, mut o: Cutting, k: u32, mut g: Shelving, p: u64) {
+    let m: Edges = edges(f.look(k), broad_of(f, g.id).cw)
+    if f.plans[p].rows.len() > 0 { let r: RowPlan = f.plans[p].rows[f.plans[p].rows.len() - 1]; if r.first + r.used == f.plans[p].slots.len() && r.used > 0 && !(f.plans[p].spans.len() > 0 && f.plans[p].spans[f.plans[p].spans.len() - 1].next == f.plans[p].slots.len()) { let _ = on_step(mut g) } }
+    // The margins of two such boxes below each other meet.
+    let y: f64 = g.y + meet(g.margin).with(meet(m.mt)).value()
+    let h: f64 = f.frames[k.to_u64()].h
+    let first: bool = f.plans[p].slots.len() == 0 && f.plans[p].spans.len() == 0
+    if (g.ask || (!first && breaks_at(f, k, false))) && slot(mut f, o.plan, g.col).to < HUGE { next_shelf(mut f, o, mut g); y = g.y + m.mt }
+    g.ask = breaks_at(f, k, true)
+    let col: u64 = g.col
+    if y > start_of(mut f, o, col) + HAIR && y + least_of(f, k, HUGE, 0.0, 0) > foot_of(mut f, o, col) + HAIR { o.low = std.f64.min(o.low, y + least_of(f, k, HUGE, 0.0, 0) - foot_of(mut f, o, col)); col += 1; y = start_of(mut f, o, col) }
+    let (from, real): (f64, bool) = (y, o.real)
+    o.real = false
+    let cut: Cutout = cut_one(d, mut f, mut o, k, y, h, col)
+    o.real = real
+    let next: u64 = f.plans[p].slots.len()
+    f.plans[p].spans.push(Spanned { frame: k, next, y: from, over: col })
+    g.left = std.f64.max(0.0, g.left - (y + cut.h - g.y))
+    g.y = y + cut.h
+    g.col = cut.to
+    g.margin = m.mb
+}
+
+/// Cuts a box out of the flow that goes by one in columns, whose place in the long column is `y`. Its own place is that on the page.
+@inline(never)
+priv fn cut_loose(d: Dom, mut f: Flow, id: u32, at: Moored, y: f64, down: f64) {
+    f.inside.clear()
+    mark_inside(mut f, id)
+    let c: Cutting = Cutting { plan: at.plan, forced: false, real: false, far: 0 }
+    let parts: Vec<Portion> = []
+    let (from, after): (f64, u64) = (0.0, 0)
+    survey(d, mut f, id, y, mut parts, mut from, mut after, 0)
+    c.forced = parts.len() > 0
+    let col: u64 = 0
+    while col + 1 < MOST_COLUMNS && y >= slot(mut f, at.plan, col).to { col += 1 }
+    let h: f64 = f.frames[id.to_u64()].h
+    let _ = cut_one(d, mut f, mut c, id, y, h, col)
+    drop_cells(mut f, 0)
+    c.real = true
+    c.redo = MOST_AGAIN
+    let cut: Cutout = cut_one(d, mut f, mut c, id, y, h, col)
+    f.lifted.clear()
+    f.kept.clear()
+    put_down(d, mut f, c, NO_NODE, [cut])
+    f.talls.clear()
+    f.frames[id.to_u64()].y += down
+}
+
+/// Lays out and places a box out of the flow that goes by a box in columns. That is `by`, with the place `at` in them.
+@inline(never)
+priv fn place_loose_in(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, by: Part, at: Moored, had: Option<Moored>) {
+    let i: u64 = id.to_u64()
+    let _ = f.loose.insert(id)
+    let one: view Frame = f.frames[by.frame.to_u64()]
+    let root: u32 = f.plans[at.plan].root
+    let top: f64 = f.frames[root.to_u64()].y + broad_of(f, root).top
+    // From the place in the columns to that on the page, with what boxes around it were moved by afterwards.
+    let down: f64 = one.y - at.y0
+    let block: Part = Part { x: by.x - at.x0 + at.dx, y: at.y + by.y - one.y, w: at.w - (one.w - by.w), h: at.h - (one.h - by.h), ..by }
+    let (x, y): (f64, f64) = (ox, oy)
+    if had is .None { f.frames[i].x -= at.x0; f.frames[i].y -= down }
+    if had is .Some(own) {
+        let (p, col): (u64, u64) = (own.plan, own.col)
+        if p == at.plan { f.frames[i].x -= own.x0; f.frames[i].y += own.y + oy - down - own.y0; y = 0.0 }
+        else {
+            // It would have stood in columns further in: from where that is seen back to where it is in these.
+            while p != at.plan && p != NO_PLAN { let s: Slot = slot(mut f, p, col); col = s.over; p = f.plans[p].outer }
+            if p != NO_PLAN { let s: Slot = slot(mut f, p, col); f.frames[i].x -= s.x; f.frames[i].y = s.from + oy + f.frames[i].y - top - s.y; y = 0.0 }
+        }
+    }
+    let _ = place_out(d, mut f, id, x, y, block, .None)
+    let from: f64 = f.frames[i].y
+    cut_loose(d, mut f, id, at, from, down)
+}
+
+/// Where a box over all columns of `up` stands on the page from the left, when it is somewhere inside what is in them.
+priv fn across_from(f: Flow, k: u32, up: u32) -> f64 {
+    let one: view Frame = f.frames[up.to_u64()]
+    let e: Edges = edges(f.look(up), one.asked_for[3])
+    let cw: f64 = broad_of(f, up).cw
+    let m: Edges = edges(f.look(k), cw)
+    let wide: f64 = f.frames[k.to_u64()].w
+    let free: f64 = cw - wide - m.ml - m.mr
+    let (left, right): (bool, bool) = (f.look(k).margin[3] == .Auto, f.look(k).margin[1] == .Auto)
+    let from: f64 = if left && right { std.f64.max(0.0, free) / 2.0 } else if left || (starts_right(f, up) && !right) { m.ml + free } else { m.ml }
+    // From where the columns would have started without any around them.
+    one.x + e.l + from + (if f.spots.get_cloned(k) is .Some(at) { at.x0 } else { 0.0 }) - (if f.spots.get_cloned(up) is .Some(at) { at.x0 } else { 0.0 })
+}
+
+/// Lets go of what is known of the frames from `from` on.
+@inline(never)
+priv fn forget_columns(mut f: Flow, from: u64) {
+    if f.broad.len() + f.spots.len() + f.across.len() + f.loose.len() == 0 { return }
+    if from == 0 { f.broad = Map.new(); f.spots = Map.new(); f.across = Map.new(); f.loose = Set.new(); f.inside = Map.new(); return }
+    f.broad.retain { (k: u32, _: Spread) -> bool => k.to_u64() < from }
+    f.spots.retain { (k: u32, _: Moored) -> bool => k.to_u64() < from }
+    f.across.retain { (k: u32, _: u32) -> bool => k.to_u64() < from }
+}
+
+/// Reports a box out of the flow that is not parted although what it goes by stands in columns.
+@inline(never)
+priv fn say_whole(d: Dom, mut f: Flow, id: u32, by: u32) {
+    if by == NO_NODE || f.frames[by.to_u64()].what != .Inline || f.frames[by.to_u64()].hold is .None { return }
+    let up: u32 = by
+    while up != NO_NODE && (f.frames[up.to_u64()].what == .Inline || can_part(f, up)) {
+        if in_columns(f, up) { report(mut f, d, id, "a box out of the flow that goes by an inline element with blocks in it is not parted over the columns that is in"); return }
+        up = f.frames[up.to_u64()].up
+    }
+}
