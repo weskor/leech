@@ -252,7 +252,7 @@ Done:
 - `url.blood`: addresses by the steps of the URL standard, and what one part of them becomes when it is set (`Url.with`). Names of hosts in other letters become `xn--`; which characters a name may have goes by the tables of `js/letters_data.blood`, not by a table for names.
 - `dom/52-sheets.js`: the rules of sheets as scripts see and change them. A sheet brought in by `@import` has `[HEARS]`: its rule and its name. Once changed, it is written into the page itself, and so are those after it. A rule keeps its text until somebody asks what is in it. The declarations of one hang on an element that is nowhere (`cssrule`, or `cssface` where any name goes). What was changed is written to the tree before the next layout (`writeSheets`).
 - `dom/76-intl.js`: `Intl` and the `toLocale…` functions: English in full; of Dutch, German, French, Spanish, Italian and Portuguese numbers, money, dates, lists and plurals; Greenwich and fixed offsets only. What else is asked for is
-  said. A comment `// later: NAMES` above a function in `dom/*.js` has `bench/dom.pl` pack its body as a text that is read at the first call; NAMES are what it takes from the shared scope.
+  said. `dom/77-names.js` has the English names for `Intl.DisplayNames`, 30 KB, read when a page first asks: `node bench/names.mjs > dom/77-names.js` writes it. A comment `// later: NAMES` above a function in `dom/*.js` has `bench/dom.pl` pack its body as a text that is read at the first call; NAMES are what it takes from the shared scope.
 - `js/`: a JavaScript engine by itself, a package that knows nothing of pages. `lex` and `parse` give leaves, `code` finds what belongs to which scope, `emit` writes steps for a machine with a stack, `run` runs them, `quick` runs the steps plain code takes nearly always, with all it needs in local variables, and gives back to `run` whatever is not easy (it cannot throw, clean up or call the host), `flow` has what
   stops half way (generators, `await`, promises), `module` scripts and modules, `heap` all values with their hidden shapes and the cleaning up. Values are numbers of places in the heap (`Val`), so whatever is in the hands of
   Blood code while a script can run has to be on the stack or `held`. The library is in `lib_*`, `regex`, `letters`, `big`, `view` and `proxy`: a comment `/// js: PATH LENGTH` right above a function declares it, and
@@ -260,6 +260,7 @@ Done:
   Where a step has its values and puts its answer is told at `Ins` in `code.blood`. What a spot remembers (`Found`) has to be given up when `Heap.turns` moves, and `plain_above` says whether a property may be added without asking. The stack is `Pile`,
   and arguments stay on it. A loop in Blood over a length that a script says goes through `key_at` or `count_step`, and a list made in memory through `not_too_long`. A module has code of its own that makes its functions (`Links.first`), run for all
   modules before the first one starts.
+  `RegExp.$1` and what goes with it is there (`Engine.lately`), as libraries go by it; one for all realms.
   Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `SharedArrayBuffer` and `Atomics`, buffers that change size, decorators, `\q{}` in patterns.
 - `wasm/`: a WebAssembly machine by itself, a package that knows nothing of scripts. `read` takes a module apart, `write` checks its functions and rewrites them in one go: every value has a place of its own behind the variables, a step says where it reads and where it writes, and variables
   and constants are only moved when they have to be (`Ent`, `settle`). `step` is the loop, `run` all it leaves to others: calls out of the module, growing, whole pieces of memory. When a function of the host is asked for `Store.call` gives `Host`, and `answer` goes on. A step is about 1 ns, so 16 of them count as one of a script.
@@ -279,7 +280,7 @@ Done:
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, `hyphens: auto` in other languages than English,
 vertical text inside an SVG, `<use>` from another file, `intersection` for lines in the gaps of a flex box. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
-what follows `auto`). `window.open` that opens a window, history inside frames, `loading="lazy"` on a frame. Without a report: a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
+what follows `auto`). `window.open` that opens a window, history inside frames. Without a report: in the attributes of gradients, patterns and clips `vw` and `vh` count as 0 and `em` as 16 pixels, a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
 counted: sizes that need layout, 35 elements on `08-container` that wait on a container's width, and 31
@@ -438,17 +439,18 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
 Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements is the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
-Of 10 not seen before 9 came up at the first try. What was left then: `Worker`, which is there now, WebGL and `Intl.DisplayNames`, which are reported. The sites are not kept here.
+Of 10 not seen before 9 came up at the first try. What was left then: `Worker`, and `Intl.DisplayNames`, which are there now, and WebGL, which is reported. The sites are not kept here.
 
 Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983 and 2,325, `dom/ranges` 40,772 and 46, `dom/traversal` 1,598 and 12,
 `selection` 33,591 and 147, `dom/events` 630 and 87, `html/dom` 56,256 and 6,484 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,354 and 513, `custom-elements` 2,918 and 1,862 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
-`shadow-dom` 8,731 and 70, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,510 and 387, `css/cssom-view` 1,069 and 752, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65, `the-iframe-element` 117 and 56, `browsers/windows` 20 and 44, `the-window-object` 96 and 91, `webmessaging` 87 and 45, `workers` 960 and 277 with 46 files that do not end (many need a server; its `.any.js` files run both in a page and in a worker),
+`shadow-dom` 8,731 and 70, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,510 and 387, `css/cssom-view` 1,069 and 752, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65, `the-iframe-element` 122 and 51, `intersection-observer` 299 and 83 (most of those about `trackVisibility`, which is reported), `browsers/windows` 20 and 44, `the-window-object` 96 and 91, `webmessaging` 87 and 45, `workers` 960 and 277 with 46 files that do not end (many need a server; its `.any.js` files run both in a page and in a worker),
 `WebCryptoAPI` 5,797 and 28,988 (keys with two halves). Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
 Of WebAssembly, on 25 December 2026: of `wasm/core` in web-platform-tests 87,312 pass; the ones that wrap a result were given plain references in place of those of GC. Of what fails all but 976 are about SIMD, GC, exceptions and more than one memory, and most of those looked at in the rest need a type of GC.
 `wasm/jsapi` 881 and 76, `wasm/webapi` 247 and 23 (those need a server). leech built as WebAssembly and run on a page in leech drew three of the bench pages byte for byte as in Node, each in some 2 s, reading its 9.3 MB included. Six small programs by clang take 3 to 15 times as long as in Node, which makes code of them. 100,000 damaged modules: no failures.
 
-Of `Intl`: of `intl402` in test262, for the classes that are here, 664 pass, 196 fail and 65 are left out. Of 16,000 random cases beside Node 26 880 differ, most of them with a report.
+Of `Intl`: of `intl402` in test262 1,006 pass, 266 fail and 2,164 are left out, nearly all of those for `Temporal`. Of 16,000 random cases beside Node 26 880 differ, most of them with a report. Of 13,000 others, of names, lengths of time and rounding, 284 do: Node leaves the
+standard in those looked at.
 
 Of canvases: 5,200 random scripts of 3 to 9 steps on 100 by 100, with every mode, clips, shadows, filters, gradients, patterns and text, against Chromium's pixels without hinting: 49 have more than 20 pixels off by over a quarter of the
 scale, allowing a shift of one pixel, 12 more than 100. Those looked at were Chromium leaving the standard: it draws nothing for an empty shape where `copy` and the like have to clear, goes on elsewhere after `closePath` on a single point, and puts a dot at a line that goes
@@ -529,7 +531,7 @@ and net, providers supplied by the host, a very fast cold start.
 - A loop with a recursive call in it goes in a function of its own: the compiler copies loop bodies, and the stack per level doubles.
 - A cell of kind `.Wall` can be the box itself: ask `marks_float`, not `floats`.
 - `Box` has no fields to reach: use a `Vec` of one.
-- In WebAssembly some 100 callbacks of the library in each other (`map` in `map`) run out of stack before `Engine.deepest` (300) stops them.
+- In WebAssembly some 100 callbacks of the library in each other (`map` in `map`) run out of stack, so `Engine.deepest` is 60 there and 300 elsewhere (`deepest_here`). Whether a page 512 deep that is laid out by the innermost of 60 fits was not tried.
 - What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.

@@ -54,14 +54,24 @@ function frameCame(x) {
   if (s === null && (src === '' || isBlank(src))) { if (x.hasAttribute('onload')) { coming.add(x); later(() => frameLoaded(x)); } else fire(x, 'load'); return; }
   loadFrame(x);
 }
-function frameWent(x) { coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; n.closeFrame(x); later(atEnd); }
+function frameWent(x) { comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; n.closeFrame(x); later(atEnd); }
 function loadFrame(x) {
   const src = x.getAttribute('src')?.trim() ?? '';
-  if (x.hasAttribute('srcdoc')) goFrame(x, 'about:srcdoc');
-  else goFrame(x, src === '' ? 'about:blank' : address(src) ?? 'about:blank');
+  const to = x.hasAttribute('srcdoc') ? 'about:srcdoc' : src === '' ? 'about:blank' : address(src) ?? 'about:blank';
+  if (!isLazy(x) || isBlank(to) || n.isBarred('allow-scripts')) { goFrame(x, to); return; }
+  // One with `loading="lazy"` waits until it is near the window, as pictures do.
+  comesNow(x);
+  farOff.set(x, to);
+  nearby ??= new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting) comesNear(e.target); }, { rootMargin: '1250px', scrollMargin: '1250px' });
+  nearby.observe(x);
 }
+const farOff = new Map();
+let nearby = null;
+function comesNow(x) { const to = farOff.get(x); if (to !== undefined) { farOff.delete(x); nearby.unobserve(x); } return to; }
+function comesNear(x) { const to = comesNow(x); if (to !== undefined && x.isConnected) goFrame(x, to); }
 // The page in frame `x` goes to another address. `from` is the window that wants it, whose origin an empty page has.
 function goFrame(x, to, how = 'get', body = '', kind = null, from = -1) {
+  comesNow(x);
   const turn = x[GOES] = (x[GOES] ?? 0) + 1, still = () => x[GOES] === turn && n.frameOf(x) >= 0;
   if (/^javascript:/i.test(to)) { later(() => { if (still()) { const s = n.tellFrame(n.frameOf(x), 'runAddress', to); if (typeof s === 'string') fillFrame(x, s, 'about:blank', from); else if (!loaded) frameLoaded(x); } }); return; }
   coming.add(x);
