@@ -52,7 +52,7 @@ class Document extends Node {
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
   get timeline() { return { currentTime: n.clock() }; }
-  hasFocus() { return true; }
+  hasFocus() { return this === document && n.isAbove(n.typedIn()); }
   createElement(tag, o) {
     tag = String(tag);
     const d = customs.size > 0 && customs.get(tag.toLowerCase());
