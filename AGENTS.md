@@ -142,7 +142,7 @@ Done:
 - `dom/56-motion.js`: transitions, animations and the Web Animations API on live pages: times, order and events. The values are in Blood: `between.blood` (between two values), `apart.blood` (values taken apart), `ease.blood`, `moves.blood` (what moves and from where, `Moving`, `Watch`)
   and `live_moves.blood` (what scripts call). `App.motion(false)`, `leech_live_motion` and the step `motion off` put everything at its end. Animations on `display: contents` and `::marker` are reported, and so are `scroll()` and `view()`. Without a report: `transition` on `display: contents` and `animation-range`.
 - `repaint.blood`: a frame that changes only what is painted goes without a layout (`settle_owed`, `tint_all`). Not where text next to a marker, `::first-letter` or `::first-line` changes colour. The test "frames that only paint" holds such frames against a new layout: sweep it with `--seeds --release` after
-  changes in the cascade or in painting. With boxes tied to others it only gives up when one moves that something goes by. After a layout `Page.aged` says that something may have to set off (`set_off`, `seen_moves`): whoever lays out by another way has to see to that too. `Live.watch` and `Live.owed` belong to one window, `Live.still` to all; `Doc.left` is one list with the window of each node.
+  changes in the cascade or in painting. With boxes tied to others or cut into columns it only gives up when one moves that something goes by, or that is in columns or has them in it. After a layout `Page.aged` says that something may have to set off (`set_off`, `seen_moves`): whoever lays out by another way has to see to that too. `Live.watch` and `Live.owed` belong to one window, `Live.still` to all; `Doc.left` is one list with the window of each node.
 - `Faced.names`: fonts made for one layout serve the next, so an animated `font-weight` shows every weight. Every new weight costs a second layout.
 - `stretch` as a size is worked out in `fill_room` as `100%` less margins, borders and padding. `sibling-index()` and `sibling-count()` are numbers like any other (`Around.nth`), looked up only when the page uses them.
 - `transform.blood`: `translate`, `rotate`, `scale`, `transform` and `transform-origin`, in three dimensions as seen from straight ahead.
@@ -163,6 +163,7 @@ Done:
 - `snap.blood`: `scroll-snap`, after layout and when scripts or the wheel scroll: the nearest place, `proximity` up to a third of the box, and what is larger than the box may rest at its ends too. On the page itself it is reported. Of 540 random boxes about 10 are off.
 - `ArrayBuffer.transfer` leaves the old buffer `Gone` in `Heap.more` and all views of it without a length. A view is asked for its length again after anything that can run a script.
 - On a live page (`Page.lives`) an image whose file is still to come keeps its own size and shows no words (`is_awaited`); only once the host says that there is none does its `alt` stand there. So a layout depends on `Page.gone` too.
+- A file whose address starts with `blob:` never gets to the host: `ask_files` takes it from the scripts (`blobAtHand`), unless it was taken back.
 - A picture with `loading="lazy"` is asked for once it is within 1,250 pixels of the window (`put_off`), as in Chromium, so a host asks again after scrolling.
 - What a script may take: what Blood does for it costs steps as well (`Heap.moved`, `Doc.work`, `Slate.work`, `spend`), and what it holds on to has a weight (`Doc.grown`, `bulk_of`, `Engine.most`). Past that it is stopped and `App.stopped` says why. A new call that goes over something long has to be charged.
 - A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
@@ -194,7 +195,7 @@ Done:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
   at most a billion pixels, then a report. CSS transforms work inside drawings; the attribute is made into a declaration first.
-  A `<use>` from another file (`draw_from_file`) is drawn by the rules of that file, with what it inherits from the page; the file comes in as a picture, and its rules are kept in `Flow.sprites`. A `url(#..)` it inherits is looked for in that file, not on the page.
+  A `<use>` from another file (`draw_from_file`) is drawn by the rules of that file, with what it inherits from the page; the file comes in as a picture, and its rules are kept in `Flow.sprites`. A `url(#..)` it inherits is looked for in that file, not on the page. The scopes of custom properties are lent to the cascade of the file, as styles name them by their places there.
   `x`, `y`, `cx`, `cy`, `r`, `rx`, `ry`, `d`, `width` and `height` from a rule go over the attributes (`placed`, from `Style.spots`), but as in Chromium not on an inner `<svg>` (reported), and on a `<use>`
   only `x` and `y`. What only points at a shape, as `<textPath>` and `offset-path` do, still sees its attributes.
 - `crisp.blood`: `shape-rendering` without soft edges: the outline becomes rectangles of whole pixels, which any paint can fill. A line thinner than a pixel is one pixel wide and fainter; Chromium makes it soft again
@@ -272,7 +273,9 @@ Done:
   Left out on purpose: octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl` (pages have a small one, `leech-js` none), `Temporal`, time zones (all is Greenwich), `SharedArrayBuffer` and `Atomics`, buffers that change size, decorators, `\q{}` in patterns.
 - `wasm/`: a WebAssembly machine by itself, a package that knows nothing of scripts. `read` takes a module apart, `write` checks its functions and rewrites them in one go: every value has a place of its own behind the variables, a step says where it reads and where it writes, and variables
   and constants are only moved when they have to be (`Ent`, `settle`). `step` is the loop, `run` all it leaves to others: calls out of the module, growing, whole pieces of memory. When a function of the host is asked for `Store.call` gives `Host`, and `answer` goes on. A step is about 1 ns, so 16 of them count as one of a script.
-  There: all of version 2 but SIMD, and from version 3 last calls and memories and tables with addresses of 64 bits. Reported: SIMD, exceptions, references of other kinds and objects (GC), more than one memory, shared memory. Nothing a module makes is given back before the page goes, and all of it together may be 1 GB (`Store.most`).
+  There: all of version 3 and the relaxed steps of SIMD. Reported: shared memory. NaNs are always the canonical one. `side.blood` has the steps for 16 bytes, which take two places each. A step goes by the first memory of its module; around one for another memory stands `UseMemory`. `pool.blood` has exceptions, structs and arrays: one row of
+  cells, moved together when it is full. What is on the stack is looked at as if it could be a reference, all else is marked exactly. Types are numbers of the `Store`, the same for all modules when they were written the same (`group_key`). `steps` gets slower with every parameter, so what it needs goes in `Pool`. `Pool.often` cleans up at every
+  object, for tests. Tables, memories and globals are not given back before the page goes, and all of it together may be 1 GB (`Store.most`).
 - `live_frames.blood`: pages in `<iframe>`s on a live page. Every window is a `WinPane` with a realm of the engine (`js/realm.blood`); its number is that of the realm, and 0 is the page. What belongs to one window of `Live` is in `Side`, and `trade` puts it in place when `turn_to` goes to another window: a new field of
   `Live` that is of one window has to go in both. Public calls of `App` begin and end with window 0. `Knot.home` is the window of a node. Say that something changed with `Doc.saw(k)` or `saw_all()` and ask with `seen_here()`, never by `seen` itself. Never take knot 0 for the root: ask `Live.root()`. The scripts of `dom/` are unpacked once
   (`Live.dom_code`) and run for every window; `n.pair`, `n.listed`, `n.lend`, `n.hang` and `n.tag` define many properties at once, for whatever runs at the start. A frame with scripts takes 5.4 to 5.9 ms and 5 MB. At most 50 frames, 6 deep and 40 million pixels, then a report.
@@ -281,6 +284,8 @@ Done:
   don't have goes in its list). `importScripts` and an `XMLHttpRequest` that is waited for need their file at once. Files a script names are fetched before it runs; for any other it is let go and starts anew once the file is there, and what it sent before its end was held back, so nobody notices. After its first end that is reported. At most 16. A script that is at it for
   long sees the clock move by its steps (`time_now`), as some wait by asking the time.
 - `live_wasm.blood`, `dom/79-wasm.js`: `WebAssembly` for scripts. The bytes of a memory a script has in hand are swapped (`swap_bytes`): the machine works on its own, scripts on those in the `ArrayBuffer`, which is empty once the memory has grown (`take_back`) and cannot be handed on (`Heap.tied`).
+  A struct or array is an empty frozen object for scripts (`object_of`; `faces` and `backs`). Marks go to and fro between the heap of scripts and that of modules (`mark_more_wasm`, `Thing.far`, `Pool.seen`), so circles through both go. What Blood code has in hand while a script can run goes in `Wasm.hands`. Every window has its own hook (`hook_of`), and the tag of
+  what scripts throw is one for all. `wasm:js-string` runs in Blood (`text_step`), its constants are globals. Not there: JSPI, `type()`, buffers of memories that change size, the prototype of another window for `new.target`.
 - `js/coded.blood`: base64 and hex, `Math.sumPrecise`, and what `using` ends. A list of statements with a `using` in it stands in a `try` of its own (`using_open`); `DisposableStack` and the methods of iterators are JavaScript, in `ITERATORS` in `lib_list.blood`, read at every start (some 0.1 ms).
 - `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
@@ -448,7 +453,7 @@ Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
 Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements was the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
 Of 10 not seen before 9 came up at the first try. What was left then: `Worker`, and `Intl.DisplayNames`, which are there now, and WebGL, which is reported. The sites are not kept here.
-Of these and two more, later that day, with frames, workers and WebAssembly there: the elements are the same on 37 of 45, and on 43 less than 1% is off, as before but for Gatsby and mdBook. Reported as missing: WebGL, and SIMD in WebAssembly. Boxes that are off were
+Of these and two more, later that day, with frames, workers and WebAssembly there: the elements are the same on 37 of 45, and on 43 less than 1% is off, as before but for Gatsby and mdBook. Reported as missing: WebGL. Boxes that are off were
 looked at on 11 of them: pictures that did not come, and arrows and code in fonts that are not here.
 
 Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983 and 2,325, `dom/ranges` 40,772 and 46, `dom/traversal` 1,598 and 12,
@@ -459,8 +464,8 @@ Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983
 Of motion, on 25 December 2026, web-platform-tests passed and failed: `css-transitions` 2,703 (278 before), `css-animations` 700 (484), `web-animations` 2,843 (295), `css-easing` 151 and 16. Of 600 random animations stopped half way 8 were off beside Chromium. A frame that changes only `opacity` or `transform` takes 0.03 to 0.2 ms
 before it is drawn. Tailwind's front page has an animation without an end, so 5 s of its time are some 313 frames.
 
-Of WebAssembly, on 25 December 2026: of `wasm/core` in web-platform-tests 87,312 pass; the ones that wrap a result were given plain references in place of those of GC. Of what fails all but 976 are about SIMD, GC, exceptions and more than one memory, and most of those looked at in the rest need a type of GC.
-`wasm/jsapi` 881 and 76, `wasm/webapi` 247 and 23 (those need a server). leech built as WebAssembly and run on a page in leech drew three of the bench pages byte for byte as in Node, each in some 2 s, reading its 9.3 MB included. Six small programs by clang take 3 to 15 times as long as in Node, which makes code of them. 100,000 damaged modules: no failures.
+Of WebAssembly, on 25 December 2026: of web-platform-tests `wasm/core` 188,718 passed and 4 failed (tests with two right answers, which its harness compares as one), `wasm/jsapi` 923 and 163 (120 of those about `new.target` of another window), `wasm/webapi` 247 and 23 (those need a server). 8,000 random modules with all of it gave the same as in Node 26.
+ leech built as WebAssembly and run on a page in leech drew three of the bench pages byte for byte as in Node, each in some 2 s, reading its 9.3 MB included. Six small programs by clang take 3 to 15 times as long as in Node, which makes code of them. 120,000 damaged modules: no failures.
 
 Of `Intl`: of `intl402` in test262 1,006 pass, 266 fail and 2,164 are left out, nearly all of those for `Temporal`. Of 16,000 random cases beside Node 26 880 differ, most of them with a report. Of 13,000 others, of names, lengths of time and rounding, 284 do: Node leaves the
 standard in those looked at.
@@ -511,6 +516,7 @@ and net, providers supplied by the host, a very fast cold start.
 
 ## Traps
 
+- When something is due and whether its time has come have to be the same sum: `t >= last + 16`, never `t - last >= 16`. By rounding a page once stood still for ever.
 - `leech live` lets 40 ms go by after every step, so a step is several frames. Don't time one frame with it.
 - A view of a local inside a loop often fails with `view_escapes`. Take an owned copy first:
   `let part: str = s[a..b].clone()`, then pass `part`.
