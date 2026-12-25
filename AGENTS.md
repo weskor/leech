@@ -71,6 +71,9 @@ Done:
   `::part()` and `exportparts`; the page goes before the shadow, but not when it is `!important`. What is not shown stands at the end of `nodes`, so those are not all in the order of the page.
 - `css.blood`: rules, selectors with specificity, nesting, `@layer`, `@media`, `@supports`,
   `@property`, `@container`, `:nth-child(.. of ..)`. What is written for other browsers (`-moz-`, `-ms-`, `-o-`) goes without a report. `:has()` is worked out for the whole page before anything is styled.
+  A list of selectors may be 1 MB as it is written, as sites have them of 88 KB. `parted` puts a space between numbers that stand together, as in `.3em.4em`.
+- `zone.blood`: `@scope`, with the nearer scope first. `bend.blood`: `min()`, `max()` and `clamp()` in each other, as a line with bends in it. `clamp.blood`: `-webkit-line-clamp` over the lines
+  of several blocks. It works in a `-webkit-box` that goes down only, as in Chromium; `line-clamp` is reported.
 - `ask.blood`: conditions of `@media`, `@container` and `sizes`, read once and answered for any size. What is not understood is neither
   true nor false. The page is one without motion (`prefers-reduced-motion: reduce`), as a still picture is. Style queries of containers ask the nearest element, or the nearest of that name (`Scope.names`); scroll queries are reported.
   `if()` is filled in before `var()` (`filled_in` in `style.blood`), with the same conditions. In its `media()` only features count, as in Chromium.
@@ -101,7 +104,8 @@ Done:
   to the pixel). Those through the text go over the letters. `-webkit-text-stroke` is there too. `:in-range`, `:out-of-range` and `:default` are worked out from the page; a number field
   without limits is in neither range, as the standard says, where Chromium has it in range.
 - `text-box` takes off what is above the first line and below the last. `text-wrap: pretty` breaks the last four lines again where one short word would
-  stand alone, as Chromium does. `balance` takes the least sum of squared room left over (`even_lines`), up to the first forced break and for at most six lines.
+  stand alone, as Chromium does. `balance` takes the least sum of squared room left over (`even_lines`), up to the first forced break and for at most six lines;
+  fewer than four words before a `<br>` stay as they are. With `pretty` the text before each `<br>` is broken by itself.
 - `grid.blood`: placing, track sizes, `fit-content()`, `auto-fill`, shared baselines, `subgrid` both ways. `named.blood`: named lines and areas,
   `grid`, `grid-template` and `grid-area`. Lines before the first one make tracks there (`Columns.left` and `.up`). `table.blood`: column widths by Chromium's steps (`Wish`), `<col>`, `table-layout: fixed`, spans,
   shared borders, captions, and rows and cells for what stands loose in a table.
@@ -294,11 +298,16 @@ Of boxes tied to another: 1,200 random ones with areas, sides, sizes, alignment 
 
 Of real sites: the front pages of 20, saved with their CSS written out, without scripts and with our fonts in place of theirs, all draw. The pages and the scripts
 that save and compare them are not kept here. Of 18 of them at 1200 and 600 wide: 99% or more of the boxes are within a pixel on 15, at least 96.9% on
-the others but Wikipedia (90%), and in the top 6,000 pixels at most 0.09% are off by more than 60 of 255, but for GitHub (0.29% and 0.50%), which centres its README by the obsolete `align`. What is left: Hacker News, which is written for quirks
+the others but Wikipedia (90%), and in the top 6,000 pixels at most 0.09% are off by more than 60 of 255, but for GitHub (0.29% and 0.50%), which centres its README by the obsolete `align`. What was left then: Hacker News, which is written for quirks
 mode and cannot come out right, letters of other scripts on Wikipedia, the BBC and Tailwind, for which Chromium takes fonts of the machine, animations without an end, media queries such as `hover` that a headless Chromium answers otherwise, and what
-those sites ask by obsolete attributes or hide without scripts. Not measured: narrower than 600, and lower than 6,000 pixels but for seven at 1200. In the saved copies `content-visibility: auto`
+those sites ask by obsolete attributes or hide without scripts. In the saved copies `content-visibility: auto`
 was set to `visible`: leech lays out and draws everything, where Chromium leaves out what is not on the screen;
 and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxes in shadow trees are not among those counted.
+
+Of more sites, on 25 December 2026: these 20 and 120 others, over their full height at 390, 820 and 1200 wide. Share of boxes within a pixel, and of pixels off by more than 60 of 255: the 20 at 390 went from 81.2% and 1.93% to 87.8% and 0.94%,
+at 1200 from 92.8% and 0.35% to 94.3% and 0.23% (below the top 6,000 pixels 98.3% and 0.13%). The 120 were looked at while fixing, so they say little about pages not seen: the last 23 of them had 95.4%, 94.6% and 93.7% of their boxes
+right when first tried, and 96.7%, 99.2% and 99.2% after. Besides what is named above, what is left: letters of icon fonts and emoji, `width`, `align` and `cellspacing` as attributes (nginx, curl, numpy), animations by
+scrolling (CSS-Tricks, LibreOffice, Linear), films and their posters (Ruby on Rails, Deno), `scroll-snap` that starts elsewhere (Shopify, without a report), a link in a shadow tree that comes out too wide (Ansible), and a subgrid on Apple's page at 820.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.
