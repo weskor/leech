@@ -362,6 +362,8 @@ priv fn ink_of(f: Flow, id: u32, t: svg.Transform, inside: bool, still: bool) ->
         if one.mark != NO_NODE { out = around_both(out, bounds(t, if one.marks_itself { Rect { x: one.x, y: one.y - 2.0 * s.text.size, w: one.w, h: 2.0 * s.text.size } } else { Rect { x: if s.text.rtl { one.x + one.w } else { one.x - 4.0 * s.text.size }, y: one.y, w: 4.0 * s.text.size, h: std.f64.max(1.0, one.h) } })) }
         if clips(s) && !inside { if !still && f.outs > 0 { for k in loose_in(f, id, id) { out = around_both(out, ink_whole(f, k, t)) } }; return out }
         if one.replaced && inside { out = around_both(out, bounds(t, r)) }
+        // How far a drawing goes that is not cut off at its box is only known once it is drawn.
+        if one.replaced && !clips(s) { out = around_both(out, bounds(t, grown(r, 10_000.0))) }
     }
     for k in one.kids {
         if still && lifted(f, k) { continue }
@@ -1375,14 +1377,14 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>
     let up: f64 = std.f64.round(above)
     for kind in split_top(s.decoration, ' ') {
         if (kind == "line-through") != through { continue }
-        let y: f64 = match kind { "underline" => if s.text.under { base + std.f64.round(below) + (px_of(s.underline_offset, .Some(s.text.size)) ?? 0.0) } else { base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)) }, "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style is "dotted" | "dashed" { std.f64.floor(at) } else { std.f64.round(at) } }, "overline" => base - up - thick, _ => continue }
+        let .Some(y) = line_top(s, kind, base, raw, up, below) else { continue }
         let gaps: Vec<(f64, f64)> = []
         // The second line of a double one, and the middle of a wave, are this much further out.
         let next: f64 = if kind == "overline" { -thick - 1.0 } else { thick + 1.0 }
         let shape: str = s.decoration_style.clone()
         let high: f64 = match shape { "double" => thick * 2.0 + 1.0, "wavy" => thick * 3.0 + 1.0, _ => thick }
         if s.text.shadows.len() == 0 && !near_canvas(p, Rect { x: x0 - 2.0, y: y - high * 3.0 - 2.0, w: x1 - x0 + 4.0, h: high * 7.0 + 4.0 }) { continue }
-        if kind == "underline" && !s.text.through { crossed(mut p, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+        if kind == "underline" && !s.text.through { crossed(mut p.bands, 1.0, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
         gaps.push((x1 + 1e6, x1 + 1e6))
         let at: f64 = x0
         let all: svg.PathBuf = svg.path_buf_new(8)
@@ -1401,6 +1403,11 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>
     }
 }
 
+/// Where a line of `text-decoration` has its top, for text on `base` that reaches `up` above that, when it is `raw` thick.
+priv fn line_top(s: Style, kind: str, base: f64, raw: f64, up: f64, below: f64) -> Option<f64> {
+    match kind { "underline" => .Some(if s.text.under { base + std.f64.round(below) + (px_of(s.underline_offset, .Some(s.text.size)) ?? 0.0) } else { base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)) }), "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style is "dotted" | "dashed" { .Some(std.f64.floor(at)) } else { .Some(std.f64.round(at)) } }, "overline" => .Some(base - up - std.f64.floor(raw)), _ => .None }
+}
+
 /// A dotted, dashed or wavy line from `x0` to `x1`, as Chromium draws them.
 priv fn drawn_line(shape: str, x0: f64, x1: f64, y: f64, thick: f64, next: f64) -> svg.PathBuf {
     let out: svg.PathBuf = svg.path_buf_new(64)
@@ -1417,18 +1424,25 @@ priv fn drawn_line(shape: str, x0: f64, x1: f64, y: f64, thick: f64, next: f64) 
         return out
     }
     let dot: bool = shape == "dotted"
+    let (dash, step): (f64, f64) = dash_steps(dot, long, thick)
+    let round: f64 = if dot && thick > 3.0 { thick / 2.0 } else { 0.0 }
+    for k in 0..20_000 {
+        let x: f64 = x0 + k.to_f64() * step
+        if x >= x1 - 1e-9 { break }
+        add_box(mut out, Rect { x, y, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
+    }
+    out
+}
+
+/// How long the dashes or dots of a line are, and how far it is from one to the next.
+priv fn dash_steps(dot: bool, long: f64, thick: f64) -> (f64, f64) {
     let dash: f64 = if dot { thick } else if thick >= 3.0 { thick * 2.0 } else { thick * 3.0 }
     let gap: f64 = if dot || thick >= 3.0 { thick } else { thick * 2.0 }
     // One more dash or one less, by which leaves the gaps nearest to that.
     let n: f64 = std.f64.max(1.0, std.f64.floor((long + gap) / (dash + gap)))
     let (wide, tight): (f64, f64) = (if n > 1.0 { (long - n * dash) / (n - 1.0) } else { 0.0 }, (long - (n + 1.0) * dash) / n)
     if tight > 0.0 && (n <= 1.0 || (tight - gap).abs() < (wide - gap).abs()) { n += 1.0; wide = tight }
-    let round: f64 = if dot && thick > 3.0 { thick / 2.0 } else { 0.0 }
-    for k in 0..std.f64.min(n, 20_000.0).to_u64() {
-        let x: f64 = x0 + k.to_f64() * (dash + wide)
-        add_box(mut out, Rect { x, y, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
-    }
-    out
+    (dash, dash + wide)
 }
 
 /// Fills `line` where `inside` lets it.
@@ -1450,20 +1464,20 @@ priv struct Band { font: u32, glyph: u32, size: u64, y: u64, high: u64 }
 
 /// Where glyphs come through the band from `y` to `y + high`, with a line's thickness to spare. Those that stand far outside of `x0` to `x1`
 /// are passed over: a line under every word would unpack the whole row each time.
-priv fn crossed(mut p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, x0: f64, x1: f64, mut out: Vec<(f64, f64)>) {
+priv fn crossed(mut bands: Map<Band, (f64, f64)>, k: f64, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, x0: f64, x1: f64, mut out: Vec<(f64, f64)>) {
     let flat: svg.PathBuf = svg.path_buf_new(64)
     let base: f64 = std.f64.round(oy + l.base)
     for n in l.from..l.to {
         let c: Cell = cells[n]
         if c.kind != .Glyph || c.gone || f.fonts.len() == 0 { continue }
-        let near: f64 = f.look(c.frame).text.size * 3.0 + thick
+        let near: f64 = f.look(c.frame).text.size * k * 3.0 + thick
         if ox + c.x + c.dx + c.w < x0 - near || ox + c.x + c.dx > x1 + near { continue }
-        let size: f64 = f.look(c.frame).text.size
+        let size: f64 = f.look(c.frame).text.size * k
         // The line as seen from the glyph.
         let y: f64 = y - (base - c.dy)
         let at: f64 = ox + c.x + c.dx
         let key: Band = Band { font: c.font, glyph: c.glyph.to_u32(), size: size.to_bits(), y: y.to_bits(), high: high.to_bits() }
-        let known: Option<(f64, f64)> = try p.bands.get(key)
+        let known: Option<(f64, f64)> = try bands.get(key)
         if known is .Some(b) { if b.1 >= b.0 { out.push((at + b.0 - thick, at + b.1 + thick)) }; continue }
         let one: view Font = f.fonts[c.font.to_u64()]
         flat.clear()
@@ -1492,7 +1506,7 @@ priv fn crossed(mut p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, 
             py = q
         }
         if hi >= lo { out.push((at + lo - thick, at + hi + thick)) }
-        p.bands.insert(key, (lo, hi))
+        bands.insert(key, (lo, hi))
     }
 }
 
