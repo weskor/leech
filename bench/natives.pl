@@ -4,10 +4,11 @@
 use strict; use warnings;
 my (@rows, %used, @waiting);
 for my $file (grep { !m{/(natives|letters_data)\.blood$|_tests\.blood$} } sort glob 'js/*.blood') {
+  my $list = $file =~ m{lib_list} ? 1 : 0;
   open my $f, '<', $file or die $file;
   while (<$f>) {
     $used{$1} = 1 while /\b(N_[A-Z_0-9]+)\b/g;
-    if (m{^/// js: (?:(get|set) )?(\S+) (\d+)( maker)?(?: = (\d+))?$}) { push @waiting, { path => $2, how => $1 ? substr($1, 0, 1) : $4 ? 'm' : 'f', length => $3, n => $5 }; next }
+    if (m{^/// js: (?:(get|set) )?(\S+) (\d+)( maker)?(?: = (\d+))?$}) { push @waiting, { path => $2, how => $1 ? substr($1, 0, 1) : $4 ? 'm' : 'f', length => $3, n => $5, list => $list }; next }
     die "$file: $_" if m{^/// js:};
     if (/^(?:pub )?fn (\w+)/ && @waiting) { $_->{fn} = $1 for @waiting; push @rows, @waiting; @waiting = () }
   }
@@ -27,8 +28,9 @@ for my $c (sort keys %used) {
 print "\n/// How each one is made (`f` a function, `m` one for `new`, `g` and `s` the halves of a property), how many arguments it says it takes, where it hangs, and a number it is called with.\n";
 print "pub const NATIVES: [str; " . @rows . "] = [\n";
 printf qq{    "%s %d %s%s",\n}, $_->{how}, $_->{length}, $_->{path}, defined $_->{n} ? " $_->{n}" : '' for @rows;
-print "]\n\nfn native_call<H: Host>(mut e: Engine<H>, which: u32, c: Call) -> Val fails { Halt } {\n    match which {\n";
 my (%by, @order);
-for (@rows) { push @order, $_->{fn} unless $by{$_->{fn}}; push @{ $by{$_->{fn}} }, $_->{id} }
+my @views;
+for (@rows) { push @order, $_->{fn} unless $by{$_->{fn}}; push @{ $by{$_->{fn}} }, $_->{id}; push @views, $_->{id} if $_->{list} && $_->{path} =~ /^%View\.prototype\./ }
+print "]\n\nfn native_call<H: Host>(mut e: Engine<H>, which: u32, c: Call) -> Val fails { Halt } {\n    // The methods that arrays and typed arrays share.\n    if which >= $views[0] && which <= $views[-1] && (which is " . join(' | ', @views) . ") { let _ = this_view(mut e, c.this)? }\n    match which {\n";
 printf "        %s => %s(mut e, c)?,\n", join(' | ', @{ $by{$_} }), $_ for @order;
 print "        _ => .Undef,\n    }\n}\n";

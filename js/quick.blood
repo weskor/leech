@@ -1,0 +1,446 @@
+namespace leech.js
+
+// The steps that are taken all the time, when they are easy: numbers, variables, jumps, and properties that are where they were the last time.
+// Nothing here calls anything that can run a script, make anything or go wrong. Whatever is not easy is left as it is, and `steps` in
+// `run.blood` takes it from there. So all of this can be left out without a change to what a script does.
+
+/// How far it got: the step that comes next, how high the stack is, and what is left to do.
+@derive(Copy)
+struct Reached { at: u64, top: u64, fuel: u64 }
+
+/// In place of the next step: the frame it was asked to run to its end is done, and what it gave is on top of the stack.
+const OVER: u64 = 0xFFFFFFFFFFFF
+
+@overflow(wrap)
+@inline(always)
+fn under(a: u32, top: u64) -> u64 { if a == 0 { top - 1 } else { top } }
+
+/// What a step is given, when it is a number.
+@overflow(wrap)
+@inline(always)
+fn number_at(s: [Val], c: [Val], low: u64, a: u32, top: u64) -> Option<f64> {
+    if a >= FIXED { return if c[(a & 0x7FFFFFFF).to_u64()] is .Num(n) { .Some(n) } else { .None } }
+    if s[if a == 0 { top } else { low + a.to_u64() }] is .Num(n) { .Some(n) } else { .None }
+}
+
+@overflow(wrap)
+@inline(always)
+fn value_at(s: [Val], c: [Val], low: u64, a: u32, top: u64) -> Val {
+    if a >= FIXED { return c[(a & 0x7FFFFFFF).to_u64()] }
+    apart(s[if a == 0 { top } else { low + a.to_u64() }])
+}
+
+/// The items of an object under a number: which one, when it is a whole number.
+@inline(always)
+fn whole_at(n: f64) -> u64 { if n >= 0.0 && n < 4294967296.0 { let j: u64 = n.to_u64(); if j.to_f64() == n { return j } }; 0xFFFFFFFFFF }
+
+/// Whether a value counts as true, when that is easy to say: 0 no, 1 yes, 2 ask someone else.
+@inline(always)
+fn easy_truth(v: Val) -> u32 { match v { .Bool(b) => if b { 1 } else { 0 }, .Num(n) => if n == n && n != 0.0 { 1 } else { 0 }, .Undef | .Null => 0, .Obj(_) => 1, _ => 2 } }
+
+/// The functions of the library that scripts call most, when they get what they usually get: `this` and the arguments are in `given`. `Hole` when it takes more than that.
+@inline(never)
+fn easy_native(mut h: Heap, more: u32, given: [Val]) -> Val {
+    let .Native { id, a, .. } = h.more[more.to_u64()] else { return .Hole }
+    if given.len < 2 { return .Hole }
+    if id >= N_MATH_FLOOR && id <= N_MATH_F16ROUND { return if given[1] is .Num(x) && a is .Num(k) { .Num(math_of(k.to_u32(), x)) } else { .Hole } }
+    if id is N_MATH_MAX | N_MATH_MIN {
+        if given.len != 3 { return .Hole }
+        if given[1] is .Num(x) && given[2] is .Num(y) && x == x && y == y && !(x == 0.0 && y == 0.0) { return .Num(if (x > y) == (id == N_MATH_MAX) { x } else { y }) }
+        return .Hole
+    }
+    if id == N_STRING_PROTOTYPE_CHARCODEAT {
+        let .Str(t) = given[0] else { return .Hole }
+        let .Num(n) = given[1] else { return .Hole }
+        if !(n >= 0.0) || h.texts[t.to_u64()].left != NOTHING { return .Hole }
+        let k: u64 = n.to_u64()
+        let text: view Text = h.texts[t.to_u64()]
+        if k >= text.len.to_u64() { return .Num(std.f64.NAN) }
+        return .Num(if k < text.narrow.len() { text.narrow[k].to_f64() } else { text.wide[k].to_f64() })
+    }
+    if id == N_ARRAY_PROTOTYPE_PUSH {
+        let .Obj(o) = given[0] else { return .Hole }
+        let i: u64 = o.to_u64()
+        let t: view Thing = h.things[i]
+        if t.kind != .Array || t.shut || t.fixed || t.hooked || t.len.to_u64() != t.items.len() { return .Hole }
+        for v in given[1..given.len] { h.things[i].items.push(v) }
+        h.fresh += 16 * (given.len - 1)
+        h.things[i].len = h.things[i].items.len().to_u32()
+        return .Num(h.things[i].len.to_f64())
+    }
+    .Hole
+}
+
+@inline(never)
+fn new_closure(mut h: Heap, p: Program, s: [Val], from: (u32, u64, u64), k: Found) -> u32 {
+    let (code, base, func): (u32, u64, u64) = from
+    let one: view Code = p.codes[code.to_u64()]
+    let items: Vec<Val> = Vec.with_capacity<Val>(one.cells.len())
+    for (near, j) in one.cells { items.push(if near { s[base + j.to_u64()] } else { h.things[func].items[j.to_u64()] }) }
+    h.add(Thing { kind: .Closure, proto: k.holder, shape: k.shape, items: move items, len: code, green: true })
+}
+
+/// `+` for texts, and numbers with texts; nothing for anything else.
+@inline(never)
+fn easy_join(mut h: Heap, v: Val, w: Val) -> Val {
+    // A short text and a whole number, as in `'k' + i`.
+    if v is .Str(t) && w is .Num(n) && n >= 0.0 && n < 4294967296.0 && n == std.f64.floor(n) && h.texts[t.to_u64()].left == NOTHING && h.texts[t.to_u64()].wide.len() == 0 && h.texts[t.to_u64()].len < 30 {
+        let many: u64 = h.texts[t.to_u64()].narrow.len()
+        let k: u64 = n.to_u64()
+        let long: u64 = 1
+        let upto: u64 = 10
+        while k >= upto { upto *= 10; long += 1 }
+        if many == 0 && long == 1 { return .Str(h.ones[k + 48]) }
+        let out: Vec<u8> = Vec.with_capacity<u8>(many + long)
+        out.append_copy(h.texts[t.to_u64()].narrow)
+        while upto > 1 { upto /= 10; out.push((k / upto % 10 + 48).to_u8()) }
+        return .Str(h.text_in(Text { narrow: move out, len: (many + long).to_u32() }))
+    }
+    let (a, b): (u32, u32) = (match v { .Str(k) => k, .Num(n) => if w is .Str(_) { h.number_word(n) } else { NOTHING }, _ => NOTHING }, match w { .Str(k) => k, .Num(n) => if v is .Str(_) { h.number_word(n) } else { NOTHING }, _ => NOTHING })
+    if a == NOTHING || b == NOTHING { return .Undef }
+    if h.join(a, b) is .Some(k) { .Str(k) } else { .Undef }
+}
+
+/// A number as a text.
+fn Heap.number_word(mut h: Heap, n: f64) -> u32 { if h.text(number_text(n)) is .Str(k) { k } else { NOTHING } }
+
+/// Whether two texts are the same, when that is easy to say: 0 no, 1 yes, 2 ask someone else.
+fn easy_same(h: Heap, i: u64, j: u64) -> u32 {
+    let (a, b): (view Text, view Text) = (h.texts[i], h.texts[j])
+    if a.len != b.len { return 0 }
+    if a.key != NO_KEY && b.key != NO_KEY { return if a.key == b.key { 1 } else { 0 } }
+    if a.left != NOTHING || b.left != NOTHING { return 2 }
+    if a.narrow.len() == 0 || b.narrow.len() == 0 { return 2 }
+    let (x, y): ([u8], [u8]) = (a.narrow, b.narrow)
+    if x == y { 1 } else { 0 }
+}
+
+@overflow(wrap)
+@inline(never)
+fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Reached, floor: u64, mut tries: Vec<Catcher>, global: u32) -> Reached {
+    let (at, top, fuel): (u64, u64, u64) = (from.at, from.top, from.fuel)
+    let f: u64 = frames.len() - 1
+    let (base, func): (u64, u64) = (frames[f].base, frames[f].func.to_u64())
+    let low: u64 = base - 1
+    let all: [Ins] = p.all
+    let c: [Val] = p.consts
+    // Every step puts at most two values more on the stack.
+    let room: u64 = s.len - 2
+    loop {
+        if top >= room { break }
+        let does: Do = all[at].does
+        let (a, b, to): (u32, u32, u32) = (all[at].a, all[at].b, all[at].c)
+        match does {
+            .Load => { let v: Val = apart(s[base + a.to_u64()]); if to == 0 { s[top] = v; top += 1 } else { s[low + to.to_u64()] = v } },
+            .Store => { top -= 1; s[base + a.to_u64()] = apart(s[top]) },
+            .Keep => s[base + a.to_u64()] = apart(s[top - 1]),
+            .Int => { let v: f64 = a.to_f64(); if to == 0 { s[top] = .Num(v); top += 1 } else { s[low + to.to_u64()] = .Num(v) } },
+            .Const => { let v: Val = c[a.to_u64()]; if to == 0 { s[top] = v; top += 1 } else { s[low + to.to_u64()] = v } },
+            .Undef => { s[top] = .Undef; top += 1 },
+            .Null => { s[top] = .Null; top += 1 },
+            .True => { s[top] = .Bool(true); top += 1 },
+            .False => { s[top] = .Bool(false); top += 1 },
+            .Pop => top -= 1,
+            .Dup => { s[top] = apart(s[top - 1]); top += 1 },
+            .LoadIn => { let .Cell(k) = s[base + a.to_u64()] else { break }; s[top] = apart(h.cells[k.to_u64()]); top += 1 },
+            .StoreIn => { let .Cell(k) = s[base + a.to_u64()] else { break }; top -= 1; h.cells[k.to_u64()] = apart(s[top]) },
+            .LoadOut => { let .Cell(k) = h.things[func].items[a.to_u64()] else { break }; s[top] = apart(h.cells[k.to_u64()]); top += 1 },
+            .StoreOut => { let .Cell(k) = h.things[func].items[a.to_u64()] else { break }; top -= 1; h.cells[k.to_u64()] = apart(s[top]) },
+            .NewHole => s[base + a.to_u64()] = .Hole,
+            .Object => {
+                let k: Found = p.found[b.to_u64()]
+                if k.holder == NOTHING { break }
+                let made: u32 = h.add(Thing { kind: .Plain, proto: k.holder, shape: k.shape, slots: Vec.with_capacity<Val>(a.to_u64()) })
+                s[top] = .Obj(made)
+                top += 1
+            },
+            .Array => {
+                let k: Found = p.found[b.to_u64()]
+                if k.holder == NOTHING { break }
+                let from: u64 = top - a.to_u64()
+                let made: u32 = h.add(Thing { kind: .Array, proto: k.holder, shape: k.shape, items: s[from..top].to_vec(), len: a })
+                s[from] = .Obj(made)
+                top = from + 1
+            },
+            .Closure => {
+                let k: Found = p.found[b.to_u64()]
+                if k.holder == NOTHING { break }
+                let made: u32 = new_closure(mut h, p, s, (a, base, func), k)
+                s[top] = .Obj(made)
+                top += 1
+            },
+            .Push => {
+                let .Obj(o) = s[top - 2] else { break }
+                top -= 1
+                h.fresh += 16
+                h.things[o.to_u64()].items.push(s[top])
+                h.things[o.to_u64()].len += 1
+            },
+            .NeedObject => if is_missing(s[top - 1]) { break },
+            .Try => { tries.push(Catcher { frame: f, at: a.to_u64(), height: top }) },
+            .EndTry => { let n: u64 = tries.len(); tries.truncate(n - 1) },
+            .Check | .CheckThis => if s[top - 1] == .Hole { break },
+            .Global => {
+                let k: Found = p.found[b.to_u64()]
+                if k.shape == NOTHING - 2 { let v: Val = h.cells[k.slot.to_u64()]; if v == .Hole { break }; s[top] = apart(v) } else if k.shape == NOTHING - 1 && k.turn == h.turns { s[top] = h.things[k.holder.to_u64()].slots[k.slot.to_u64()] } else { break }
+                top += 1
+            },
+            .SetGlobal => {
+                let k: Found = p.found[to.to_u64()]
+                if k.shape == NOTHING - 2 { if h.cells[k.slot.to_u64()] == .Hole { break }; top -= 1; h.cells[k.slot.to_u64()] = apart(s[top]) } else if k.shape == NOTHING - 1 && k.turn == h.turns { top -= 1; h.things[k.holder.to_u64()].slots[k.slot.to_u64()] = s[top] } else { break }
+            },
+            .Jump => {
+                if a.to_u64() <= at { if fuel <= 1 || h.fresh > h.limit { break }; fuel -= 1 }
+                at = a.to_u64()
+                continue
+            },
+            .IfTrue | .IfFalse => {
+                let t: u64 = under(b, top)
+                let yes: u32 = easy_truth(s[if b == 0 { t } else { low + b.to_u64() }])
+                if yes == 2 { break }
+                if (yes == 1) == (does == .IfTrue) {
+                    if a.to_u64() <= at { if fuel <= 1 || h.fresh > h.limit { break }; fuel -= 1 }
+                    top = t
+                    at = a.to_u64()
+                    continue
+                }
+                top = t
+            },
+            .AndJump | .OrJump => {
+                let yes: u32 = easy_truth(s[top - 1])
+                if yes == 2 { break }
+                if (yes == 1) == (does == .OrJump) { at = a.to_u64(); continue }
+                top -= 1
+            },
+            .GivenJump => { if !is_missing(s[top - 1]) { at = a.to_u64(); continue }; top -= 1 },
+            .DefinedJump => { if s[top - 1] != .Undef { at = a.to_u64(); continue }; top -= 1 },
+            .ChainJump => if is_missing(s[top - 1]) { s[top - 1] = .Undef; at = a.to_u64(); continue },
+            .Add => {
+                let u: u64 = under(b, top)
+                let t: u64 = under(a, u)
+                let v: Val = .Undef
+                if number_at(s, c, low, b, u) is .Some(y) && number_at(s, c, low, a, t) is .Some(x) { v = .Num(x + y) } else { v = easy_join(mut h, value_at(s, c, low, a, t), value_at(s, c, low, b, u)); if v == .Undef { break } }
+                if to == 0 { s[t] = v; top = t + 1 } else { s[low + to.to_u64()] = v; top = t }
+            },
+            .Sub | .Mul | .Div | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr => {
+                let u: u64 = under(b, top)
+                let t: u64 = under(a, u)
+                let .Some(y) = number_at(s, c, low, b, u) else { break }
+                let .Some(x) = number_at(s, c, low, a, t) else { break }
+                let v: f64 = match does {
+                    .Sub => x - y, .Mul => x * y, .Div => x / y,
+                    .Mod => remainder(x, y),
+                    _ => bits(does, to_int32(x), to_int32(y)).to_f64(),
+                }
+                if to == 0 { s[t] = .Num(v); top = t + 1 } else { s[low + to.to_u64()] = .Num(v); top = t }
+            },
+            .Less | .Greater | .LessSame | .GreaterSame | .Same | .NotSame => {
+                let u: u64 = under(b, top)
+                let t: u64 = under(a, u)
+                let yes: bool = false
+                if number_at(s, c, low, b, u) is .Some(y) && number_at(s, c, low, a, t) is .Some(x) {
+                    yes = match does { .Less => x < y, .Greater => x > y, .LessSame => x <= y, .GreaterSame => x >= y, .Same => x == y, _ => x != y }
+                } else {
+                    if !(does is .Same | .NotSame) { break }
+                    let (v, w): (Val, Val) = (value_at(s, c, low, a, t), value_at(s, c, low, b, u))
+                    if v is .Big(_) { break }
+                    yes = v == w
+                    // Two texts may be the same in two places.
+                    if !yes && v is .Str(i) && w is .Str(j) { match easy_same(h, i.to_u64(), j.to_u64()) { 0 => {}, 1 => yes = true, _ => break } }
+                    if does == .NotSame { yes = !yes }
+                }
+                if to == 0 { s[t] = .Bool(yes); top = t + 1 } else {
+                    if yes == (to < UNLESS) {
+                        let there: u64 = (to & 0x7FFFFFFF).to_u64() - 1
+                        if there <= at { if fuel <= 1 || h.fresh > h.limit { break }; fuel -= 1 }
+                        at = there
+                        top = t
+                        continue
+                    }
+                    top = t
+                }
+            },
+            .Inc | .Dec => {
+                let .Num(x) = s[if a == 0 { top - 1 } else { low + a.to_u64() }] else { break }
+                let v: f64 = if does == .Inc { x + 1.0 } else { x - 1.0 }
+                if a == 0 { top -= 1 }
+                if to == 0 { s[top] = .Num(v); top += 1 } else { s[low + to.to_u64()] = .Num(v) }
+            },
+            .IncAfter | .DecAfter => { let .Num(x) = s[base + a.to_u64()] else { break }; s[base + a.to_u64()] = .Num(if does == .IncAfter { x + 1.0 } else { x - 1.0 }); s[top] = .Num(x); top += 1 },
+            .Numeric | .Plus => if !(s[top - 1] is .Num(_)) { break },
+            .Neg => { let .Num(x) = s[top - 1] else { break }; s[top - 1] = .Num(-x) },
+            .Not => { let yes: u32 = easy_truth(s[top - 1]); if yes == 2 { break }; s[top - 1] = .Bool(yes == 0) },
+            .Get | .Method | .GetKeep => {
+                let t: u64 = if does == .GetKeep { top } else { under(to, top) }
+                let from: u64 = if does == .GetKeep { top - 1 } else if to == 0 { t } else { low + to.to_u64() }
+                if does == .Get && a == p.length && s[from] is .Str(k) { s[t] = .Num(h.texts[k.to_u64()].len.to_f64()); top = t + 1; at += 1; continue }
+                let .Obj(o) = s[from] else { break }
+                let k: Found = p.found[b.to_u64()]
+                let i: u64 = o.to_u64()
+                let v: Val = .Undef
+                if h.things[i].shape == k.shape && k.shape != 0 {
+                    if k.holder == NOTHING { v = apart(h.things[i].slots[k.slot.to_u64()]) } else if k.turn == h.turns { v = h.things[k.holder.to_u64()].slots[k.slot.to_u64()] } else { break }
+                } else if h.things[i].kind == .Array && a == p.length { v = .Num(h.things[i].len.to_f64()) } else { break }
+                s[t] = v
+                top = t + 1
+                if does == .Method { s[top] = .Obj(o); top += 1 }
+            },
+            .Set => {
+                let .Obj(o) = s[top - 2] else { break }
+                let k: Found = p.found[b.to_u64()]
+                let i: u64 = o.to_u64()
+                if h.things[i].shape != k.shape || k.shape == 0 { break }
+                let v: Val = apart(s[top - 1])
+                if k.holder == NOTHING { h.things[i].slots[k.slot.to_u64()] = v } else {
+                    // It gets one property more, as another like it did.
+                    if k.turn != h.turns || h.things[i].above || h.things[i].shut { break }
+                    h.things[i].shape = k.holder
+                    h.things[i].slots.push(v)
+                    h.fresh += 16
+                }
+                top -= 2
+                if to == 0 { s[top] = v; top += 1 }
+            },
+            .Put => {
+                let .Obj(o) = s[top - 2] else { break }
+                let k: Found = p.found[b.to_u64()]
+                let i: u64 = o.to_u64()
+                if h.things[i].shape != k.shape || k.shape == 0 { break }
+                top -= 1
+                h.things[i].shape = k.holder
+                h.things[i].slots.push(s[top])
+                h.fresh += 16
+            },
+            .GetAt => {
+                let u: u64 = under(b, top)
+                let t: u64 = under(a, u)
+                let .Some(n) = number_at(s, c, low, b, u) else { break }
+                if a >= FIXED { break }
+                if s[if a == 0 { t } else { low + a.to_u64() }] is .Str(k) {
+                    let text: view Text = h.texts[k.to_u64()]
+                    let j: u64 = whole_at(n)
+                    if j >= text.narrow.len() { break }
+                    let v: Val = .Str(h.ones[text.narrow[j].to_u64()])
+                    if to == 0 { s[t] = v; top = t + 1 } else { s[low + to.to_u64()] = v; top = t }
+                    at += 1
+                    continue
+                }
+                let .Obj(o) = s[if a == 0 { t } else { low + a.to_u64() }] else { break }
+                let (i, j): (u64, u64) = (o.to_u64(), whole_at(n))
+                let v: Val = .Undef
+                if h.things[i].kind == .Array { if j >= h.things[i].items.len() { break }; v = apart(h.things[i].items[j]); if v == .Hole { break } } else if h.things[i].kind == .View { let .Some(w) = view_number(h, o, j) else { break }; v = .Num(w) } else { break }
+                if to == 0 { s[t] = v; top = t + 1 } else { s[low + to.to_u64()] = v; top = t }
+            },
+            .SetAt => {
+                let .Obj(o) = s[top - 3] else { break }
+                let .Num(n) = s[top - 2] else { break }
+                let (i, j): (u64, u64) = (o.to_u64(), whole_at(n))
+                let v: Val = apart(s[top - 1])
+                if h.things[i].kind == .Array { if j >= h.things[i].items.len() || h.things[i].frozen || h.things[i].items[j] == .Hole { break }; h.things[i].items[j] = v } else if h.things[i].kind == .View { let .Num(w) = v else { break }; if !put_number(mut h, o, j, w) { break } } else { break }
+                top -= 3
+                if to == 0 { s[top] = v; top += 1 }
+            },
+            .IterStep => {
+                let i: u64 = base + a.to_u64()
+                let .Num(_) = s[i + 3] else { break }
+                let .Obj(o) = s[i] else { break }
+                let .Num(k) = s[i + 1] else { break }
+                let j: u64 = whole_at(k)
+                if j >= h.things[o.to_u64()].len.to_u64() { s[i + 2] = .Bool(true); at = b.to_u64(); continue }
+                if j >= h.things[o.to_u64()].items.len() { break }
+                let v: Val = apart(h.things[o.to_u64()].items[j])
+                if v == .Hole { break }
+                s[i + 1] = .Num(k + 1.0)
+                s[top] = v
+                top += 1
+            },
+            .This => { s[top] = frames[f].this; top += 1 },
+            .New => {
+                let bottom: u64 = top - a.to_u64() - 2
+                let .Obj(o) = s[bottom] else { break }
+                let k: Found = p.found[b.to_u64()]
+                if h.things[o.to_u64()].kind != .Closure || h.things[o.to_u64()].shape != k.shape || k.shape == 0 || f > 9990 || fuel <= 1 || h.fresh > h.limit { break }
+                if h.things[o.to_u64()].slots[k.slot.to_u64()] != .Obj(k.holder) { break }
+                let code: u32 = h.things[o.to_u64()].len
+                let one: view Code = p.codes[code.to_u64()]
+                if !one.easy_new { break }
+                let next: u64 = bottom + 2
+                let (i, end): (u64, u64) = (next + (if a < one.takes { a } else { one.takes }).to_u64(), next + one.places.to_u64())
+                if end >= room { break }
+                while i < end { s[i] = .Undef; i += 1 }
+                fuel -= 1
+                let made: u32 = h.add(Thing { kind: .Plain, proto: k.holder, shape: k.turn })
+                s[bottom + 1] = .Obj(made)
+                frames[f].at = at + 1
+                frames.push(Frame { code, at: one.from, base: next, floor: bottom, func: o, this: .Obj(made), target: .Obj(o), makes: true, tries: tries.len() })
+                f += 1
+                base = next
+                low = next - 1
+                func = o.to_u64()
+                top = end
+                at = one.from
+                continue
+            },
+            .Call => {
+                let bottom: u64 = top - a.to_u64() - 2
+                let .Obj(o) = s[bottom] else { break }
+                if h.things[o.to_u64()].kind == .Func && fuel > 1 {
+                    let v: Val = easy_native(mut h, h.things[o.to_u64()].more, s[bottom + 1..top])
+                    if v == .Hole { break }
+                    fuel -= 1
+                    s[bottom] = v
+                    top = bottom + 1
+                    at += 1
+                    continue
+                }
+                if h.things[o.to_u64()].kind != .Closure || f > 9990 || fuel <= 1 || h.fresh > h.limit { break }
+                let code: u32 = h.things[o.to_u64()].len
+                let one: view Code = p.codes[code.to_u64()]
+                if one.easy == 0 { break }
+                if one.easy == 1 && !(s[bottom + 1] is .Obj(_)) { if is_missing(s[bottom + 1]) { s[bottom + 1] = .Obj(global) } else { break } }
+                let next: u64 = bottom + 2
+                let (k, end): (u64, u64) = (next + (if a < one.takes { a } else { one.takes }).to_u64(), next + one.places.to_u64())
+                if end >= room { break }
+                while k < end { s[k] = .Undef; k += 1 }
+                fuel -= 1
+                frames[f].at = at + 1
+                frames.push(Frame { code, at: one.from, base: next, floor: bottom, func: o, this: s[bottom + 1], target: .Undef, tries: tries.len() })
+                f += 1
+                base = next
+                low = next - 1
+                func = o.to_u64()
+                top = end
+                at = one.from
+                continue
+            },
+            .Return => {
+                if frames[f].paused != NOTHING || frames[f].tries != tries.len() { break }
+                let v: Val = apart(s[if a == 0 { top - 1 } else { low + a.to_u64() }])
+                if frames[f].makes && !(v is .Obj(_)) { v = frames[f].this }
+                top = frames[f].floor
+                s[top] = v
+                top += 1
+                frames.truncate(f)
+                if f == floor { at = OVER; break }
+                f -= 1
+                base = frames[f].base
+                low = base - 1
+                func = frames[f].func.to_u64()
+                at = frames[f].at
+                continue
+            },
+            _ => break,
+        }
+        at += 1
+    }
+    Reached { at, top, fuel }
+}
+
+/// Goes on with the last frame as far as that is easy. Whoever calls this puts `at` back in the frame when there is more to do.
+@inline
+fn go_quick<H>(mut e: Engine<H>, at: u64, floor: u64) -> u64 {
+    let got: Reached = quick(mut e.stack.all.view_of_mut(), e.program, mut e.heap, mut e.frames, Reached { at, top: e.stack.depth, fuel: e.fuel }, floor, mut e.tries, e.global)
+    e.stack.depth = got.top
+    e.fuel = got.fuel
+    got.at
+}

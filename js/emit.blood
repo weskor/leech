@@ -24,21 +24,95 @@ fn Maker.put(mut m: Maker, does: Do, a: u32, b: u32) -> u64 {
     m.works[w].code.push(Ins { does, a, b })
     at
 }
-fn Maker.do(mut m: Maker, does: Do) { let _ = m.put(does, 0, 0) }
-fn Maker.do_a(mut m: Maker, does: Do, a: u32) { let _ = m.put(does, a, 0) }
+fn Maker.do(mut m: Maker, does: Do) {
+    if is_sum(does) || is_test(does) || does == .GetAt {
+        let b: u32 = m.given()
+        let a: u32 = if b != 0 { m.given() } else { m.given_under() }
+        let _ = m.put(does, a, b)
+        return
+    }
+    let _ = m.put(does, if does is .Return | .Inc | .Dec { m.given_place() } else { 0 }, 0)
+}
+fn Maker.do_a(mut m: Maker, does: Do, a: u32) {
+    if does is .IfTrue | .IfFalse { let at: u64 = m.leap(does); m.aim(at, a); return }
+    if does == .Store && m.lands_in(a) { return }
+    let _ = m.put(does, a, 0)
+}
+
+/// The last step, when nothing jumps to right behind it.
+fn Maker.last(m: Maker) -> Ins { let n: u64 = m.works[m.now].code.len(); if n > 0 && m.landed < n { m.works[m.now].code[n - 1] } else { Ins { does: .Nothing } } }
+
+/// Takes back all steps from `n` on.
+fn Maker.cut(mut m: Maker, n: u64) {
+    let w: u64 = m.now
+    m.works[w].code.truncate(n)
+    let k: u64 = m.works[w].lines.len()
+    while k > 0 && m.works[w].lines[k - 1].0.to_u64() >= n { k -= 1 }
+    m.works[w].lines.truncate(k)
+}
+
+/// When the last step only puts a variable or number on the stack, whoever needs it can take it from where it is.
+fn Maker.given(mut m: Maker) -> u32 {
+    let x: Ins = m.last()
+    let out: u32 = if x.c != 0 { 0 } else { match x.does { .Load => x.a + 1, .Int => if x.b != 0 { FIXED | x.b } else { 0 }, .Const => if x.b == 1 { FIXED | x.a } else { 0 }, _ => 0 } }
+    if out != 0 { let n: u64 = m.works[m.now].code.len() - 1; m.cut(n) }
+    out
+}
+
+fn Maker.given_place(mut m: Maker) -> u32 { if m.last().does == .Load { m.given() } else { 0 } }
+
+fn Maker.write_global(mut m: Maker, mut p: Program, key: u32, strict: u32) { let at: u64 = m.put(.SetGlobal, key, strict); m.works[m.now].code[at].c = spot(mut p) }
+
+/// Reads a property of what is on the stack, or in a place of the function's own.
+fn Maker.read(mut m: Maker, mut p: Program, does: Do, key: u32) { let c: u32 = m.given_place(); let at: u64 = m.put(does, key, spot(mut p)); m.works[m.now].code[at].c = c }
+
+/// The same for `a` in `a + b * c`, where one step stands in between that cannot change `a`.
+fn Maker.given_under(mut m: Maker) -> u32 {
+    let w: u64 = m.now
+    let n: u64 = m.works[w].code.len()
+    if n < 2 || m.landed > n - 2 { return 0 }
+    let (x, y): (Ins, Ins) = (m.works[w].code[n - 2], m.works[w].code[n - 1])
+    let apart: bool = if y.does == .Get { y.c != 0 } else { y.c == 0 && (y.does is .Const | .Undef | .Null | .True | .False | .LoadIn | .LoadOut | .Global || ((is_sum(y.does) || y.does == .GetAt) && y.a != 0 && y.b != 0)) }
+    if x.does != .Load || x.c != 0 || !apart || m.works[w].lines[m.works[w].lines.len() - 1].0.to_u64() > n - 2 { return 0 }
+    m.works[w].code[n - 2] = y
+    m.works[w].code.truncate(n - 1)
+    x.a + 1
+}
+
+/// Lets the last step put its answer in a place at once.
+fn Maker.lands_in(mut m: Maker, place: u32) -> bool {
+    let x: Ins = m.last()
+    if x.c != 0 || !(is_sum(x.does) || x.does is .GetAt | .Inc | .Dec | .Load | .Int | .Const) { return false }
+    let k: u64 = m.works[m.now].code.len() - 1
+    m.works[m.now].code[k].c = place + 1
+    true
+}
+
+/// Tells a jump where it goes.
+fn Maker.aim(mut m: Maker, at: u64, to: u32) {
+    let w: u64 = m.now
+    if is_test(m.works[w].code[at].does) { m.works[w].code[at].c = m.works[w].code[at].c & UNLESS | (to + 1) } else { m.works[w].code[at].a = to }
+}
 fn Maker.here(mut m: Maker) -> u32 { let at: u64 = m.works[m.now].code.len(); m.landed = at; at.to_u32() }
 /// A jump that does not know yet where it goes; `land` tells it.
-fn Maker.leap(mut m: Maker, does: Do) -> u64 { m.put(does, 0, 0) }
-fn Maker.land(mut m: Maker, at: u64) { let to: u32 = m.here(); m.works[m.now].code[at].a = to }
+fn Maker.leap(mut m: Maker, does: Do) -> u64 {
+    if !(does is .IfTrue | .IfFalse) { return m.put(does, 0, 0) }
+    let x: Ins = m.last()
+    if is_test(x.does) && x.c == 0 { let k: u64 = m.works[m.now].code.len() - 1; m.works[m.now].code[k].c = if does == .IfTrue { 1 } else { UNLESS | 1 }; return k }
+    let b: u32 = m.given_place()
+    m.put(does, 0, b)
+}
+fn Maker.land(mut m: Maker, at: u64) { let to: u32 = m.here(); m.aim(at, to) }
 fn Maker.land_b(mut m: Maker, at: u64) { let to: u32 = m.here(); m.works[m.now].code[at].b = to }
 
 /// Takes the value off the stack, or makes the last step not put it there.
 fn Maker.drop(mut m: Maker) {
-    let n: u64 = m.works[m.now].code.len()
-    if n > 0 && m.landed < n {
-        let last: Ins = m.works[m.now].code[n - 1]
-        if last.does == .Keep { m.works[m.now].code[n - 1].does = .Store; return }
-        if last.does is .Undef | .Null | .True | .False | .Int | .Const | .Dup | .Load { m.works[m.now].code.truncate(n - 1); return }
+    let last: Ins = m.last()
+    if last.does != .Nothing && last.c == 0 {
+        let k: u64 = m.works[m.now].code.len() - 1
+        if last.does == .Keep { m.cut(k); m.do_a(.Store, last.a); return }
+        if last.does is .Set | .SetAt { m.works[m.now].code[k].c = 1; return }
+        if last.does is .Undef | .Null | .True | .False | .Int | .Const | .Dup | .Load { m.cut(k); return }
     }
     m.do(.Pop)
 }
@@ -57,7 +131,13 @@ fn spot(mut p: Program) -> u32 { p.found.push(Found {}); (p.found.len() - 1).to_
 fn constant(mut p: Program, v: Val) -> u32 { p.consts.push(v); (p.consts.len() - 1).to_u32() }
 
 fn Maker.number(mut m: Maker, mut p: Program, n: f64) {
-    if n >= 0.0 && n < 4294967296.0 && n == std.f64.floor(n) && !(n == 0.0 && std.f64.to_bits(n) != 0) { m.do_a(.Int, n.to_u32()) } else { m.do_a(.Const, constant(mut p, .Num(n))) }
+    if !(n >= 0.0 && n < 4294967296.0 && n == std.f64.floor(n) && !(n == 0.0 && std.f64.to_bits(n) != 0)) { let _ = m.put(.Const, constant(mut p, .Num(n)), 1); return }
+    let k: u64 = n.to_u64()
+    if k >= 256 { let _ = m.put(.Int, n.to_u32(), constant(mut p, .Num(n))); return }
+    while p.small.len() <= k { p.small.push(0) }
+    if p.small[k] == 0 { p.small[k] = constant(mut p, .Num(n)) }
+    let at: u32 = p.small[k]
+    let _ = m.put(.Int, n.to_u32(), at)
 }
 
 fn Maker.text(mut m: Maker, mut p: Program, mut h: Heap, u: [u16]) { let v: Val = h.text_of(u); m.do_a(.Const, constant(mut p, v)) }
@@ -83,7 +163,7 @@ fn Maker.load(mut m: Maker, mut p: Program, mut h: Heap, name: u32) {
     let own: bool = one.1 == m.now.to_u32()
     if own && !m.names[i].outside { m.do_a(if one.3 { .LoadIn } else { .Load }, one.2) } else { let k: u32 = m.cell_of(m.now, name); m.do_a(.LoadOut, k) }
     if one.4 && may_miss(one.0) && !(own && one.5) {
-        if m.names[i].text == "%this" { m.do(.CheckThis) } else if one.0 != .Hidden { let key: u32 = h.key(m.names[i].text); m.do_a(.Check, key) }
+        if m.names[i].text == "%this" { if m.works[one.1.to_u64()].flag & DERIVED != 0 { m.do(.CheckThis) } } else if one.0 != .Hidden { let key: u32 = h.key(m.names[i].text); m.do_a(.Check, key) }
     }
 }
 
@@ -92,7 +172,7 @@ fn Maker.store(mut m: Maker, mut p: Program, mut h: Heap, name: u32, first: bool
     let i: u64 = name.to_u64()
     if m.names[i].shared {
         let key: u32 = h.key(m.names[i].text)
-        if first && m.names[i].way is .Let | .Const | .Class { m.do_a(.InitLet, key) } else { let _ = m.put(.SetGlobal, key, m.strict()) }
+        if first && m.names[i].way is .Let | .Const | .Class { m.do_a(.InitLet, key) } else { m.write_global(mut p, key, m.strict()) }
         return
     }
     if !first {
@@ -157,13 +237,29 @@ fn Maker.write_script(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) ->
     m.line = 1
     // What a module gives and takes are cells that are there before it runs.
     if m.module {
-        for id in m.scopes[0].list.clone() { if m.names[id.to_u64()].boxed { m.names[id.to_u64()].outside = true; m.names[id.to_u64()].place = m.works[0].cells.len().to_u32(); m.works[0].cells.push(id) } }
+        for id in m.scopes[0].list.clone() { if m.names[id.to_u64()].boxed || m.names[id.to_u64()].way == .Func { m.names[id.to_u64()].outside = true; m.names[id.to_u64()].place = m.works[0].cells.len().to_u32(); m.works[0].cells.push(id); if m.names[id.to_u64()].way == .Var { m.links.vars.push(m.names[id.to_u64()].place) } } }
         for k in 0..m.links.gives.len() { m.links.gives[k].1 = m.names[m.links.gives[k].1.to_u64()].place }
         for k in 0..m.links.takes.len() { m.links.takes[k].2 = m.names[m.links.takes[k].2.to_u64()].place }
     }
+    let ahead: u32 = NOTHING
+    if m.module {
+        // Modules that need each other call each other's functions before those have run.
+        let flag: u32 = m.works[0].flag
+        m.works[0].flag = flag & ~ASYNC
+        let old: u32 = m.scope
+        m.scope = 0
+        m.functions(mut p, mut h, list)
+        m.do(.Undef)
+        m.do(.Return)
+        ahead = m.done(mut p)
+        m.scope = old
+        m.links.first = ahead
+        m.works[0].flag = flag
+        m.works[0].lines = []
+    }
     let _ = m.enter(mut p, mut h, 0)
     m.hidden(0)
-    m.functions(mut p, mut h, list)
+    if !m.module { m.functions(mut p, mut h, list) }
     // The value of the last statement is that of the script.
     let last: u32 = if list.len > 0 && !m.module { list[list.len - 1] } else { 0 }
     if last != 0 && m.leaves[last.to_u64()].op != .Expr { m.value = m.take(1); m.do(.Undef); m.do_a(.Store, m.value) }
@@ -174,7 +270,7 @@ fn Maker.write_script(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) ->
     if m.value != NOTHING { m.do_a(.Load, m.value) } else { m.do(.Undef) }
     m.do(.Return)
     let out: u32 = m.done(mut p)
-    if m.module { p.codes[out.to_u64()].cells = [(false, k.to_u32()) for k in 0..m.works[0].cells.len()] }
+    if m.module { for code in [out, ahead] { p.codes[code.to_u64()].cells = [(false, k.to_u32()) for k in 0..m.works[0].cells.len()] } }
     out
 }
 
@@ -199,7 +295,7 @@ fn Maker.done(mut m: Maker, mut p: Program) -> u32 {
         match x.does {
             .Jump | .IfTrue | .IfFalse | .AndJump | .OrJump | .GivenJump | .DefinedJump | .ChainJump | .Try => x.a += from.to_u32(),
             .IterStep | .KeysStep | .IterTake | .IterTakeAll | .WithGet | .WithCall | .WithSet | .WithDelete => x.b += from.to_u32(),
-            _ => {},
+            _ => if x.c != 0 && is_test(x.does) { x.c += from.to_u32() },
         }
         p.all.push(x)
     }
@@ -215,8 +311,11 @@ fn Maker.done(mut m: Maker, mut p: Program) -> u32 {
         for k in m.leaves[leaf].list { let op: Op = m.leaves[k.to_u64()].op; if op != .Rest { takes += 1 }; if op is .Rest | .Default { counting = false }; if counting { length += 1 } }
     }
     let lines: Vec<(u32, u32)> = [(x.0 + from.to_u32(), x.1) for x in m.works[w].lines]
+    let flag: u32 = m.works[w].flag
+    let easy: u8 = if flag & (ASYNC | GENERATOR | MAKER) != 0 || m.works[w].all_args { 0 } else if flag & (STRICT | ARROW) == 0 { 1 } else { 2 }
+    let easy_new: bool = (flag & (ARROW | METHOD | ASYNC | GENERATOR) == 0 || flag & MAKER != 0) && flag & DERIVED == 0 && !m.works[w].all_args
     p.codes.push(Code {
-        from, to: p.all.len(), takes, length, places: m.works[w].most, flag: m.works[w].flag, name: m.works[w].name, cells: move cells, lines: move lines,
+        easy, easy_new, from, to: p.all.len(), takes, length, places: m.works[w].most, flag: m.works[w].flag, name: m.works[w].name, cells: move cells, lines: move lines,
         source: m.source, text_from: m.leaves[leaf].b, text_to: m.leaves[leaf].c, all_args: m.works[w].all_args,
     })
     m.works[w].code = []
@@ -252,7 +351,7 @@ fn Maker.function(mut m: Maker, mut p: Program, mut h: Heap, id: u32, name: str)
     for id in apart { if m.names[id.to_u64()].early || m.names[id.to_u64()].boxed { m.do_a(.NewHole, m.names[id.to_u64()].place) } }
     let _ = m.enter(mut p, mut h, inner)
     m.hidden(inner)
-    if flag & MAKER != 0 && flag & DERIVED == 0 { m.do(.StartFields) }
+    if flag & MAKER != 0 && flag & DERIVED == 0 && m.fields { m.do(.StartFields) }
     let body: u32 = m.leaves[i].a
     let list: Vec<u32> = if flag & SHORT == 0 { m.leaves[body.to_u64()].list.clone() } else { [] }
     if flag & PLAIN == 0 {
@@ -279,7 +378,7 @@ fn Maker.function(mut m: Maker, mut p: Program, mut h: Heap, id: u32, name: str)
     m.landed = landed
     m.line = line
     m.labels = move labels
-    m.do_a(.Closure, made)
+    let _ = m.put(.Closure, made, spot(mut p))
     if named {
         let place: u32 = m.names[self_name.to_u64()].place
         if m.names[self_name.to_u64()].boxed { m.do(.Dup); m.do_a(.StoreIn, place) }
@@ -302,7 +401,7 @@ fn Maker.body(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
     let old: u32 = m.scope
     m.function(mut p, mut h, at, "")
     let k: u32 = m.look(old, m.leaves[at.to_u64()].name)
-    if k != NOTHING { m.store(mut p, mut h, k, false) } else { let key: u32 = h.key(m.leaves[at.to_u64()].name); let _ = m.put(.SetGlobal, key, 0) }
+    if k != NOTHING { m.store(mut p, mut h, k, false) } else { let key: u32 = h.key(m.leaves[at.to_u64()].name); m.write_global(mut p, key, 0) }
     m.leave(old, used)
 }
 
@@ -360,13 +459,15 @@ fn Maker.statement(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
             m.leave(old, used)
         },
         .While => {
+            // What it asks stands at its end, so that there is one jump for every round.
+            let first: u64 = m.leap(.Jump)
             let again: u32 = m.here()
-            let no: Vec<u64> = m.unless(mut p, mut h, a)
             m.works[m.now].exits.push(Exit { names: move labels, is_loop: true })
             m.body(mut p, mut h, b)
-            m.land_goes(again)
-            m.do_a(.Jump, again)
-            for at in no { m.land(at) }
+            m.land(first)
+            m.land_goes(m.landed.to_u32())
+            m.line = m.leaves[i].line
+            m.again_if(mut p, mut h, a, again)
             m.end_exit()
         },
         .DoWhile => {
@@ -438,6 +539,20 @@ fn Maker.unless(mut m: Maker, mut p: Program, mut h: Heap, id: u32) -> Vec<u64> 
     if m.leaves[i].op == .Unary && m.leaves[i].sign == sign("!") { m.expr(mut p, mut h, m.leaves[i].a); return [m.leap(.IfTrue)] }
     m.expr(mut p, mut h, id)
     [m.leap(.IfFalse)]
+}
+
+/// Goes back to `to` when something is so; otherwise it goes on.
+fn Maker.again_if(mut m: Maker, mut p: Program, mut h: Heap, id: u32, to: u32) {
+    let i: u64 = id.to_u64()
+    if m.leaves[i].op == .Logic && m.leaves[i].sign == sign("&&") {
+        let no: Vec<u64> = m.unless(mut p, mut h, m.leaves[i].a)
+        m.again_if(mut p, mut h, m.leaves[i].b, to)
+        for at in no { m.land(at) }
+        return
+    }
+    if m.leaves[i].op == .Unary && m.leaves[i].sign == sign("!") { m.expr(mut p, mut h, m.leaves[i].a); m.do_a(.IfFalse, to); return }
+    m.expr(mut p, mut h, id)
+    m.do_a(.IfTrue, to)
 }
 
 /// Tells the `continue`s of the innermost loop where they go.
@@ -536,16 +651,15 @@ fn Maker.for_plain(mut m: Maker, mut p: Program, mut h: Heap, id: u32, move labe
     let inner: u32 = m.opens.get(id) ?? m.scope
     let old: u32 = m.enter(mut p, mut h, inner)
     if a != 0 { if m.leaves[a.to_u64()].op is .Var | .Let | .Const { m.statement(mut p, mut h, a) } else { m.effect(mut p, mut h, a) } }
+    let first: u64 = if b != 0 { m.leap(.Jump) } else { 0 }
     let again: u32 = m.here()
-    let no: Vec<u64> = if b != 0 { m.unless(mut p, mut h, b) } else { [] }
     m.works[m.now].exits.push(Exit { names: move labels, is_loop: true })
     m.body(mut p, mut h, body)
     let next: u32 = m.here()
     m.land_goes(next)
     m.refresh(inner)
     if c != 0 { m.effect(mut p, mut h, c) }
-    m.do_a(.Jump, again)
-    for at in no { m.land(at) }
+    if b != 0 { m.land(first); m.again_if(mut p, mut h, b, again) } else { m.do_a(.Jump, again) }
     m.end_exit()
     m.leave(old, used)
 }
@@ -737,8 +851,8 @@ fn Maker.pattern(mut m: Maker, mut p: Program, mut h: Heap, id: u32, first: bool
             m.land(given)
             m.pattern(mut p, mut h, a, first)
         },
-        .Dot => { m.expr(mut p, mut h, a); m.do(.Swap); let key: u32 = h.key(m.leaves[i].name); let _ = m.put(.Set, key, spot(mut p)); m.do(.Pop) },
-        .Index => { m.expr(mut p, mut h, a); m.expr(mut p, mut h, b); m.do(.Turn); m.do(.Turn); m.do(.SetAt); m.do(.Pop) },
+        .Dot => { m.expr(mut p, mut h, a); m.do(.Swap); let key: u32 = h.key(m.leaves[i].name); let _ = m.put(.Set, key, spot(mut p)); m.drop() },
+        .Index => { m.expr(mut p, mut h, a); m.expr(mut p, mut h, b); m.do(.Turn); m.do(.Turn); m.do(.SetAt); m.drop() },
         .Hash => { m.expr(mut p, mut h, a); m.hash(mut p, mut h, m.leaves[i].name.clone()); m.do(.Turn); m.do(.Turn); m.do(.SetHash); m.do(.Pop) },
         .ObjectPat => {
             m.do(.NeedObject)
@@ -757,7 +871,7 @@ fn Maker.pattern(mut m: Maker, mut p: Program, mut h: Heap, id: u32, first: bool
                 }
                 let key: u32 = m.leaves[x].a
                 m.do(.Dup)
-                if m.leaves[x].flag & COMPUTED == 0 && !rest && m.leaves[key.to_u64()].op == .Text { let name: u32 = m.key_leaf(mut h, key); let _ = m.put(.Get, name, spot(mut p)) } else {
+                if m.leaves[x].flag & COMPUTED == 0 && !rest && m.leaves[key.to_u64()].op == .Text { let name: u32 = m.key_leaf(mut h, key); m.read(mut p, .Get, name) } else {
                     m.key_value(mut p, mut h, key, m.leaves[x].flag)
                     if rest { m.do(.ToKey); let place: u32 = m.take(1); m.do_a(.Keep, place); keys.push(place) }
                     m.do(.GetAt)
@@ -795,7 +909,7 @@ fn Maker.pattern(mut m: Maker, mut p: Program, mut h: Heap, id: u32, first: bool
 fn Maker.write(mut m: Maker, mut p: Program, mut h: Heap, id: u32, first: bool) {
     let name: u32 = m.look(m.scope, m.leaves[id.to_u64()].name)
     let outs: Vec<u64> = m.through_withs(mut h, id, .WithSet)
-    if name != NOTHING { m.store(mut p, mut h, name, first) } else { let key: u32 = h.key(m.leaves[id.to_u64()].name); let _ = m.put(.SetGlobal, key, m.strict()) }
+    if name != NOTHING { m.store(mut p, mut h, name, first) } else { let key: u32 = h.key(m.leaves[id.to_u64()].name); m.write_global(mut p, key, m.strict()) }
     for x in outs { m.land_b(x) }
 }
 
@@ -919,7 +1033,7 @@ fn Maker.expr(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
             m.expr(mut p, mut h, a)
             m.do(.Undef)
             let list: Vec<u32> = m.leaves[i].list.clone()
-            if m.spreads(list) { m.array(mut p, mut h, list); m.line = line; m.do(.NewAll) } else { for k in list { m.expr(mut p, mut h, k) }; m.line = line; m.do_a(.New, list.len().to_u32()) }
+            if m.spreads(list) { m.array(mut p, mut h, list); m.line = line; m.do(.NewAll) } else { for k in list { m.expr(mut p, mut h, k) }; m.line = line; let _ = m.put(.New, list.len().to_u32(), spot(mut p)) }
         },
         .Import => { m.expr(mut p, mut h, a); m.do_a(.ImportCall, m.source) },
         .ImportMeta => m.do_a(.ImportMeta, m.source),
@@ -966,7 +1080,7 @@ fn Maker.array(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) {
     // As many as stand there plainly go in at once.
     let n: u64 = 0
     while n < list.len && n < 256 && list[n] != 0 && m.leaves[list[n].to_u64()].op != .Spread { m.expr(mut p, mut h, list[n]); n += 1 }
-    m.do_a(.Array, n.to_u32())
+    let _ = m.put(.Array, n.to_u32(), spot(mut p))
     for k in n..list.len {
         if list[k] == 0 { m.do(.PushHole); continue }
         let one: u64 = list[k].to_u64()
@@ -975,7 +1089,7 @@ fn Maker.array(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) {
 }
 
 fn Maker.object(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
-    m.do(.Object)
+    let _ = m.put(.Object, std.num.min(m.leaves[id.to_u64()].list.len(), 64u64).to_u32(), spot(mut p))
     for k in m.leaves[id.to_u64()].list.clone() {
         let x: u64 = k.to_u64()
         let (a, b, flag): (u32, u32, u32) = (m.leaves[x].a, m.leaves[x].b, m.leaves[x].flag)
@@ -1027,7 +1141,7 @@ fn Maker.unary(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
             .Index => { m.chain(mut p, mut h, m.leaves[at].a, mut outs); if m.leaves[at].flag & 1 != 0 { outs.push(m.leap(.ChainJump)) }; m.expr(mut p, mut h, m.leaves[at].b); let _ = m.put(.DeleteAt, 0, m.strict()) },
             .Name => {
                 let had: Vec<u64> = m.through_withs(mut h, at.to_u32(), .WithDelete)
-                if m.look(m.scope, m.leaves[at].name) == NOTHING || m.names[m.look(m.scope, m.leaves[at].name).to_u64()].shared { let key: u32 = h.key(m.leaves[at].name); m.do(.Global); let _ = m.put(.Delete, key, 0) } else { m.do(.False) }
+                if m.look(m.scope, m.leaves[at].name) == NOTHING || m.names[m.look(m.scope, m.leaves[at].name).to_u64()].shared { let key: u32 = h.key(m.leaves[at].name); let g: u32 = h.key("globalThis"); let _ = m.put(.Global, g, spot(mut p)); let _ = m.put(.Delete, key, 0) } else { m.do(.False) }
                 for x in had { m.land_b(x) }
             },
             _ => { m.effect(mut p, mut h, a); m.do(.True) },
@@ -1048,6 +1162,10 @@ fn Maker.update(mut m: Maker, mut p: Program, mut h: Heap, id: u32, want: bool) 
     let x: u64 = a.to_u64()
     let old: bool = want && m.leaves[i].flag == 0
     let does: Do = if m.leaves[i].sign == sign("++") { .Inc } else { .Dec }
+    if old && m.leaves[x].op == .Name {
+        let place: u32 = m.plain_place(a)
+        if place != NOTHING { m.do_a(if does == .Inc { .IncAfter } else { .DecAfter }, place); return }
+    }
     m.read_kept(mut p, mut h, a)
     let held: u32 = 0
     let used: u32 = m.works[m.now].used
@@ -1081,13 +1199,17 @@ fn Maker.write_kept(mut m: Maker, mut p: Program, mut h: Heap, a: u32) {
     }
 }
 
-fn Maker.write_name(mut m: Maker, mut p: Program, mut h: Heap, a: u32) {
+/// The place of a name that is a variable of the function's own, which can be written to as it is.
+fn Maker.plain_place(m: Maker, a: u32) -> u32 {
     let name: u32 = m.look(m.scope, m.leaves[a.to_u64()].name)
-    if name != NOTHING && !(m.withs && m.between(m.scope, m.leaves[a.to_u64()].name).len() > 0) {
-        let i: u64 = name.to_u64()
-        // The usual case: a place of the function's own, which can keep the value where it is.
-        if m.names[i].func == m.now.to_u32() && !m.names[i].boxed && !m.names[i].shared && (m.names[i].way is .Var | .Param | .Caught | .Func || (m.names[i].way == .Let && (m.names[i].done || !m.names[i].early))) { m.do_a(.Keep, m.names[i].place); return }
-    }
+    if name == NOTHING || (m.withs && m.between(m.scope, m.leaves[a.to_u64()].name).len() > 0) { return NOTHING }
+    let i: u64 = name.to_u64()
+    if m.names[i].func == m.now.to_u32() && !m.names[i].boxed && !m.names[i].shared && !m.names[i].outside && (m.names[i].way is .Var | .Param | .Caught | .Func || (m.names[i].way == .Let && (m.names[i].done || !m.names[i].early))) { m.names[i].place } else { NOTHING }
+}
+
+fn Maker.write_name(mut m: Maker, mut p: Program, mut h: Heap, a: u32) {
+    let place: u32 = m.plain_place(a)
+    if place != NOTHING { m.do_a(.Keep, place); return }
     m.do(.Dup)
     m.write(mut p, mut h, a, false)
 }
@@ -1232,7 +1354,7 @@ fn Maker.chain(mut m: Maker, mut p: Program, mut h: Heap, id: u32, mut outs: Vec
     if maybe { outs.push(m.leap(.ChainJump)) }
     m.line = line
     match op {
-        .Dot => { let key: u32 = h.key(m.leaves[i].name); let _ = m.put(.Get, key, spot(mut p)) },
+        .Dot => { let key: u32 = h.key(m.leaves[i].name); m.read(mut p, .Get, key) },
         .Index => { m.expr(mut p, mut h, b); m.line = line; m.do(.GetAt) },
         _ => { m.hash(mut p, mut h, m.leaves[i].name.clone()); m.do(.GetHash) },
     }
@@ -1270,7 +1392,7 @@ fn Maker.callee_in(mut m: Maker, mut p: Program, mut h: Heap, a: u32, mut outs: 
     if maybe { outs.push(m.leap(.ChainJump)) }
     m.line = m.leaves[x].line
     match m.leaves[x].op {
-        .Dot => { let key: u32 = h.key(m.leaves[x].name); let _ = m.put(.Method, key, spot(mut p)) },
+        .Dot => { let key: u32 = h.key(m.leaves[x].name); m.read(mut p, .Method, key) },
         .Index => { m.expr(mut p, mut h, m.leaves[x].b); m.do(.MethodAt) },
         _ => { m.do(.Dup); m.hash(mut p, mut h, m.leaves[x].name.clone()); m.do(.GetHash); m.do(.Swap) },
     }
@@ -1300,7 +1422,10 @@ fn Maker.class(mut m: Maker, mut p: Program, mut h: Heap, id: u32, name: str) {
     let maker: u32 = 0
     for k in list { if m.leaves[k.to_u64()].flag & MAKER != 0 { maker = m.leaves[k.to_u64()].b } }
     m.line = m.leaves[i].line
-    if maker != 0 { m.function(mut p, mut h, maker, said) } else { let key: u32 = h.key(said); m.do_a(.Closure, m.empty_maker(mut p, id, key, above != 0)) }
+    // Without fields and `#` methods there is nothing to do when an object is made.
+    m.fields = false
+    for k in list { let (key, flag): (u32, u32) = (m.leaves[k.to_u64()].a, m.leaves[k.to_u64()].flag); if flag & (MAKER | STARTER | STATIC) == 0 && (flag & FIELD != 0 || m.leaves[key.to_u64()].op == .Hash) { m.fields = true } }
+    if maker != 0 { m.function(mut p, mut h, maker, said) } else { let key: u32 = h.key(said); let made: u32 = m.empty_maker(mut p, id, key, above != 0); let _ = m.put(.Closure, made, spot(mut p)) }
     // The text of a class is all of it, not that of its constructor.
     let code: u64 = p.codes.len() - 1
     p.codes[code].text_from = m.leaves[i].b
@@ -1354,7 +1479,7 @@ fn Maker.empty_maker(mut m: Maker, mut p: Program, id: u32, name: u32, derived: 
     if derived {
         // [me target args] -> this
         for x in [Ins { does: .Callee }, Ins { does: .Target }, Ins { does: .RestArgs }, Ins { does: .SuperAll }, Ins { does: .Store }, Ins { does: .Callee }, Ins { does: .Load }, Ins { does: .StartFields, a: 1 }, Ins { does: .Load }, Ins { does: .Return }] { p.all.push(x) }
-    } else { for x in [Ins { does: .StartFields }, Ins { does: .Undef }, Ins { does: .Return }] { p.all.push(x) } }
+    } else { if m.fields { p.all.push(Ins { does: .StartFields }) }; for x in [Ins { does: .Undef }, Ins { does: .Return }] { p.all.push(x) } }
     let line: u32 = m.leaves[id.to_u64()].line
     p.codes.push(Code { from, to: p.all.len(), places: 1, flag: METHOD | MAKER | STRICT | PLAIN | (if derived { DERIVED } else { 0 }), name, lines: [(from.to_u32(), line)], source: m.source, all_args: derived })
     (p.codes.len() - 1).to_u32()
