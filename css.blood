@@ -92,9 +92,12 @@ pub enum State { Checked, Disabled, Enabled, Link, Open, PlaceholderShown, Requi
 /// Simple selectors on one element; `comb` is how it relates to the one before it.
 pub struct Compound { pub simples: Vec<Simple>, pub comb: u8 }
 
-pub struct Selector { pub parts: Vec<Compound>, pub pseudo: str, pub spec: u32 }
+/// `odd` is what was left out of its `:is()` or `:where()` as not understood.
+pub struct Selector { pub parts: Vec<Compound>, pub pseudo: str, pub spec: u32, pub odd: str }
 
-priv const NEVER_STATES: [str; 26] = ["target-within", "target-current", "fullscreen", "modal", "picture-in-picture", "playing", "paused", "muted", "seeking", "local-link", "current", "past", "hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "user-invalid", "user-valid", "autofill", "-moz-focusring", "-moz-ui-invalid", "popover-open", "host"]
+priv const NEVER_STATES: [str; 32] = ["target-within", "target-current", "fullscreen", "modal", "picture-in-picture", "playing", "paused", "muted", "seeking", "current", "past", "future", "buffering", "stalled", "volume-locked", "active-view-transition", "state", "interest-source", "interest-target", "xr-overlay", "hover", "focus", "focus-visible", "focus-within", "active", "visited", "target", "user-invalid", "user-valid", "autofill", "popover-open", "host"]
+/// The pseudo-elements a rule may name; with any other the whole rule falls away, as in a browser. What starts with `-webkit-` is always let through.
+priv const PSEUDO_ELEMENTS: str = "after backdrop before checkmark column cue details-content file-selector-button first-letter first-line grammar-error highlight marker picker picker-icon placeholder scroll-button scroll-marker scroll-marker-group search-text selection spelling-error target-text view-transition view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old"
 /// Brackets inside brackets in one selector, and the length of one selector after nesting. Both are
 /// far beyond real pages; without them a few hundred bytes of CSS could use up all memory.
 priv const MAX_DEPTH: u64 = 32
@@ -182,7 +185,26 @@ pub fn split_top(s: str, sep: u8) -> Vec<str> {
     out
 }
 
-pub fn parse_selectors(text: str) -> Option<Vec<Selector>> { selector_list(text, 0, false) }
+pub fn parse_selectors(text: str) -> Option<Vec<Selector>> { if text.len() > MAX_SELECTOR || is_deep(text) { .None } else { selector_list(text, 0, false) } }
+
+/// Whether there are more brackets inside brackets than a selector may have.
+priv fn is_deep(b: [u8]) -> bool {
+    let depth: u64 = 0
+    for i in 0..b.len { if b[i] == '(' { depth += 1; if depth > MAX_DEPTH { return true } } else if b[i] == ')' && depth > 0 { depth -= 1 } }
+    false
+}
+
+/// What stands in `:is()` and `:where()`: whatever is not understood there is left out, and the rest counts.
+priv fn lenient_list(text: str, depth: u64, mut odd: str) -> Vec<Selector> {
+    let out: Vec<Selector> = []
+    if depth > MAX_DEPTH || text.len() > MAX_SELECTOR { return out }
+    for piece in split_top(text, ',') {
+        let kept: bool = false
+        if move parse_selector(piece, depth) is .Some(s) { if s.parts[0].comb == ' ' && s.pseudo == "" { out.push(move s); kept = true } }
+        if !kept && piece.trim() != "" && !for_others(piece) { odd = piece.trim().clone() }
+    }
+    out
+}
 
 /// `inside` is for what stands in `:has()`, which may begin with a sign.
 priv fn selector_list(text: str, depth: u64, inside: bool) -> Option<Vec<Selector>> {
@@ -200,6 +222,7 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
     let b: [u8] = s
     let parts: Vec<Compound> = []
     let cur: Vec<Simple> = []
+    let odd: str = ""
     let comb: u8 = ' '
     let pseudo: str = ""
     let spec: u32 = 0
@@ -208,14 +231,23 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
         let c: u8 = b[i]
         if is_space(c) || c == '>' || c == '+' || c == '~' {
             let next: u8 = ' '
-            while i < b.len && (is_space(b[i]) || b[i] == '>' || b[i] == '+' || b[i] == '~') { if !is_space(b[i]) { next = b[i] }; i += 1 }
-            if i >= b.len { break }
+            while i < b.len && (is_space(b[i]) || b[i] == '>' || b[i] == '+' || b[i] == '~') { if !is_space(b[i]) { if next != ' ' { return .None }; next = b[i] }; i += 1 }
+            if i >= b.len { if next != ' ' { return .None }; break }
+            // Nothing comes below a pseudo-element.
+            if pseudo != "" { return .None }
             if cur.len() > 0 { parts.push(Compound { simples: std.mem.take(mut cur), comb }) } else if parts.len() > 0 { return .None }
             comb = next
             continue
         }
+        if pseudo != "" && c != ':' { return .None }
+        // `*|b` is any `b`, whatever it belongs to.
+        if (c == '*' || c == '|') && cur.len() == 0 {
+            let bar: u64 = if c == '*' { i + 1 } else { i }
+            if bar + 1 < b.len && b[bar] == '|' && (b[bar + 1] == '*' || ident_end(b, bar + 1) > bar + 1) { i = bar + 1; c = b[i] }
+        }
         if c == '*' { cur.push(.Any); i += 1; continue }
         if c == '.' || c == '#' {
+            if i + 1 < b.len && (b[i + 1] >= '0' && b[i + 1] <= '9' || b[i + 1] == '-' && i + 2 < b.len && b[i + 2] >= '0' && b[i + 2] <= '9') { return .None }
             let e: u64 = ident_end(b, i + 1)
             if e == i + 1 { return .None }
             let raw: str = s[i + 1..e].clone()
@@ -270,7 +302,13 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
                 cur = [.Part(split_top(arg, ' '))]
                 continue
             }
-            if double || name == "before" || name == "after" || name == "first-letter" || name == "first-line" { pseudo = name; spec += 1; continue }
+            if double || name == "before" || name == "after" || name == "first-letter" || name == "first-line" {
+                if !name.starts_with("-webkit-") && !has_word(PSEUDO_ELEMENTS, name) { return .None }
+                pseudo = if pseudo == "" { name } else { "$pseudo::$name" }
+                spec += 1
+                continue
+            }
+            if pseudo is "before" | "after" | "first-letter" | "first-line" | "marker" { return .None }
             if name == "host" || name == "host-context" {
                 let list: Vec<Selector> = []
                 spec += 1000
@@ -278,14 +316,22 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
                 cur.push(.Host { list: move list, around: name == "host-context" })
                 continue
             }
-            if name == "is" || name == "where" || name == "not" {
+            if name == "is" || name == "where" {
+                let list: Vec<Selector> = lenient_list(arg, depth + 1, mut odd)
+                if name == "is" { spec += best_spec(list) }
+                cur.push(.Is(move list))
+                continue
+            }
+            if name == "not" {
                 let .Some(list) = move selector_list(arg, depth + 1, false) else { return .None }
-                if name != "where" { spec += best_spec(list) }
-                cur.push(if name == "not" { .Not(move list) } else { .Is(move list) })
+                for x in list { if x.pseudo != "" { return .None } }
+                spec += best_spec(list)
+                cur.push(.Not(move list))
                 continue
             }
             if name == "has" {
                 let .Some(list) = move selector_list(arg, depth + 1, true) else { return .None }
+                for x in list { if x.pseudo != "" { return .None } }
                 spec += best_spec(list)
                 cur.push(.Has { text: arg, list: move list })
                 continue
@@ -327,7 +373,7 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
                 spec += best_spec(list)
                 cur.push(.NthOf { a: x, b: y, last: name == "nth-last-child", text, list: move list })
             }
-            else if name.starts_with("nth-") { let .Some((x, y)) = nth_of(arg) else { return .None }; cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
+            else if name is "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" { let .Some((x, y)) = nth_of(arg) else { return .None }; cur.push(.Nth { a: x, b: y, last: name.contains("last"), of_type: name.ends_with("type") }) }
             else if one_of(NEVER_STATES, name) || name.starts_with("-webkit-") { cur.push(.Never) }
             else { return .None }
             continue
@@ -342,7 +388,7 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
     if cur.len() == 0 && pseudo != "" { cur.push(.Any) }
     if cur.len() == 0 { return .None }
     parts.push(Compound { simples: move cur, comb })
-    .Some(Selector { parts: move parts, pseudo, spec })
+    .Some(Selector { parts: move parts, pseudo, spec, odd })
 }
 
 /// Attributes whose values HTML compares without regard to capitals.
@@ -409,7 +455,9 @@ priv fn read_css(mut sh: Sheet, given: Vec<Given>, text: str, first_line: u32, b
             i += 2
             continue
         }
-        clean.push_byte(b[i])
+        // The line ends of Windows count as one.
+        if b[i] == '\r' && i + 1 < b.len && b[i + 1] == '\n' { i += 1; continue }
+        clean.push_byte(if b[i] == '\r' || b[i] == 12 { '\n' } else { b[i] })
         if b[i] == '\n' { starts.push(clean.len()) }
         i += 1
     }
@@ -554,6 +602,8 @@ priv fn read_block(mut sh: Sheet, given: Vec<Given>, src: str, from: u64, to: u6
             let sel: str = head.clone()
             if at.parent != "" { sel = nested(head, at.parent) }
             if sel.len() > MAX_SELECTOR { note(mut sh, line, "a selector grew too long by nesting"); continue }
+            // A rule that falls away takes the rules in it along.
+            if std.bytes.find_byte(src, inner, stop, '{') < stop && parse_selectors(sel) is .None { if !for_others(sel) { note(mut sh, line, "selector not understood: `$sel`") }; continue }
             read_block(mut sh, given, src, inner, stop, Place { parent: sel, layer: at.layer.clone(), within: at.within.clone(), zone: at.zone }, lines, vw, vh, depth + 1)
         }
     }
@@ -679,6 +729,7 @@ priv fn for_others(s: str) -> bool {
 }
 
 priv fn report_nested(mut sh: Sheet, s: Selector, line: u32) {
+    if s.odd != "" { note(mut sh, line, "left out of a list, as it is not understood: `${s.odd}`") }
     for p in s.parts { for one in p.simples { match one {
         .Is(list) | .Not(list) => { for x in list { report_nested(mut sh, x, line) } },
         .Has { text: _, list } => { for x in list { report_nested(mut sh, x, line); for q in x.parts { for y in q.simples { if y is .NthOf { .. } { note(mut sh, line, "`:nth-child(.. of ..)` inside `:has()` never matches yet") } } } } },
@@ -711,6 +762,15 @@ priv fn supports_holds(cond: str, depth: u64) -> Option<bool> {
         let one: bool = false
         if t.starts_with("selector(") && t.ends_with(")") { one = match parse_selectors(t[9..t.len() - 1]) { .Some(_) => true, .None => false }; if flip { one = !one; flip = false }; out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one }); continue }
         if t.starts_with("at-rule(") && t.ends_with(")") { one = has_word(AT_RULES, t[8..t.len() - 1].trim()); if flip { one = !one; flip = false }; out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one }); continue }
+        if t.starts_with("font-") && t.ends_with(")") {
+            let what: str = lower(t[0..t.len() - 1])
+            let known: str = what[std.num.min(what.len(), (std.text.find(what, "(") ?? 0) + 1)..what.len()].trim().clone()
+            if !has_word("woff2 woff opentype truetype collection embedded-opentype svg variations features-opentype features-aat features-graphite color-colrv0 color-colrv1 color-svg color-sbix color-cbdt palettes incremental avar2", known) { return .None }
+            one = what is "font-format(woff2" | "font-format(woff" | "font-format(opentype" | "font-format(truetype" | "font-tech(variations" | "font-tech(features-opentype"
+            if flip { one = !one; flip = false }
+            out = .Some(match out { .Some(x) => if either { x || one } else { x && one }, .None => one })
+            continue
+        }
         if !t.starts_with("(") || !t.ends_with(")") { return .None }
         let inner: str = t[1..t.len() - 1].trim().clone()
         if inner.starts_with("(") || inner.starts_with("not ") {
