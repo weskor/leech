@@ -11,7 +11,16 @@ priv struct Stuck { priv id: u32, priv x: f64, priv y: f64, priv ends: [f64; 2],
     priv gone: [f64; 2] = [0.0, 0.0] }
 
 /// Whether fixed boxes inside go by this one instead of the window.
-priv fn holds_fixed(s: Style) -> bool { (s.holds & 12) != 0 || moved(s) || s.afar >= 0.0 || s.solid || (s.marks & 15) != 0 || s.filters.len() > 0 || s.backdrop.len() > 0 }
+priv fn holds_fixed(s: Style) -> bool { holds_all(s) || s.filters.len() > 0 || s.backdrop.len() > 0 }
+/// The same for a box on the page: filters on the root do not hold what is fixed, nor what is out of the flow.
+priv fn keeps_in(f: Flow, k: u32, fixed: bool) -> bool {
+    let s: view Style = f.look(k)
+    // What moves or holds boxes does nothing on inline elements.
+    if f.frames[k.to_u64()].what == .Inline { return s.filters.len() + s.backdrop.len() > 0 || (s.marks & 15) != 0 || (!fixed && s.position != "static") }
+    if s.filters.len() + s.backdrop.len() == 0 || f.frames[k.to_u64()].up != 0 { return if fixed { holds_fixed(s) } else { holds_out(s) } }
+    holds_all(s) || (!fixed && s.position != "static")
+}
+priv fn holds_all(s: Style) -> bool { (s.holds & 12) != 0 || moved(s) || s.afar >= 0.0 || s.solid || (s.marks & 15) != 0 }
 
 /// Whether boxes out of the flow inside go by this one.
 priv fn holds_out(s: Style) -> bool { s.position != "static" || holds_fixed(s) }
@@ -23,7 +32,7 @@ priv fn above(f: Flow, id: u32) -> u32 { let one: view Frame = f.frames[id.to_u6
 priv fn holder_of(f: Flow, id: u32) -> u32 {
     let fixed: bool = f.look(id).position == "fixed"
     let k: u32 = above(f, id)
-    while k != NO_NODE && (f.frames[k.to_u64()].what == .Text || !(if fixed { holds_fixed(f.look(k)) } else { holds_out(f.look(k)) })) { k = above(f, k) }
+    while k != NO_NODE && (f.frames[k.to_u64()].what == .Text || !keeps_in(f, k, fixed)) { k = above(f, k) }
     k
 }
 
@@ -33,7 +42,7 @@ priv fn gets_out(f: Flow, id: u32, top: u32) -> bool {
     let fixed: bool = f.look(id).position == "fixed"
     let k: u32 = above(f, id)
     while k != NO_NODE {
-        if if fixed { holds_fixed(f.look(k)) } else { holds_out(f.look(k)) } { return false }
+        if keeps_in(f, k, fixed) { return false }
         if k == top { return true }
         k = above(f, k)
     }
@@ -56,6 +65,7 @@ fn pull_all(mut f: Flow) {
         let (x, y) = pull_of(f, s)
         if x != s.x || y != s.y { push_down(mut f, s.id, x - s.x, y - s.y, s.id); f.stuck[k].x = x; f.stuck[k].y = y }
     }
+    if f.roped.len() > 0 { follow_all(mut f) }
 }
 
 /// Moves the whole page sideways, but for what the window holds.
@@ -105,7 +115,15 @@ priv fn scroll_ends(f: Flow, id: u32) -> [f64; 2] {
 }
 
 /// How far a sticky box moves from its place in the flow to stay in sight, and in the box around it.
-priv fn pull_of(f: Flow, one: Stuck) -> (f64, f64) {
+priv fn pull_of(f: Flow, one: Stuck) -> (f64, f64) { match pull_parts(f, one) { .Some((x, y)) => (x.after(0.0), y.after(0.0)), .None => (0.0, 0.0) } }
+
+/// Along one side: where the box is in the flow and how large, how far it has to stay from the ends of what is seen, those ends, and between what it has to stay.
+@derive(Copy)
+struct Pulled { at: f64, size: f64, near: Option<f64>, far: Option<f64>, start: f64, end: f64, lo: f64, hi: f64 }
+/// How far it moves when it is scrolled this much further.
+fn Pulled.after(me: Pulled, by: f64) -> f64 { pulled(me.at, me.size, me.near, me.far, me.start + by, me.end + by, me.lo, me.hi) }
+
+fn pull_parts(f: Flow, one: Stuck) -> Option<(Pulled, Pulled)> {
     let s: view Style = f.look(one.id)
     let me: view Frame = f.frames[one.id.to_u64()]
     // What it has to stay in sight of: the nearest box that scrolls, or the window.
@@ -115,7 +133,7 @@ priv fn pull_of(f: Flow, one: Stuck) -> (f64, f64) {
     // Parts of a table stay in the table.
     let around: u32 = me.up
     while around != NO_NODE && f.frames[around.to_u64()].up != NO_NODE && (f.frames[around.to_u64()].what == .Inline || (s.display.starts_with("table-") && f.look(around).display.starts_with("table-"))) { around = f.frames[around.to_u64()].up }
-    if around == NO_NODE { return (0.0, 0.0) }
+    if around == NO_NODE { return .None }
     let room: Rect = frame_rect(f, around)
     let e: Edges = edges(f.look(around), room.w)
     if s.display.starts_with("table-") { e = Edges { t: 0.0, r: 0.0, b: 0.0, l: 0.0, mt: 0.0, mr: 0.0, mb: 0.0, ml: 0.0 } }
@@ -129,8 +147,8 @@ priv fn pull_of(f: Flow, one: Stuck) -> (f64, f64) {
     }
     let m: Edges = edges(s, room.w)
     let at: Rect = frame_rect(f, one.id)
-    (pulled(at.x - one.x, at.w, px_of(s.inset[3], .Some(seen.w)), px_of(s.inset[1], .Some(seen.w)), seen.x, seen.x + seen.w, room.x + m.ml, room.x + room.w - m.mr),
-     pulled(at.y - one.y, at.h, px_of(s.inset[0], .Some(seen.h)), px_of(s.inset[2], .Some(seen.h)), seen.y, seen.y + seen.h, room.y + m.mt, room.y + room.h - m.mb))
+    .Some((Pulled { at: at.x - one.x, size: at.w, near: px_of(s.inset[3], .Some(seen.w)), far: px_of(s.inset[1], .Some(seen.w)), start: seen.x, end: seen.x + seen.w, lo: room.x + m.ml, hi: room.x + room.w - m.mr },
+     Pulled { at: at.y - one.y, size: at.h, near: px_of(s.inset[0], .Some(seen.h)), far: px_of(s.inset[2], .Some(seen.h)), start: seen.y, end: seen.y + seen.h, lo: room.y + m.mt, hi: room.y + room.h - m.mb }))
 }
 
 /// The same along one side: from `at` for `size`, `near` and `far` from the ends of what is seen, between `lo` and `hi`.

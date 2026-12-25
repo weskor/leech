@@ -104,6 +104,8 @@ Done:
 - `anchor.blood`: boxes placed by another one: `anchor()`, `anchor-size()`, `position-area`, `anchor-center`, `@position-try` and the ways to flip, `position-try-order`, `position-visibility`. Such a box waits
   in `Flow.late` until all else has its place (`tie_all`). Then `worked_out` fills in its style for the box it goes by, once for everything there is to try, and `place_out` says whether it fits. A declaration with
   `anchor()` is kept as text in `Ties.calls`. A fixed box tied to one of the page scrolls along with it. `anchors-valid` works here, and not in Chromium. A name that is nowhere is reported.
+  Without a name a popover goes by what opened it (`Dom.openers`), and `::before` and the like by their own element (`unnamed_for`). When the box it goes by is scrolled or sticks, a tied box follows (`Flow.roped`, `follow_all`, called at the end of `pull_all`), and is hidden while that is out of sight. What there is to try is chosen
+  for the page unscrolled only: Chromium chooses again while scrolling. That goes without a report.
 - `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
   along a line. A page gets 100,000 steps of a pixel for lines along shapes (`slides`), then a report. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
@@ -124,9 +126,13 @@ Done:
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
-- `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used. `scroll()` animations stand at their beginning, with a report; `view()` is left out.
+  What counts in a list is what is drawn as an item, whatever element it is, as in Chromium (`count_items`), so that asks for the styles of a list before its boxes are there. A marker stands beside the first line, so it moves with floats before the item (`pushed_by_floats`). `::before` and `::after` can be items, with the number 0.
+  Without a report: `counter-increment` and the like on `list-item` do not change the numbers of markers.
+- `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used.
 - Whole pixels as in Chromium: a baseline is rounded in two steps (`settled`, `has_box`), a solid or double line under text by itself. Transforms that only move keep the fraction (`only_moves`); other ones, `contain: paint`,
   `contain: layout style`, `content-visibility: auto` and `will-change: transform` put the box on a whole pixel first (`stands_whole`). An inline SVG starts on a whole pixel.
+- What is written with `currentcolor` is passed down as written: `Style.ground_word` for a background, `Shadow.plain` for shadows. The colours of the system are those of Chromium on Linux, light and dark, the old names too (`color_in`).
+- `background-attachment: local` moves along by `Flow.moved_in`. `fixed` does as `scroll` in a box that is transformed. The background of the page waits for the layer of the root when that has an effect (`Ground`), so filters, masks and clips on `<html>` work on it. Filters on the root do not hold what is fixed (`keeps_in`). Where shared borders of a table meet, the wider one goes on (`join_corners`).
 - `position: relative` takes percentages from the block around it (`shift_of`), or its part of the grid (`Frame.area`). `Frame.known` is the height percentages refer to, -1 when open.
 - A blurred box that goes past the canvas is drawn on a larger one (`paint_wide`), so strips come out as the whole does. Not with a `backdrop-filter`, a spread over 2,000 pixels, or more than four deep.
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
@@ -144,7 +150,12 @@ Done:
   The marks per language were asked of Chromium for every code of two or three letters, and for all regions of those of two.
 - `motion.blood`, for still pages only: a page is drawn as it stands when all that ends has ended: `forwards` leaves the last keyframe. An animation without an end is left out, with a report.
 - `dom/56-motion.js`: transitions, animations and the Web Animations API on live pages: times, order and events. The values are in Blood: `between.blood` (between two values), `apart.blood` (values taken apart), `ease.blood`, `moves.blood` (what moves and from where, `Moving`, `Watch`)
-  and `live_moves.blood` (what scripts call). `App.motion(false)`, `leech_live_motion` and the step `motion off` put everything at its end. Animations on `display: contents` and `::marker` are reported, and so are `scroll()` and `view()`. Without a report: `transition` on `display: contents` and `animation-range`.
+  and `live_moves.blood` (what scripts call). `App.motion(false)`, `leech_live_motion` and the step `motion off` put everything at its end. Animations on `display: contents` and `::marker` are reported, and so is `transition` on `display: contents`.
+- `along.blood`: animations that go by scrolling: `scroll()`, `view()`, names, ranges and steps by stretch. `Course` has where it is scrolled to and both ends of the seven stretches, in pixels; `goes_by` finds what a name leads to (a later one on the page counts, `timeline-scope`
+  keeps it in). A page without scripts is laid out, measured (`stands_along`) and laid out again until that settles, at most ten times (`Page.along`). `live_along.blood` has what scripts ask. In `dom/56-motion.js` `tick` measures all timelines once per frame and `again` once more after a
+  layout; `restOf` says which animations scrolling cannot change, so that they are passed over. What newly changes such an animation has to go through `put` or `aim`. Different from Chromium on purpose: names without a `timeline-scope`, ranges that end before they begin, sticky boxes with
+  margins. Not right yet: axes from right to left. Animations by where a part of a drawing is are reported. After changes sweep "stands as a live one" with `--seeds --release` (of 3,000 seeds 2 differed: 5772 and 7201).
+- `dom/57-units.js`: `CSSUnitValue`, sums of them and `CSS.px()`, as far as timelines need them. No `attributeStyleMap`.
 - `repaint.blood`: a frame that changes only what is painted goes without a layout (`settle_owed`, `tint_all`). Not where text next to a marker, `::first-letter` or `::first-line` changes colour. The test "frames that only paint" holds such frames against a new layout: sweep it with `--seeds --release` after
   changes in the cascade or in painting. With boxes tied to others or cut into columns it only gives up when one moves that something goes by, or that is in columns or has them in it. After a layout `Page.aged` says that something may have to set off (`set_off`, `seen_moves`): whoever lays out by another way has to see to that too. `Live.watch` and `Live.owed` belong to one window, `Live.still` to all; `Doc.left` is one list with the window of each node.
 - `Faced.names`: fonts made for one layout serve the next, so an animated `font-weight` shows every weight. Every new weight costs a second layout.
@@ -201,6 +212,7 @@ Done:
   value of `fill` and `stroke`. Of 1,500 random drawings, some of which were used to fix things, 6 have more than 8 pixels off by over 60 of 255.
 - `tint.blood`: colours of pictures turned into sRGB while unpacking: ICC profiles with curves and a matrix, and `cICP`, `gAMA` and `cHRM` of a PNG, in that order. `Picture.odd` holds what `find_picture` reports about a
   file, such as a second frame. 48 colours in eight RGB profiles are within 1 of 255 of Chromium's. Profiles with tables only and those for ink are reported.
+- `filter`, `clip-path` and `mask` with something from another file or a `data:` URL work on boxes of the page (`open_file`, `close_file` in `drawing.blood`), filters in drawings too; clips and masks there are reported. A `backdrop-filter` goes over what is there, so `opacity()` in it does next to nothing.
 - `stencil.blood`: `<clipPath>`, `<mask>` and `<pattern>`, on parts of a drawing and (the first two) on boxes of the page, and what CSS does to a part of a drawing as a whole:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
@@ -415,7 +427,7 @@ and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxe
 Of more sites, on 25 December 2026: these 20 and 120 others, over their full height at 390, 820 and 1200 wide. Share of boxes within a pixel, and of pixels off by more than 60 of 255: the 20 at 390 went from 81.2% and 1.93% to 87.8% and 0.94%,
 at 1200 from 92.8% and 0.35% to 94.3% and 0.23% (below the top 6,000 pixels 98.3% and 0.13%). The 120 were looked at while fixing, so they say little about pages not seen: the last 23 of them had 95.4%, 94.6% and 93.7% of their boxes
 right when first tried, and 96.7%, 99.2% and 99.2% after. Besides what is named above, what is left: letters of icon fonts and emoji, `width`, `align` and `cellspacing` as attributes (nginx, curl, numpy), animations by
-scrolling (CSS-Tricks, LibreOffice, Linear), films and their posters (Ruby on Rails, Deno). Subgrids in subgrids: of 400 wild random ones 114 are off. A `<select>` stands half a pixel lower than in Chromium at some sizes of text.
+scrolling (CSS-Tricks, LibreOffice; not tried again since these are there), films and their posters (Ruby on Rails, Deno). Subgrids in subgrids: of 400 wild random ones 114 are off. A `<select>` stands half a pixel lower than in Chromium at some sizes of text.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.
@@ -493,7 +505,7 @@ Of web-platform-tests, passed and failed on 25 December 2026: `dom/nodes` 10,983
 Of what stands beside the tree, on 25 December 2026, web-platform-tests passed and failed: `css-highlight-api` 141 and 3, `navigation-api` 354 and 258 (66 files do not end), `html/browsers/history` 196 and 206, `urlpattern` 752 and 0, `compression` 233 and 85, `streams` 2,362 and 143,
 `IndexedDB` 1,379 and 19, `webstorage` 1,204 and 85, `css/geometry` 829 and 3, `svg/types` 1,204 and 48, `web-locks` 87 and 10, `cache-storage` 129 and 19, `clipboard-apis` 47 and 1, `trusted-types` 1,162 and 1,362 (not enforced), `fetch/api` 814 and 1,065.
 
-Of motion, on 25 December 2026, web-platform-tests passed and failed: `css-transitions` 2,703 (278 before), `css-animations` 700 (484), `web-animations` 2,843 (295), `css-easing` 151 and 16. Of 600 random animations stopped half way 8 were off beside Chromium. A frame that changes only `opacity` or `transform` takes 0.03 to 0.2 ms
+Of motion, on 25 December 2026, web-platform-tests passed and failed: `css-transitions` 2,703 (278 before), `css-animations` 917 (484), `web-animations` 2,901 (295), `css-easing` 151 and 16; `scroll-animations` 1,122 and 116. Of animations by scrolling on 360 random pages 662 of 24,865 values were off. Of 600 random animations stopped half way 8 were off beside Chromium. A frame that changes only `opacity` or `transform` takes 0.03 to 0.2 ms
 before it is drawn. Tailwind's front page has an animation without an end, so 5 s of its time are some 313 frames.
 
 Of WebAssembly, on 25 December 2026: of web-platform-tests `wasm/core` 188,718 passed and 4 failed (tests with two right answers, which its harness compares as one), `wasm/jsapi` 923 and 163 (120 of those about `new.target` of another window), `wasm/webapi` 247 and 23 (those need a server). 8,000 random modules with all of it gave the same as in Node 26.

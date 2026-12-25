@@ -207,6 +207,8 @@ pub struct LineBox {
     pub both: bool = false,
     /// The ellipsis, where text was cut off.
     pub dots: Option<Cell> = .None,
+    /// Between which places it stands beside floats, from the border box; 0 and 0 without those.
+    beside: [f64; 2] = [0.0, 0.0],
 }
 
 /// The piece of an inline box that lies in one line, as a border box.
@@ -268,6 +270,8 @@ pub struct Flow {
     glows: Vec<Style> = [],
     /// Boxes that rest elsewhere than at their beginning, and how far from it.
     pub rested: Vec<(u32, [f64; 2])> = [],
+    /// How far what is in a box was moved by scrolling.
+    pub moved_in: Map<u32, [f64; 2]> = Map.new(),
     pub css: Cascade,
     pub fonts: Vec<Font>,
     pub pictures: Vec<Picture>,
@@ -317,8 +321,11 @@ pub struct Flow {
     raised: Map<u32, (u32, Option<u32>)> = Map.new(),
     raising: u32 = NO_NODE,
     backs: Vec<(u32, u32)> = [],
-    /// The boxes of pseudo-elements that may move, for a page with scripts: each with its element and its place in `MOVERS`.
+    /// The boxes of pseudo-elements that may move: each with its element and its place in `MOVERS`.
     movers: Vec<(u32, u32, u8)> = [],
+    openers: Vec<(u32, u32)> = [],
+    /// Boxes that go along when the one they are tied to is scrolled.
+    roped: Vec<Roped> = [],
     /// Table cells whose text was put at their top because they go on in another column, and how far it moved.
     lifted: Vec<(u32, f64)> = [],
     /// How boxes are parted over columns, and the lines in the gaps of boxes.
@@ -330,6 +337,7 @@ pub struct Flow {
     made: Map<u64, str> = Map.new(),
     /// The numbers of the items of every list that was asked for one.
     numbers: Map<u32, i64> = Map.new(),
+    odd_items: Option<bool> = .None,
     /// How far each frame reaches with what is in it, once all of the page was painted and what is off the canvas has nothing left
     /// to report. Then that is passed over.
     reach: Vec<Extent> = [],
@@ -371,6 +379,7 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     let _ = lay(d, mut f, root, vw, .Some(vh), Room { cb: vw })
     settle(d, mut f, root, 0.0, 0.0, Part { frame: root, x: 0.0, y: 0.0, w: vw, h: vh, first: true, last: true }, vw, vh)
     tie_all(d, mut f, vw, vh)
+    f.openers = d.openers.clone()
     if d.tops.len() > 0 { raise_tops(d, mut f, vw, vh); tie_all(d, mut f, vw, vh) }
     lay_guests(d, mut f, vw, vh)
     tie_all(d, mut f, vw, vh)
@@ -424,7 +433,7 @@ priv fn raise_top(d: Dom, mut f: Flow, node: u32, style: u32, container: Option<
             f.frames[back.to_u64()].out = true
             f.outs += 1
             f.backs.push((back, node))
-            if f.css.lasting { f.movers.push((back, node, 4)) }
+            f.movers.push((back, node, 4))
             kids.push(back)
         }
     }
@@ -978,7 +987,6 @@ priv fn add_pseudo(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, name: st
     let .Some(all) = s.content.clone() else { return }
     if s.display == "none" { return }
     let what: What = match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block }
-    if s.display == "list-item" { f.css.say(d.nodes[node.to_u64()].line, "`display: list-item` gives `::$name` no marker") }
     let out: bool = s.position is "absolute" | "fixed"
     let through: bool = s.display == "contents"
     let boxes: bool = s.display is "flex" | "inline-flex" | "grid" | "inline-grid" | "inline-table" || s.display.starts_with("table")
@@ -986,8 +994,9 @@ priv fn add_pseudo(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, name: st
     let kid: u32 = add_frame(mut f, NO_NODE, what, own, id)
     f.frames[kid.to_u64()].out = out && !through
     if what == .Inline { f.frames[kid.to_u64()].pseudo = name.clone() }
-    if f.css.lasting && name is "before" | "after" { f.movers.push((kid, node, if name == "before" { 1u8 } else { 2u8 })) }
+    if name is "before" | "after" { f.movers.push((kid, node, if name == "before" { 1u8 } else { 2u8 })) }
     if out && !through { f.outs += 1 }
+    if f.look(kid).display == "list-item" && (f.look(kid).text.list_type != "none" || f.look(kid).text.list_image != "") { mark_made(d, mut f, kid, node) }
     fill_pseudo(d, mut f, kid, node, own, name, all)
     if through {
         f.frames[kid.to_u64()].left_out = true
@@ -2157,6 +2166,7 @@ priv fn drop_old(mut f: Flow) {
     }
     for k in 0..state.len() { if state[k] == 2 { let up: u32 = f.frames[k].up; f.frames[k] = Frame { up } } }
     if f.movers.len() > 0 { f.movers.retain { (m: (u32, u32, u8)) -> bool => state[m.0.to_u64()] != 2 } }
+    if f.roped.len() > 0 { f.roped.retain { (r: Roped) -> bool => state[r.id.to_u64()] != 2 && state[r.to.to_u64()] != 2 } }
 }
 
 /// Puts the legend of a fieldset in the middle of its upper border; where it is higher, the rest starts below it.
@@ -3143,7 +3153,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
                     if f.frames[k.to_u64()].what == .Break { let (a, b, _) = font_reach(f, f.frames[k.to_u64()].style); f.frames[k.to_u64()].x = cells[i].x; f.frames[k.to_u64()].y = base - a; f.frames[k.to_u64()].h = a + b }
                 }
             }
-            let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base, both: true }
+            let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base, both: true, beside: if among { [e.l + near[r].l, e.l + cw - near[r].r] } else { [0.0, 0.0] } }
             if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) { line.dots = .Some(cut_short(f, line_look(f, id, r == 0), mut cells, order, rtl, e.l + left_room, room, if rtl { begin + wide } else { begin }, base)) }
             lines.push(line)
             let high: f64 = if r > 0 && r + 1 == rows.len() && hollow_rest(cells, from) { 0.0 } else { up + down }
@@ -3198,7 +3208,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             p.row = r
             parts.push(p)
         }
-        let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base }
+        let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base, beside: if among { [e.l + near[r].l, e.l + cw - near[r].r] } else { [0.0, 0.0] } }
         if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) {
             // Glyphs make room from the end until the ellipsis fits.
             let order: Vec<u64> = [k for k in from..to]
@@ -3978,7 +3988,7 @@ priv fn settle_one(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, mut block: Pa
     let v: u32 = f.frames[i].via
     let found: bool = false
     while v != NO_NODE && f.frames[v.to_u64()].what == .Inline {
-        if holds_out(f.look(v)) && !found && f.frames[v.to_u64()].hold is .Some(p) { block = p; found = true }
+        if keeps_in(f, v, false) && !found && f.frames[v.to_u64()].hold is .Some(p) { block = p; found = true }
         if f.look(v).position == "relative" { let (x, y) = shift_of(f, v); f.frames[i].x += x; f.frames[i].y += y }
         v = f.frames[v.to_u64()].up
     }
@@ -4004,7 +4014,7 @@ priv fn settle_one(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, mut block: Pa
     let x: f64 = f.frames[i].x
     let y: f64 = f.frames[i].y
     let s: view Style = f.look(id)
-    if holds_out(s) {
+    if keeps_in(f, id, false) {
         block = if f.frames[i].hold is .Some(p) { p } else { Part { frame: id, x: x + s.border[3], y: y + s.border[0], w: f.frames[i].w - s.border[3] - s.border[1], h: f.frames[i].h - s.border[0] - s.border[2], first: true, last: true } }
     }
     if f.frames[i].torn_in.len() > 0 { hold_torn(mut f, id, x, y) }
