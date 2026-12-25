@@ -42,10 +42,12 @@ for my $r (@rows) {
       my $from = $own && $first ? 'c.this' : 'e.arg(c, ' . ($own ? $n++ : $n++) . ')';
       $first = 0;
       $count = $n if $type !~ /^Option/;
-      my %get = ('u32' => 'node_arg(mut e, V)?', 'Option<u32>' => 'maybe_node(mut e, V)?', 'str' => 'text_arg(mut e, V)?', 'Option<str>' => 'maybe_text(mut e, V)?', 'Vec<str>' => 'texts_arg(mut e, V)?', 'f64' => 'leech.js.to_number(mut e, V)?', 'bool' => 'leech.js.truthy(e.heap, V)', 'Option<bool>' => 'if V is .Undef { .None } else { .Some(leech.js.truthy(e.heap, V)) }');
+      my %get = ('u32' => 'node_arg(mut e, V)?', 'Option<u32>' => 'maybe_node(mut e, V)?', 'str' => 'text_arg(mut e, V)?', 'Option<str>' => 'maybe_text(mut e, V)?', 'Vec<str>' => 'texts_arg(mut e, V)?', 'Vec<u32>' => 'nodes_arg(mut e, V)?', 'f64' => 'leech.js.to_number(mut e, V)?', 'bool' => 'leech.js.truthy(e.heap, V)', 'Option<bool>' => 'if V is .Undef { .None } else { .Some(leech.js.truthy(e.heap, V)) }');
       my $get = $get{$type} or die "$r->{fn}: $type";
       $get =~ s/V/$from/g;
       $set .= "let $name: $type = $get; ";
+      # `:invalid` goes by marks that only scripts can make.
+      $set .= 'judged(mut e, k, sel)?; ' if $name eq 'sel';
       $pass .= ", $name";
     }
     my %give = ('' => '.Undef', 'u32' => 'node_value_of(mut e, r)', 'bool' => '.Bool(r)', 'f64' => '.Num(r)', 'str' => 'e.heap.text(r)', 'Option<str>' => 'match r { .Some(s) => e.heap.text(s), .None => .Null }', 'Vec<u32>' => 'node_list(mut e, r)', 'Vec<str>' => 'text_list(mut e, r)');

@@ -4,7 +4,6 @@
 
 const PEN = () => ({ fillStyle: '#000000', strokeStyle: '#000000', globalAlpha: 1, globalCompositeOperation: 'source-over', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, lineDashOffset: 0, shadowOffsetX: 0, shadowOffsetY: 0, shadowBlur: 0, shadowColor: 'rgba(0, 0, 0, 0)', imageSmoothingEnabled: true, imageSmoothingQuality: 'low', filter: 'none', font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', direction: 'inherit', letterSpacing: '0px', wordSpacing: '0px', fontKerning: 'auto', fontStretch: 'normal', fontVariantCaps: 'normal', textRendering: 'auto', lang: 'inherit', dash: [], fillTurn: 0, strokeTurn: 0 });
 const need = (got, least) => { if (got < least) refuse(`${least} arguments are needed, and there are ${got}`); };
-const finite = v => { v = +v; if (!Number.isFinite(v)) refuse('this takes a number that is not infinite'); return v; };
 const wholeOf = v => Math.trunc(finite(v));
 
 class CanvasGradient {

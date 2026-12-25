@@ -25,8 +25,8 @@ const CSS = { escape(s) { return String(s).replace(/[\0-\x1f\x7f]|^-?\d|^-$|[^\w
 define(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
 
 class MediaQueryList extends EventTarget {
-  constructor(key, media) { if (key !== WAIT) refuse('Illegal constructor'); super(); this.media = media; this[OF] = n.media(media); }
-  get matches() { return n.media(this.media); }
+  constructor(key, media) { if (key !== WAIT) refuse('Illegal constructor'); super(); this.media = media.trim(); this[OF] = this.matches; }
+  get matches() { return this.media === '' || n.media(this.media); }
   addListener(f) { this.addEventListener('change', f); }
   removeListener(f) { this.removeEventListener('change', f); }
 }

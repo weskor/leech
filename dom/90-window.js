@@ -118,7 +118,7 @@ function turn() {
 let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
-function runText(x, name, src) { const was = current; current = n.root(x, false) === document ? x : null; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; busy--; checkpoint(); } }
+function runText(x, name, src) { const was = current; current = n.isShadow(n.root(x, false)) ? null : x; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; busy--; checkpoint(); } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
@@ -166,13 +166,14 @@ function watchFile(x) {
   const tag = x.localName;
   if (tag === 'link' && !/\b(stylesheet|preload|modulepreload|icon)\b/i.test(x.getAttribute('rel') ?? '')) return;
   const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
+  if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
   if (!src && !(tag === 'img' && x.getAttribute('srcset'))) return;
   x[WAIT] = undefined;
   if (tag === 'link' && !/\bstylesheet\b/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
   files.set(x, true);
   later(lookAtFiles);
 }
-function lookAtFiles() { for (const x of files.keys()) { const s = n.fileState(x); if (s === 0) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style', s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
 function filesCame() { lookAtFiles(); lookAtFonts(); }
 
 function setState(s) { state = s; fire(document, 'readystatechange'); }
@@ -185,6 +186,7 @@ function atEnd() {
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin() {
   steps = [[n.address(), null]]; step = 0;
+  seeShades(document, true);
   const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
@@ -214,7 +216,7 @@ function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) =
 const console = { log: (...l) => say('log', l), info: (...l) => say('info', l), debug: (...l) => say('debug', l), warn: (...l) => say('warn', l), error: (...l) => say('error', l), dir: v => say('log', [v]), dirxml: (...l) => say('log', l), table: v => say('log', [v]), trace: (...l) => say('log', ['Trace:', ...l]), assert: (ok, ...l) => { if (!ok) say('error', ['Assertion failed:', ...l]); }, group: (...l) => { if (l.length) say('log', l); indent += '  '; }, groupCollapsed: (...l) => console.group(...l), groupEnd: () => { indent = indent.slice(2); }, count: (k = 'default') => { counts.set(k, (counts.get(k) ?? 0) + 1); say('log', [`${k}: ${counts.get(k)}`]); }, countReset: (k = 'default') => counts.delete(k), time: (k = 'default') => clocks.set(k, n.clock()), timeLog: (k = 'default') => say('log', [`${k}: ${n.clock() - (clocks.get(k) ?? 0)} ms`]), timeEnd: (k = 'default') => { console.timeLog(k); clocks.delete(k); }, clear() {} };
 
 function Image(w, h) { const x = n.element('img', 0); if (w !== undefined) x.width = w; if (h !== undefined) x.height = h; return x; }
-function Option(text = '', value, chosen, now) { const x = n.element('option', 0); if (text !== '') x.textContent = text; if (value !== undefined) x.setAttribute('value', value); if (chosen) x.setAttribute('selected', ''); if (now) x.selected = true; return x; }
+function Option(text = '', value, chosen, now) { const x = n.element('option', 0); if (text !== '') x.textContent = text; if (value !== undefined) x.setAttribute('value', value); if (chosen) x.setAttribute('selected', ''); n.leaveTicked(x, !!now); return x; }
 function Audio(src) { const x = n.element('audio', 0); if (src !== undefined) x.src = src; return x; }
 Image.prototype = classes.HTMLImageElement.prototype; Option.prototype = classes.HTMLOptionElement.prototype; Audio.prototype = classes.HTMLAudioElement.prototype;
 
@@ -227,8 +229,8 @@ const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { valu
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, CSS, MediaQueryList, Animation, KeyframeEffect,
-  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, ...drawings, Audio,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList, Animation, KeyframeEffect,
+  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 hang(shown);
@@ -238,13 +240,11 @@ hang({
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
   alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '') { to = String(to); const at = to === '' ? '' : address(to); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
-  scrollTo(x, y) {
-    if (arguments.length === 1 && x !== null && x !== undefined && typeof x !== 'object') refuse('`scrollTo` takes two numbers or an object');
-    const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}, to = (v, now) => v === undefined ? now : Number.isFinite(v = +v) ? v : 0;
-    if (n.scrollTo(to(o.left, n.scrollX()), to(o.top, n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
+  scrollTo(...to) { return moved(() => {
+    if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();
-  },
-  scrollBy(x, y) { const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}; G.scrollTo(n.scrollX() + (+o.left || 0), n.scrollY() + (+o.top || 0)); },
+  }); },
+  scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); G.scrollTo(n.scrollX() + x, n.scrollY() + y); }); },
   reportError(e) { complain(e); }, postMessage(v, to) { const data = structuredClone(v); later(() => fire(G, 'message', { data, origin: location.origin, source: G }, kinds.MessageEvent)); },
 }, true);
 G.scroll = G.scrollTo;
@@ -258,5 +258,6 @@ define(Window, Symbol.hasInstance, { value: x => x === G });
 tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navigator);
 G.origin = location.origin;
 
+// False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { fieldsCalled, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), lonely };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };

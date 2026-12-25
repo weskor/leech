@@ -220,8 +220,8 @@ class Range extends AbstractRange {
     n.fill(x, null);
     this.insertNode(x); x.appendChild(p); this.selectNode(x);
   }
-  createContextualFragment(s) { if (!arguments.length) refuse('`createContextualFragment` takes a text'); const a = this[OF].a, at = a.nodeType === 1 ? a : a.parentElement; return n.read(at && at.localName !== 'html' ? at : document.body, String(s), true); }
-  getClientRects() { const l = rectsIn(this[OF]); return Object.assign(l, { item: k => l[k] ?? null }); }
+  createContextualFragment(s) { if (!arguments.length) refuse('`createContextualFragment` takes a text'); const a = this[OF].a, at = a.nodeType === 1 ? a : a.parentElement; return n.read(at && at.localName !== 'html' ? at : document.body, String(s), true, false); }
+  getClientRects() { return fixed(rectsIn(this[OF]), DOMRectList); }
   getBoundingClientRect() { const all = rectsIn(this[OF]); if (!all.length) return new DOMRect(); const l = all.filter(r => r.width || r.height); if (!l.length) return all[0]; const x = Math.min(...l.map(r => r.left)), y = Math.min(...l.map(r => r.top)); return new DOMRect(x, y, Math.max(...l.map(r => r.right)) - x, Math.max(...l.map(r => r.bottom)) - y); }
   toString() {
     const o = this[OF];

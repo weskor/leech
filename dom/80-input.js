@@ -14,13 +14,13 @@ function canFocus(x) {
 function lit(x, on, seen) {
   if (!x) return;
   n.setBit(x, 4, on); n.setBit(x, 8, on && seen);
-  for (let at = x; at; at = at.nodeType === 11 ? at.host : at.parentNode) if (at.nodeType === 1) n.setBit(at, 16, on);
+  for (let at = x; at; at = at.nodeType === 11 ? at.host : at.parentNode) if (at.nodeType === 1) n.setBit(at, 16, on); else if (at.host) n.setBit(at.host, 4, on);
 }
 // `always` is for a dialog, which takes the focus when nothing in it does. False when the element cannot have it.
 function focusOn(x, keys, o, always) {
   if (x) {
     const s = !canFocus(x) && !always && n.shadowOf(x);
-    if (s && s[IN] && s[IN].focus) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); }
+    if (s && n.shade(s, 1)) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); }
     if (!(always || canFocus(x)) || !n.measure(x, 6) || shutOut(x)) return false;
   }
   const old = focused;
@@ -38,7 +38,8 @@ function changedLast(x) { if (typedAt.has(x)) { const was = typedAt.get(x); type
 
 // ── what a click does ──
 
-const BUSY = 'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type=hidden i]), label, select, textarea, video[controls], object[usemap]';
+const BUSY = 'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type=hidden i]), label, select, textarea, video[controls]';
+const isBusy = x => x.nodeType === 1 && x.namespaceURI === SPACES[0] && x.matches(BUSY);
 // Finds who has something to do with a click, does what comes before it, and gives back what comes after.
 function startAction(way) {
   for (const at of way) {
@@ -46,6 +47,7 @@ function startAction(way) {
     const tag = at.localName;
     if (tag === 'input') {
       const t = n.type(at);
+      if (t === 'hidden') continue;
       if (t === 'checkbox') { const was = at.checked, half = at.indeterminate; tick(at, !was); at.indeterminate = false; return ev => { if (ev.defaultPrevented) { tick(at, was); at.indeterminate = half; } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
       if (t === 'radio') { const was = n.group(at).find(x => x.checked); if (was === at) return () => {}; tick(at, true); return ev => { if (ev.defaultPrevented) { tick(at, false); if (was) tick(was, true); } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
       if (t === 'submit' || t === 'image' || t === 'reset') return ev => { at[NOW] = [Math.round(ev.offsetX) || 0, Math.round(ev.offsetY) || 0]; const f = n.form(at); if (f && !ev.defaultPrevented && !n.off(at)) t === 'reset' ? resetForm(f) : submitForm(f, at); else if (!f && !ev.defaultPrevented && !n.off(at)) pressButton(at, 'button', ev.target); };
@@ -56,7 +58,7 @@ function startAction(way) {
     };
     if ((tag === 'a' || tag === 'area') && at.hasAttribute('href')) return ev => { if (!ev.defaultPrevented) follow(at, ev); };
     if (tag === 'summary' && at.parentNode?.localName === 'details' && firstSummary(at.parentNode) === at) return ev => { if (!ev.defaultPrevented) at.parentNode.open = !at.parentNode.open; };
-    if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(x => x.nodeType === 1 && x.matches(BUSY))) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) { focusOn(to, false); send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G }))); } }; }
+    if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(isBusy)) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) { focusOn(to, false); send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G }))); } }; }
   }
   return null;
 }
@@ -103,7 +105,7 @@ function pointer(kind, x, y, button, mods) {
     pressed = { at: found, count: again, button };
     for (const y of upFrom(found)) n.setBit(y, 2, true);
     if (goes ? !n.off(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) return;
-    const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z)?.[IN]?.focus));
+    const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z) && n.shade(n.shadowOf(z), 1)));
     const label = !to && found.closest?.('label')?.control;
     if (!label) focusOn(to ?? null, false);
     if (to && button === 0) putCaret(to, x, y, again);

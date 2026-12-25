@@ -42,7 +42,7 @@ class HTMLElement extends Element {
   get popover() { const v = this.getAttribute('popover'); return v === null ? null : v === '' ? 'auto' : v === 'auto' || v === 'hint' ? v : 'manual'; }
   set popover(v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); }
   click() { if (n.off(this)) return; send(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 })); }
-  focus(o) { focusOn(this, false, o); }
+  focus(o) { if (this.localName === 'label' && (Number.isNaN(wholeIn(this.getAttribute('tabindex'))) || !n.measure(this, 6))) { const to = this.control; if (to) focusOn(to, false, o); return; } focusOn(this, false, o); }
   blur() { if (focused === this) focusOn(null, false); }
   attachInternals() { const d = this[MAKES]; if (!d) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
   showPopover(o) { showPopover(this, true, o?.source ?? null); }
@@ -196,6 +196,8 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   set width(v) { this.setAttribute('width', v >>> 0); }
   get height() { return this.isConnected && n.measure(this, 6) ? n.measure(this, 3) : parseInt(this.getAttribute('height'), 10) || natural(this, 1); }
   set height(v) { this.setAttribute('height', v >>> 0); }
+  get x() { return n.measure(this, 12); }
+  get y() { return n.measure(this, 13); }
   get naturalWidth() { return natural(this, 0); }
   get naturalHeight() { return natural(this, 1); }
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }
@@ -209,13 +211,13 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
   set async(v) { this[IN] = false; this.toggleAttribute('async', !!v); }
   static supports(t) { return t === 'classic' || t === 'module' || t === 'importmap'; }
 });
-element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy sizes fetchPriority=auto,high,low disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } get sheet() { return this[WAIT] === 'load' ? sheetOf(this) : null; } });
+element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy sizes fetchPriority=auto,high,low disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } get sheet() { return this[WAIT] === 'load' && this.isConnected && !this.hasAttribute('disabled') ? sheetOf(this) : null; } });
 element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
-element('Template', 'template', 'shadowRootMode');
+element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootSlotAssignment=named,manual');
 element('Slot', 'slot', 'name', class extends HTMLElement {
   assignedNodes(o) { return o && o.flatten ? (n.isShadow(n.root(this, false)) ? slottedDeep(this) : []) : slotted(this); }
   assignedElements(o) { return this.assignedNodes(o).filter(x => x.nodeType === 1); }
-  assign(...list) { for (const x of list) if (!isNode(x) || (x.nodeType !== 1 && x.nodeType !== 3)) refuse('`assign` takes elements and texts'); const now = [...new Set(list)]; for (const x of this[OF] ?? []) if (!now.includes(x)) { n.putIn(x, null); x[SLOT] = undefined; } for (const x of now) { if (x[SLOT] && x[SLOT] !== this) x[SLOT][OF] = x[SLOT][OF].filter(y => y !== x); x[SLOT] = this; n.putIn(x, this); } this[OF] = now; const r = n.root(this, false); if (n.isShadow(r)) lookAtSlots(r); }
+  assign(...list) { for (const x of list) if (!isNode(x) || (x.nodeType !== 1 && x.nodeType !== 3)) refuse('`assign` takes elements and texts'); const now = [...new Set(list)]; for (const x of this[OF] ?? []) if (!now.includes(x)) { n.putIn(x, null); x[SLOT] = undefined; } const left = new Set(); for (const x of now) { if (x[SLOT] && x[SLOT] !== this) { left.add(n.root(x[SLOT], false)); x[SLOT][OF] = x[SLOT][OF].filter(y => y !== x); } x[SLOT] = this; n.putIn(x, this); } this[OF] = now; for (const r of left.add(n.root(this, false))) if (n.isShadow(r)) lookAtSlots(r); }
 });
 element('Details', 'details', 'name', class extends HTMLElement { get open() { return this.hasAttribute('open'); } set open(v) { this.toggleAttribute('open', !!v); } });
 element('Dialog', 'dialog', 'open?', class extends HTMLElement {
@@ -242,9 +244,12 @@ classes.HTMLMediaElement = HTMLMediaElement;
 reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin preload autoplay? loop? controls? defaultMuted?');
 element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return 0; } get videoHeight() { return 0; } });
 element('Audio', 'audio', '', class extends HTMLMediaElement {});
-element('Progress', 'progress', '', class extends HTMLElement { get max() { const v = parseFloat(this.getAttribute('max')); return v > 0 ? v : 1; } set max(v) { this.setAttribute('max', v); } get value() { const v = parseFloat(this.getAttribute('value')); return v > 0 ? Math.min(v, this.max) : 0; } set value(v) { this.setAttribute('value', v); } get position() { return this.hasAttribute('value') ? this.value / this.max : -1; } });
-const number = (name, usual) => ({ get() { const v = parseFloat(this.getAttribute(name)); return Number.isNaN(v) ? usual : v; }, set(v) { this.setAttribute(name, v); }, enumerable: true, configurable: true });
-Object.defineProperties(element('Meter', 'meter', '').prototype, { value: number('value', 0), min: number('min', 0), max: number('max', 1), low: number('low', 0), high: number('high', 1), optimum: number('optimum', 0.5) });
+element('Progress', 'progress', '', class extends HTMLElement { get max() { const v = parseFloat(this.getAttribute('max')); return v > 0 ? v : 1; } set max(v) { v = finite(v); if (v > 0) this.setAttribute('max', v); } get value() { const v = parseFloat(this.getAttribute('value')); return v > 0 ? Math.min(v, this.max) : 0; } set value(v) { this.setAttribute('value', v); } get position() { return this.hasAttribute('value') ? this.value / this.max : -1; } });
+const finite = v => { v = +v; if (!Number.isFinite(v)) refuse('that is no number'); return v; };
+// `usual` is what it is without the attribute, and `within` what it may be.
+const number = (name, usual, within) => ({ get() { const v = parseFloat(this.getAttribute(name)), [lo, hi] = within(this); return Math.max(lo, Math.min(hi, Number.isNaN(v) ? usual(this) : v)); }, set(v) { this.setAttribute(name, finite(v)); }, enumerable: true, configurable: true });
+const between = m => [m.min, m.max];
+Object.defineProperties(element('Meter', 'meter', '').prototype, { value: number('value', () => 0, between), min: number('min', () => 0, () => [-Infinity, Infinity]), max: number('max', () => 1, m => [m.min, Infinity]), low: number('low', m => m.min, between), high: number('high', m => m.max, m => [m.low, m.max]), optimum: number('optimum', m => (m.min + m.max) / 2, between) });
 
 // Tables.
 const rowsIn = (at, tag) => n.kidElements(at).filter(x => x.localName === tag);

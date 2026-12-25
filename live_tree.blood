@@ -145,11 +145,46 @@ fn host_node(d: Doc, k: u32) -> u32 { d.knots[k.to_u64()].host }
 /// dom: .isClosed
 fn is_closed(d: Doc, k: u32) -> bool { d.knots[k.to_u64()].closed }
 
+/// What was said of a shadow when it was made, by its bit; `EAGER_FOCUS` and the like.
+/// dom: .shade
+fn shade_has(d: Doc, k: u32, bit: f64) -> bool { d.knots[k.to_u64()].traits & bit.to_u8() != 0 }
+/// dom: .isByHand
+fn shade_by_hand(d: Doc, k: u32) -> bool { d.knots[k.to_u64()].by_hand }
+/// Whether there is any shadow.
+/// dom: .shades
+fn any_shades(d: Doc) -> bool { d.shaded }
+
+/// All shadows in `k`, those in each other too.
+/// dom: .shadesIn
+fn shades_in(d: Doc, k: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !d.shaded { return out }
+    let todo: Vec<u32> = [k]
+    while todo.len() > 0 {
+        let top: u32 = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let at: u32 = top
+        while at != NO_NODE { let s: u32 = d.knots[at.to_u64()].shadow; if s != NO_NODE { out.push(s); todo.push(s) }; at = d.after(top, at, true) }
+    }
+    out
+}
+
+/// A shadow that came from the markup is emptied and given out once.
 /// dom: .attachShadow
-fn attach_shadow(mut d: Doc, k: u32, closed: bool) -> u32 fails { Wrong } {
+fn attach_shadow(mut d: Doc, k: u32, closed: bool, bits: f64, by_hand: bool) -> u32 fails { Wrong } {
     if !d.can_shade(k) { fail Wrong { name: "NotSupportedError", text: "`<${d.knots[k.to_u64()].tag}>` cannot have a shadow" } }
-    if d.knots[k.to_u64()].shadow != NO_NODE { fail Wrong { name: "NotSupportedError", text: "the element has a shadow already" } }
-    d.add_shadow(k, closed)
+    let had: u32 = d.knots[k.to_u64()].shadow
+    if had != NO_NODE {
+        let i: u64 = had.to_u64()
+        if d.knots[i].traits & DECLARED == 0 || d.knots[i].closed != closed { fail Wrong { name: "NotSupportedError", text: "the element has a shadow already" } }
+        d.knots[i].traits = d.knots[i].traits ^ DECLARED
+        fill_with(mut d, had, .None)?
+        return had
+    }
+    let s: u32 = d.add_shadow(k, closed)
+    d.knots[s.to_u64()].traits = bits.to_u8()
+    d.knots[s.to_u64()].by_hand = by_hand
+    s
 }
 
 // ── making ──────────────────────────────────────────────────────────────────────────────────
@@ -197,12 +232,13 @@ priv fn renumbered(map: [u32], x: u32) -> u32 { if x == NO_NODE { NO_NODE } else
 
 /// A document apart, with a head and body, and the page in `src` when there is one.
 /// dom: .page
-fn make_page(mut d: Doc, src: Option<str>) -> u32 {
+fn make_page(mut d: Doc, src: Option<str>, shades: bool) -> u32 {
     let .Some(text) = src else { return d.add(Knot { sort: .Page, ran: true }) }
-    let one: Doc = doc_of(text)
+    let one: Doc = doc_from(text, shades)
+    if one.shaded { d.shaded = true }
     let map: Vec<u32> = []
     // Scripts in it never run.
-    for n in one.knots { map.push(d.add(Knot { sort: n.sort, tag: n.tag.clone(), space: n.space, attrs: n.attrs.clone(), text: n.text.clone(), line: n.line, minds: n.minds, ran: true })) }
+    for n in one.knots { map.push(d.add(Knot { sort: n.sort, tag: n.tag.clone(), space: n.space, attrs: n.attrs.clone(), text: n.text.clone(), line: n.line, minds: n.minds, ran: true, closed: n.closed, traits: n.traits, by_hand: n.by_hand })) }
     for i in 0..map.len() {
         let n: view Knot = one.knots[i]
         let k: u64 = map[i].to_u64()
@@ -215,6 +251,9 @@ fn make_page(mut d: Doc, src: Option<str>) -> u32 {
         d.knots[k].within = renumbered(map, n.within)
         d.knots[k].shadow = renumbered(map, n.shadow)
         d.knots[k].host = renumbered(map, n.host)
+        d.knots[k].owner = renumbered(map, n.owner)
+        d.knots[k].ticked = n.ticked
+        if n.owner != NO_NODE { d.owned.push(map[i]) }
     }
     map[0]
 }
@@ -430,11 +469,15 @@ fn inner_markup(d: Doc, k: u32) -> str { d.markup(k, false) }
 /// dom: .markup
 fn outer_markup(d: Doc, k: u32) -> str { d.markup(k, true) }
 
-/// A piece with what `src` comes to in an element like `k`.
+/// The markup of what is in `k` with shadows: those in `roots`, and with `all` those that may be written out.
+/// dom: .html
+fn shady_markup(d: Doc, k: u32, all: bool, roots: Vec<u32>) -> str { d.markup_with(k, false, all, roots) }
+
+/// A piece with what `src` comes to in an element like `k`. With `shades` a template in it can be a shadow.
 /// dom: .read
-fn read_part(mut d: Doc, k: u32, src: str, runs: bool) -> u32 {
+fn read_part(mut d: Doc, k: u32, src: str, runs: bool, shades: bool) -> u32 {
     let around: u32 = if d.knots[k.to_u64()].host != NO_NODE { d.knots[k.to_u64()].host } else { k }
-    let p: u32 = d.read_piece(src, around, d.knots[k.to_u64()].line)
+    let p: u32 = d.read_piece(src, around, d.knots[k.to_u64()].line, shades)
     // Scripts that come this way do not run, but for those of `createContextualFragment`.
     if !runs { let at: u32 = p; while at != NO_NODE { if d.knots[at.to_u64()].minds { d.knots[at.to_u64()].ran = true }; at = d.after(p, at, true) } }
     p
@@ -507,10 +550,36 @@ fn tree_turn(d: Doc) -> f64 { d.turn.to_f64() }
 fn get_value(d: Doc, k: u32) -> str { value_of(d, k) }
 /// dom: .setValue
 fn put_value(mut d: Doc, k: u32, v: Option<str>) { let i: u64 = k.to_u64(); if d.knots[i].value == v { return }; d.knots[i].value = v.clone(); d.turn += 1; if d.knots[i].here { d.seen += 1 } }
+/// Whether somebody gave the field a value of its own.
+/// dom: .hasValue
+fn has_value(d: Doc, k: u32) -> bool { d.knots[k.to_u64()].value.is_some() }
+/// Chosen or not until its attribute says otherwise, as `new Option` leaves it.
+/// dom: .leaveTicked
+fn leave_ticked(mut d: Doc, k: u32, v: bool) { d.knots[k.to_u64()].ticked = .Some(v); d.knots[k.to_u64()].traits = d.knots[k.to_u64()].traits | GAVE_WAY; d.turn += 1 }
 /// dom: .ticked
 fn get_ticked(d: Doc, k: u32) -> bool { if d.is(k, "option") { is_chosen(d, k) || shown_option(d, k) } else { is_ticked(d, k) } }
 /// dom: .setTicked
-fn put_ticked(mut d: Doc, k: u32, v: Option<bool>) { let i: u64 = k.to_u64(); if d.knots[i].ticked == v { return }; d.knots[i].ticked = v; d.turn += 1; if d.knots[i].here { d.seen += 1 } }
+fn put_ticked(mut d: Doc, k: u32, v: Option<bool>) {
+    let i: u64 = k.to_u64()
+    if d.knots[i].ticked == v && d.knots[i].traits & GAVE_WAY == 0 { return }
+    d.knots[i].ticked = v
+    d.knots[i].traits = d.knots[i].traits & (0xFF ^ GAVE_WAY)
+    settle_ticks(mut d, k, false)
+    d.turn += 1
+    if d.knots[i].here { d.seen += 1 }
+}
+/// Chooses one option of a list and lets go of all others, or with none of all.
+/// dom: .choose
+fn choose_one(mut d: Doc, k: u32, one: Option<u32>) {
+    for o in options_of(d, k) {
+        let i: u64 = o.to_u64()
+        d.knots[i].ticked = .Some(one == .Some(o))
+        d.knots[i].traits = if one == .Some(o) { d.knots[i].traits & (0xFF ^ GAVE_WAY) } else { d.knots[i].traits | GAVE_WAY }
+    }
+    d.knots[k.to_u64()].ticked = if one is .None && !d.has_attr(k, "multiple") { .Some(false) } else { .None }
+    d.turn += 1
+    if d.knots[k.to_u64()].here { d.seen += 1 }
+}
 /// dom: .type
 fn get_type(d: Doc, k: u32) -> str { type_of(d.knots[k.to_u64()]) }
 /// dom: .options
@@ -536,8 +605,6 @@ fn can_form(d: Doc, k: u32) -> bool { let n: view Knot = d.knots[k.to_u64()]; n.
 fn set_marks(mut d: Doc, k: u32, words: Vec<str>) { let s: str = ""; for w in words { s.push(" "); s.push(w); s.push(" ") }; d.knots[k.to_u64()].marks = s; d.turn += 1; d.seen += 1 }
 /// dom: .putIn
 fn slot_put(mut d: Doc, k: u32, slot: Option<u32>) { d.knots[k.to_u64()].put = slot ?? NO_NODE; d.turn += 1; d.seen += 1 }
-/// dom: .slotsByHand
-fn slots_by_hand(mut d: Doc, k: u32) { d.knots[k.to_u64()].by_hand = true }
 
 /// The controls of a form, wherever they stand.
 /// dom: .controls

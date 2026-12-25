@@ -18,7 +18,7 @@ class Node extends EventTarget {
   get baseURI() { return document.baseURI; }
   getRootNode(o) { return n.root(this, !!(o && o.composed)); }
   isSameNode(x) { return this === x; }
-  cloneNode(deep) { const c = n.twin(this, !!deep); if (customs.size > 0) upgradeAll(c); return c; }
+  cloneNode(deep) { if (n.isShadow(this)) bad('a shadow cannot be copied', 'NotSupportedError'); const c = n.twin(this, !!deep); if (shaded) seeShades(c); if (customs.size > 0) upgradeAll(c); return c; }
   lookupNamespaceURI(before) {
     before = before === undefined || before === '' ? null : before === null ? null : String(before);
     let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
@@ -169,18 +169,25 @@ class Element extends Node {
   hasAttributeNS(_, name) { return n.attrBehind(this, String(name)) !== null; }
   setAttributeNS(_, name, v) { this.setAttribute(name, v); }
   removeAttributeNS(_, name) { const k = n.attrBehind(this, String(name)); if (k !== null) this.removeAttribute(k); }
-  set innerHTML(s) { const to = this.localName === 'template' && this.content ? this.content : this; n.fill(to, n.read(this, s === null ? '' : String(s), false)); }
-  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(n.read(up.nodeType === 1 ? up : document.body, String(s), false), this); }
-  setHTMLUnsafe(s) { this.innerHTML = s; }
-  getHTML() { return this.innerHTML; }
+  set innerHTML(s) { n.fill(innerOf(this), n.read(this, s === null ? '' : String(s), false, false)); }
+  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(n.read(up.nodeType === 1 ? up : document.body, String(s), false, false), this); }
+  setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
+  getHTML(o) { return htmlOf(this, o); }
   insertAdjacentElement(where, x) { return beside(this, where, x) ? x : null; }
   insertAdjacentText(where, s) { beside(this, where, n.text(String(s))); }
-  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, n.read(around.nodeType === 1 ? around : document.body, String(s), false)); }
-  attachShadow(o) { if (!o || !['open', 'closed'].includes(o.mode)) refuse('`attachShadow` takes a mode, `open` or `closed`'); const s = n.attachShadow(this, o.mode === 'closed'); s[IN] = { focus: !!o.delegatesFocus, manual: o.slotAssignment === 'manual', clonable: !!o.clonable, serializable: !!o.serializable }; if (s[IN].manual) n.slotsByHand(s); if (!shaded) { shaded = true; lookOn(); } return s; }
+  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, n.read(around.nodeType === 1 ? around : document.body, String(s), false, false)); }
+  attachShadow(o) {
+    if (!o || !['open', 'closed'].includes(String(o.mode))) refuse('`attachShadow` takes a mode, `open` or `closed`');
+    if (o.slotAssignment !== undefined && !['named', 'manual'].includes(String(o.slotAssignment))) refuse('`slotAssignment` is `named` or `manual`');
+    if (customs.get(this.localName)?.noShadow) bad('the class of this element wants no shadow', 'NotSupportedError');
+    const s = n.attachShadow(this, String(o.mode) === 'closed', (o.delegatesFocus ? 1 : 0) | (o.clonable ? 2 : 0) | (o.serializable ? 4 : 0) | (this[MAKES] ? 16 : 0), String(o.slotAssignment) === 'manual');
+    seeShades();
+    return s;
+  }
   get shadowRoot() { const s = n.shadowOf(this); return s && !n.isClosed(s) ? s : null; }
   get assignedSlot() { return openSlot(this); }
   getBoundingClientRect() { const r = n.rect(this); return r ? new DOMRect(...r) : new DOMRect(); }
-  getClientRects() { const l = n.rects(this), o = []; for (let i = 0; i < l.length; i += 4) o.push(new DOMRect(l[i], l[i + 1], l[i + 2], l[i + 3])); return Object.assign(o, { item: k => o[k] ?? null }); }
+  getClientRects() { const l = n.rects(this), o = []; for (let i = 0; i < l.length; i += 4) o.push(new DOMRect(l[i], l[i + 1], l[i + 2], l[i + 3])); return fixed(o, DOMRectList); }
   get clientLeft() { return n.measure(this, 0); }
   get clientTop() { return n.measure(this, 1); }
   get clientWidth() { return n.measure(this, 2); }
@@ -191,11 +198,16 @@ class Element extends Node {
   set scrollTop(v) { if (isScroller(this)) G.scrollTo(G.scrollX, v); else scrollBox(this, null, +v || 0); }
   get scrollLeft() { return isScroller(this) ? G.scrollX : n.scrolled(this, 0); }
   set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollBox(this, +v || 0, null); }
-  scrollTo(x, y) { if (isScroller(this)) return G.scrollTo(...arguments); const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}; scrollBox(this, o.left ?? null, o.top ?? null); }
-  scroll(...to) { this.scrollTo(...to); }
-  scrollBy(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }; this.scrollTo(this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0)); }
-  scrollIntoView(o) { intoView(this, o); }
-  checkVisibility() { return this.isConnected && n.measure(this, 6) === 1; }
+  scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollBox(this, x, y); }); }
+  scroll(...to) { return this.scrollTo(...to); }
+  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollBox(this, this.scrollLeft + x, this.scrollTop + y); }); }
+  scrollIntoView(o) { return moved(() => intoView(this, o)); }
+  checkVisibility(o) {
+    if (!this.isConnected || !n.rects(this).length) return false;
+    if ((o?.checkVisibilityCSS || o?.visibilityProperty) && getComputedStyle(this).visibility !== 'visible') return false;
+    if (o?.checkOpacity || o?.opacityProperty) for (let at = this; at && at.nodeType === 1; at = slotOf(at) ?? (at.parentNode && n.isShadow(at.parentNode) ? at.parentNode.host : at.parentNode)) if (+getComputedStyle(at).opacity === 0) return false;
+    return true;
+  }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
   setPointerCapture(id) { captured = this; }
   releasePointerCapture(id) { if (captured === this) captured = null; }
@@ -205,14 +217,30 @@ class Element extends Node {
   computedStyleMap() { n.missing('computedStyleMap'); return new Map(); }
 }
 listed(Element);
+const innerOf = x => x.localName === 'template' && x.content ? x.content : x;
+// With the shadows that may be written out when `serializableShadowRoots` asks for them, and those in `shadowRoots` in any case.
+function htmlOf(at, o) { const l = [...(o?.shadowRoots ?? [])]; for (const s of l) if (!(s instanceof ShadowRoot)) refuse('`shadowRoots` takes shadows'); return n.html(at, !!o?.serializableShadowRoots, l); }
+// Markup in which a template can be a shadow.
+function putShady(at, s) { const to = at.nodeType === 1 ? innerOf(at) : at; n.fill(to, n.read(at, s, false, true)); seeShades(to); }
+// Scrolling is done at once, and answers with a promise as if it might take its time.
+function moved(f) { try { f(); } catch (e) { return Promise.reject(e); } return Promise.resolve({ interrupted: false }); }
+// Where to: two numbers, or an object with one or both; what is not said is `x` and `y`.
+function scrollGoal(to, x, y) {
+  const num = (v, now) => v === undefined ? now : Number.isFinite(v = +v) ? v : 0;
+  if (to.length > 1) return [num(to[0], 0), num(to[1], 0)];
+  const o = to[0] ?? {};
+  if (typeof o !== 'object' && typeof o !== 'function') refuse('scrolling takes two numbers or an object');
+  if (o.behavior !== undefined && !['auto', 'instant', 'smooth'].includes(String(o.behavior))) refuse(`no way \`${o.behavior}\` to scroll`);
+  return [num(o.left, x), num(o.top, y)];
+}
 const isScroller = x => x === document.documentElement;
-function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => fire(at, 'scroll')); }
+function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); }
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
 const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
 const INTO = ['start', 'center', 'end', 'nearest'];
 function intoView(at, o) {
   if (!n.measure(at, 6) && !n.rect(at)) return;
-  const say = typeof o === 'object' && o ? o : {}, block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
+  const say = typeof o === 'object' && o ? o : {}, near = say.container === 'nearest', block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
   if (!INTO.includes(block) || !INTO.includes(inline)) refuse('no such place to scroll to');
   const s = getComputedStyle(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollMargin' + k]) || 0);
   const go = (box, pads, move) => { const r = at.getBoundingClientRect(), [pt, pr, pb, pl] = pads, x = tillSeen(r.left - ml, r.right + mr, box[0] + pl, box[2] - pr, inline), y = tillSeen(r.top - mt, r.bottom + mb, box[1] + pt, box[3] - pb, block); if (x || y) move(x, y); };
@@ -223,6 +251,7 @@ function intoView(at, o) {
     if (![how.overflowX, how.overflowY].some(v => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
     const b = up.getBoundingClientRect(), left = b.left + up.clientLeft, top = b.top + up.clientTop;
     go([left, top, left + up.clientWidth, top + up.clientHeight], padsOf(up), (x, y) => scrollBox(up, up.scrollLeft + x, up.scrollTop + y));
+    if (near) return;
   }
   for (const x of upFrom(at)) if (x.nodeType === 1 && getComputedStyle(x).position === 'fixed') return;
   go([0, 0, G.innerWidth, G.innerHeight], padsOf(document.documentElement), (x, y) => G.scrollTo(G.scrollX + x, G.scrollY + y));
@@ -241,19 +270,23 @@ function beside(at, where, x) {
 class ShadowRoot extends DocumentFragment {
   constructor() { refuse('Illegal constructor'); }
   get mode() { return n.isClosed(this) ? 'closed' : 'open'; }
-  get delegatesFocus() { return !!(this[IN] && this[IN].focus); }
-  get slotAssignment() { return this[IN] && this[IN].manual ? 'manual' : 'named'; }
-  set innerHTML(s) { n.fill(this, n.read(this, s === null ? '' : String(s), false)); }
-  setHTMLUnsafe(s) { this.innerHTML = s; }
-  getHTML() { return this.innerHTML; }
-  get activeElement() { const x = focused && seenAs(focused, this); return x && n.root(x, false) === this ? x : null; }
+  get delegatesFocus() { return n.shade(this, 1); }
+  get clonable() { return n.shade(this, 2); }
+  get serializable() { return n.shade(this, 4); }
+  get slotAssignment() { return n.isByHand(this) ? 'manual' : 'named'; }
+  set innerHTML(s) { n.fill(this, n.read(this, s === null ? '' : String(s), false, false)); }
+  setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
+  getHTML(o) { return htmlOf(this, o); }
+  get activeElement() { const x = focused?.isConnected && seenAs(focused, this); return x && n.root(x, false) === this ? x : null; }
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
   get styleSheets() { return sheetsIn(this); }
-  elementFromPoint(x, y) { return document.elementFromPoint(x, y); }
+  elementFromPoint(x, y) { return pointed(this, x, y); }
+  elementsFromPoint(x, y) { return allPointed(this, x, y); }
   getAnimations() { return []; }
 }
 listed(ShadowRoot);
+handlers(ShadowRoot.prototype, ['slotchange']);
 define(ShadowRoot.prototype, 'innerHTML', { ...Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'innerHTML'), configurable: true });
 
 // ── slots ──
@@ -262,7 +295,7 @@ define(ShadowRoot.prototype, 'innerHTML', { ...Object.getOwnPropertyDescriptor(S
 function slotOf(x) {
   const host = x.parentNode, s = host && host.nodeType === 1 ? n.shadowOf(host) : null;
   if (!s) return null;
-  if (s[IN] && s[IN].manual) { for (const k of n.tagged(s, 'slot')) if (k[OF] && k[OF].includes(x)) return k; return null; }
+  if (n.isByHand(s)) { for (const k of n.tagged(s, 'slot')) if (k[OF] && k[OF].includes(x)) return k; return null; }
   if (x.nodeType !== 1 && x.nodeType !== 3) return null;
   const name = x.nodeType === 1 ? x.getAttribute('slot') ?? '' : '';
   for (const k of n.tagged(s, 'slot')) if ((k.getAttribute('name') ?? '') === name) return k;
@@ -272,7 +305,7 @@ const openSlot = x => { const s = slotOf(x); return s && !n.isClosed(n.root(s, f
 function slotted(slot) {
   const r = n.root(slot, false);
   if (!n.isShadow(r)) return [];
-  if (r[IN] && r[IN].manual) return (slot[OF] ?? []).filter(x => x.parentNode === r.host);
+  if (n.isByHand(r)) return (slot[OF] ?? []).filter(x => x.parentNode === r.host);
   return n.kids(r.host).filter(x => slotOf(x) === slot);
 }
 function slottedDeep(slot) {
@@ -289,14 +322,18 @@ function slotsAround(at, named) {
   const r = n.root(at, false);
   if (n.isShadow(r)) lookAtSlots(r);
 }
-function lookAtSlots(s) {
+// Since there are shadows, changes are looked at for the sake of slots; `top` is new, and with `quiet` it was there before anyone could hear.
+function seeShades(top, quiet) { if (!shaded && n.shades()) { shaded = true; lookOn(); } if (shaded && top) for (const s of n.shadesIn(top)) lookAtSlots(s, quiet); }
+// A slot that is taken out of a shadow has nothing in it any more.
+function slotGone(k) { const was = slotsHeard.get(k); if (!was || n.isShadow(n.root(k, false))) return; slotsHeard.delete(k); if (!was.own) { slotsWait.add(k); soonTold(); } }
+function lookAtSlots(s, quiet) {
   for (const k of n.tagged(s, 'slot')) {
     let now = slotted(k);
     // What it shows for want of anything else counts too, once that changes.
     const own = now.length === 0, was = slotsHeard.get(k);
     if (own) now = n.kids(k);
     slotsHeard.set(k, { now, own });
-    if (was ? was.own === own && now.length === was.now.length && now.every((x, i) => x === was.now[i]) : own) continue;
+    if (quiet || (was ? was.own === own && now.length === was.now.length && now.every((x, i) => x === was.now[i]) : own)) continue;
     slotsWait.add(k); soonTold();
   }
 }
