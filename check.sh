@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p bench/out
 # What is made from comments has to be made again after a change.
-perl bench/dom.pl | cmp - dom_natives.blood
+sh bench/dom.sh check
 perl bench/natives.pl | cmp - js/natives.blood
 blood check
 blood test

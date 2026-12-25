@@ -222,7 +222,7 @@ Done:
   come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too, unless the host gives another (`seed`). A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved, all of it.
 - `dom/*.js` is what is easier in JavaScript: classes, events, forms, timers, `fetch`, watchers. All files are one scope and go in the order of their names. What needs the tree or the layout is in Blood: a comment `/// dom: Class.name`
   or `/// dom: .name` (then it is `n.name` in the scripts) above a function that takes the `Doc` first, `/// app:` above one that takes the engine. After a change in either:
-  `perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood`. What is missing calls `n.missing`, so that it is said.
+  `sh bench/dom.sh`, which writes `dom_natives.blood` and `dom_code.blood`: the scripts as steps, read when leech is built (`js/pack.blood`), so that a page does not have to. What is missing calls `n.missing`, so that it is said.
 - `live_page.blood`: places and sizes, scrolled boxes (`Live.inner`, `slide`). Scrolled sideways, all boxes of the page are moved (`shift_page`), so `x` is that in the window everywhere; down, only what the window holds is. `live_style.blood`: `style`, `getComputedStyle`, sheets. `pick.blood`: what stands at a point, by painting one pixel with every box in its own number.
 - `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`; the clock is that of the page, so waiting takes no time.
 - `canvas.blood`: what a `<canvas>` can do, without anything of scripts: `Slate` is one with its pixels, pen, path and clips. A plain colour goes straight onto it, all else by way of a layer (`Slate.ink`). Text is shaped by a frame made for the moment
@@ -426,7 +426,7 @@ Of the C interface, on this desktop: the shared library is 7.4 MB, the scripts o
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (8.1 MB, 3.0 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
-A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 23 ms and 30 MB natively, nearly all of it reading `dom/*.js`.
+A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 10 ms and 24 MB natively, reading the fonts included. In Node loading a page takes some 60 ms, as V8 makes its code meanwhile.
 Every kind of box tried reaches the 512 levels of a page in WebAssembly, with its 1 MB of stack. V8 also counts calls: nested tables need about 800 KB of its stack.
 Large pages take some 12 KB per element, as every element has a full `Style` of its own: 20,000 take 250 MB.
 
