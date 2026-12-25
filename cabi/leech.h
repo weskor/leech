@@ -105,6 +105,10 @@ bool leech_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
    leech_live_load. They are not fit for keys and secrets. */
 bool leech_live_seed(uint64_t handle, uint64_t seed);
 
+/* What time it is when the page is opened, in milliseconds since 1970, for `Date`. Without it that is the start of
+   25 December 2025. Before leech_live_load. */
+bool leech_live_starts(uint64_t handle, double date);
+
 /* Takes a page, the address it came from, and a window. Its scripts start right away. Fonts stay. */
 bool leech_live_load(uint64_t handle, const uint8_t *html, size_t len, const uint8_t *url, size_t url_len, double width, double height);
 bool leech_live_resize(uint64_t handle, double width, double height);
@@ -118,7 +122,7 @@ enum {
        the last time, `headers` as lines of `name: value` and `body` in base64. Kinds are `file` (a sheet, font or picture),
        `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a leech_live_answer.
        `go` does not: the page wants to go to that address, with `method` saying how: `get`, `replace`, `reload`, `back`, `open`,
-       `download` or `post`. Nothing when there is none. */
+       `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`. Nothing when there is none. */
     LEECH_ASKS = 5,
     /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
     LEECH_SAID = 6,

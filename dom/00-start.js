@@ -44,9 +44,12 @@ function complain(e) {
 
 function refuse(text) { throw new TypeError(text); }
 const bad = (text, name) => { throw new DOMException(text, name); };
-const tagged = (C, name) => { define(C.prototype, Symbol.toStringTag, { value: name || C.name, configurable: true }); return C; };
+const tagged = (C, name) => { n.tag(C.prototype, name || C.name); return C; };
 // Getters and methods the way browsers have them: they can be listed.
-function listed(C) { for (const k of Object.getOwnPropertyNames(C.prototype)) if (k !== 'constructor') { const d = Object.getOwnPropertyDescriptor(C.prototype, k); d.enumerable = true; define(C.prototype, k, d); } return C; }
+// What a browser hands out with a class of its own: `rows(C, 'a b')` gives it properties to read, and `row(C, { a, b })` makes one.
+function rows(C, names) { for (const k of names.split(' ')) n.pair(C.prototype, k, function () { return this[OF]?.[k]; }); define(C.prototype, 'toJSON', { value() { return { ...this[OF] }; }, writable: true, configurable: true }); return C; }
+function row(C, o) { const x = make(C.prototype); x[OF] = o; return x; }
+function listed(C) { n.listed(C.prototype); return C; }
 
 const WRONGS = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
 class DOMException extends Error {

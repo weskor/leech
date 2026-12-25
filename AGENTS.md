@@ -83,14 +83,14 @@ Done:
   values as a typed `Style`. Layout asks for one element at a time, parents first, and passes the
   width of the nearest container.
 - Elements with the same kind, rules, container and surroundings share a style (`Twin` in `style.blood`), and in the layout even the same place in `Flow.styles` (`Cascade.settle_at`, `add_same`). So nothing may change a style in
-  `Flow.styles` that could be somebody else's: what does (tables with shared borders, tied boxes, controls) is kept out by `whole` in `add_one`. What a style newly comes to depend on has to go in `says_nothing`, `is_lonely` or `Twin`.
+  `Flow.styles` that could be somebody else's: what does (tables with shared borders, tied boxes, controls) is kept out by `whole` in `add_one`. What a style newly comes to depend on has to go in `says_nothing`, `is_lonely` or `Twin`. One declaration that needlessly counts as lonely on `*` makes every element keep a style of its own: that took 1.1 GB on a page of MDN, now 390 MB.
 - What a layout does not have to do again: sheets are read once and kept (`Reading`, `Page.read`) until the text of one, the window or the base changes; what the page asks the host for is kept as well (`Page.needs`), as pictures and fonts that come
   in do not change it; and what is styled before the layout, for counters and fonts, is kept for it (`Kept`, `Cascade.keeping`). Rules are filed by pseudo-element and by class, `id`, kind or that of the parent (`keys_of`), and a condition that
   stands in many rules, as `:where(.dark, .dark *)`, is worked out for the whole page at once (`Known`). On 25 December 2026, in processor time: a change on a page of 2,000 rows of four elements went from 110 to 34 ms, one on the saved front
   page of Tailwind (2,500 elements, 5,800 selectors) from 155 to 77, and to open that one live, with its 52 pictures, from 8.9 s to 0.23 s.
 - `renew.blood`: on a live page styles stay from one layout to the next. The new `Dom` is held against the old one, element by element (`compare_pages`, by the numbers of the `Knot`s): what the element is itself, and what rules can see of what
   is around it (`Facts`). An element that changed is styled again by itself, and all in it and behind it only when a part of a selector before the last says something else of it. What an element hands down has a number (`Kept.look`); its kids are
-  styled again when that is another one, and what is in a container when its size is (`Holder.mark`). Another window or other sheets, a change of `<html>`, or `sibling-index()`, `@scope` or a shadow anywhere on the page: all is styled again. What a style newly comes to depend on has to go in
+  styled again when that is another one, and what is in a container when its size is (`Holder.mark`). Another window or other sheets, a change of `<html>`, or `@scope` anywhere on the page: all is styled again. With shadows an element is held against itself in the tree as it is shown and as it is written, and a host from inside its shadow too; a new shadow with a sheet still has everything styled again (`Reading.serves`). What a style newly comes to depend on has to go in
   `kept_for` as well. The test in `renew_tests.blood` holds changed pages against new ones: sweep it with `--seeds` after any change in the cascade. On the front page of Tailwind a change now takes 35 ms (77 before), of which 15 styles are made again in place of some 2,600.
 - `layout.blood`: blocks with meeting margins, lines of text, flex, positioned boxes, `@container`
   answered while laying out, `::before`, `::after`, `::first-letter`, ellipsis and line clamp, form
@@ -154,6 +154,10 @@ Done:
   pixel of the screen for each of the page. `wanted_pictures` names only that one, so it depends on the window.
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the
   window. Boxes with `overflow: auto` always show their beginning.
+- `snap.blood`: `scroll-snap`, after layout and when scripts or the wheel scroll: the nearest place, `proximity` up to a third of the box, and what is larger than the box may rest at its ends too. On the page itself it is reported. Of 540 random boxes about 10 are off.
+- What a script may take: what Blood does for it costs steps as well (`Heap.moved`, `Doc.work`, `Slate.work`, `spend`), and what it holds on to has a weight (`Doc.grown`, `bulk_of`, `Engine.most`). Past that it is stopped and `App.stopped` says why. A new call that goes over something long has to be charged.
+- A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
+- `Page.apart` and `Cascade.apart` work every style out by itself, for tests only. `sturdy_tests.blood` holds shared styles against single ones, and pages changed by scripts against their own markup loaded afresh: sweep them with `--seeds --release` after changes in the cascade or in `dom/`.
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
   a box out of the flow goes free of what it does not go by. Dashes and dots go around round corners as in Chromium, by the middle of the border (`bent_dashes`). `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
@@ -209,8 +213,8 @@ Done:
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
   `height` and `draw` (any rows) out, `scroll` for fixed and sticky boxes. It lays out when an answer needs it and forgets that on a change.
 - `cabi/`: the C interface over `Page` (`abi.blood`) and `App` (`live.blood`, `leech_live_*`), a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
-  holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
-  handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
+  holds it against the generated one. `try.html` is a host in a browser, over the WebAssembly build, to try pages by hand (see README.md). Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
+  handle, not the host (in WebAssembly it throws). `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
 - `doc.blood`: the page as scripts will change it: `Doc`, a tree of linked `Knot`s with what `Dom` leaves out (comments, the text of scripts, templates, shadows as they are written, what is typed in a field). `doc_of` reads a
   page, `read_piece` a part of one for `innerHTML`, `markup` writes one out, and `dom_of` makes the `Dom` that is laid out and drawn. All 37 bench pages and 20 saved sites gave the same `inspect` through it as straight.
 - `Knot.traits` holds what a shadow root allows (delegates focus, clonable, serializable, declared), whether a tick gave way to another (`GAVE_WAY`) and whether a `<link>` lost its `disabled` (`SWITCHED_ON`). `Knot.owner` is the form the parser gave a field, until it moves.
@@ -222,7 +226,7 @@ Done:
   come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too, unless the host gives another (`seed`). A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved, all of it.
 - `dom/*.js` is what is easier in JavaScript: classes, events, forms, timers, `fetch`, watchers. All files are one scope and go in the order of their names. What needs the tree or the layout is in Blood: a comment `/// dom: Class.name`
   or `/// dom: .name` (then it is `n.name` in the scripts) above a function that takes the `Doc` first, `/// app:` above one that takes the engine. After a change in either:
-  `perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood`. What is missing calls `n.missing`, so that it is said.
+  `sh bench/dom.sh`, which writes `dom_natives.blood` and `dom_code.blood`: the scripts as steps, read when leech is built (`js/pack.blood`), so that a page does not have to. What is missing calls `n.missing`, so that it is said.
 - `live_page.blood`: places and sizes, scrolled boxes (`Live.inner`, `slide`). Scrolled sideways, all boxes of the page are moved (`shift_page`), so `x` is that in the window everywhere; down, only what the window holds is. `live_style.blood`: `style`, `getComputedStyle`, sheets. `pick.blood`: what stands at a point, by painting one pixel with every box in its own number.
 - `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`; the clock is that of the page, so waiting takes no time.
 - `canvas.blood`: what a `<canvas>` can do, without anything of scripts: `Slate` is one with its pixels, pen, path and clips. A plain colour goes straight onto it, all else by way of a layer (`Slate.ink`). Text is shaped by a frame made for the moment
@@ -233,6 +237,13 @@ Done:
   (`field_called` in `live_page.blood`), and a field may be called `reset` or `elements`: nothing in `dom/*.js` may ask a form for something by a name.
 - Modal dialogs and popovers stand on top of the page: `Doc.tops` and `Dom.tops` have them in the order of opening. Layout passes them by (`Flow.raised`) and puts each, with its `::backdrop`, in a layer of its own under the root once the rest is done (`raise_tops`). `dom/82-tops.js` has the steps of the standard for opening, closing, focus, Escape and a press outside.
 - What is wrong with a field is known in `dom/40-forms.js` only. `judge` puts it in `Node.bits` before a layout when a sheet has `valid` in it, and before a selector with `valid` is held against the tree (`judged`; `bench/dom.pl` adds the call for every argument named `sel`).
+- `leech live` also opens a folder with a saved site: `saved.txt` in it has a line `ADDRESS<tab>STATUS<tab>FILE<tab>TYPE` for every file, the page first. Steps for those: `lost` lists what was asked for and is not there, `date MS` sets the clock (`App.starts`), as many
+  sites show the year or how long ago something was, and take what the server wrote for a mistake when that differs.
+- Scripts of the parser wait for the sheets by `<link>` before them, and `defer` and modules for all. `rooted` in `live_page.blood` brings the page up to the tree without a layout, `laid` with one. There are no `ontouch…` handlers on purpose, as sites take those for a telephone.
+- `live_pick.blood`: which letter stands where (`spots`), for what someone picks with the pointer, the place where they type, the arrow keys in a field and `Range.getClientRects`. Before a page is drawn `pickedNow` in `dom/80-input.js` says what is
+  picked, `lit_now` makes `Lit`s of it, and `paint_lines` paints them behind and in the letters. Of 96 random presses, drags and double presses on a page the places were those of Chromium but for three double presses beside a line. The mark does not blink. Copying goes to
+  the host as an errand `go` with the method `copy`; what is pasted comes in by `text`.
+- `live_menu.blood`: the open list of a `<select>`, a small page of its own drawn over the window, so that nothing on the page can see it or change its look. While it is open the pointer and the keys go to it (`pointer` and `key` in `dom/80-input.js`).
 - `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:target`, `:modal` and `:popover-open` go by `Node.bits`, which only a `Doc` sets.
 - `url.blood`: addresses by the steps of the URL standard, and what one part of them becomes when it is set (`Url.with`). Names of hosts in other letters become `xn--`; which characters a name may have goes by the tables of `js/letters_data.blood`, not by a table for names.
 - `dom/52-sheets.js`: the rules of sheets as scripts see and change them. A sheet brought in by `@import` has `[HEARS]`: its rule and its name. Once changed, it is written into the page itself, and so are those after it. A rule keeps its text until somebody asks what is in it. The declarations of one hang on an element that is nowhere (`cssrule`, or `cssface` where any name goes). What was changed is written to the tree before the next layout (`writeSheets`).
@@ -346,7 +357,7 @@ and `scrollbar-gutter: stable` to `auto`, as scroll bars take no room here. Boxe
 Of more sites, on 25 December 2026: these 20 and 120 others, over their full height at 390, 820 and 1200 wide. Share of boxes within a pixel, and of pixels off by more than 60 of 255: the 20 at 390 went from 81.2% and 1.93% to 87.8% and 0.94%,
 at 1200 from 92.8% and 0.35% to 94.3% and 0.23% (below the top 6,000 pixels 98.3% and 0.13%). The 120 were looked at while fixing, so they say little about pages not seen: the last 23 of them had 95.4%, 94.6% and 93.7% of their boxes
 right when first tried, and 96.7%, 99.2% and 99.2% after. Besides what is named above, what is left: letters of icon fonts and emoji, `width`, `align` and `cellspacing` as attributes (nginx, curl, numpy), animations by
-scrolling (CSS-Tricks, LibreOffice, Linear), films and their posters (Ruby on Rails, Deno), `scroll-snap` that starts elsewhere (Shopify, without a report), a link in a shadow tree that comes out too wide (Ansible), and a subgrid on Apple's page at 820.
+scrolling (CSS-Tricks, LibreOffice, Linear), films and their posters (Ruby on Rails, Deno). Subgrids in subgrids: of 400 wild random ones 114 are off. A `<select>` stands half a pixel lower than in Chromium at some sizes of text.
 
 Of pictures in more than one size: 3,000 random `srcset`s with `sizes`, media conditions and `<source>`s, valid and not, gave the same file at the same
 size as in Chromium, but for one that has no file at all and `sizes: auto`. Files it has in its cache already are chosen there sooner; the test keeps that out.
@@ -410,9 +421,12 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but D3, where an attribute stands in another place, and a line of React's about its tools.
-Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,656 and 2,331, `dom/ranges` 40,260 and 47, `dom/traversal` 1,598 and 12,
-`selection` 33,520 and 159, `dom/events` 604 and 113, `html/dom` 56,233 and 6,509 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,229 and 603, `custom-elements` 2,717 and 1,925 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
-`shadow-dom` 8,677 and 124, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,475 and 415, `css/cssom-view` 969 and 754, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
+Of whole sites with their own scripts, on 25 December 2026: 43 saved ones at 1200 by 900 beside Chromium, 33 of them looked at while fixing: the number of elements is the same on 33, and on 41 less than 1% of the first window is off by more than 60 of 255 (Gatsby 1.64%, mdBook 1.33%).
+Of 10 not seen before 9 came up at the first try. What is left: `Worker`, WebAssembly, WebGL, `crypto.subtle` and `Intl.DisplayNames`, which are reported, and pictures with `loading="lazy"`, which are asked for at once. The sites are not kept here.
+
+Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,668 and 2,319, `dom/ranges` 40,272 and 47, `dom/traversal` 1,598 and 12,
+`selection` 33,523 and 156, `dom/events` 612 and 105, `html/dom` 56,253 and 6,487 (most of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 4,260 and 572, `custom-elements` 2,717 and 1,925 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
+`shadow-dom` 8,677 and 124, `domparsing` 288 and 2,348 (nearly all new ways to stream and to clean markup), `url` 8,921 and 301, `css/cssom` 3,480 and 409, `css/cssom-view` 983 and 740, `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
 Of `Intl`: of `intl402` in test262, for the classes that are here, 664 pass, 196 fail and 65 are left out. Of 16,000 random cases beside Node 26 880 differ, most of them with a report.
 
@@ -426,7 +440,7 @@ Of the C interface, on this desktop: the shared library is 7.4 MB, the scripts o
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (8.1 MB, 3.0 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
-A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 23 ms and 30 MB natively, nearly all of it reading `dom/*.js`.
+A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 10 ms and 24 MB natively, reading the fonts included. In Node loading a page takes some 60 ms, as V8 makes its code meanwhile.
 Every kind of box tried reaches the 512 levels of a page in WebAssembly, with its 1 MB of stack. V8 also counts calls: nested tables need about 800 KB of its stack.
 Large pages take some 12 KB per element, as every element has a full `Style` of its own: 20,000 take 250 MB.
 
@@ -492,6 +506,7 @@ and net, providers supplied by the host, a very fast cold start.
 - The checks paint a page in strips of 512, twice each. What is drawn per line or per inline box has to pass over what is off the canvas (`near_canvas`)
   before it copies a `Style` or unpacks a glyph: 75,000 underlined words took over a minute before that, and 8 seconds after.
 - A loop with a recursive call in it goes in a function of its own: the compiler copies loop bodies, and the stack per level doubles.
+- A cell of kind `.Wall` can be the box itself: ask `marks_float`, not `floats`.
 - `Box` has no fields to reach: use a `Vec` of one.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.

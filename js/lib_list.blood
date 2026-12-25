@@ -84,26 +84,25 @@ fn listed<H: Host>(mut e: Engine<H>, v: Val) -> (u32, u64) fails { Halt } {
     (o, to_length(mut e, l)?)
 }
 
-/// Counts a step of a loop in Blood whose length a script says, so that those end like all others.
-fn count_step<H>(mut e: Engine<H>) fails { Halt } { if e.fuel <= 1 { e.fuel = 0; fail Halt.Stopped }; e.fuel -= 1 }
-
 /// What becomes a list in memory cannot have any length.
 fn not_too_long<H>(mut e: Engine<H>, n: u64) fails { Halt } { if n > 100_000_000 { fail e.error(.RangeError, "a list that is too long") } }
 
-fn key_at<H: Host>(mut e: Engine<H>, k: u64) -> u32 fails { Halt } { count_step(mut e)?; if k < 0x80000000 { k.to_u32() } else { to_key(mut e, .Num(k.to_f64()))? } }
+fn key_at<H: Host>(mut e: Engine<H>, k: u64) -> u32 fails { Halt } { if k < 0x80000000 { k.to_u32() } else { spend(mut e, 100)?; to_key(mut e, .Num(k.to_f64()))? } }
 
 @inline
 fn item<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> Val fails { Halt } {
     let i: u64 = o.to_u64()
-    if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() { let v: Val = e.heap.things[i].items[k]; if v != .Hole { return v } }
+    if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() { e.heap.moved += 16; let v: Val = e.heap.things[i].items[k]; if v != .Hole { return v } }
     if e.heap.things[i].kind == .View { return view_item(mut e, o, k) }
+    spend(mut e, LOOKED)?
     let key: u32 = key_at(mut e, k)?
     get(mut e, o, key, .Obj(o))?
 }
 
 fn there<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> bool fails { Halt } {
     let i: u64 = o.to_u64()
-    if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() && e.heap.things[i].items[k] != .Hole { return true }
+    if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() && e.heap.things[i].items[k] != .Hole { e.heap.moved += 8; return true }
+    spend(mut e, LOOKED)?
     let key: u32 = key_at(mut e, k)?
     has(mut e, o, key)?
 }
@@ -111,11 +110,12 @@ fn there<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> bool fails { Halt } {
 fn put_item<H: Host>(mut e: Engine<H>, o: u32, k: u64, v: Val) fails { Halt } {
     let i: u64 = o.to_u64()
     if e.heap.things[i].kind == .Array && !e.heap.things[i].frozen && k < e.heap.things[i].items.len() && e.heap.things[i].items[k] != .Hole { e.heap.things[i].items[k] = v; return }
+    spend(mut e, LOOKED)?
     let key: u32 = key_at(mut e, k)?
     if !set(mut e, o, key, v, .Obj(o))? { fail e.type_error("a list that cannot be changed") }
 }
 
-fn drop_item<H: Host>(mut e: Engine<H>, o: u32, k: u64) fails { Halt } { let key: u32 = key_at(mut e, k)?; if !remove(mut e, o, key)? { fail e.type_error("a list that cannot be changed") } }
+fn drop_item<H: Host>(mut e: Engine<H>, o: u32, k: u64) fails { Halt } { spend(mut e, LOOKED)?; let key: u32 = key_at(mut e, k)?; if !remove(mut e, o, key)? { fail e.type_error("a list that cannot be changed") } }
 
 /// Whether an array is one whose items all lie next to each other and may be changed.
 fn is_neat<H>(e: Engine<H>, o: u32) -> bool {
@@ -156,7 +156,7 @@ fn array_shift<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (o, n): (u32, u64) = listed(mut e, c.this)?
     if n == 0 { put_length(mut e, .Obj(o), 0)?; return .Undef }
     let v: Val = item(mut e, o, 0)?
-    if is_neat(e, o) && no_first_gaps(e, o) { let _ = try e.heap.things[o.to_u64()].items.remove(0); e.heap.things[o.to_u64()].len = (n - 1).to_u32(); return v }
+    if is_neat(e, o) && no_first_gaps(e, o) { e.heap.moved += n; let _ = try e.heap.things[o.to_u64()].items.remove(0); e.heap.things[o.to_u64()].len = (n - 1).to_u32(); return v }
     move_items(mut e, o, 1, 0, n - 1)?
     drop_item(mut e, o, n - 1)?
     put_length(mut e, .Obj(o), n - 1)?
@@ -183,6 +183,7 @@ fn array_unshift<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
             for v in e.heap.things[o.to_u64()].items { list.push(v) }
             e.heap.things[o.to_u64()].len = list.len().to_u32()
             e.heap.fresh += 16 * c.n
+            e.heap.moved += n
             e.heap.things[o.to_u64()].items = move list
             return .Num((n + c.n).to_f64())
         }
@@ -216,7 +217,7 @@ fn list_like<H: Host>(mut e: Engine<H>, o: u32, move items: Vec<Val>) -> Val fai
 fn array_slice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (o, n): (u32, u64) = listed(mut e, c.this)?
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 0), e.arg(c, 1), n)?
-    if is_neat(e, o) && b <= e.heap.things[o.to_u64()].items.len() { return list_like(mut e, o, e.heap.things[o.to_u64()].items[a..b].to_vec())? }
+    if is_neat(e, o) && b <= e.heap.things[o.to_u64()].items.len() { e.heap.moved += b - a; return list_like(mut e, o, e.heap.things[o.to_u64()].items[a..b].to_vec())? }
     let out: Vec<Val> = []
     not_too_long(mut e, b - a)?
     for k in a..b { if there(mut e, o, k)? { let v: Val = item(mut e, o, k)?; out.push(held(mut e, v)) } else { out.push(.Hole) } }
@@ -240,6 +241,7 @@ fn array_splice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
             for v in tail { e.heap.things[i].items.push(v) }
             e.heap.things[i].len = e.heap.things[i].items.len().to_u32()
             e.heap.fresh += 16 * m
+            e.heap.moved += n - a
         }
         return list_like(mut e, o, move gone)?
     }
@@ -262,7 +264,7 @@ fn array_concat<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         if v is .Obj(x) { let s: Val = get(mut e, x, e.k.spreadable, v)?; spread = if s == .Undef { is_array(e, v) } else { truthy(e.heap, s) } }
         if !spread { out.push(v); continue }
         let (x, n): (u32, u64) = listed(mut e, v)?
-        if is_neat(e, x) { for w in e.heap.things[x.to_u64()].items { out.push(w) }; continue }
+        if is_neat(e, x) { e.heap.moved += 4 * n; for w in e.heap.things[x.to_u64()].items { out.push(w) }; continue }
         if n > 100_000_000 { fail e.type_error("a list that is too long") }
         for j in 0..n { if there(mut e, x, j)? { let w: Val = item(mut e, x, j)?; out.push(held(mut e, w)) } else { out.push(.Hole) } }
     }
@@ -282,7 +284,7 @@ fn array_join<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     for k in 0..n {
         if k > 0 { for x in between { out.push(x) } }
         join_one(mut e, o, k, mut out) catch { Halt.Thrown(v) => { why = .Some(Halt.Thrown(v)); break }, Halt.Stopped => { why = .Some(Halt.Stopped); break } }
-        if out.len() > 500_000_000 { why = .Some(e.error(.RangeError, "a text that is too long")); break }
+        if out.len() > MOST_TEXT { why = .Some(e.error(.RangeError, "a text that is too long")); break }
     }
     let _ = e.joining.truncate(e.joining.len() - 1)
     if move why is .Some(x) { fail x }
@@ -307,7 +309,7 @@ fn array_local<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// js: %View.prototype.reverse 0
 fn array_reverse<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (o, n): (u32, u64) = listed(mut e, c.this)?
-    if is_neat(e, o) { e.heap.things[o.to_u64()].items.reverse(); return .Obj(o) }
+    if is_neat(e, o) { e.heap.moved += 4 * n; e.heap.things[o.to_u64()].items.reverse(); return .Obj(o) }
     for k in 0..n / 2 {
         let j: u64 = n - 1 - k
         let (p, q): (bool, bool) = (there(mut e, o, k)?, there(mut e, o, j)?)
@@ -422,6 +424,17 @@ fn array_index<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         return .Num(-1.0)
     }
     let (from, _): (u64, u64) = span(mut e, e.arg(c, 1), .Undef, n)?
+    // Numbers and objects can be told apart without asking anybody, up to the first gap.
+    if (v is .Obj(_) || v is .Num(x) && x == x) && is_neat(e, o) {
+        let (at, found): (u64, bool) = (from, false)
+        {
+            let list: view Vec<Val> = e.heap.things[o.to_u64()].items
+            while at < list.len() && list[at] != .Hole { if (if v is .Num(x) { if list[at] is .Num(y) { x == y } else { false } } else { list[at] == v }) { found = true; break }; at += 1 }
+        }
+        e.heap.moved += 4 * (at - from)
+        if found { return if all { .Bool(true) } else { .Num(at.to_f64()) } }
+        from = at
+    }
     for k in from..n {
         if !all && !there(mut e, o, k)? { continue }
         let w: Val = item(mut e, o, k)?
@@ -534,6 +547,7 @@ fn array_sort<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     if f != .Undef && !e.is_callable(f) { fail e.type_error("what a list is sorted by has to be a function") }
     let (o, n): (u32, u64) = listed(mut e, c.this)?
     let copy: bool = c.a == .Num(1.0)
+    e.heap.moved += 64 * std.num.min(n, e.heap.things[o.to_u64()].items.len())
     let (list, none): (Vec<Val>, u64) = ([], 0)
     if copy { not_too_long(mut e, n)? }
     for k in 0..n { if !copy && !there(mut e, o, k)? { continue }; let v: Val = held(mut e, item(mut e, o, k)?); if v == .Undef { none += 1 } else { list.push(v) } }
@@ -799,6 +813,7 @@ fn table_put<H>(mut e: Engine<H>, id: u32, key: Val, v: Val) fails { Halt } {
     let hash: u64 = e.heap.hash_of(key)
     e.heap.fresh += 80
     let one: Val = if key is .Num(n) && n == 0.0 { .Num(0.0) } else { key }
+    e.heap.moved += 64
     e.heap.tables[k].put(one, hash, v)
 }
 

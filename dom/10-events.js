@@ -72,7 +72,7 @@ function kind(name, up, rest) {
   const C = { [name]: class extends kinds[up] {
     constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); }
   } }[name];
-  for (const k of Object.keys(rest)) define(C.prototype, k, { get: { get [k]() { return this[OF][k]; } }.__lookupGetter__(k), enumerable: true, configurable: true });
+  for (const k of Object.keys(rest)) n.pair(C.prototype, k, { get [k]() { return this[OF][k]; } }.__lookupGetter__(k));
   define(C, 'length', { value: 1 });
   kinds[name] = tagged(C);
 }
@@ -97,6 +97,7 @@ kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure
 kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() { return []; };
 kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+for (const [k, v] of [['PIXEL', 0], ['LINE', 1], ['PAGE', 2]]) for (const o of [kinds.WheelEvent, kinds.WheelEvent.prototype]) define(o, 'DOM_DELTA_' + k, { value: v, enumerable: true });
 kind('DragEvent', 'MouseEvent', { dataTransfer: null });
 kind('KeyboardEvent', 'UIEvent', { key: '', code: '', location: 0, ...MODS, repeat: false, isComposing: false, charCode: 0, keyCode: 0 });
 withKeys('KeyboardEvent');
@@ -147,6 +148,8 @@ class EventTarget {
     if (f === null || f === undefined || (signal && signal.aborted)) return;
     const all = me[HEARS] || (me[HEARS] = make(null));
     type = String(type);
+    // Frameworks hear everything at the top of the page, which says nothing about what the page needs.
+    if (!all[type] && (type.startsWith('transition') || type.startsWith('animation')) && me.parentNode && me.parentNode !== document.body && me.parentNode !== document) n.missing('to hear of `transition` and `animation`, as nothing moves here,');
     const list = all[type] || (all[type] = []);
     for (const x of list) if (x.f === f && x.capture === capture && !x.on) return;
     list.push({ f, capture, once, passive: isPassive(me, type, asked), on: false, gone: false });
@@ -261,15 +264,15 @@ function callHandler(f, at, ev) {
 }
 
 // `onclick` and the like: what a script sets, and what is written in the page.
-const HANDLERS = ('abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel').split(' ');
+// Not those of touching: sites take `'ontouchstart' in window` for a screen without a pointer.
+const HANDLERS = ('abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel').split(' ');
 const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload'.split(' ');
 const ofWindow = new Set([...WINDOWS, 'blur', 'error', 'focus', 'load', 'resize', 'scroll']);
 
 function handlers(proto, names) {
-  for (const type of names) define(proto, 'on' + type.toLowerCase(), {
-    configurable: true, enumerable: true,
-    get() { const me = this ?? G, list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type) || null; },
-    set(f) {
+  for (const type of names) n.pair(proto, 'on' + type.toLowerCase(),
+    function () { const me = this ?? G, list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type) || null; },
+    function (f) {
       const me = this ?? G, all = me[HEARS] || (me[HEARS] = make(null)), list = all[type] || (all[type] = []);
       if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null;
       // One that was set stands where the first stood, and covers what is written.
@@ -277,8 +280,7 @@ function handlers(proto, names) {
       if (at >= 0) { if (f) list[at].f = f; else { list[at].gone = true; all[type] = list.toSpliced(at, 1); } }
       else if (f) list.push({ f, capture: false, once: false, passive: isPassive(me, type), on: true, gone: false });
       (me[LISTS] || (me[LISTS] = make(null)))['on' + type] = true;
-    },
-  });
+    });
 }
 
 const compiled = new Map();

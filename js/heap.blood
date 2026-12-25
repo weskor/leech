@@ -45,7 +45,8 @@ pub struct Shape {
     pub slots: u32 = 0,
     pub count: u32 = 0,
     pub next: Vec<(u32, u8, u32)> = [],
-    /// Where each property is, once someone asked for one of many.
+    /// Where each property is, once someone asked for one of many for the second time.
+    pub asked: bool = false,
     pub table: Map<u32, u32> = Map.new(),
 }
 
@@ -197,6 +198,10 @@ pub struct Heap {
     /// The numbers of what the host keeps behind objects that were swept away, for `b` from `GONE` on. The host empties it.
     pub dropped: Vec<(u32, u32)> = [],
     pub limit: u64 = 16_000_000,
+    /// How many letters and items were gone over in Blood, which counts as steps later on.
+    pub moved: u64 = 0,
+    /// How many bytes were in use when everything was gone over last, about.
+    pub kept: u64 = 0,
     /// Cleans up whenever it can, to find what is not held on to.
     pub often: bool = false,
     /// What was made by a function in Blood that is still at work, which nothing else may point at yet.
@@ -223,6 +228,7 @@ pub fn Heap.new() -> Heap {
 // ── texts ──────────────────────────────────────────────────────────────────────────────────
 
 pub fn Heap.text_in(mut h: Heap, move t: Text) -> u32 {
+    h.moved += t.narrow.len() + t.wide.len()
     h.fresh += 80 + t.narrow.len() + 2 * t.wide.len()
     t.used = true
     let id: u32 = NOTHING
@@ -255,12 +261,15 @@ pub fn Heap.text_of(mut h: Heap, u: [u16]) -> Val {
 
 pub fn Heap.text_len(h: Heap, id: u32) -> u64 { h.texts[id.to_u64()].len.to_u64() }
 
+/// No text is longer than this, in units.
+pub const MOST_TEXT: u64 = 1 << 28
+
 /// Two texts after each other. Long ones are only written out when someone looks at them.
 pub fn Heap.join(mut h: Heap, a: u32, b: u32) -> Option<u32> {
     let (m, n): (u64, u64) = (h.text_len(a), h.text_len(b))
     if m == 0 { return .Some(b) }
     if n == 0 { return .Some(a) }
-    if m + n > 0x1FFFFFFF { return .None }
+    if m + n > MOST_TEXT { return .None }
     if m + n > 40 { return .Some(h.text_in(Text { left: a, right: b, len: (m + n).to_u32() })) }
     h.settle(a)
     h.settle(b)
@@ -281,6 +290,7 @@ pub fn Heap.join(mut h: Heap, a: u32, b: u32) -> Option<u32> {
 pub fn Heap.settle(mut h: Heap, id: u32) {
     if h.texts[id.to_u64()].left == NOTHING { return }
     let len: u64 = h.text_len(id)
+    h.moved += len
     let narrow: bool = true
     let parts: Vec<u32> = []
     let todo: Vec<u32> = [id]
@@ -308,6 +318,7 @@ pub fn Heap.settle(mut h: Heap, id: u32) {
 pub fn Heap.unit(h: Heap, id: u32, i: u64) -> u16 { let t: view Text = h.texts[id.to_u64()]; if t.wide.len() > 0 { t.wide[i] } else { t.narrow[i].to_u16() } }
 
 pub fn Heap.units_into(mut h: Heap, id: u32, mut out: Vec<u16>) {
+    h.moved += h.text_len(id)
     h.settle(id)
     let t: view Text = h.texts[id.to_u64()]
     if t.wide.len() > 0 { for x in t.wide { out.push(x) } } else { for x in t.narrow { out.push(x.to_u16()) } }
@@ -340,6 +351,7 @@ pub fn Heap.part(mut h: Heap, id: u32, from: u64, to: u64) -> Val {
 
 /// A text as Blood has it. Half a pair becomes the sign for what cannot be read.
 pub fn Heap.str_of(mut h: Heap, id: u32) -> str {
+    h.moved += h.text_len(id)
     h.settle(id)
     let t: view Text = h.texts[id.to_u64()]
     if t.wide.len() > 0 { return units_text(t.wide) }
@@ -458,6 +470,7 @@ pub fn Heap.add_bytes(mut h: Heap, move b: Vec<u8>) -> u32 {
     h.fresh += b.len()
     let old: Option<u32> = try h.free_bytes.pop()
     let k: u32 = old ?? h.bytes.len().to_u32()
+    h.moved += b.len() / 4
     if old is .Some(_) { h.bytes[k.to_u64()] = move b } else { h.bytes.push(move b) }
     h.add_more(.Bytes(k))
 }
@@ -498,13 +511,13 @@ pub fn Heap.find_in_shape(mut h: Heap, shape: u32, key: u32) -> Option<(u32, u8)
         let steps: u32 = 0
         loop {
             let one: view Shape = h.shapes[at.to_u64()]
-            if one.count == 0 { return .None }
-            if one.key == key { return .Some((one.slot, one.flags)) }
+            if one.count == 0 { if steps > 8 { h.shapes[shape.to_u64()].asked = true }; return .None }
+            if one.key == key { let out: (u32, u8) = (one.slot, one.flags); if steps > 8 { h.shapes[shape.to_u64()].asked = true }; return .Some(out) }
             at = one.parent
             steps += 1
-            if steps > 8 { break }
+            if steps > 8 && h.shapes[shape.to_u64()].asked { break }
         }
-        // There are many, so from now on there is a table.
+        // There are many and it is not the first time, as while an object is being made, so from now on there is a table.
         let table: Map<u32, u32> = Map.new()
         let k: u32 = shape
         while h.shapes[k.to_u64()].count > 0 { table.insert(h.shapes[k.to_u64()].key, k); k = h.shapes[k.to_u64()].parent }
@@ -601,6 +614,19 @@ pub fn Heap.put_new(mut h: Heap, id: u32, key: u32, flags: u8, a: Val, b: Val) {
     }
     h.things[i].slots.push(a)
     if flags & PAIR != 0 { h.things[i].slots.push(b) }
+}
+
+/// Has every name of an object listed but `not`, and symbols.
+pub fn Heap.list_all(mut h: Heap, id: u32, not: u32) {
+    if h.things[id.to_u64()].dict == NOTHING {
+        // One that has none of those keeps the layout it shares.
+        let (at, any): (u32, bool) = (h.things[id.to_u64()].shape, false)
+        while h.shapes[at.to_u64()].count > 0 { let s: view Shape = h.shapes[at.to_u64()]; if s.flags & LIST == 0 && s.key != not && s.key & SYMBOL != SYMBOL { any = true }; at = s.parent }
+        if !any { return }
+    }
+    if h.things[id.to_u64()].above { h.turns += 1 }
+    let d: u64 = h.loosen(id)
+    for k in 0..h.dicts[d].keys.len() { let key: u32 = h.dicts[d].keys[k]; if key != not && key != NO_KEY && key & SYMBOL != SYMBOL { h.dicts[d].flags[k] = h.dicts[d].flags[k] | LIST } }
 }
 
 /// Changes what may be done with a property that is there, and what it holds.
@@ -811,7 +837,7 @@ pub fn Heap.sweep(mut h: Heap) {
         h.free_things.push(k.to_u32())
     }
     for k in 0..h.texts.len() {
-        if h.texts[k].mark { h.texts[k].mark = false; kept += 80 + h.texts[k].len.to_u64(); continue }
+        if h.texts[k].mark { h.texts[k].mark = false; kept += 80 + h.texts[k].narrow.len() + 2 * h.texts[k].wide.len(); continue }
         if !h.texts[k].used { continue }
         h.texts[k] = Text {}
         h.free_texts.push(k.to_u32())
@@ -820,8 +846,13 @@ pub fn Heap.sweep(mut h: Heap) {
     for k in 0..h.cells.len() { if !h.cell_marks[k] { h.cells[k] = .Undef; h.free_cells.push(k.to_u32()) } }
     h.free_bigs.clear()
     for k in 0..h.bigs.len() { if !h.big_marks[k] { h.bigs[k] = std.bigint.BigInt.zero(); h.free_bigs.push(k.to_u32()) } }
+    for t in h.tables { kept += 48 * t.keys.len() }
+    for b in h.bytes { kept += b.len() }
+    for p in h.paused { kept += 16 * (p.values.len() + p.args.len()) }
+    kept += 17 * (h.cells.len() - h.free_cells.len())
+    h.kept = kept
     h.fresh = 0
-    h.limit = if h.often { 0 } else { std.num.max(16_000_000u64, kept) }
+    h.limit = if h.often { 0 } else { std.num.clamp(kept, 16_000_000u64, 256_000_000u64) }
 }
 
 // ── the entries of a `Map` or `Set` ────────────────────────────────────────────────────────

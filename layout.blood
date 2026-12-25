@@ -27,6 +27,8 @@ pub struct Frame {
     pin: [f64; 2] = [0.0, 0.0],
     /// The part of the grid around it that a box out of the flow goes by: start, top, width and height inside its border.
     area: Option<[f64; 4]> = .None,
+    /// How wide the longest option of a `<select>` is.
+    longest: f64 = 0.0,
     /// How far the line it stands in reaches above and below the baseline.
     line_ends: [f64; 2] = [0.0, 0.0],
     /// Drawn by something else, such as an inline SVG: its elements get no frames.
@@ -234,7 +236,14 @@ priv const MAX_WORK: u64 = 400_000
 priv const MAX_REGROWN: u64 = 300_000
 
 /// A page while and after it is laid out.
+/// What is painted for something that is picked: a piece of a line of block `home` with its letters in the colour `ink`, or the mark where someone types.
+@derive(Copy)
+struct Lit { home: u32, line: u64, lo: f64, hi: f64, y: f64, h: f64, back: Color, ink: Option<Color>, mark: bool = false, ends: bool = false, text: u32 }
+
 pub struct Flow {
+    lit: Vec<Lit> = [],
+    /// Boxes that rest elsewhere than at their beginning, and how far from it.
+    pub rested: Vec<(u32, [f64; 2])> = [],
     pub css: Cascade,
     pub fonts: Vec<Font>,
     pub pictures: Vec<Picture>,
@@ -346,6 +355,7 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     let ends: [f64; 2] = page_ends(f)
     f.page_right = ends[0]
     f.page_low = ends[1]
+    rest_all(d, mut f)
     scroll_to(mut f, 0.0)
     f
 }
@@ -760,8 +770,10 @@ priv fn add_details(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, contain
         .Into(kid) => { grow(d, mut f, kid, container); kids.push(kid) },
         .Through(own) => add_kids(d, mut f, id, first, own, container, mut kids),
     } }
-    if d.nodes[node.to_u64()].attr("open").is_none() { return }
+    // What is closed still ends with an empty block that no margin goes through.
+    let open: bool = d.nodes[node.to_u64()].attr("open").is_some()
     let rest: u32 = add_block(mut f, id, style)
+    if !open { let s: u64 = f.frames[rest.to_u64()].style.to_u64(); f.styles[s].display = "flow-root"; kids.push(rest); return }
     let inner: Vec<u32> = []
     add_each(d, mut f, rest, node, style, container, first, mut inner)
     arrange(d, mut f, rest, container, move inner)
@@ -1020,8 +1032,11 @@ priv fn report_missing(mut f: Flow, n: Node, s: Style) {
 /// The font for a style: the first family the host or the page has, then the closest slant and weight.
 priv fn face_for(fonts: Vec<Font>, t: TextStyle) -> u32 {
     for name in t.family { if best_face(fonts, name, t) is .Some(i) { return i } }
-    let first: str = if fonts.len() > 0 { fonts[0].family.clone() } else { "" }
-    best_face(fonts, first, t) ?? 0
+    // The host's first font, but letters of one width only where nothing else is there.
+    let first: u64 = 0
+    for i in 0..fonts.len() { if !fonts[i].paged && !lower(fonts[i].family).contains("mono") { first = i; break } }
+    let family: str = if fonts.len() > 0 { fonts[first].family.clone() } else { "" }
+    best_face(fonts, family, t) ?? first.to_u32()
 }
 
 /// Of the fonts for one family, slant and weight, the first that is for a space.
@@ -1071,7 +1086,8 @@ priv fn face_order(f: Flow, style: u32) -> Vec<u32> {
     let t: view TextStyle = f.styles[style.to_u64()].text
     let out: Vec<u32> = if f.parted { [] } else { [f.faces[style.to_u64()]] }
     for name in t.family { for i in faces_in(f.fonts, name, t) { if !out.contains(i) { out.push(i) } } }
-    for one in f.fonts { if !one.paged { for i in faces_in(f.fonts, one.family, t) { if !out.contains(i) { out.push(i) } } } }
+    // Letters of one width come last here too.
+    for mono in [false, true] { for one in f.fonts { if !one.paged && lower(one.family).contains("mono") == mono { for i in faces_in(f.fonts, one.family, t) { if !out.contains(i) { out.push(i) } } } } }
     for i in 0..f.fonts.len() { if !f.fonts[i].paged && !out.contains(i.to_u32()) { out.push(i.to_u32()) } }
     out
 }
@@ -1351,7 +1367,7 @@ priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Opt
         .None => if s.ratio > 0.0 { .Some(if s.sizing == "border-box" { w / s.ratio } else { (w - e.l - e.r) / s.ratio + extra }) } else { .None },
     }
     // A ratio gives way to what is in the box.
-    let grows: bool = s.ratio > 0.0 && s.height == .Auto && s.min_height == .Auto && s.overflow[1] is "visible" | "clip" && !f.frames[id.to_u64()].replaced
+    let grows: bool = s.ratio > 0.0 && s.height is .Auto | .FitContent | .MaxContent | .MinContent && s.min_height == .Auto && s.overflow[1] is "visible" | "clip" && !f.frames[id.to_u64()].replaced
     (match want { .Some(h) => .Some(within(h, lo, hi)), .None => .None }, Room { cb: cw, lo, hi, grows })
 }
 
@@ -1483,7 +1499,8 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
     if one.control == "bar" { return size * (if n.tag == "meter" { 5.0 } else { 10.0 }) }
     if one.control == "select" {
         let wide: f64 = 0.0
-        if f.look(id).field == "content" { for c in one.cells { wide += c.w } } else { wide = std.f64.ceil(widest_option(d, f, id)) }
+        for c in one.cells { wide += c.w }
+        if f.look(id).field != "content" { wide = std.f64.ceil(std.f64.max(wide, one.longest)) }
         return wide
     }
     let w: f64 = 0.0
@@ -1929,7 +1946,8 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     let node: u32 = f.frames[i].node
     let tall: Option<f64> = if f.look(id).container == "size" { ch } else { .None }
     let me: u32 = f.css.hold(node, up, names, cw, tall, f.look(id).scope, f.look(id).text.size)
-    grow(d, mut f, id, .Some(me))
+    // What is in a drawing is styled when it is drawn.
+    if node == NO_NODE || d.nodes[node.to_u64()].tag != "svg" { grow(d, mut f, id, .Some(me)) }
     // Whether something floats in it was not known before.
     f.frames[i].bears = 0
     if again && f.regrown != u64.MAX { f.regrown += f.frames.len() - f.frames[i].grown_at[0] }
@@ -1964,7 +1982,8 @@ priv fn drop_old(mut f: Flow) {
             let up: u32 = f.frames[at].up
             if up == NO_NODE || way.len() > f.frames.len() { found = 1; break }
             let over: view Frame = f.frames[up.to_u64()]
-            if over.grown_for >= 0.0 && at < over.grown_at[0] { found = 2; break }
+            // The marker belongs to the item, not to what is in it.
+            if over.grown_for >= 0.0 && at < over.grown_at[0] && over.mark_box.to_u64() != at { found = 2; break }
             at = up.to_u64()
             found = state[at]
         }
@@ -2008,7 +2027,8 @@ priv fn inner_of(d: Dom, mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Roo
     e.t += f.frames[i].drop
     let cw: f64 = std.f64.max(0.0, w - e.l - e.r)
     let ch: Option<f64> = match h { .Some(v) => .Some(std.f64.max(0.0, v - e.t - e.b)), .None => .None }
-    if f.look(id).container != "normal" && (f.frames[i].grown_for != cw || (f.look(id).container == "size" && f.frames[i].grown_high != (ch ?? -1.0))) {
+    // What is in the box of a pseudo-element goes by no container.
+    if f.frames[i].node != NO_NODE && f.look(id).container != "normal" && (f.frames[i].grown_for != cw || (f.look(id).container == "size" && f.frames[i].grown_high != (ch ?? -1.0))) {
         let before: f64 = f.frames[i].drop
         grow_held(d, mut f, id, cw, ch)
         // That made a new legend, which has no place yet.

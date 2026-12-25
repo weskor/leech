@@ -139,7 +139,7 @@ function picked(at, a, b, way) {
   b = Math.min(b, len); a = Math.min(a, b);
   way = way === 'forward' || way === 'backward' ? way : 'none';
   if (way === 'none') aimless(at); else at[QUIET] = way;
-  n.setCaret(at, a, b);
+  n.setCaret(at, a, b); n.redraw(); upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
   later(() => fire(at, 'select', { bubbles: true }));
   pickedSoon(at);
@@ -322,7 +322,7 @@ element('Select', 'select', 'disabled? multiple? name required? size#+0', class 
   namedItem(s) { s = String(s); return (s && n.options(this).find(x => x.id === s || x.getAttribute('name') === s)) || null; }
   add(x, before = null) { const at = typeof before === 'number' ? n.options(this)[before] ?? null : before; (at ? at.parentNode : this).insertBefore(x, at); }
   remove(k) { if (arguments.length === 0) { this.parentNode?.removeChild(this); return; } n.options(this)[k]?.remove(); }
-  showPicker() { n.missing('`showPicker`'); }
+  showPicker() { if (n.off(this)) bad('this list cannot be used', 'InvalidStateError'); if (n.clock() - actedAt > 5000) bad('only what someone does can open a list', 'NotAllowedError'); if (!this.multiple && !(this.size > 1)) n.openMenu(this); }
   [Symbol.iterator]() { return n.options(this).values(); }
 });
 // `options[k] = x`, `options.length = k` and `select[k] = x`; Blood sends them here, with -1 for the length.
@@ -336,7 +336,8 @@ function setOption(to, k, x) {
   s.length = k; s.appendChild(x);
 }
 Object.defineProperties(HTMLOptionsCollection.prototype, Object.getOwnPropertyDescriptors({ get selectedIndex() { return this[OF].selectedIndex; }, set selectedIndex(v) { this[OF].selectedIndex = v; }, add(x, b) { this[OF].add(x, b); }, remove(k) { this[OF].remove(k); } }));
-for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) { const C = classes[`HTML${k}Element`], own = Object.getOwnPropertyNames(C.prototype); for (const [m, d] of Object.entries(Object.getOwnPropertyDescriptors(controlled))) if (!own.includes(m) && !(m === 'labels' && (k === 'FieldSet' || k === 'Object'))) define(C.prototype, m, d); }
+for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) n.lend(controlled, classes[`HTML${k}Element`].prototype, true);
+for (const k of ['FieldSet', 'Object']) delete classes[`HTML${k}Element`].prototype.labels;
 also([classes.HTMLInputElement, classes.HTMLTextAreaElement], typedIn);
 for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototype, 'labels', { get() { return labelList(this); }, enumerable: true, configurable: true });
 
@@ -488,5 +489,5 @@ class ElementInternals {
   reportValidity() { const ok = this.checkValidity(); if (!ok) focusOn(this[OF], true); return ok; }
 }
 listed(ElementInternals);
-for (const k of Object.getOwnPropertyNames(Element.prototype)) if (k === 'role' || /^aria[A-Z]/.test(k)) define(ElementInternals.prototype, k, { get() { return this[LISTS][k] ?? null; }, set(v) { this[LISTS][k] = v === null || v === undefined ? null : /Elements$/.test(k) ? Object.freeze([...v]) : /Element$/.test(k) ? v : String(v); }, enumerable: true, configurable: true });
+for (const k of Object.getOwnPropertyNames(Element.prototype)) if (k === 'role' || /^aria[A-Z]/.test(k)) n.pair(ElementInternals.prototype, k, function () { return this[LISTS][k] ?? null; }, function (v) { this[LISTS][k] = v === null || v === undefined ? null : /Elements$/.test(k) ? Object.freeze([...v]) : /Element$/.test(k) ? v : String(v); });
 const inForms = x => x[OF][MAKES]?.own ? true : bad('this element takes no part in forms', 'NotSupportedError');

@@ -23,6 +23,8 @@ priv struct Painter {
     priv words: Words,
     /// Frames that a point is let through, for what lies under them.
     priv passed: Vec<bool> = [],
+    /// Where the point is, as the frame that was found last has it.
+    priv struck: [f64; 2] = [0.0, 0.0],
     priv marks: Vec<Mark>,
     /// What boxes around leave to be seen, on the canvas; only kept for `marks`.
     priv cut: Rect,
@@ -286,6 +288,7 @@ priv fn paint_front(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> bool {
         if f.frames[i].control != "" { paint_control(mut p, d, mut f, id) }
     }
     if f.frames[i].lines.len() > 0 { paint_lines(mut p, d, mut f, id, id) }
+    if f.lit.len() > 0 && p.words == .Drawn { paint_lit(mut p, f, [z for z in f.lit if z.home == id], true) }
     if f.frames[i].mark != NO_NODE && shown { if f.frames[i].mark_box != NO_NODE && f.frames[i].mark_text == "" { paint_mark_picture(mut p, d, mut f, id) } else { paint_marker(mut p, f, id) } }
     true
 }
@@ -882,9 +885,24 @@ priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4]
 
 priv fn ink_color(i: Ink, current: Color) -> Color { match i { .Is(c) => c, .Auto => current, .None => Color { a: 0.0 } } }
 
+/// The ring of the browser around what has the focus: two pixels, inside the edge of a field and outside of all else, with a line around it that
+/// can be told from it.
+@inline(never)
+priv fn focus_ring(mut p: Painter, f: Flow, id: u32, s: Style, r: Rect) {
+    let kind: str = f.frames[id.to_u64()].control.clone()
+    let wide: f64 = std.f64.max(2.0, s.outline)
+    let at: f64 = s.outline_offset + (if s.outline_offset != 0.0 { 0.0 } else if kind == "tick" { 1.0 } else if kind != "" || f.frames[id.to_u64()].button { -wide } else { 0.0 })
+    let round: Corners = corners(s, r)
+    for k in 0..4 { round.x[k] = std.f64.max(round.x[k], 1.0); round.y[k] = std.f64.max(round.y[k], 1.0) }
+    let (black, white): (Color, Color) = (Color { r: 0.0627, g: 0.0627, b: 0.0627 }, Color { r: 1.0, g: 1.0, b: 1.0 })
+    fill(mut p, ring_of(grown(r, at + wide + 1.0), widened(round, at + wide + 1.0), grown(r, at + wide), widened(round, at + wide)), if s.text.dark { black } else { white })
+    fill(mut p, ring_of(grown(r, at + wide), widened(round, at + wide), grown(r, at), widened(round, at)), if s.text.dark { white } else { black })
+}
+
 priv fn outline(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect) {
     if s.outline_style == "none" || s.outline <= 0.0 || s.text.visibility != "visible" { return }
     if !(s.outline_style is "solid" | "auto") { styled_outline(mut p, d, mut f, id, s, r); return }
+    if s.outline_style == "auto" && s.outline_color == .Auto { focus_ring(mut p, f, id, s, r); return }
     let round: Corners = corners(s, r)
     let ring: svg.PathBuf = ring_of(grown(r, s.outline_offset + s.outline), widened(round, s.outline_offset + s.outline), grown(r, s.outline_offset), widened(round, s.outline_offset))
     fill(mut p, ring, ink_color(s.outline_color, s.text.color))
@@ -1182,20 +1200,49 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, home: u32, me: u32) {
         if p.words == .Picked { pick_line(mut p, d, mut f, home, cells, lines[k], me, apart); continue }
         paint_line_marks(mut p, d, mut f, home, cells, parts, lines[k], k, (rows[k - first], rows[k - first + 1]), false, me, apart)
         let line: LineBox = lines[k]
+        let lit: Vec<Lit> = []
+        if f.lit.len() > 0 && p.words == .Drawn { lit = lit_here(f, home, k); if me == home { paint_lit(mut p, f, lit, false) } }
         line.from = std.num.max(line.from, low)
         line.to = std.num.min(line.to, high)
         let n: u64 = line.from
         while n < line.to {
-            n = paint_run(mut p, f, home, cells, line, n, me, apart)
+            n = paint_run(mut p, f, home, cells, line, n, me, apart, lit)
             if n < line.to { if !lifted(f, cells[n].frame) && (!apart || drawn_by(f, cells[n].frame, home) == me) { paint_box(mut p, d, mut f, cells[n].frame, false) }; n += 1 }
         }
-        if me == home { paint_dots(mut p, f, home, lines[k]) }
+        if me == home { paint_dots(mut p, f, home, lines[k]); if lit.len() > 0 { tint_lit(mut p, f, cells, lines[k], lit) } }
         paint_line_marks(mut p, d, mut f, home, cells, parts, lines[k], k, (rows[k - first], rows[k - first + 1]), true, me, apart)
     }
     if p.words != .Picked { outline_parts(mut p, d, mut f, home, if me == home { parts } else { near }, me, apart) }
     f.frames[i].cells = move cells
     f.frames[i].parts = move parts
     f.frames[i].lines = move lines
+}
+
+/// What is picked of one line.
+@inline(never)
+priv fn lit_here(f: Flow, home: u32, line: u64) -> Vec<Lit> { [x for x in f.lit if x.home == home && x.line == line && !x.mark] }
+priv fn lit_ink(lit: Vec<Lit>, x: f64) -> Option<Color> { for z in lit { if x >= z.lo && x < z.hi { return z.ink } }; .None }
+
+/// Pictures among what is picked get its colour over them.
+@inline(never)
+priv fn tint_lit(mut p: Painter, f: Flow, cells: Vec<Cell>, line: LineBox, lit: Vec<Lit>) {
+    for n in line.from..line.to {
+        let c: Cell = cells[n]
+        if c.kind != .Atom || !f.frames[c.frame.to_u64()].replaced { continue }
+        for z in lit { if c.x >= z.lo - 0.01 && c.x + c.w <= z.hi + 0.01 { let r: Rect = snapped(frame_rect(f, c.frame)); fill(mut p, box_path(r, Corners { x: [0.0, 0.0, 0.0, 0.0], y: [0.0, 0.0, 0.0, 0.0] }), Color { a: z.back.a * 0.5, ..z.back }) } }
+    }
+}
+
+/// The colour behind what is picked, or the mark where someone types.
+@inline(never)
+priv fn paint_lit(mut p: Painter, f: Flow, lit: Vec<Lit>, marks: bool) {
+    for z in lit {
+        if z.mark != marks || z.back.a <= 0.0 { continue }
+        let one: view Frame = f.frames[z.home.to_u64()]
+        let r: Rect = snapped(Rect { x: one.x + z.lo, y: one.y + z.y, w: z.hi - z.lo, h: z.h })
+        if marks { r = Rect { x: std.f64.floor(one.x + z.lo), w: 1.0, ..r } }
+        fill(mut p, box_path(r, Corners { x: [0.0, 0.0, 0.0, 0.0], y: [0.0, 0.0, 0.0, 0.0] }), z.back)
+    }
 }
 
 /// Whether a block, or one around it that hands it on, has lines with its text.
@@ -1393,7 +1440,7 @@ priv fn has_box(f: Flow, id: u32) -> bool {
 
 /// The letters of a line from `from` on, up to a box among them. Answers where that is, or the line's end.
 @inline(never)
-priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: LineBox, from: u64, me: u32, apart: bool) -> u64 {
+priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: LineBox, from: u64, me: u32, apart: bool, lit: Vec<Lit>) -> u64 {
     let x: f64 = f.frames[id.to_u64()].x
     let y: f64 = f.frames[id.to_u64()].y
     let path: svg.PathBuf = svg.path_buf_new(1024)
@@ -1405,6 +1452,7 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
     // How far this text goes to stand on whole pixels.
     let by: f64 = 0.0
     let (last, mine): (u32, bool) = (NO_NODE, true)
+    let lit_now: Option<Color> = .None
     for n in from..line.to {
         let c: Cell = cells[n]
         if c.gone { continue }
@@ -1412,13 +1460,15 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
         if !mine { continue }
         if c.kind == .Atom { write_rimmed(mut p, path, color, casts, 1.0, rim); return n }
         if c.kind != .Glyph { continue }
-        if now.0 != c.frame || now.1 != c.font {
+        let over: Option<Color> = if lit.len() == 0 { .None } else { lit_ink(lit, c.x + c.w / 2.0) }
+        if now.0 != c.frame || now.1 != c.font || over != lit_now {
             write_rimmed(mut p, path, color, casts, 1.0, rim)
             path.clear()
             if now.0 != c.frame { by = settled(f, id, f.frames[c.frame.to_u64()].up, line, c.y) - y - c.y }
             now = (c.frame, c.font)
             let s: view Style = f.look(c.frame)
-            color = if s.text.visibility == "visible" { ink_of_text(s) } else { Color { a: 0.0 } }
+            color = if s.text.visibility == "visible" { over ?? ink_of_text(s) } else { Color { a: 0.0 } }
+            lit_now = over
             rim = rim_of(s, 1.0)
             casts = if s.text.visibility == "visible" { s.text.shadows.clone() } else { [] }
         }

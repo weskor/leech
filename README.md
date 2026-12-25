@@ -15,6 +15,11 @@ To use it from another program, build the library; [cabi/leech.h](cabi/leech.h) 
     blood build cabi --emit staticlib --rt-prefix leech -o libleech.a
     BLOOD_CPU=-mno-simd128 blood build cabi --target wasm32-unknown-unknown --emit cdylib --rt-prefix leech -o leech.wasm
 
+To try a page by hand, with its scripts, in any browser: every pixel is drawn by leech, which gets the pointer and the keys passed on.
+
+    BLOOD_CPU=-mno-simd128 blood build cabi --target wasm32-unknown-unknown --emit cdylib --rt-prefix leech -o cabi/leech.wasm
+    python3 -m http.server 8000    # then open http://localhost:8000/cabi/try.html, with ?page=/path/to/page.html for another page
+
 The command line:
 
     blood build -o leech
