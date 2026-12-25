@@ -151,14 +151,13 @@ Done:
 - An inline element with a block in it is taken apart by `take_out` in `layout.blood`: pieces before and after, the block between them. `Frame.via` leads
   from such a block to the inline element, and `above` is the way up through it. `join_torn` gives the element the box around all of them.
 - `drawing.blood`: draws an SVG shape by shape: colours, opacity, `<use>`, `<symbol>` and inner `<svg>` with their boxes and what they
-  cut off, `preserveAspectRatio`, linear and radial gradients from anywhere on the page. The `svg` package only reads paths, widens strokes and
-  fills outlines. `dashes.blood`: strokes with `stroke-dasharray`, as a path of their own,
-  as `svg` widens whole ones only. `label.blood`: `<text>`, `<tspan>` and `<a>`, shaped like the text of a page with frames made for the moment, then
+  cut off, `preserveAspectRatio`, linear and radial gradients from anywhere on the page. The `svg` package only reads paths and
+  fills outlines. `stroke.blood` widens lines (`widen`), with true directions at the ends of a curve, and whole inside bends tighter than the line is wide. `dashes.blood`: strokes with `stroke-dasharray`, as a path of their own. `label.blood`: `<text>`, `<tspan>` and `<a>`, shaped like the text of a page with frames made for the moment, then
   put in place by Chromium's rules: lists in `x`, `y`, `dx`, `dy` and `rotate`, `text-anchor`, `dominant-baseline`, `baseline-shift`,
   `textLength`, `paint-order`, gradients, both directions, and `<textPath>` with `path`, `side`, `startOffset` and `pathLength`: letters are placed as on one line and then brought to
   the path by their middle (`set_on_roads`). What follows starts at the end of the path, as in Chromium. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
 - `media.blood`: `<video>`, `<audio>`, `<iframe>`, `<object>`, `<embed>` and `<canvas>` as boxes of their own (`medium_of`), with posters, pictures in an `<object>` or `<embed>`, fallback, and controls as
-  Chromium draws them: dim without a source. Pages in frames, films and what scripts draw are reported.
+  Chromium draws them: dim without a source. Pages in frames and films are reported, and a `<canvas>` when the page is drawn without its scripts.
 - `smil.blood`: animations in drawings, put in the tree at the end of `read_markup`, before styling: `fill="freeze"` leaves the value at the end, the rest goes back, what never ends is left out with a report. Times that
   hang on another animation are settled in rounds; those that wait for each other in a circle never end. At most 10,000 a page. On purpose different: `rotate` also works with `values` and as a number, and `none` is a
   value of `fill` and `stroke`. Of 1,500 random drawings, some of which were used to fix things, 6 have more than 8 pixels off by over 60 of 255.
@@ -209,6 +208,10 @@ Done:
   `perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood`. What is missing calls `n.missing`, so that it is said.
 - `live_page.blood`: places and sizes, scrolled boxes (`Live.inner`, `slide`). Scrolled sideways, all boxes of the page are moved (`shift_page`), so `x` is that in the window everywhere; down, only what the window holds is. `live_style.blood`: `style`, `getComputedStyle`, sheets. `pick.blood`: what stands at a point, by painting one pixel with every box in its own number.
 - `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`; the clock is that of the page, so waiting takes no time.
+- `canvas.blood`: what a `<canvas>` can do, without anything of scripts: `Slate` is one with its pixels, pen, path and clips. A plain colour goes straight onto it, all else by way of a layer (`Slate.ink`). Text is shaped by a frame made for the moment
+  (`shape_words`). A page gets 100 million pixels of layers (`MOST_INKED`), then a report. `live_canvas.blood` has what scripts call, and `dom/74-canvas.js` the classes: `2d` and `bitmaprenderer`, `Path2D`, `ImageData`, `ImageBitmap`, `OffscreenCanvas`. While a page is
+  drawn its canvases hang in `Flow.pictures` with their pixels (`hang_slates`). `Doc.inked` counts drawings, so that the host knows there is something new without a new layout. No WebGL, no colours beyond sRGB, no `url()` in a `filter`.
+- `dom/54-fonts.js`: `document.fonts` and `FontFace`. Fonts only a canvas or a script asks for go by `Page.also` and `signs`. What a script adds stands as a rule behind the sheets the page adopted.
 - `dom/26-ranges.js`: `Range`, `Selection`, `TreeWalker` and `NodeIterator`, which go along with every change of the tree. `dom/28-xml.js`: XML read and written. A form is asked for its fields by name in Blood
   (`field_called` in `live_page.blood`), and a field may be called `reset` or `elements`: nothing in `dom/*.js` may ask a form for something by a name.
 - Modal dialogs and popovers stand on top of the page: `Doc.tops` and `Dom.tops` have them in the order of opening. Layout passes them by (`Flow.raised`) and puts each, with its `::backdrop`, in a layer of its own under the root once the rest is done (`raise_tops`). `dom/82-tops.js` has the steps of the standard for opening, closing, focus, Escape and a press outside.
@@ -379,10 +382,16 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 `eval` (and was `with`, which came after), the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Calls take about as long as in Node without its compiler, loops over numbers four times as long.
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
-driven by the same clicks and keys as Chromium: the console and the markup are the same on all but Chart.js, which needs a canvas, D3, where an attribute stands in another place, and a line of React's about its tools.
+driven by the same clicks and keys as Chromium: the console and the markup are the same on all but Chart.js, which needs `Intl`, D3, where an attribute stands in another place, and a line of React's about its tools.
 Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,632 and 2,355, `dom/ranges` 40,064 and 37, `dom/traversal` 1,598 and 12,
 `selection` 33,520 and 159, `dom/events` 583 and 134, `html/dom` 56,226 and 6,516 (6,040 of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 3,697 and 1,135, `custom-elements` 2,667 and 1,975 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
-`shadow-dom` 1,884 and 6,917 (nearly all `getHTML`), `domparsing` 274 and 2,362 (nearly all new ways to stream and to clean markup). `url` 8,921 and 301, `css/cssom` 3,246 and 644, `css/cssom-view` 865 and 858. `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
+`shadow-dom` 1,884 and 6,917 (nearly all `getHTML`), `domparsing` 274 and 2,362 (nearly all new ways to stream and to clean markup). `url` 8,921 and 301, `css/cssom` 3,246 and 644, `css/cssom-view` 865 and 858. `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. Of `html/canvas/element` 1,076 passed and 33 failed on 25 December 2026 (colour objects, half floats, letterforms by `lang`, made-up small capitals); not run: `color-type`, `layers`, `wide-gamut` and the like. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
+
+Of canvases: 5,200 random scripts of 3 to 9 steps on 100 by 100, with every mode, clips, shadows, filters, gradients, patterns and text, against Chromium's pixels without hinting: 49 have more than 20 pixels off by over a quarter of the
+scale, allowing a shift of one pixel, 12 more than 100. Those looked at were Chromium leaving the standard: it draws nothing for an empty shape where `copy` and the like have to clear, goes on elsewhere after `closePath` on a single point, and puts a dot at a line that goes
+nowhere. Kept out: `roundRect` with a size below 0, after which it goes on from another corner. By default it does not kern across a space there, and this does. Six charts of Chart.js, with a stand-in for `Intl`: no pixel off. 300 pages with 3,600 damaged scripts and 1,600 damaged drawings in the tests: no failures.
+
+Of wide lines: 4,000 random strokes in SVGs, up to 50 wide and a third with dashes: 44 have more than 20 pixels off by over a quarter of the scale, 7 more than 100 (201 and 87 with the strokes of the `svg` package). Those looked at were dashes.
 
 Of the C interface, on this desktop: the shared library is 7.4 MB, the scripts of a live page included, and needs only libc and libm. A page drawn from C came out
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (8.1 MB, 3.0 MB

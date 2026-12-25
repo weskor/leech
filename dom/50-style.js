@@ -50,5 +50,3 @@ class Animation extends EventTarget {
   play() {} pause() { this.playState = 'paused'; } reverse() {} persist() {} updatePlaybackRate() {}
 }
 handlers(Animation.prototype, ['finish', 'cancel', 'remove']);
-const fontSet = Object.assign(new EventTarget(), { ready: null, status: 'loaded', size: 0, check: () => true, load: () => Promise.resolve([]), add(f) { n.missing('`document.fonts.add`'); return this; }, delete: () => false, has: () => false, forEach() {}, [Symbol.iterator]: () => [].values() });
-fontSet.ready = Promise.resolve(fontSet);

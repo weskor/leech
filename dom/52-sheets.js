@@ -223,7 +223,7 @@ const adopted = new WeakMap(), adoptedFor = r => adopted.get(r) || (adopted.set(
 function mayAdopt(r, s) { if (!(s instanceof CSSStyleSheet)) refuse('`adoptedStyleSheets` takes sheets'); if (s[OF]) bad('only sheets made by a script can be adopted', 'NotAllowedError'); if (!s[IN].includes(r)) s[IN].push(r); return s; }
 const watchedList = (r, list) => new Proxy(list, { set(t, k, v) { if (k !== 'length' && /^\d+$/.test(String(k))) mayAdopt(r, v); t[k] = v; putAdopted(r, t); return true; }, deleteProperty(t, k) { delete t[k]; putAdopted(r, t); return true; } });
 function adopt(r, list) { list = [...list]; for (const s of list) mayAdopt(r, s); const now = adoptedFor(r); now.length = 0; if (list.length) now.push(...list); else putAdopted(r, list); }
-function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n')); }
+function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n') + (r === document ? madeFaces() : '')); }
 const sheets = new WeakMap();
 // The sheet of a `<style>` or `<link>`: a new one when its text is another.
 function sheetOf(at) { const key = at.localName === 'style' ? at.textContent : at.getAttribute('href'); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }

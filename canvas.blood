@@ -1,0 +1,534 @@
+/// `<canvas>` as scripts draw on it: pixels, a pen with all it remembers, and lines on the way. Outlines are widened and filled as those of
+/// drawings are, by `svg`; what goes between that and the canvas, such as shadows, clips and ways to mix, is here.
+/// `live_canvas.blood` lets scripts at it.
+namespace leech
+
+/// A page gets this many pixels in all its canvases, and one canvas at most this many.
+const MOST_INKED: u64 = 100_000_000
+const MOST_CANVAS: u64 = 33_554_432
+
+/// What fills an outline. A `Tiles` is a picture again and again, by its number in `Live.slates`.
+enum Wash { Flat(Color), Ramp(Ramp), Round(Pour, [f64; 6]), Tiles(u32, bool, bool, svg.Transform), Nothing }
+
+struct Quill {
+    tf: svg.Transform = svg.Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 },
+    fill: Wash = .Flat(Color {}),
+    line: Wash = .Flat(Color {}),
+    alpha: f64 = 1.0,
+    /// `globalCompositeOperation`.
+    mode: str = "source-over",
+    how: svg.StrokeStyle = svg.StrokeStyle { width: 1.0, miter_limit: 10.0, cap: .Butt, join: .Miter },
+    dash: Vec<f64> = [],
+    dash_from: f64 = 0.0,
+    shade: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    blur: f64 = 0.0,
+    shift: [f64; 2] = [0.0, 0.0],
+    smooth: bool = true,
+    /// Shrinks pictures by all of their pixels, not by the four next to each point.
+    fine: bool = false,
+    filters: Vec<Filter> = [],
+    /// Where a clip leaves something, and the canvas in `Slate.clips` that says how much; 0 for all of it.
+    cut: Area,
+    clip: u64 = 0,
+    /// The font, with `letterSpacing` and the like.
+    font: Option<Style> = .None,
+    align: str = "start",
+    base: str = "alphabetic",
+}
+
+/// Lines on the way, in pixels of the canvas for that of a canvas itself.
+struct Stroked { path: svg.PathBuf, from: [f64; 2] = [0.0, 0.0], at: [f64; 2] = [0.0, 0.0], open: bool = false, some: bool = false }
+
+struct Slate {
+    cv: svg.Canvas,
+    art: Art,
+    pen: Quill,
+    kept: Vec<Quill> = [],
+    clips: Vec<svg.Canvas> = [],
+    trail: Stroked,
+    /// The element it belongs to, if any.
+    node: u32 = NO_NODE,
+    /// `alpha: false`: every pixel stays solid.
+    solid: bool = false,
+    used: bool = true,
+}
+
+fn new_trail() -> Stroked { Stroked { path: svg.path_buf_new(8) } }
+
+fn new_slate(w: u64, h: u64) -> Option<Slate> {
+    let made: Option<svg.Canvas> = if w == 0 || h == 0 { .Some(svg.Canvas { width: w, height: h, pixels: [] }) } else { try svg.canvas_try_new(w, h) }
+    let .Some(cv) = move made else { return .None }
+    .Some(Slate { cv, art: new_art(std.num.max(w, 1), std.num.max(h, 1)), pen: Quill { cut: Area { x0: 0, y0: 0, x1: w, y1: h } }, trail: new_trail() })
+}
+
+/// As it was at first, with every pixel gone.
+fn Slate.clear(mut s: Slate) {
+    let a: Area = Area { x0: 0, y0: 0, x1: s.cv.width, y1: s.cv.height }
+    if s.solid { svg.canvas_clear(mut s.cv, 0xFF000000) } else { wipe(mut s.cv, a) }
+    s.pen = Quill { cut: a }
+    s.kept = []
+    s.clips = []
+    s.trail = new_trail()
+}
+
+fn Slate.restore(mut s: Slate) {
+    let had: Option<Quill> = try s.kept.pop()
+    let .Some(p) = move had else { return }
+    s.pen = move p
+    let most: u64 = s.pen.clip
+    for k in s.kept { most = std.num.max(most, k.clip) }
+    s.clips.truncate(most)
+}
+
+// ── lines ───────────────────────────────────────────────────────────────────────────────────
+
+fn Stroked.move_to(mut t: Stroked, p: svg.Pt) { t.path.move_to(p.x, p.y); t.from = [p.x, p.y]; t.at = t.from; t.open = true; t.some = true }
+
+/// After a line that was closed the next one starts where that did.
+priv fn Stroked.ready(mut t: Stroked, p: svg.Pt) { if !t.some { t.move_to(p) } else if !t.open { t.move_to(svg.Pt { x: t.from[0], y: t.from[1] }) } }
+
+fn Stroked.line_to(mut t: Stroked, p: svg.Pt) { let first: bool = !t.some; t.ready(p); if first { return }; t.path.line_to(p.x, p.y); t.at = [p.x, p.y] }
+
+fn Stroked.bend_to(mut t: Stroked, a: svg.Pt, b: svg.Pt, p: svg.Pt) { t.ready(a); t.path.cmds.push(.Cubic { c1x: a.x, c1y: a.y, c2x: b.x, c2y: b.y, x: p.x, y: p.y }); t.at = [p.x, p.y] }
+
+fn Stroked.arch_to(mut t: Stroked, a: svg.Pt, p: svg.Pt) { t.ready(a); t.path.cmds.push(.Quad { cx: a.x, cy: a.y, x: p.x, y: p.y }); t.at = [p.x, p.y] }
+
+fn Stroked.shut(mut t: Stroked) { if t.some && t.open { t.path.close(); t.open = false; t.at = t.from } }
+
+/// A part of an ellipse, from angle `from` to `to`, by a line from where the pen is.
+fn Stroked.round(mut t: Stroked, tf: svg.Transform, x: f64, y: f64, rx: f64, ry: f64, turn: f64, from: f64, to: f64, back: bool) {
+    let whole: f64 = 2.0 * std.f64.PI
+    let sweep: f64 = to - from
+    let from: f64 = if from.abs() > 100.0 { std.f64.rem_euclid(from, whole) } else { from }
+// An end that lies the wrong way is reached the long way round; one a whole turn away, or many, makes a whole circle.
+    if !back { if sweep >= whole { sweep = whole } else if sweep < 0.0 { sweep = whole - std.f64.rem_euclid(-sweep, whole) } } else if sweep <= -whole { sweep = -whole } else if sweep > 0.0 { sweep = std.f64.rem_euclid(sweep, whole) - whole }
+    let own: svg.Transform = svg.tf_mul(tf, svg.tf_mul(svg.Transform { a: std.f64.cos(turn), b: std.f64.sin(turn), c: -std.f64.sin(turn), d: std.f64.cos(turn), e: x, f: y }, svg.tf_scale(rx, ry)))
+    let first: svg.Pt = own.apply(std.f64.cos(from), std.f64.sin(from))
+    if t.some && t.open && t.at[0] == first.x && t.at[1] == first.y {} else { t.line_to(first) }
+    if sweep == 0.0 || (rx == 0.0 && ry == 0.0) { return }
+    let n: u64 = std.f64.ceil(sweep.abs() / (std.f64.PI / 2.0) - 1e-9).to_u64()
+    let step: f64 = sweep / n.to_f64()
+    let k: f64 = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    for i in 0..n {
+        let (a, b): (f64, f64) = (from + step * i.to_f64(), from + step * (i + 1).to_f64())
+        let (ca, sa, cb, sb): (f64, f64, f64, f64) = (std.f64.cos(a), std.f64.sin(a), std.f64.cos(b), std.f64.sin(b))
+        t.bend_to(own.apply(ca - k * sa, sa + k * ca), own.apply(cb + k * sb, sb - k * cb), own.apply(cb, sb))
+    }
+}
+
+/// `arcTo`: round the corner at `a` on the way to `b`.
+fn Stroked.corner(mut t: Stroked, tf: svg.Transform, ax: f64, ay: f64, bx: f64, by: f64, r: f64) {
+    if !t.some { t.move_to(tf.apply(ax, ay)) }
+    t.ready(svg.Pt { x: t.at[0], y: t.at[1] })
+    let .Some(back) = tf.invert() else { return }
+    let p: svg.Pt = back.apply(t.at[0], t.at[1])
+    let (ux, uy, vx, vy): (f64, f64, f64, f64) = (p.x - ax, p.y - ay, bx - ax, by - ay)
+    let (lu, lv): (f64, f64) = (std.f64.hypot(ux, uy), std.f64.hypot(vx, vy))
+    let cross: f64 = ux * vy - uy * vx
+    if r == 0.0 || lu < 1e-9 || lv < 1e-9 || cross.abs() <= 1e-9 * lu * lv { t.line_to(tf.apply(ax, ay)); return }
+    let half: f64 = std.f64.acos(std.f64.clamp((ux * vx + uy * vy) / (lu * lv), -1.0, 1.0)) / 2.0
+    let far: f64 = r / std.f64.tan(half)
+    let (sx, sy): (f64, f64) = (ax + ux / lu * far, ay + uy / lu * far)
+    let (ex, ey): (f64, f64) = (ax + vx / lv * far, ay + vy / lv * far)
+    // The middle lies on the line that parts the corner in two.
+    let (mx, my): (f64, f64) = (ux / lu + vx / lv, uy / lu + vy / lv)
+    let lm: f64 = std.f64.hypot(mx, my)
+    let deep: f64 = r / std.f64.sin(half)
+    let (cx, cy): (f64, f64) = (ax + mx / lm * deep, ay + my / lm * deep)
+    t.round(tf, cx, cy, r, r, 0.0, std.f64.atan2(sy - cy, sx - cx), std.f64.atan2(ey - cy, ex - cx), cross > 0.0)
+}
+
+/// Puts a whole path behind, and goes on from the end of that.
+fn Stroked.add(mut t: Stroked, tf: svg.Transform, path: svg.PathBuf) {
+    for c in path.cmds {
+        match c {
+            .Move { x, y } => t.move_to(tf.apply(x, y)),
+            .Line { x, y } => t.line_to(tf.apply(x, y)),
+            .Quad { cx, cy, x, y } => t.arch_to(tf.apply(cx, cy), tf.apply(x, y)),
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => t.bend_to(tf.apply(c1x, c1y), tf.apply(c2x, c2y), tf.apply(x, y)),
+            .Close => t.shut(),
+        }
+    }
+}
+
+/// How often a path goes around a point, and whether the point is on it.
+fn winds(path: svg.PathBuf, x: f64, y: f64) -> (i64, bool) {
+    let lines: Vec<Vec<Leg>> = []
+    let shut: Vec<bool> = []
+    let _ = contours(path, mut lines, mut shut)
+    let times: i64 = 0
+    let on: bool = false
+    for legs in lines {
+        if legs.len() == 0 { continue }
+        let p: [f64; 2] = legs[0].a
+        let start: [f64; 2] = p
+        for l in legs { for i in 1u64..=(if l.flat { 1u64 } else { 24u64 }) { let q: [f64; 2] = if l.flat { l.d } else { before(l, i.to_f64() / 24.0).d }; passes(p, q, x, y, mut times, mut on); p = q } }
+        passes(p, start, x, y, mut times, mut on)
+    }
+    (times, on)
+}
+
+priv fn passes(p: [f64; 2], q: [f64; 2], x: f64, y: f64, mut times: i64, mut on: bool) {
+    let side: f64 = (q[0] - p[0]) * (y - p[1]) - (x - p[0]) * (q[1] - p[1])
+    if side.abs() <= 1e-3 * std.f64.hypot(q[0] - p[0], q[1] - p[1]) && x >= std.f64.min(p[0], q[0]) - 1e-3 && x <= std.f64.max(p[0], q[0]) + 1e-3 && y >= std.f64.min(p[1], q[1]) - 1e-3 && y <= std.f64.max(p[1], q[1]) + 1e-3 { on = true }
+    if p[1] <= y { if q[1] > y && side > 0.0 { times += 1 } } else if q[1] <= y && side < 0.0 { times -= 1 }
+}
+
+/// A path without the pieces that go nowhere, and without lines of which nothing is left: those are not drawn on a canvas, whatever their ends.
+priv fn pruned(path: svg.PathBuf) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(path.cmds.len())
+    let (at, from): ([f64; 2], [f64; 2]) = ([0.0, 0.0], [0.0, 0.0])
+    // A start is only put in once there is something after it.
+    let waits: bool = true
+    for c in path.cmds {
+        let to: [f64; 2] = match c { .Move { x, y } | .Line { x, y } => [x, y], .Quad { cx: _, cy: _, x, y } => [x, y], .Cubic { c1x: _, c1y: _, c2x: _, c2y: _, x, y } => [x, y], .Close => from }
+        let still: bool = to[0] == at[0] && to[1] == at[1] && (match c {
+            .Quad { cx, cy, .. } => cx == at[0] && cy == at[1], .Cubic { c1x, c1y, c2x, c2y, .. } => c1x == at[0] && c1y == at[1] && c2x == at[0] && c2y == at[1], _ => true })
+        if c is .Move { .. } { at = to; from = to; waits = true; continue }
+        if c == .Close { if !waits { out.close(); waits = true }; at = from; continue }
+        if still { continue }
+        if waits { out.move_to(at[0], at[1]); waits = false }
+        out.cmds.push(c)
+        at = to
+    }
+    out
+}
+
+/// The outline of a line along `path`, which is in pixels of the canvas; the pen makes it as wide as it is in the measures of the script.
+@inline(never)
+fn Slate.widened(mut s: Slate, path: svg.PathBuf) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(64)
+    let .Some(back) = s.pen.tf.invert() else { return out }
+    let own: svg.PathBuf = pruned(path)
+    bend(mut own, 0, back)
+    let scale: f64 = s.pen.tf.max_scale()
+    if !(scale > 0.0) || !scale.is_finite() { return out }
+    let fine: f64 = 0.1 / scale
+    if s.pen.dash.len() > 0 {
+        let lines: Vec<Vec<Leg>> = []
+        let shut: Vec<bool> = []
+        let whole: f64 = contours(own, mut lines, mut shut)
+        let steps: Vec<f64> = s.pen.dash.clone()
+        let sum: f64 = 0.0
+        for v in steps { sum += v }
+        if sum > 0.0 && whole.is_finite() && whole / sum * (steps.len() / 2).to_f64() < 200_000.0 {
+            let cutting: svg.PathBuf = svg.path_buf_new(64)
+            let left: u64 = 300_000
+            let dot: f64 = if s.pen.how.cap == .Butt { 0.0 } else { s.pen.how.width * 0.02 }
+            for k in 0..lines.len() { cut(lines[k], shut[k], steps, s.pen.dash_from - std.f64.floor(s.pen.dash_from / sum) * sum, dot, mut left, mut cutting) }
+            own = move cutting
+        }
+    }
+    widen(own, s.pen.how, fine, mut out)
+    bend(mut out, 0, s.pen.tf)
+    out
+}
+
+// ── ink ─────────────────────────────────────────────────────────────────────────────────────
+
+/// A picture to draw: its pixels, the box they go in, and that box on the canvas.
+struct Shot { cv: svg.Canvas, box: [f64; 4], tf: svg.Transform }
+
+/// Whether a way to mix changes the canvas where nothing is drawn too.
+priv fn reaches_out(mode: str) -> bool { mode is "source-in" | "source-out" | "destination-in" | "destination-atop" | "copy" | "clear" }
+
+/// Fills `path`, which is in pixels of the canvas, by the pen. `tiles` are the pixels of a pattern, and `shot` a picture instead of ink.
+fn Slate.ink(mut s: Slate, path: svg.PathBuf, rule: svg.FillRule, wash: Wash, tiles: Option<svg.Canvas>, shot: Option<Shot>) {
+    if s.cv.width == 0 || s.cv.height == 0 { return }
+    let still: svg.Transform = svg.tf_identity()
+    let a: Area = common_area(touched(path, still, s.cv), s.pen.cut)
+    // An area that is empty has its sides the wrong way around.
+    let empty: bool = no_area(a) || path.is_empty()
+    let shaded: bool = s.pen.shade.a > 0.0 && (s.pen.blur > 0.0 || s.pen.shift[0] != 0.0 || s.pen.shift[1] != 0.0) && s.pen.mode != "copy"
+    if empty && !reaches_out(s.pen.mode) && !shaded && s.pen.filters.len() == 0 { return }
+    if wash is .Flat(c) && shot is .None && !shaded && s.pen.filters.len() == 0 && s.pen.mode == "source-over" && s.pen.clip == 0 && fits_in(touched(path, still, s.cv), s.pen.cut) {
+        svg.raster_fill_solid(mut s.cv, path, still, rule, packed(Color { a: c.a * s.pen.alpha, ..c }), mut s.art.sc)
+        return
+    }
+    if shaded { s.shadow(path, rule, wash, tiles, shot) }
+    let layer: svg.Canvas = s.art.empty(s.cv)
+    let used: Area = touched(path, still, s.cv)
+    if !empty || s.pen.filters.len() > 0 {
+        pour_wash(mut layer, mut s.art, path, still, rule, wash, tiles, shot, s.pen)
+        if s.pen.filters.len() > 0 {
+            used = spread_area(s.pen.filters, still, if no_area(used) { Area { x0: 0, y0: 0, x1: s.cv.width, y1: s.cv.height } } else { used }, s.cv)
+            filter(mut layer, used, s.pen.filters, false)
+        }
+    }
+    s.settle(layer, common_area(used, s.pen.cut))
+    if !no_area(used) { wipe(mut layer, used) }
+    s.art.spare.push(move layer)
+}
+
+/// What two areas have in common; one that is empty when that is nothing.
+priv fn common_area(a: Area, b: Area) -> Area { Area { x0: std.num.max(a.x0, b.x0), y0: std.num.max(a.y0, b.y0), x1: std.num.min(a.x1, b.x1), y1: std.num.min(a.y1, b.y1) } }
+
+priv fn fits_in(a: Area, b: Area) -> bool { no_area(a) || (a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1) }
+
+/// Puts ink on a canvas that `tf` leads to.
+@inline(never)
+priv fn pour_wash(mut cv: svg.Canvas, mut art: Art, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, wash: Wash, tiles: Option<svg.Canvas>, shot: Option<Shot>, pen: Quill) {
+    let a: Area = touched(path, tf, cv)
+    if no_area(a) || path.is_empty() { return }
+    if wash is .Flat(c) && shot is .None { svg.raster_fill_solid(mut cv, path, tf, rule, packed(Color { a: c.a * pen.alpha, ..c }), mut art.sc); return }
+    let mask: svg.Canvas = art.empty(cv)
+    svg.raster_fill_solid(mut mask, path, tf, rule, 0xFFFFFFFF, mut art.sc)
+    let by: u32 = byte_of(pen.alpha)
+    if shot is .Some(x) {
+        if svg.tf_mul(tf, x.tf).invert() is .Some(back) { pour_picture(mut cv, mask, a, x.cv, x.box, [0.0, 0.0], true, back, !pen.smooth) }
+    } else if svg.tf_mul(tf, pen.tf).invert() is .Some(back) {
+        match wash {
+            .Ramp(r) => pour(mut cv, mask, a, r, [0.0, 0.0], back),
+            .Round(g, at) => pour_round(mut cv, mask, a, g, at, back, 255),
+            .Tiles(_, across, down, own) => {
+                if own.invert() is .Some(into) { if tiles is .Some(t) { if t.width > 0 && t.height > 0 { pour_picture(mut cv, mask, a, t, [0.0, 0.0, t.width.to_f64(), t.height.to_f64()], [if across { t.width.to_f64() } else { 0.0 }, if down { t.height.to_f64() } else { 0.0 }], false, svg.tf_mul(into, back), !pen.smooth) } } }
+            },
+            .Flat(_) | .Nothing => {},
+        }
+    }
+    if by < 255 { for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut cv, x, y, dim(px_at(cv, x, y), by)) } } }
+    wipe(mut mask, a)
+    art.spare.push(move mask)
+}
+
+/// The shadow of what is drawn. It is made on a canvas of its own that is as much wider as the blur reaches, so what is beside the canvas counts too.
+@inline(never)
+priv fn Slate.shadow(mut s: Slate, path: svg.PathBuf, rule: svg.FillRule, wash: Wash, tiles: Option<svg.Canvas>, shot: Option<Shot>) {
+    let b: svg.BBox = svg.path_bbox(path)
+    if !b.valid || s.pen.shift[0].abs() > 1e6 || s.pen.shift[1].abs() > 1e6 { return }
+    let sigma: f64 = std.f64.min(s.pen.blur, 500.0) / 2.0
+    let far: f64 = std.f64.ceil(sigma * 3.0) + 1.0
+    let (w, h): (f64, f64) = (s.cv.width.to_f64(), s.cv.height.to_f64())
+    let (x0, y0): (f64, f64) = (std.f64.max(-far, std.f64.floor(b.min_x + s.pen.shift[0] - far)), std.f64.max(-far, std.f64.floor(b.min_y + s.pen.shift[1] - far)))
+    let (x1, y1): (f64, f64) = (std.f64.min(w + far, std.f64.ceil(b.max_x + s.pen.shift[0] + far)), std.f64.min(h + far, std.f64.ceil(b.max_y + s.pen.shift[1] + far)))
+    if !(x1 > x0) || !(y1 > y0) { return }
+    let (sw, sh): (u64, u64) = ((x1 - x0).to_u64(), (y1 - y0).to_u64())
+    let made: Option<svg.Canvas> = try svg.canvas_try_new(sw, sh)
+    let .Some(own) = move made else { return }
+    let art: Art = new_art(sw, sh)
+    pour_wash(mut own, mut art, path, svg.tf_translate(s.pen.shift[0] - x0, s.pen.shift[1] - y0), rule, wash, tiles, shot, s.pen)
+    let all: Area = Area { x0: 0, y0: 0, x1: sw, y1: sh }
+    let v: Vec<f32> = read_alpha(own, all)
+    if sigma > 0.0 { v = blur(v, sw, sh, sigma, false) }
+    let ink: u32 = packed(s.pen.shade)
+    let layer: svg.Canvas = s.art.empty(s.cv)
+    let a: Area = area_of(x0, y0, x1, y1, s.cv.width, s.cv.height)
+    if !no_area(a) {
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+            let m: u32 = near_byte(v[(y.to_f64() - y0).to_u64() * sw + (x.to_f64() - x0).to_u64()])
+            if m > 0 { px_put(mut layer, x, y, dim(ink, m)) }
+        } }
+        s.settle(layer, common_area(a, s.pen.cut))
+        wipe(mut layer, a)
+    }
+    s.art.spare.push(move layer)
+}
+
+/// Mixes a layer with the canvas, where the clip lets it. `a` is where the layer has something.
+priv fn Slate.settle(mut s: Slate, layer: svg.Canvas, a: Area) {
+    let mode: str = s.pen.mode.clone()
+    let area: Area = if reaches_out(mode) { s.pen.cut } else { a }
+    if no_area(area) { return }
+    let (plain, clip): (bool, u64) = (mode == "source-over", s.pen.clip)
+    let which: u32 = match mode { "source-in" => 1, "source-out" => 2, "source-atop" => 3, "destination-over" => 4, "destination-in" => 5, "destination-out" => 6, "destination-atop" => 7, "xor" => 8, "lighter" => 9, "copy" => 10, "clear" => 11, _ => 0 }
+    for y in area.y0..area.y1 { for x in area.x0..area.x1 {
+        let m: u32 = if clip == 0 { 255 } else { px_at(s.clips[clip - 1], x, y) >> 24 }
+        if m == 0 { continue }
+        let p: u32 = px_at(layer, x, y)
+        if p == 0 && which == 0 { continue }
+        let d: u32 = px_at(s.cv, x, y)
+        if plain { px_put(mut s.cv, x, y, over(d, dim(p, m))); continue }
+        let (pa, da): (u32, u32) = (p >> 24, d >> 24)
+        let r: u32 = match which {
+            0 => blended_px(d, p, mode), 1 => dim(p, da), 2 => dim(p, 255 - da), 3 => summed(dim(p, da), dim(d, 255 - pa)), 4 => over(p, d), 5 => dim(d, pa), 6 => dim(d, 255 - pa),
+            7 => summed(dim(d, pa), dim(p, 255 - da)), 8 => summed(dim(p, 255 - da), dim(d, 255 - pa)), 9 => summed(p, d), 10 => p, _ => 0u32,
+        }
+        px_put(mut s.cv, x, y, if m == 255 { r } else { summed(dim(r, m), dim(d, 255 - m)) })
+    } }
+    if s.solid { s.harden(area) }
+}
+
+/// A canvas without see-through pixels stays that way.
+fn Slate.harden(mut s: Slate, a: Area) { for y in a.y0..a.y1 { for x in a.x0..a.x1 { let v: u32 = px_at(s.cv, x, y); if v >> 24 != 255 { px_put(mut s.cv, x, y, over(0xFF000000, v)) } } } }
+
+/// Nothing is drawn outside of `path` from now on.
+fn Slate.keep_to(mut s: Slate, path: svg.PathBuf, rule: svg.FillRule) {
+    if s.cv.width == 0 || s.cv.height == 0 { return }
+    let a: Area = common_area(touched(path, svg.tf_identity(), s.cv), s.pen.cut)
+    if path.is_empty() || no_area(a) { s.pen.cut = Area { x0: 0, y0: 0, x1: 0, y1: 0 }; return }
+    let mask: svg.Canvas = svg.Canvas { width: s.cv.width, height: s.cv.height, pixels: Vec.filled<u8>(s.cv.width * s.cv.height * 4, 0) }
+    svg.raster_fill_solid(mut mask, path, svg.tf_identity(), rule, 0xFFFFFFFF, mut s.art.sc)
+    if s.pen.clip > 0 { keep_masked(mut mask, s.clips[s.pen.clip - 1], a) }
+    s.pen.cut = a
+    // Most clips are boxes on whole pixels, which need no canvas to go by.
+    let whole: bool = true
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 { if px_at(mask, x, y) >> 24 != 255 { whole = false; break } }; if !whole { break } }
+    let shared: bool = false
+    for k in s.kept { if k.clip == s.pen.clip { shared = true } }
+    if whole { s.pen.clip = 0; return }
+    if s.pen.clip > 0 && !shared { s.clips[s.pen.clip - 1] = move mask; return }
+    s.clips.push(move mask)
+    s.pen.clip = s.clips.len()
+}
+
+/// Makes a box of the canvas empty, as `clearRect` does.
+fn Slate.erase(mut s: Slate, path: svg.PathBuf) {
+    if s.cv.width == 0 || s.cv.height == 0 { return }
+    let a: Area = common_area(touched(path, svg.tf_identity(), s.cv), s.pen.cut)
+    if no_area(a) { return }
+    let mask: svg.Canvas = s.art.empty(s.cv)
+    svg.raster_fill_solid(mut mask, path, svg.tf_identity(), .NonZero, 0xFFFFFFFF, mut s.art.sc)
+    if s.pen.clip > 0 { keep_masked(mut mask, s.clips[s.pen.clip - 1], a) }
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 { let m: u32 = px_at(mask, x, y) >> 24; if m > 0 { px_put(mut s.cv, x, y, dim(px_at(s.cv, x, y), 255 - m)) } } }
+    wipe(mut mask, touched(path, svg.tf_identity(), s.cv))
+    s.art.spare.push(move mask)
+    if s.solid { s.harden(a) }
+}
+
+/// A box with four corners by `tf`.
+fn box_through(tf: svg.Transform, x: f64, y: f64, w: f64, h: f64) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(5)
+    let p: svg.Pt = tf.apply(x, y)
+    out.move_to(p.x, p.y)
+    for q in [tf.apply(x + w, y), tf.apply(x + w, y + h), tf.apply(x, y + h)] { out.line_to(q.x, q.y) }
+    out.close()
+    out
+}
+
+// ── what a gradient or a picture gives ──────────────────────────────────────────────────────
+
+/// A gradient by its numbers: `linear` x0 y0 x1 y1, `radial` x0 y0 r0 x1 y1 r1, `conic` angle x y. The stops are in order.
+fn wash_of(kind: str, v: [f64], at: Vec<f64>, inks: Vec<Color>) -> Wash {
+    if at.len() == 0 { return .Nothing }
+    let places: Vec<f64> = at.clone()
+    let colors: Vec<Color> = inks.clone()
+    if at.len() == 1 { places.push(at[0]); colors.push(inks[0]) }
+    let mix: Vec<u32> = []
+    for i in 1..places.len() { for k in 0..=STEPS { mix.push(packed(between_stops(false, colors[i - 1], colors[i], k.to_f64() / STEPS.to_f64()))) } }
+    if kind == "radial" {
+        if v[0] == v[3] && v[1] == v[4] && v[2] == v[5] { return .Nothing }
+        return .Round(Pour { node: NO_NODE, round: true, at: move places, line: svg.linear_gradient_new(svg.span_empty()), colors: move mix }, [v[3], v[4], v[5], v[0], v[1], v[2]])
+    }
+    let far: f64 = 1e9
+    let one: Ramp = Ramp { kind: kind.clone(), repeat: false, at: move places, colors: move mix, x: -far, y: -far, w: 2.0 * far, h: 2.0 * far, cx: v[1], cy: v[2 % v.len], dx: v[0] / 2.0 / std.f64.PI + 0.25, dy: 0.0 }
+    if kind == "linear" {
+        let (dx, dy): (f64, f64) = (v[2] - v[0], v[3] - v[1])
+        let long: f64 = dx * dx + dy * dy
+        if long == 0.0 { return .Nothing }
+        one.cx = (v[0] + v[2]) / 2.0
+        one.cy = (v[1] + v[3]) / 2.0
+        one.dx = dx / long
+        one.dy = dy / long
+    }
+    .Ramp(move one)
+}
+
+/// A part of a canvas as one of its own. What lies outside is left out.
+fn cropped(c: svg.Canvas, x: u64, y: u64, w: u64, h: u64) -> svg.Canvas {
+    let out: svg.Canvas = svg.Canvas { width: w, height: h, pixels: Vec.filled<u8>(w * h * 4, 0) }
+    for k in 0..h { if y + k < c.height { for i in 0..w { if x + i < c.width { px_put(mut out, i, k, px_at(c, x + i, y + k)) } } } }
+    out
+}
+
+/// Pixels as scripts see them: red, green, blue as they are, whatever shines through.
+fn straight_bytes(c: svg.Canvas, x: i64, y: i64, w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(w * h * 4, 0)
+    for k in 0..h {
+        let sy: i64 = y + k.to_i64()
+        if sy < 0 || sy >= c.height.to_i64() { continue }
+        for i in 0..w {
+            let sx: i64 = x + i.to_i64()
+            if sx < 0 || sx >= c.width.to_i64() { continue }
+            let v: u32 = px_at(c, sx.to_u64(), sy.to_u64())
+            let a: u32 = v >> 24
+            if a == 0 { continue }
+            let at: u64 = (k * w + i) * 4
+            for z in 0u64..3 { let p: u32 = v >> (8 * z).to_u32() & 255; out[at + z] = (if a == 255 { p } else { std.num.min((p * 255 + a / 2) / a, 255u32) }).to_u8() }
+            out[at + 3] = a.to_u8()
+        }
+    }
+    out
+}
+
+/// Writes such pixels, `w` in a row, at `x`, `y`; only those from `part` on: x, y, width and height in them.
+fn put_bytes(mut c: svg.Canvas, data: Vec<u8>, w: u64, x: i64, y: i64, part: [u64; 4]) {
+    for k in part[1]..part[1] + part[3] {
+        let ty: i64 = y + k.to_i64()
+        if ty < 0 || ty >= c.height.to_i64() { continue }
+        for i in part[0]..part[0] + part[2] {
+            let tx: i64 = x + i.to_i64()
+            let at: u64 = (k * w + i) * 4
+            if tx < 0 || tx >= c.width.to_i64() || at + 4 > data.len() { continue }
+            let a: u32 = data[at + 3].to_u32()
+            px_put(mut c, tx.to_u64(), ty.to_u64(), dim(data[at].to_u32() | data[at + 1].to_u32() << 8 | data[at + 2].to_u32() << 16 | 0xFF000000, a) & 0xFFFFFF | a << 24)
+        }
+    }
+}
+
+// ── text ────────────────────────────────────────────────────────────────────────────────────
+
+/// A line of text on the way: its glyphs from left to right, how wide they are, and where its frames start.
+struct Worded { cells: Vec<Cell>, w: f64, rtl: bool, frames: u64, styles: u64 }
+
+/// Shapes a text. What this leaves in `f` goes with `drop_line`.
+@inline(never)
+fn shape_words(mut f: Flow, d: Dom, s: Style, text: str) -> Worded {
+    let out: Worded = Worded { cells: [], w: 0.0, rtl: s.text.rtl, frames: f.frames.len(), styles: f.styles.len() }
+    if f.fonts.len() == 0 { f.css.say(0, "there are no fonts, so a canvas shows no text"); return out }
+    let style: u32 = add_style(mut f, s.clone())
+    let root: u32 = add_frame(mut f, 0, .Inline, style, NO_NODE)
+    let frame: u32 = add_frame(mut f, 0, .Text, style, root)
+    f.frames[frame.to_u64()].text = text.clone()
+    let row: Row = Row { gap: false }
+    gather_text(f, frame, mut row)
+    pick_fonts(f, mut row.steps)
+    check_text(mut f, d, frame)
+    if row.both || s.text.rtl { let _ = set_levels(f, root, mut row.steps) }
+    set_scripts(mut row.steps)
+    let cells: Vec<Cell> = [c for c in shape_steps(d, mut f, row.steps) if c.kind is .Glyph | .Space]
+    for i in drawn_order([c.level for c in cells]) { out.cells.push(cells[i]); out.w += cells[i].w }
+    out
+}
+
+fn drop_line(mut f: Flow, w: Worded) { f.frames.truncate(w.frames); f.styles.truncate(w.styles); f.faces.truncate(w.styles) }
+
+/// The outlines of its letters with the text starting at `x` and `y`, in pixels of the canvas.
+fn words_outline(f: Flow, w: Worded, tf: svg.Transform, x: f64, y: f64) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(256)
+    let at: f64 = x
+    // Without a turn the line stands on a whole pixel and every letter on a quarter of one, as in Chromium; on its side it is the same the other way.
+    // The first `add_letter` does, the other is done here.
+    if tf.a != 0.0 || tf.d != 0.0 {
+        for c in w.cells { add_letter(f, tf, Put { cell: c, span: 0, x: at, y, turn: 0.0 }, mut out); at += c.w }
+        bend(mut out, 0, tf)
+        return out
+    }
+    for c in w.cells {
+        let from: u64 = out.cmds.len()
+        add_letter(f, tf, Put { cell: c, span: 0, x: at, y, turn: 0.0 }, mut out)
+        bend(mut out, from, tf)
+        let p: svg.Pt = tf.apply(at + c.dx, y - c.dy)
+        let (dx, dy): (f64, f64) = (std.f64.round(p.x) - p.x, std.f64.floor(p.y * 4.0 + 0.5) / 4.0 - p.y)
+        if dx != 0.0 || dy != 0.0 { bend(mut out, from, svg.Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: dx, f: dy }) }
+        at += c.w
+    }
+    out
+}
+
+/// Where the baseline goes when `y` is where a script wants the text, from the line it names: how far down.
+fn below_line(f: Flow, style: u32, base: str) -> f64 {
+    let size: f64 = f.styles[style.to_u64()].text.size
+    if f.fonts.len() == 0 { return 0.0 }
+    let (up, down, _): (f64, f64, f64) = font_box(f, f.faces[style.to_u64()], size)
+    let (over, under): (f64, f64) = em_parts(f, style)
+    match base { "top" => over, "hanging" => up * 0.8, "middle" => (over - under) / 2.0, "bottom" => -under, "ideographic" => -down, _ => 0.0 }
+}
+
+/// The size of the font, parted in what is above and below the line as the font parts its own height.
+fn em_parts(f: Flow, style: u32) -> (f64, f64) {
+    let size: f64 = f.styles[style.to_u64()].text.size
+    if f.fonts.len() == 0 { return (0.0, 0.0) }
+    let one: view Font = f.fonts[f.faces[style.to_u64()].to_u64()]
+    let over: f64 = if one.ascent + one.descent > 0.0 { size * one.ascent / (one.ascent + one.descent) } else { size }
+    (over, size - over)
+}

@@ -1,0 +1,192 @@
+/// Lines made as wide as they are drawn: the outline around a path. The `svg` package has one of its own, but that goes by the short straight
+/// pieces it cuts a curve in: the ends of a curved line came out turned, and a line wider than its bend is tight fell apart on the inside.
+namespace leech
+
+/// A point of the line with the direction to the left of it, coming in and going out. They differ in a corner.
+@derive(Copy)
+priv struct Bead { priv x: f64, priv y: f64, priv ix: f64, priv iy: f64, priv ox: f64, priv oy: f64, priv round: bool = false }
+
+/// More points than this in one outline are left out.
+priv const MOST_BEADS: u64 = 4_000_000
+
+/// Adds the outline of a line along `src` to `out`, for filling with every layer counted. It is at most `tol` off.
+priv fn widen(src: svg.PathBuf, st: svg.StrokeStyle, tol: f64, mut out: svg.PathBuf) {
+    let hw: f64 = st.width * 0.5
+    if !(hw > 0.0) || !hw.is_finite() || !(tol > 0.0) { return }
+    // How far a direction may turn from one point to the next.
+    let step: f64 = std.f64.clamp(2.0 * std.f64.acos(std.f64.clamp(1.0 - tol / hw, -1.0, 1.0)), 0.02, 0.6)
+    let line: Vec<Bead> = []
+    let start: [f64; 2] = [0.0, 0.0]
+    let at: [f64; 2] = [0.0, 0.0]
+    // Whether the pen has been put down, and whether it went anywhere, if only to where it was.
+    let (down, some): (bool, bool) = (false, false)
+    for c in src.cmds {
+        if out.cmds.len() > MOST_BEADS { return }
+        match c {
+            .Move { x, y } => {
+                if down && some { end_line(mut line, at, false, st, hw, step, mut out) }
+                line.clear()
+                start = [x, y]
+                at = start
+                down = x.is_finite() && y.is_finite()
+                some = false
+            },
+            .Line { x, y } => if down && x.is_finite() && y.is_finite() { straight_on(mut line, at, [x, y]); at = [x, y]; some = true },
+            .Quad { cx, cy, x, y } => if down && (cx + cy + x + y).is_finite() {
+                let (a, b): ([f64; 2], [f64; 2]) = ([at[0] + (cx - at[0]) * 2.0 / 3.0, at[1] + (cy - at[1]) * 2.0 / 3.0], [x + (cx - x) * 2.0 / 3.0, y + (cy - y) * 2.0 / 3.0])
+                curve_on(mut line, [at, a, b, [x, y]], tol, step)
+                at = [x, y]
+                some = true
+            },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => if down && (c1x + c1y + c2x + c2y + x + y).is_finite() { curve_on(mut line, [at, [c1x, c1y], [c2x, c2y], [x, y]], tol, step); at = [x, y]; some = true },
+            .Close => {
+                if down { straight_on(mut line, at, start); end_line(mut line, start, true, st, hw, step, mut out) }
+                line.clear()
+                at = start
+                some = false
+            },
+        }
+    }
+    if down && some { end_line(mut line, at, false, st, hw, step, mut out) }
+}
+
+/// Puts a point behind the line, where `n` is the direction to its left.
+priv fn bead_on(mut line: Vec<Bead>, p: [f64; 2], n: [f64; 2]) { line.push(Bead { x: p[0], y: p[1], ix: n[0], iy: n[1], ox: n[0], oy: n[1] }) }
+
+/// Leaves the last point of the line in direction `n`, or starts it there.
+priv fn leave(mut line: Vec<Bead>, p: [f64; 2], n: [f64; 2]) { if line.len() == 0 { bead_on(mut line, p, n) } else { let k: u64 = line.len() - 1; line[k].ox = n[0]; line[k].oy = n[1] } }
+
+priv fn straight_on(mut line: Vec<Bead>, a: [f64; 2], b: [f64; 2]) {
+    let .Some(n) = left_of([b[0] - a[0], b[1] - a[1]], 1.0 + a[0].abs() + a[1].abs()) else { return }
+    leave(mut line, a, n)
+    bead_on(mut line, b, n)
+}
+
+/// What points to the left of a direction, one long; nothing for one that goes nowhere.
+priv fn left_of(d: [f64; 2], size: f64) -> Option<[f64; 2]> {
+    let long: f64 = std.f64.hypot(d[0], d[1])
+    if !(long > 1e-12 * size) || !long.is_finite() { return .None }
+    .Some([-d[1] / long, d[0] / long])
+}
+
+/// Where a curve is at `t`, and what is to its left there.
+priv fn bend_at(c: [[f64; 2]; 4], t: f64, size: f64) -> ([f64; 2], [f64; 2]) {
+    let u: f64 = 1.0 - t
+    let p: [f64; 2] = [0.0, 0.0]
+    let d: [f64; 2] = [0.0, 0.0]
+    for k in 0u64..2 {
+        p[k] = u * u * u * c[0][k] + 3.0 * u * u * t * c[1][k] + 3.0 * u * t * t * c[2][k] + t * t * t * c[3][k]
+        d[k] = u * u * (c[1][k] - c[0][k]) + 2.0 * u * t * (c[2][k] - c[1][k]) + t * t * (c[3][k] - c[2][k])
+    }
+    if left_of(d, size * 1e3) is .Some(n) { return (p, n) }
+    // Points that lie on each other give no direction at the ends: the next one along does.
+    let q: [f64; 2] = if t < 0.5 { let near: [f64; 2] = c[2]; if near[0] != c[0][0] || near[1] != c[0][1] { [near[0] - c[0][0], near[1] - c[0][1]] } else { [c[3][0] - c[0][0], c[3][1] - c[0][1]] } } else { let near: [f64; 2] = c[1]; if near[0] != c[3][0] || near[1] != c[3][1] { [c[3][0] - near[0], c[3][1] - near[1]] } else { [c[3][0] - c[0][0], c[3][1] - c[0][1]] } }
+    (p, left_of(q, size) ?? [0.0, 1.0])
+}
+
+priv fn curve_on(mut line: Vec<Bead>, c: [[f64; 2]; 4], tol: f64, step: f64) {
+    let size: f64 = 1.0 + c[0][0].abs() + c[0][1].abs()
+    let far: f64 = 0.0
+    for k in 1u64..4 { far = std.f64.max(far, std.f64.hypot(c[k][0] - c[0][0], c[k][1] - c[0][1])) }
+    if !(far > 1e-12 * size) { return }
+    let (p0, n0): ([f64; 2], [f64; 2]) = bend_at(c, 0.0, size)
+    let (p1, n1): ([f64; 2], [f64; 2]) = bend_at(c, 1.0, size)
+    leave(mut line, p0, n0)
+    let least: f64 = std.f64.cos(step)
+    // Parts still to do, the next one last: where it ends, and how often it was halved.
+    let todo: Vec<(f64, [f64; 2], [f64; 2], u32)> = [(1.0, p1, n1, 0)]
+    let (t, p, n): (f64, [f64; 2], [f64; 2]) = (0.0, p0, n0)
+    while todo.len() > 0 {
+        let (to, q, m, deep): (f64, [f64; 2], [f64; 2], u32) = todo[todo.len() - 1]
+        let half: f64 = (t + to) / 2.0
+        let (h, hn): ([f64; 2], [f64; 2]) = bend_at(c, half, size)
+        let off: f64 = std.f64.hypot(h[0] - (p[0] + q[0]) / 2.0, h[1] - (p[1] + q[1]) / 2.0)
+        let turned: f64 = n[0] * m[0] + n[1] * m[1]
+        let fine: bool = off <= tol && turned >= least && n[0] * hn[0] + n[1] * hn[1] >= least
+        if !fine && deep < 12 && line.len() < MOST_BEADS { todo[todo.len() - 1] = (to, q, m, deep + 1); todo.push((half, h, hn, deep + 1)); continue }
+        // Where a curve turns on the spot it goes round.
+        if turned < 0.8 { let k: u64 = line.len() - 1; line[k].ox = m[0]; line[k].oy = m[1]; line[k].round = true }
+        bead_on(mut line, q, m)
+        t = to
+        p = q
+        n = m
+        todo.truncate(todo.len() - 1)
+    }
+}
+
+/// Goes from direction `a` to `b` around a point, by steps of at most `step`; neither end is put in.
+priv fn fan(mut side: Vec<svg.Pt>, x: f64, y: f64, a: [f64; 2], sweep: f64, hw: f64, step: f64) {
+    let n: u64 = std.f64.ceil(sweep.abs() / step).to_u64()
+    let from: f64 = std.f64.atan2(a[1], a[0])
+    for k in 1..n { let w: f64 = from + sweep * k.to_f64() / n.to_f64(); side.push(svg.Pt { x: x + hw * std.f64.cos(w), y: y + hw * std.f64.sin(w) }) }
+}
+
+/// Both sides of a point. In a corner the outside is joined as asked, and the inside goes by the point itself.
+priv fn around_bead(b: Bead, st: svg.StrokeStyle, hw: f64, step: f64, mut left: Vec<svg.Pt>, mut right: Vec<svg.Pt>) {
+    let (cross, dot): (f64, f64) = (b.ix * b.oy - b.iy * b.ox, b.ix * b.ox + b.iy * b.oy)
+    if dot > 0.0 && cross.abs() < 0.004 {
+        left.push(svg.Pt { x: b.x + b.ox * hw, y: b.y + b.oy * hw })
+        right.push(svg.Pt { x: b.x - b.ox * hw, y: b.y - b.oy * hw })
+        return
+    }
+    // The left is outside when the line turns to the other side.
+    let by: f64 = if cross > 0.0 { -hw } else { hw }
+    let outer: Vec<svg.Pt> = [svg.Pt { x: b.x + b.ix * by, y: b.y + b.iy * by }]
+    let inner: [svg.Pt; 3] = [svg.Pt { x: b.x - b.ix * by, y: b.y - b.iy * by }, svg.Pt { x: b.x, y: b.y }, svg.Pt { x: b.x - b.ox * by, y: b.y - b.oy * by }]
+    if b.round || st.join is .Round { fan(mut outer, b.x, b.y, if by < 0.0 { [-b.ix, -b.iy] } else { [b.ix, b.iy] }, (if by < 0.0 { 1.0 } else { -1.0 }) * std.f64.atan2(cross.abs(), dot), hw, step) }
+    else if st.join is .Miter && 2.0 <= st.miter_limit * st.miter_limit * (1.0 + dot) && 1.0 + dot > 1e-9 { let k: f64 = by / (1.0 + dot); outer.push(svg.Pt { x: b.x + (b.ix + b.ox) * k, y: b.y + (b.iy + b.oy) * k }) }
+    outer.push(svg.Pt { x: b.x + b.ox * by, y: b.y + b.oy * by })
+    if cross > 0.0 { for p in outer { right.push(p) }; for p in inner { left.push(p) } } else { for p in outer { left.push(p) }; for p in inner { right.push(p) } }
+}
+
+/// The end of a line at `b`, which goes on in the direction with `n` to its left: from the left side to the right one.
+priv fn cap_on(mut side: Vec<svg.Pt>, x: f64, y: f64, n: [f64; 2], st: svg.StrokeStyle, hw: f64, step: f64) {
+    match st.cap {
+        .Butt => {},
+        .Square => { let (dx, dy): (f64, f64) = (n[1] * hw, -n[0] * hw); side.push(svg.Pt { x: x + n[0] * hw + dx, y: y + n[1] * hw + dy }); side.push(svg.Pt { x: x - n[0] * hw + dx, y: y - n[1] * hw + dy }) },
+        .Round => fan(mut side, x, y, n, -std.f64.PI, hw, step),
+    }
+}
+
+priv fn end_line(mut line: Vec<Bead>, at: [f64; 2], closed: bool, st: svg.StrokeStyle, hw: f64, step: f64, mut out: svg.PathBuf) {
+    let n: u64 = line.len()
+    let left: Vec<svg.Pt> = []
+    let right: Vec<svg.Pt> = []
+    if n < 2 {
+        // A line that goes nowhere is only its two ends.
+        if st.cap is .Butt { return }
+        left.push(svg.Pt { x: at[0], y: at[1] + hw })
+        cap_on(mut left, at[0], at[1], [0.0, 1.0], st, hw, step)
+        left.push(svg.Pt { x: at[0], y: at[1] - hw })
+        cap_on(mut left, at[0], at[1], [0.0, -1.0], st, hw, step)
+        loop_out(left, false, mut out)
+        return
+    }
+    if closed {
+        // The last point is the first one again.
+        let last: Bead = line[n - 1]
+        line[0].ix = last.ix
+        line[0].iy = last.iy
+        for k in 0..n - 1 { around_bead(line[k], st, hw, step, mut left, mut right) }
+        loop_out(left, false, mut out)
+        loop_out(right, true, mut out)
+        return
+    }
+    line[0].ix = line[0].ox
+    line[0].iy = line[0].oy
+    line[n - 1].ox = line[n - 1].ix
+    line[n - 1].oy = line[n - 1].iy
+    for b in line { around_bead(b, st, hw, step, mut left, mut right) }
+    let (a, z): (Bead, Bead) = (line[0], line[n - 1])
+    cap_on(mut left, z.x, z.y, [z.ix, z.iy], st, hw, step)
+    for k in 0..right.len() { left.push(right[right.len() - 1 - k]) }
+    cap_on(mut left, a.x, a.y, [-a.ox, -a.oy], st, hw, step)
+    loop_out(left, false, mut out)
+}
+
+priv fn loop_out(points: Vec<svg.Pt>, back: bool, mut out: svg.PathBuf) {
+    let n: u64 = points.len()
+    if n < 3 || out.cmds.len() + n > MOST_BEADS { return }
+    for k in 0..n { let p: svg.Pt = points[if back { n - 1 - k } else { k }]; if k == 0 { out.move_to(p.x, p.y) } else { out.line_to(p.x, p.y) } }
+    out.close()
+}

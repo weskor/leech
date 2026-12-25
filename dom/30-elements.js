@@ -231,7 +231,6 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
 element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height');
-element('Canvas', 'canvas', 'width#+300 height#+150', class extends HTMLElement { getContext(kind) { n.missing(`a canvas of kind \`${kind}\``); return null; } toDataURL() { return 'data:,'; } toBlob(f) { later(() => out(f, undefined, null)); } });
 class HTMLMediaElement extends HTMLElement {
   get paused() { return true; } get ended() { return false; } get duration() { return NaN; } get currentTime() { return 0; } set currentTime(v) {} get readyState() { return 0; } get networkState() { return 0; } get error() { return null; }
   get muted() { return this[OF]?.muted ?? this.hasAttribute('muted'); } set muted(v) { (this[OF] ||= {}).muted = !!v; }
