@@ -80,6 +80,87 @@ uint32_t leech_height(uint64_t handle);
    which is always 255. `len` has to be width * rows * 4, the width rounded down. */
 bool leech_draw(uint64_t handle, uint32_t top, uint32_t rows, uint8_t *out, size_t len);
 
+/* Pages that run their scripts have handles of their own, made by leech_live_open and used with these calls only. Nothing
+   happens by itself: the host says what time it is, what the pointer and the keys do, and fetches what the page asks for.
+   The same calls in the same order give the same page. Times are in milliseconds since the page was opened, places in CSS
+   pixels in the window. In short:
+
+       uint64_t l = leech_live_open();
+       leech_live_add_font(l, font, font_len);
+       leech_live_load(l, html, html_len, url, url_len, 1200, 900);
+       for (;;) {
+           double next = leech_live_run(l, now());        // does what is due
+           // LEECH_ASKS: fetch each, and hand it over with leech_live_answer when it is there
+           // LEECH_SAID: the console
+           if (leech_live_turn(l) != turn) leech_live_draw(l, leech_live_top(l), 900, pixels, len);
+           // wait until `next` or until something happens, and pass that on
+       }
+
+   A script that goes on for too long is stopped, and that is said. */
+uint64_t leech_live_open(void);
+bool leech_live_close(uint64_t handle);
+bool leech_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
+
+/* What random numbers start from, `crypto.getRandomValues` too. Without it they are the same every time. Before
+   leech_live_load. They are not fit for keys and secrets. */
+bool leech_live_seed(uint64_t handle, uint64_t seed);
+
+/* Takes a page, the address it came from, and a window. Its scripts start right away. Fonts stay. */
+bool leech_live_load(uint64_t handle, const uint8_t *html, size_t len, const uint8_t *url, size_t url_len, double width, double height);
+bool leech_live_resize(uint64_t handle, double width, double height);
+
+/* Does all that is due at this time, and answers when there is something again: -1 when nothing waits but for the host,
+   -2 when the handle is of no use. */
+double leech_live_run(uint64_t handle, double now);
+
+enum {
+    /* [{"id":1,"kind":"file","url":"https://...","method":"GET","headers":"","body":""}]: what the page wants fetched since
+       the last time, `headers` as lines of `name: value` and `body` in base64. Kinds are `file` (a sheet, font or picture),
+       `script`, `module` and `fetch`; each wants a leech_live_answer. `go` does not: the page wants to go to that address,
+       with `method` saying how: `get`, `replace`, `reload`, `back`, `open`, `download` or `post`. Nothing when there is none. */
+    LEECH_ASKS = 5,
+    /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
+    LEECH_SAID = 6,
+    /* The address of the page, which a script can change, and the page as HTML: plain text, no JSON. */
+    LEECH_ADDRESS = 7,
+    LEECH_MARKUP = 8,
+    /* What the last leech_live_script came to, as plain text. */
+    LEECH_RESULT = 9
+};
+
+/* As leech_ask, with LEECH_REPORT, LEECH_BOXES and those above. */
+uint64_t leech_live_ask(uint64_t handle, uint32_t what, uint8_t *out, size_t len);
+
+/* What came back for an `id`: the status of HTTP, 0 when nothing came; the headers as lines of `name: value`; the bytes; and
+   the address it came from in the end. */
+bool leech_live_answer(uint64_t handle, uint32_t id, uint32_t status, const uint8_t *headers, size_t headers_len, const uint8_t *body, size_t len, const uint8_t *url, size_t url_len);
+
+enum { LEECH_MOVE = 0, LEECH_DOWN = 1, LEECH_UP = 2, LEECH_LEAVE = 3 };
+enum { LEECH_CONTROL = 1, LEECH_SHIFT = 2, LEECH_ALT = 4, LEECH_META = 8 };
+
+/* The pointer; `button` is 0 for the left one, 1 for the middle and 2 for the right. */
+bool leech_live_pointer(uint64_t handle, uint32_t kind, double x, double y, uint32_t button, uint32_t mods);
+bool leech_live_wheel(uint64_t handle, double x, double y, double dx, double dy, uint32_t mods);
+
+/* A key goes down or up; `key` and `code` as in KeyboardEvent, `code` may be empty. True when the page did something with it. */
+bool leech_live_key(uint64_t handle, bool down, const uint8_t *key, size_t key_len, const uint8_t *code, size_t code_len, uint32_t mods, bool again);
+/* Text that did not come from one key: pasted, or put together by an input method. */
+bool leech_live_text(uint64_t handle, const uint8_t *text, size_t len);
+
+/* Runs a script as if it stood on the page. What it comes to is in LEECH_RESULT; when it goes wrong that is empty and LEECH_SAID
+   has the error. */
+bool leech_live_script(uint64_t handle, const uint8_t *src, size_t len);
+
+/* Scrolls the window to `y` and answers how far it went; scripts can scroll too, so ask for the top before drawing. */
+double leech_live_scroll(uint64_t handle, double y);
+uint32_t leech_live_top(uint64_t handle);
+uint32_t leech_live_height(uint64_t handle);
+
+/* A number that is another one when the page may look different. */
+uint64_t leech_live_turn(uint64_t handle);
+/* As leech_draw. */
+bool leech_live_draw(uint64_t handle, uint32_t top, uint32_t rows, uint8_t *out, size_t len);
+
 /* What went wrong inside leech on this thread; 0 when nothing did. */
 int32_t leech_last_trap_code(void);
 const char *leech_last_trap_msg(void);

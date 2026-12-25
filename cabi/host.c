@@ -115,6 +115,53 @@ static void check_promises(Bytes font) {
     MUST(leech_last_trap_code() == 0);
 }
 
+static char *live_ask(uint64_t l, uint32_t what) {
+    uint64_t n = leech_live_ask(l, what, NULL, 0);
+    char *out = malloc(n + 1);
+    MUST(leech_live_ask(l, what, (uint8_t *)out, n) == n);
+    out[n] = 0;
+    return out;
+}
+
+/* Whether an answer has this in it. */
+static bool says(uint64_t l, uint32_t what, const char *part) { char *s = live_ask(l, what); bool yes = strstr(s, part) != NULL; free(s); return yes; }
+
+#define TEXT(s) (const uint8_t *)(s), strlen(s)
+
+/* A page with scripts, worked by a host whose clock is just a number. */
+static void check_live(Bytes font) {
+    uint64_t l = leech_live_open();
+    const char *page = "<!doctype html><style>body{margin:0}button{display:block;width:40px;height:20px}</style><button id=b>0</button><input id=i>"
+        "<script>let n=0;b.onclick=()=>{b.textContent=++n;fetch('d.txt',{method:'POST',body:'hi'}).then(r=>r.text()).then(t=>console.log(t+Math.random()))};"
+        "setTimeout(()=>{document.body.style.background='#f00'},50)</script>";
+    MUST(l && leech_live_add_font(l, font.at, font.len) && leech_live_seed(l, 7) && leech_live_load(l, TEXT(page), TEXT("https://a.test/x/"), 80, 60));
+    uint8_t px[80 * 60 * 4];
+    double next = leech_live_run(l, 0);
+    uint64_t turn = leech_live_turn(l);
+    MUST(next > 0 && next <= 50 && leech_live_draw(l, 0, 60, px, sizeof px) && px[sizeof px - 3] == 255);
+    while (next >= 0) next = leech_live_run(l, next);
+    MUST(leech_live_turn(l) != turn && leech_live_draw(l, leech_live_top(l), 60, px, sizeof px) && !memcmp(px + sizeof px - 4, "\xff\0\0\xff", 4));
+    MUST(leech_live_pointer(l, LEECH_MOVE, 5, 5, 0, 0) && leech_live_pointer(l, LEECH_DOWN, 5, 5, 0, 0) && leech_live_pointer(l, LEECH_UP, 5, 5, 0, 0));
+    leech_live_run(l, 60);
+    /* Asked twice, for its length and then for itself, it is still there. */
+    char *asks = live_ask(l, LEECH_ASKS);
+    MUST(strstr(asks, "\"kind\":\"fetch\"") && strstr(asks, "https://a.test/x/d.txt") && strstr(asks, "\"POST\"") && strstr(asks, "\"aGk=\""));
+    uint32_t id = (uint32_t)atoi(strstr(asks, "\"id\":") + 5);
+    free(asks);
+    MUST(leech_live_answer(l, id, 200, TEXT("content-type: text/plain"), TEXT("yes"), TEXT("https://a.test/x/d.txt")));
+    leech_live_run(l, 70);
+    MUST(says(l, LEECH_SAID, "yes") && !leech_live_ask(l, LEECH_SAID, NULL, 0));
+    MUST(leech_live_script(l, TEXT("i.focus(); n")) && says(l, LEECH_RESULT, "1"));
+    MUST(leech_live_key(l, true, TEXT("a"), TEXT("KeyA"), 0, false) && leech_live_text(l, TEXT("bc")) && leech_live_script(l, TEXT("i.value")) && says(l, LEECH_RESULT, "abc"));
+    MUST(leech_live_script(l, TEXT("history.pushState(0, '', 'y'); b.style.height = '900px'; oops()")) && says(l, LEECH_SAID, "ReferenceError") && !leech_live_ask(l, LEECH_RESULT, NULL, 0));
+    MUST(says(l, LEECH_ADDRESS, "https://a.test/x/") && says(l, LEECH_MARKUP, "<button") && says(l, LEECH_BOXES, "button") && leech_live_height(l) > 60);
+    MUST(leech_live_resize(l, 90, 60) && !leech_live_draw(l, 0, 60, px, sizeof px));
+    MUST(leech_live_wheel(l, 60, 50, 0, 30, 0) && leech_live_top(l) == 30 && leech_live_scroll(l, 10) == 10);
+    /* The two kinds of handles do not go together. */
+    MUST(!leech_height(l) && !leech_close(l) && leech_live_close(l) && !leech_live_close(l) && leech_live_run(l, 1) == -2);
+    MUST(leech_last_trap_code() == 0);
+}
+
 typedef struct { Bytes html, font; uint8_t *want; int w, h; bool same; } Job;
 
 static void *draw_again(void *arg) {
@@ -159,6 +206,7 @@ int main(int argc, char **argv) {
     leech_close(l);
 
     check_promises(font);
+    check_live(font);
 
     /* The same page on eight threads at once, each with a handle of its own, comes out the same. */
     const char *plain = "<style>body{font:16px Inter;background:linear-gradient(#fff,#ccd)}p{box-shadow:0 2px 9px #0008;padding:9px;opacity:.9}</style><p>One<p>Two -> 3<p>Four";

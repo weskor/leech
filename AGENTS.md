@@ -11,7 +11,7 @@ untried. Run `blood guide` for syntax, `blood guide list` for topics.
 
 The renderer is the first part. It is to grow into a full engine, JavaScript included: a small,
 focused one for today's web, not one that carries years of compatibility. The JavaScript engine is there (`js/`), and
-pages run their scripts with `App` (`live.blood`); the C interface does not know it yet. Where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
+pages run their scripts with `App` (`live.blood`), from C and WebAssembly too. Where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
 
 ## What it has to be
 
@@ -195,7 +195,7 @@ Done:
   transform moves it.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
   `height` and `draw` (any rows) out, `scroll` for fixed and sticky boxes. It lays out when an answer needs it and forgets that on a change.
-- `cabi/`: the C interface over `Page`, a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
+- `cabi/`: the C interface over `Page` (`abi.blood`) and `App` (`live.blood`, `leech_live_*`), a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
   holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
   handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
 - `doc.blood`: the page as scripts will change it: `Doc`, a tree of linked `Knot`s with what `Dom` leaves out (comments, the text of scripts, templates, shadows as they are written, what is typed in a field). `doc_of` reads a
@@ -203,7 +203,7 @@ Done:
 - `live_match.blood`: selectors on a `Doc`, for `querySelector` and the like. `live_tree.blood`: what `Node` and `Element` do with the tree; the comments `/// dom:` say under which name.
 - `live.blood`: `App`, a page with its scripts, for a host that has a clock, a pointer and keys: `load`, `run` (does what is due and says when there is something again), `asks` and `answer` for files, `fetch` and going
   elsewhere, `pointer`, `key`, `text`, `wheel`, `resize`, `said` (the console, and what a script asked for that is missing here), `draw`, `inspect`, `script`. Nothing happens by itself: same input, same page, so random numbers
-  come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too. A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved, all of it.
+  come from a fixed seed (`Live.turns`), `crypto.getRandomValues` too, unless the host gives another (`seed`). A script gets `FUEL` steps per action. The page is laid out again when an answer needs it and `Doc.seen` has moved, all of it.
 - `dom/*.js` is what is easier in JavaScript: classes, events, forms, timers, `fetch`, watchers. All files are one scope and go in the order of their names. What needs the tree or the layout is in Blood: a comment `/// dom: Class.name`
   or `/// dom: .name` (then it is `n.name` in the scripts) above a function that takes the `Doc` first, `/// app:` above one that takes the engine. After a change in either:
   `perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood`. What is missing calls `n.missing`, so that it is said.
@@ -384,10 +384,11 @@ Of web-platform-tests, passed and failed on 25 December 2026, all without frames
 `selection` 33,520 and 159, `dom/events` 583 and 134, `html/dom` 56,226 and 6,516 (6,040 of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 3,697 and 1,135, `custom-elements` 2,667 and 1,975 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
 `shadow-dom` 1,884 and 6,917 (nearly all `getHTML`), `domparsing` 274 and 2,362 (nearly all new ways to stream and to clean markup). `url` 8,921 and 301, `css/cssom` 3,246 and 644, `css/cssom-view` 865 and 858. `html/semantics/popovers` 146 and 28, `html/semantics/interactive-elements` 175 and 65. The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
-Of the C interface, on this desktop: the shared library is 4.6 MB and needs only libc and libm. A page drawn from C came out
-byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (5.2 MB, 1.9 MB
+Of the C interface, on this desktop: the shared library is 7.4 MB, the scripts of a live page included, and needs only libc and libm. A page drawn from C came out
+byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (8.1 MB, 3.0 MB
 gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
+A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 23 ms and 30 MB natively, nearly all of it reading `dom/*.js`.
 Every kind of box tried reaches the 512 levels of a page in WebAssembly, with its 1 MB of stack. V8 also counts calls: nested tables need about 800 KB of its stack.
 Large pages take some 12 KB per element, as every element has a full `Style` of its own: 20,000 take 250 MB.
 
