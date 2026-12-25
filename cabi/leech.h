@@ -109,6 +109,9 @@ bool leech_live_seed(uint64_t handle, uint64_t seed);
    25 December 2025. Before leech_live_load. */
 bool leech_live_starts(uint64_t handle, double date);
 
+/* What LEECH_KEPT gave at the last visit to the same site. Before leech_live_load. */
+bool leech_live_keep(uint64_t handle, const uint8_t *kept, size_t len);
+
 /* Takes a page, the address it came from, and a window. Its scripts start right away. Fonts stay. */
 bool leech_live_load(uint64_t handle, const uint8_t *html, size_t len, const uint8_t *url, size_t url_len, double width, double height);
 bool leech_live_resize(uint64_t handle, double width, double height);
@@ -130,7 +133,10 @@ enum {
     LEECH_ADDRESS = 7,
     LEECH_MARKUP = 8,
     /* What the last leech_live_script came to, as plain text. */
-    LEECH_RESULT = 9
+    LEECH_RESULT = 9,
+    /* What the site keeps for the next visit, `localStorage` and `indexedDB`, as one text to put away and to hand back with
+       leech_live_keep. Nothing when it keeps nothing. */
+    LEECH_KEPT = 10
 };
 
 /* As leech_ask, with LEECH_REPORT, LEECH_BOXES and those above. */

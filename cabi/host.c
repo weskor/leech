@@ -155,6 +155,10 @@ static void check_live(Bytes font) {
     MUST(leech_live_key(l, true, TEXT("a"), TEXT("KeyA"), 0, false) && leech_live_text(l, TEXT("bc")) && leech_live_script(l, TEXT("i.value")) && says(l, LEECH_RESULT, "abc"));
     MUST(leech_live_script(l, TEXT("history.pushState(0, '', 'y'); b.style.height = '900px'; oops()")) && says(l, LEECH_SAID, "ReferenceError") && !leech_live_ask(l, LEECH_RESULT, NULL, 0));
     MUST(says(l, LEECH_ADDRESS, "https://a.test/x/") && says(l, LEECH_MARKUP, "<button") && says(l, LEECH_BOXES, "button") && leech_live_height(l) > 60);
+    MUST(!leech_live_ask(l, LEECH_KEPT, NULL, 0) && leech_live_script(l, TEXT("localStorage.a = 1; 0")) && says(l, LEECH_KEPT, "[\"a\",\"1\"]"));
+    uint64_t again = leech_live_open();
+    MUST(leech_live_keep(again, TEXT("{\"leech\":1,\"sites\":{\"https://a.test\":{\"local\":[[\"a\",\"1\"]]}}}")) && leech_live_load(again, TEXT("<p>"), TEXT("https://a.test/"), 80, 60));
+    MUST(leech_live_script(again, TEXT("localStorage.a + 1")) && says(again, LEECH_RESULT, "11") && leech_live_close(again));
     MUST(leech_live_resize(l, 90, 60) && !leech_live_draw(l, 0, 60, px, sizeof px));
     MUST(leech_live_wheel(l, 60, 50, 0, 30, 0) && leech_live_top(l) == 30 && leech_live_scroll(l, 10) == 10);
     /* The two kinds of handles do not go together. */

@@ -56,7 +56,7 @@ class Storage {
 }
 const stores = new Map();
 // The windows of one origin have the same.
-function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map()); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map((name === 'local' && savedOf('local')) || [])); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
 
 // ── time ──
 
@@ -88,13 +88,15 @@ let lastFrame = -100, lastSeen = -1;
 
 // Everything that is due now, and when there is something again: -1 for never.
 function turn() {
-  let left = 10000;
+  let left = 10000, run = 0;
   const t0 = n.clock();
   for (;;) {
     checkpoint();
     // Also those of scripts that are no modules, and on a page that has none.
     if (n.importsWait()) moreModules();
-    if (soon.length) { const l = soon; soon = []; for (const f of l) { S.busy++; try { f(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); } } if (--left < 0) break; continue; }
+    if (soon.length) { const l = soon; soon = []; for (const f of l) { S.busy++; try { f(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); } } if (--left < 0) break; if (++run < 20) continue; }
+    // Tasks that go on for ever leave room for what waits for the clock.
+    run = 0;
     if (timers.length > first && timers[first].at <= t0) {
       const t = timers[first]; timers[first++] = null; if (first === timers.length) { timers = []; first = 0; } else if (first > 1000 && first * 2 > timers.length) { timers.splice(0, first); first = 0; } now = t; deep = t.deep;
       out(t.f, G, ...t.args);
@@ -103,7 +105,7 @@ function turn() {
       if (--left < 0) break;
       continue;
     }
-    break;
+    if (!soon.length) break;
   }
   const seen = n.seen(), wants = frames.length > 0 || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
   if (wants && t0 - lastFrame >= 16) {
@@ -305,4 +307,4 @@ G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, keepAll, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

@@ -60,3 +60,39 @@ test "patterns for addresses" {
     assert asked_of("", "const p = new URLPattern('https://*.example.com/{a/}?b?q=*#:h'), m = p.exec('https://x.example.com/b?q=1#z'); return [m.hostname.groups[0], m.search.groups[0], m.hash.groups.h, p.port === '', p.pathname].join(' ')") == "x 1 z true /{a/}?b"
     assert asked_of("", "const l = []; for (const a of [['(a'], ['/x'], [{ pathname: '/:a/:a' }], [{ port: 'x' }]]) try { new URLPattern(...a); l.push(1); } catch (e) { l.push(e.name); } return [...l, new URLPattern('/A', 'https://b.test', { ignoreCase: true }).test('https://b.test/a')].join()") == "TypeError,TypeError,TypeError,TypeError,true"
 }
+
+test "databases: stores, indexes, cursors, and transactions that end by themselves" {
+    let help: str = "const got = q => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = e => { e.preventDefault(); e.stopPropagation(); no(q.error); }; }), open = (name, v, up) => { const q = indexedDB.open(name, v); q.onupgradeneeded = e => up(q.result, q.transaction, e); return got(q); }, ended = t => new Promise(ok => { t.oncomplete = () => ok('complete'); t.onabort = () => ok('abort ' + t.error?.name); });"
+    let books: str = "$help const db = await open('b', 1, db => { const s = db.createObjectStore('books', { keyPath: 'isbn' }); s.createIndex('author', 'author'); s.createIndex('title', 'title', { unique: true }); s.createIndex('tags', 'tags', { multiEntry: true }); s.put({ isbn: 3, title: 'Q', author: 'Fred', tags: ['a', 'b'] }); s.put({ isbn: 1, title: 'W', author: 'Fred', tags: ['b'] }); s.put({ isbn: 2, title: 'B', author: 'Barney' }); });"
+    assert asked_of("", "$books const s = db.transaction('books').objectStore('books'), l = []; await new Promise(ok => { s.index('author').openCursor(null, 'prev').onsuccess = e => { const c = e.target.result; if (!c) { ok(); return; } l.push(c.key + c.primaryKey + c.value.title); c.continue(); }; }); return l.join()") == "Fred3Q,Fred1W,Barney2B"
+    assert asked_of("", "$books const s = db.transaction('books').objectStore('books'), tag = s.index('tags'); const r = await Promise.all([s.getAllKeys(IDBKeyRange.lowerBound(1, true)), tag.count('b'), tag.getAllKeys(), s.index('title').get('W'), s.get(9)].map(got)); return JSON.stringify([r[0], r[1], r[2], r[3].isbn, r[4] === undefined])") == "[[2,3],2,[3,1,3],1,true]"
+    // One mistake that nobody takes care of undoes all of a transaction.
+    assert asked_of("", "$books const t = db.transaction('books', 'readwrite'), s = t.objectStore('books'), end = ended(t); s.delete(1); s.add({ isbn: 7, title: 'Q' }); const a = await end, l = await got(db.transaction('books').objectStore('books').getAllKeys()); let e; try { s.get(1); } catch (x) { e = x.name; } return [a, l, e].join()") == "abort ConstraintError,1,2,3,TransactionInactiveError"
+    assert asked_of("", "$books const t = db.transaction('books', 'readwrite'), s = t.objectStore('books'); await got(s.add({ isbn: 1, title: 'X' })).catch(e => e.name); await got(s.openCursor(2)).then(c => got(c.update({ isbn: 2, title: 'N', author: 'Al' }))); await ended(t); return (await got(db.transaction('books').objectStore('books').index('author').getAll())).map(b => b.title).join('')") == "NWQ"
+    // A new version waits until those who have the old one let go.
+    assert asked_of("", "$books const l = []; db.onversionchange = e => { l.push(e.oldVersion, e.newVersion); db.close(); }; const d2 = await open('b', 2, (db, t) => { l.push(t.mode, [...db.objectStoreNames].join()); db.createObjectStore('n', { autoIncrement: true }); }); const t = d2.transaction('n', 'readwrite'), s = t.objectStore('n'), v = { when: new Date(5), m: new Map([[1, new Set([2])]]), b: new Uint8Array([1, 2]) }; v.me = v; await got(s.add(v)); await got(s.put('x', 40)); l.push(await got(s.add('y'))); const w = await got(s.get(1)); l.push(w.me === w, w !== v, +w.when, w.m.get(1).has(2), w.b.join('')); await indexedDB.databases().then(x => l.push(x[0].name + x[0].version)); return l.join()") == "1,2,versionchange,books,41,true,true,5,true,12,b2"
+    assert asked_of("", "const c = (a, b) => indexedDB.cmp(a, b); return [c(1, 'a'), c([1, 2], [1]), c(new Date(3), 9), c('b', 'a'), c(new Uint8Array([1]), 'z'), (() => { try { c({}, 1); } catch (e) { return e.name; } })()].join()") == "-1,1,1,1,1,DataError"
+}
+
+test "a host keeps what a site stores" {
+    let first: leech.App = leech.App.new()
+    assert first.load("<p>", "https://a.test/x", 100.0, 100.0)
+    let _ = first.run(1.0)
+    let _ = first.script("localStorage.a = 'x\"y'; const q = indexedDB.open('d', 3); q.onupgradeneeded = () => { const s = q.result.createObjectStore('s', { autoIncrement: true }); s.createIndex('i', 'n'); s.put({ n: -0, d: new Date(7), b: new Blob(['hi']), l: [, 1n, NaN], u: undefined, e: new RangeError('r') }); }; q.onsuccess = () => { globalThis.db = q.result; }; 0")
+    let _ = first.run(20.0)
+    // This one is not over when the host asks.
+    let _ = first.script("const s = db.transaction('s', 'readwrite').objectStore('s'); s.clear(); const more = () => { s.count().onsuccess = more; }; 0")
+    let text: str = first.keep()
+    let next: leech.App = leech.App.new()
+    next.kept(text.clone())
+    assert next.load("<p>", "https://a.test/", 100.0, 100.0)
+    assert next.keep() == text
+    let _ = next.script("globalThis.r = []; const q = indexedDB.open('d'); q.onsuccess = () => { const s = q.result.transaction('s', 'readwrite').objectStore('s'); s.index('i').get(0).onsuccess = async e => { const v = e.target.result; r.push(q.result.version, Object.is(v.n, -0), +v.d, 0 in v.l, v.l[1] === 1n, v.l[2] !== v.l[2], 'u' in v, v.e instanceof RangeError, await v.b.text()); }; s.add(1).onsuccess = e => r.push(e.target.result); }; 0")
+    let _ = next.run(20.0)
+    assert next.script("[localStorage.a, ...r].join()") == "x\"y,3,true,7,false,true,true,true,true,hi,2"
+    let odd: leech.App = leech.App.new()
+    odd.kept("{nonsense")
+    assert odd.load("<script>localStorage.a</script>", "https://a.test/", 100.0, 100.0)
+    let told: Vec<leech.Said> = odd.said()
+    assert told.len() == 1
+}
