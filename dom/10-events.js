@@ -94,7 +94,13 @@ const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect 
 for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
   ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
 kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 });
-kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() { return []; };
+kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() {
+  const s = this[OF];
+  if (!this.isTrusted || s.type !== 'pointermove') return [];
+  // Every move is told of by itself here, so there is only that one.
+  if (!s.itself) { const e = {}; for (const k in s) if (k in kinds.PointerEvent.prototype) e[k] = s[k]; s.itself = trust(new kinds.PointerEvent(s.type, e)); s.itself[OF].target = s.target; }
+  return [s.itself];
+};
 kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 for (const [k, v] of [['PIXEL', 0], ['LINE', 1], ['PAGE', 2]]) for (const o of [kinds.WheelEvent, kinds.WheelEvent.prototype]) define(o, 'DOM_DELTA_' + k, { value: v, enumerable: true });

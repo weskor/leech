@@ -131,7 +131,12 @@ enum {
     LEECH_ADDRESS = 7,
     LEECH_MARKUP = 8,
     /* What the last leech_live_script came to, as plain text. */
-    LEECH_RESULT = 9
+    LEECH_RESULT = 9,
+    /* {"cursor":"pointer","menu":false,"keyboard":"","enter":""}: what the page would like now, worked out each time. How the pointer
+       looks, by the names of CSS; whether the right button or the menu key was pressed and the page has no menu of its own for it; what
+       keys someone needs who types on the screen (`text`, `email`, `tel`, `url`, `search`, `decimal`, `numeric`, or `none` when the page has
+       its own; empty when nobody types), and what their Enter should say (`go`, `send` .. or empty). */
+    LEECH_HINTS = 10
 };
 
 /* As leech_ask, with LEECH_REPORT, LEECH_BOXES and those above. */
@@ -146,6 +151,9 @@ enum { LEECH_CONTROL = 1, LEECH_SHIFT = 2, LEECH_ALT = 4, LEECH_META = 8 };
 
 /* The pointer; `button` is 0 for the left one, 1 for the middle and 2 for the right. */
 bool leech_live_pointer(uint64_t handle, uint32_t kind, double x, double y, uint32_t button, uint32_t mods);
+/* A finger on the screen, with any number that stays the same as long as it is there. LEECH_LEAVE when it is taken away from the page. A tap is
+   a press of the left button as well, and a finger that moves scrolls, unless the page wants otherwise. */
+bool leech_live_touch(uint64_t handle, uint32_t kind, uint32_t id, double x, double y, uint32_t mods);
 bool leech_live_wheel(uint64_t handle, double x, double y, double dx, double dy, uint32_t mods);
 
 /* A key goes down or up; `key` and `code` as in KeyboardEvent, `code` may be empty. True when the page did something with it. */

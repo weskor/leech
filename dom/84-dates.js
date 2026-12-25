@@ -290,5 +290,6 @@ function makeDates() {
     }
     if (card === c) draw();
   }
-  return { key, take, come, leave, press, forget, partly, open, close, isOpen, point, wheel, cardKey };
+  const covers = (x, y) => !!n.cardAt(x, y);
+  return { key, take, covers, come, leave, press, forget, partly, open, close, isOpen, point, wheel, cardKey };
 }

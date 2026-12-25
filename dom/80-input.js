@@ -4,7 +4,7 @@
 let actedAt = -1e9, everActed = false;
 const isActing = () => n.clock() - actedAt < 5000;
 function spendAct() { if (!isActing()) bad('only what someone does can open this', 'NotAllowedError'); actedAt = -1e9; }
-let focused = null, backwards = false, byKeys = true, captured = null;
+let focused = null, backwards = false, byKeys = true;
 const topmost = [];
 const drop = (l, x) => { const k = l.indexOf(x); if (k >= 0) l.splice(k, 1); };
 const FIELDS = { input: 1, select: 1, textarea: 1, button: 1 };
@@ -90,25 +90,54 @@ function follow(a, ev) {
 }
 // ── the pointer ──
 
-let over = [], pressed = null, lastClick = null, last = { x: -1, y: -1, buttons: 0, mods: {} };
-const upFrom = x => { const l = []; for (let at = x; at; at = at.nodeType === 11 ? at.host : at.assignedSlot ?? at.parentNode) if (at.nodeType === 1) l.push(at); return l; };
+// What was pressed is nothing any more, so that no click comes of it.
+function unpress() { presses = []; pressed = null; }
+// `mute`: the page refused the press as a pointer, so it gets none as a mouse until the button is up.
+let over = [], mute = false, presses = [], pressed = null, lastClick = null, last = { x: -1, y: -1, buttons: 0, mods: {} };
 const modsOf = k => ({ ctrlKey: !!(k & 1), shiftKey: !!(k & 2), altKey: !!(k & 4), metaKey: !!(k & 8) });
-function mouse(at, type, o, C = MouseEvent) { return send(at, trust(new C(type, { bubbles: true, cancelable: true, composed: true, view: G, ...o }))); }
+// Only events of the pointer itself have parts of a pixel.
+const WHOLE = /^(click|auxclick|contextmenu)$/;
+function mouse(at, type, o, C = MouseEvent) { if (C === MouseEvent || WHOLE.test(type)) o = { ...o, clientX: Math.floor(o.clientX), clientY: Math.floor(o.clientY), screenX: Math.floor(o.screenX), screenY: Math.floor(o.screenY) }; return send(at, trust(new C(type, { bubbles: true, cancelable: true, composed: true, view: G, ...o }))); }
 const POINTER = { pointerId: 1, pointerType: 'mouse', isPrimary: true };
-function hover(x, o) {
-  const now = upFrom(x), was = over, from = was[0] ?? null, to = now[0] ?? null;
-  if (from === to) return;
-  over = now;
-  for (const y of was) if (!now.includes(y)) n.setBit(y, 1, false);
-  for (const y of now) if (!was.includes(y)) n.setBit(y, 1, true);
-  const quiet = { ...o, bubbles: false, cancelable: false };
-  if (from) { mouse(from, 'pointerout', { ...o, ...POINTER, relatedTarget: to }, PointerEvent); for (const y of was) if (!now.includes(y)) mouse(y, 'pointerleave', { ...quiet, ...POINTER, relatedTarget: to }, PointerEvent); mouse(from, 'mouseout', { ...o, relatedTarget: to }); for (const y of was) if (!now.includes(y)) mouse(y, 'mouseleave', { ...quiet, relatedTarget: to }); }
-  if (to) { mouse(to, 'pointerover', { ...o, ...POINTER, relatedTarget: from }, PointerEvent); for (const y of now.toReversed()) if (!was.includes(y)) mouse(y, 'pointerenter', { ...quiet, ...POINTER, relatedTarget: from }, PointerEvent); mouse(to, 'mouseover', { ...o, relatedTarget: from }); for (const y of now.toReversed()) if (!was.includes(y)) mouse(y, 'mouseenter', { ...quiet, relatedTarget: from }); }
+// Tells of the pointer, but for a tap, of which that is told already.
+const tellPointer = (at, type, o) => tap ? true : mouse(at, type, o, PointerEvent);
+const upFrom = x => { const l = []; for (let at = x; at; at = at.nodeType === 11 ? at.host : at.assignedSlot ?? at.parentNode) if (at.nodeType === 1) l.push(at); return l; };
+const stillThere = way => way.find(y => y.isConnected) ?? document.documentElement;
+// What a pointer leaves and what it comes to: `was` is what it was over, the innermost first. Of what is gone from the page nothing is told, but it comes anew to what is there in its place.
+function crossing(was, x) {
+  const now = upFrom(x), on = was.filter(y => y.isConnected), gone = was.length > 0 && on[0] !== was[0], from = gone ? null : on[0] ?? null, to = now[0] ?? null;
+  return from === to && !gone ? null : { now, from, to, out: on.filter(y => !now.includes(y)), into: now.filter(y => !on.includes(y)).reverse() };
+}
+function boundary({ from, to, out, into }, o, name, C) {
+  const quiet = { ...o, bubbles: false, cancelable: false, composed: false };
+  if (from) mouse(from, name + 'out', { ...o, relatedTarget: to }, C);
+  for (const y of out) mouse(y, name + 'leave', { ...quiet, relatedTarget: to }, C);
+  if (to) mouse(to, name + 'over', { ...o, relatedTarget: from }, C);
+  for (const y of into) mouse(y, name + 'enter', { ...quiet, relatedTarget: from }, C);
+}
+// The mouse is over `x` now; `between` comes after what is told of it as a pointer, and before what is told of it as a mouse.
+function hover(x, o, between) {
+  const was = over, c = crossing(was, x);
+  if (c) {
+    over = c.now;
+    for (const y of was) if (!over.includes(y)) n.setBit(y, 1, false);
+    for (const y of c.into) n.setBit(y, 1, true);
+    o = { ...o, movementX: 0, movementY: 0 };
+    if (!tap) boundary(c, { ...o, ...POINTER, button: o.button ?? -1 }, 'pointer', PointerEvent);
+  }
+  between?.();
+  if (c && !tap?.quiet) boundary(c, { ...o, button: 0 }, 'mouse', MouseEvent);
 }
 // `kind` is `move`, `down`, `up` or `leave`, `button` 0 to 2 as in `MouseEvent`, `mods` 1 for control, 2 shift, 4 alt, 8 meta.
 function pointer(kind, x, y, button, mods) {
+  const was = held.get(1).at;
+  byPointer(kind, x, y, button, mods);
+  // Whoever held it has let it go, and it is over what is there again.
+  if (was && !held.get(1).at && kind === 'up') hover(n.at(x, y) ?? document.documentElement, { clientX: x, clientY: y, screenX: x, screenY: y, buttons: last.buttons, button, ...modsOf(mods) });
+}
+function byPointer(kind, x, y, button, mods) {
   const m = modsOf(mods), bit = [1, 4, 2][button] ?? 0;
-  const o = { clientX: x, clientY: y, screenX: x, screenY: y, movementX: x - last.x, movementY: y - last.y, ...m };
+  const o = { clientX: x, clientY: y, screenX: x, screenY: y, movementX: kind === 'move' && last.x >= 0 ? Math.floor(x) - Math.floor(last.x) : 0, movementY: kind === 'move' && last.x >= 0 ? Math.floor(y) - Math.floor(last.y) : 0, ...m };
   last = { x, y, buttons: kind === 'down' ? last.buttons | bit : kind === 'up' ? last.buttons & ~bit : last.buttons, mods: m };
   o.buttons = last.buttons;
   if (kind === 'leave') { hover(null, o); return; }
@@ -118,27 +147,34 @@ function pointer(kind, x, y, button, mods) {
   if (open) {
     const to = n.menuAt(x, y);
     if (kind === 'move') { if (to && to !== true) n.menuLit(to); if (to) return; }
-    else if (kind === 'down') { if (!to) { n.closeMenu(); pressed = null; } return; }
-    else if (to) { pressed = null; if (to !== true) settleMenu(open, to); return; }
+    else if (kind === 'down') { if (!to) { n.closeMenu(); unpress(); } return; }
+    else if (to) { unpress(); if (to !== true) settleMenu(open, to); return; }
   }
-  if (dater?.isOpen() && dater.point(kind, x, y)) { if (kind !== 'move') pressed = null; return; }
-  const found = n.at(x, y) ?? document.documentElement;
+  if (dater?.isOpen() && dater.point(kind, x, y)) { if (kind !== 'move') unpress(); return; }
+  if (!tap && kind !== 'enter') settleHold(1, { ...o, ...POINTER, button: kind === 'move' ? -1 : button, movementX: 0, movementY: 0 });
+  const found = isHeld(1) ?? n.at(x, y) ?? document.documentElement;
   if (!found) return;
   hover(found, o);
   // It went on to a frame in here.
   if (kind === 'enter') return;
-  const at = captured && captured.isConnected ? captured : found;
-  if (kind === 'move') { mouse(at, 'pointermove', { ...o, ...POINTER, button: -1 }, PointerEvent); mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && pressed.field.isConnected) { const k = n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { picked(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
+  const way = upFrom(found);
+  let at = found;
+  if (kind === 'move') { tellPointer(at, 'pointermove', { ...o, ...POINTER, button: -1 }); at = stillThere(way); if (!tap?.quiet && !mute) mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && pressed.field.isConnected) { const k = n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { picked(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
   if (kind === 'down') {
     if (at.localName !== 'iframe') takeKeys();
-    const goes = mouse(at, 'pointerdown', { ...o, ...POINTER, button, pressure: 0.5 }, PointerEvent);
-    const again = lastClick && lastClick.at === found && n.clock() - lastClick.time < 500 && Math.abs(lastClick.x - x) + Math.abs(lastClick.y - y) < 6 ? lastClick.count + 1 : 1;
-    pressed = { at: found, count: again, button };
-    for (const y of upFrom(found)) n.setBit(y, 2, true);
-    if (goes ? !n.off(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) return;
+    pressedLast = at;
+    const goes = tap ? !tap.quiet : tellPointer(at, last.buttons === bit ? 'pointerdown' : 'pointermove', { ...o, ...POINTER, button, pressure: 0.5 }) && !mute;
+    if (!goes && !tap) mute = true;
+    at = stillThere(way);
+    const again = lastClick && lastClick.at === found && lastClick.button === button && n.clock() - lastClick.time < 500 && Math.abs(lastClick.x - x) + Math.abs(lastClick.y - y) < 6 ? lastClick.count + 1 : 1;
+    // With the left button down another one is a press of its own.
+    const one = presses[button] = { at, count: again, button }, main = button === 0 || !(last.buttons & 1);
+    if (main) { pressed = one; for (const y of upFrom(at)) n.setBit(y, 2, true); }
+    if (goes ? !n.off(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) { if (button === 2) askMenu(at, { ...o, button }); return; }
     const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z) && n.shade(n.shadowOf(z), 1)));
     const label = !to && found.closest?.('label')?.control;
     if (!label) focusOn(to ?? null, false);
+    if (button === 2) askMenu(at.isConnected ? at : document.documentElement, { ...o, button });
     if (button !== 0) return;
     if (to && opensList(to)) { n.openMenu(to); return; }
     if (isDated(to)) { dates().press(to, x); return; }
@@ -150,22 +186,26 @@ function pointer(kind, x, y, button, mods) {
     if (to && to.localName === 'input' && n.type(to) === 'range') drag(to, x);
     return;
   }
-  const p = pressed;
+  const p = presses[button];
+  presses[button] = undefined;
   if (p?.pick && p.pick.x === x && p.pick.y === y) { const { found, to } = p.pick; if (to && to.isConnected) putCaret(to, x, y, 1); if (found.isConnected && (!to || !FIELDS[to.localName])) pickFrom(found, x, y, 1, false); }
-  pressed = null; picking = null;
+  if (pressed === p) { pressed = null; picking = null; }
   if (p) for (const z of upFrom(p.at)) n.setBit(z, 2, false);
-  mouse(at, 'pointerup', { ...o, ...POINTER, button }, PointerEvent);
-  if (!n.off(at)) mouse(at, 'mouseup', { ...o, button, detail: p ? p.count : 1 });
-  captured = null;
+  tellPointer(at, last.buttons ? 'pointermove' : 'pointerup', { ...o, ...POINTER, button });
+  at = stillThere(way);
+  if (!n.off(at) && !tap?.quiet && !mute) mouse(at, 'mouseup', { ...o, button, detail: p ? p.count : 1 });
+  if (!last.buttons) mute = false;
+  const holder = isHeld(1);
+  if (!tap && !last.buttons) { held.get(1).wants = null; settleHold(1, { ...o, ...POINTER, button }); }
   if (p && p.button === 0 && (topmost.length || document.querySelector('dialog[open]'))) pressedOutside(p.at, found, x, y);
   if (p && typedAt.has(p.at) && p.at.localName === 'input' && n.type(p.at) === 'range') changedLast(p.at);
   if (!p || p.button !== button) return;
-  const ups = upFrom(p.at), both = upFrom(found).find(z => ups.includes(z));
+  const ups = upFrom(p.at), both = holder ?? upFrom(found).find(z => ups.includes(z));
   if (!both || !both.isConnected) return;
-  lastClick = { at: found, x, y, count: p.count, time: n.clock() };
+  lastClick = { at: found, button, x, y, count: p.count, time: n.clock() };
   if (upFrom(both).some(z => FIELDS[z.localName] && n.off(z))) return;
-  if (button === 0) { mouse(both, 'click', { ...o, ...POINTER, button, detail: p.count }, PointerEvent); if (p.count === 2) mouse(both, 'dblclick', { ...o, button, detail: 2 }); }
-  else { mouse(both, 'auxclick', { ...o, ...POINTER, button, detail: p.count }, PointerEvent); if (button === 2) mouse(both, 'contextmenu', { ...o, ...POINTER, button }, PointerEvent); }
+  if (button === 0) { mouse(both, 'click', { ...o, ...(tap ?? POINTER), button, detail: p.count }, PointerEvent); if (p.count === 2) mouse(both, 'dblclick', { ...o, button, detail: 2 }); }
+  else { mouse(both, 'auxclick', { ...o, ...POINTER, button, detail: p.count }, PointerEvent); }
 }
 function drag(at, x) { const f = pressed && pressed.at; if (!f || f.localName !== 'input' || n.type(f) !== 'range' || n.off(f)) return; const r = f.getBoundingClientRect(), lo = +f.min || 0, hi = f.max === '' ? 100 : +f.max, was = f.value; if (!typedAt.has(f)) typedAt.set(f, was); f.value = String(lo + (hi - lo) * Math.min(1, Math.max(0, (x - r.left - 8) / Math.max(1, r.width - 16)))); if (f.value !== was) fire(f, 'input', { bubbles: true, composed: true }); }
 // ── what is picked with the pointer, and copied ──
@@ -290,8 +330,9 @@ const isButton = x => x.localName === 'button' || x.localName === 'summary' || (
 // Where across the arrows up and down try to stay, and whether someone is at the end of a line that goes on below and not at the start of that.
 const line = { column: null, upper: false };
 function doKey(at, k, m, text) {
-  if (k !== 'ArrowUp' && k !== 'ArrowDown') line.column = null;
+  if (!/^(Arrow(Up|Down)|Page.*)$/.test(k)) line.column = null;
   const tag = at.localName, types = n.canType(at), type = tag === 'input' ? n.type(at) : tag;
+  if (k === 'ContextMenu' || (k === 'F10' && m.shiftKey)) { menuByKey(at, m); return true; }
   if (type !== tag && isDated(at) && dates().key(at, k, m, text)) return true;
   if (k === 'Tab') { backwards = m.shiftKey; nextFocus(m.shiftKey); backwards = false; return true; }
   if (k === 'Escape') return closeTop();
@@ -313,6 +354,14 @@ function doKey(at, k, m, text) {
       case 'Backspace': if (a !== b) type_in(at, '', 'deleteContentBackward'); else { const w = a && [...new Intl_segments(v.slice(0, a))].at(-1).length; type_in(at, '', 'deleteContentBackward', false, [a - w, a]); } return true;
       case 'Delete': if (a !== b) type_in(at, '', 'deleteContentForward'); else type_in(at, '', 'deleteContentForward', false, [b, b + (b < v.length ? [...new Intl_segments(v.slice(b))][0].length : 0)]); return true;
       case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = (at[QUIET] || 'none') === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else picked(at, to, to); n.showCaret(at, to); return true; }
+      case 'PageUp': case 'PageDown': {
+        if (tag !== 'textarea') break;
+        const back = (at[QUIET] || 'none') === 'backward', other = back ? b : a, lines = Math.max(1, Math.floor(at.clientHeight * 0.875 / (parseFloat(getComputedStyle(at).lineHeight) || parseFloat(getComputedStyle(at).fontSize) * 1.2)));
+        let to = back ? a : b;
+        for (let i = 0; i < lines; i++) { const [k2, x, end] = n.lineMove(at, to, k === 'PageUp' ? -1 : 1, line.column, line.upper); line.column = x; line.upper = end; if (k2 === to) break; to = k2; }
+        m.shiftKey ? picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : picked(at, to, to);
+        n.showCaret(at, to, line.upper); return true;
+      }
       case 'Home': case 'End': case 'ArrowUp': case 'ArrowDown': {
         if (/^A/.test(k) && tag !== 'textarea') { if (type === 'number') break; }
         const back = (at[QUIET] || 'none') === 'backward', from = back ? a : b, other = back ? b : a, [to, x, end] = n.lineMove(at, from, { Home: -2, End: 2, ArrowUp: -1, ArrowDown: 1 }[k], line.column, line.upper || (a !== b && !back));
@@ -337,8 +386,7 @@ function doKey(at, k, m, text) {
   // With shift what is picked grows, also where nobody can type.
   if (!types && !host && m.shiftKey && MOVES[k] && !selection.isCollapsed) { edits().modify('extend', ...MOVES[k][+(m.ctrlKey || m.metaKey)]); return true; }
   if (m.ctrlKey || m.metaKey) { const key = k.toLowerCase(); if (key === 'a') { pickAll(); return true; } if (key === 'c' || key === 'x') return copyOut(key === 'x'); if (!/^(Home|End)$/.test(k)) return false; }
-  const step = { ArrowDown: 40, ArrowUp: -40, PageDown: G.innerHeight * 0.875, PageUp: -G.innerHeight * 0.875, ' ': (m.shiftKey ? -1 : 1) * G.innerHeight * 0.875, Home: -1e9, End: 1e9 }[k];
-  if (step && !types) { G.scrollBy(0, step); return true; }
+  if (!types && !m.altKey) return scrollKey(focused ?? (pressedLast?.isConnected ? pressedLast : document.body ?? document.documentElement), k, m.shiftKey);
   return false;
 }
 const MOVES = { ArrowLeft: [['left', 'character'], ['left', 'word']], ArrowRight: [['right', 'character'], ['right', 'word']], ArrowUp: [['backward', 'line'], ['backward', 'paragraph']], ArrowDown: [['forward', 'line'], ['forward', 'paragraph']], Home: [['backward', 'lineboundary'], ['backward', 'documentboundary']], End: [['forward', 'lineboundary'], ['forward', 'documentboundary']] };
@@ -362,9 +410,14 @@ function type_in(at, s, how, quiet, span) {
 function choose(at, k) { at.selectedIndex = k; fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); }
 // More text than a key gives: pasted, or from what puts characters together.
 function text(s) { const at = focused; if (!at) return false; if (n.canType(at)) { type_in(at, s, 'insertText'); return true; } const host = n.edited(at) && selection[NOW]() ? edits().hostOf(at.contains(selection.anchorNode) ? selection.anchorNode : at) : null; if (!host) return false; edits().type(host, s.replace(/\r\n?/g, '\n')); return true; }
+// Of radio buttons that belong together Tab goes to one: the one that is on, or else the first. From one of them it goes on past the others.
+function inTurn(x, back) {
+  const g = n.group(x).filter(y => !n.off(y)), on = g.find(y => y.checked), first = on ?? g[0];
+  return first ? x === first && !(focused && !on && g.includes(focused)) : true;
+}
 function nextFocus(back) {
   const modal = topmost.findLast(x => n.bit(x, 64)), from = modal ?? document, list = [];
-  const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if (canFocus(x) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && !(x.localName === 'input' && n.type(x) === 'radio' && !x.checked && n.group(x).some(y => y.checked))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
+  const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if (canFocus(x) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && (x === focused || !(x.localName === 'input' && n.type(x) === 'radio') || inTurn(x, back))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
   go(from);
   const order = list.map((x, i) => [Math.max(0, parseInt(x.getAttribute('tabindex'), 10) || 0) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);
   const i = order.indexOf(focused);

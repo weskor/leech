@@ -45,13 +45,14 @@ function lift(g, mods, now) {
   const [pic, dx, dy] = o.shown ?? [];
   if (pic && !pic.isConnected && !(pic.localName === 'img' && pic.naturalWidth * pic.naturalHeight <= 1)) n.missing('`setDragImage` with something that is not on the page');
   if (rect) n.dragBegin(o.may, null, g.x - rect[0], g.y - rect[1], g.x, g.y, ...rect); else { const r = (pic ?? shown).getBoundingClientRect(); n.dragBegin(o.may, pic ? pic.isConnected ? pic : null : shown, pic ? dx : g.x - r.left, pic ? dy : g.y - r.top, g.x, g.y); }
-  const p = pressed, held = captured;
-  pressed = null; picking = null; captured = null; lastClick = null;
+  const p = pressed, had = isHeld(1);
+  unpress(); picking = null; lastClick = null;
   if (p) for (const z of upFrom(p.at)) n.setBit(z, 2, false);
   last.buttons = 0;
-  const from = held ?? now;
+  const from = had ?? now;
   if (from.isConnected) for (const t of ['pointercancel', 'pointerout']) mouse(from, t, { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false }, PointerEvent);
   for (const z of upFrom(from)) mouse(z, 'pointerleave', { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false, bubbles: false }, PointerEvent);
+  held.get(1).wants = null; settleHold(1, { ...POINTER, clientX: g.x, clientY: g.y });
   return true;
 }
 

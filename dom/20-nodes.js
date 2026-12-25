@@ -221,9 +221,9 @@ class Element extends Node {
     return true;
   }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
-  setPointerCapture(id) { captured = this; }
-  releasePointerCapture(id) { if (captured === this) captured = null; }
-  hasPointerCapture(id) { return captured === this; }
+  setPointerCapture(id) { holdOn(this, id); }
+  releasePointerCapture(id) { letGo(this, id); }
+  hasPointerCapture(id) { return isHolding(this, id); }
   animate(frames, o) { return new Animation(new KeyframeEffect(this, frames, o)); }
   getAnimations() { return []; }
   computedStyleMap() { n.missing('computedStyleMap'); return new Map(); }

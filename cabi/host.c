@@ -153,6 +153,8 @@ static void check_live(Bytes font) {
     MUST(says(l, LEECH_SAID, "yes") && !leech_live_ask(l, LEECH_SAID, NULL, 0));
     MUST(leech_live_script(l, TEXT("i.focus(); n")) && says(l, LEECH_RESULT, "1"));
     MUST(leech_live_key(l, true, TEXT("a"), TEXT("KeyA"), 0, false) && leech_live_text(l, TEXT("bc")) && leech_live_script(l, TEXT("i.value")) && says(l, LEECH_RESULT, "abc"));
+    MUST(says(l, LEECH_HINTS, "\"keyboard\":\"text\"") && leech_live_script(l, TEXT("window.fingers = 0; addEventListener('touchstart', () => fingers++); fingers")));
+    MUST(leech_live_touch(l, LEECH_DOWN, 3, 5, 5, 0) && leech_live_touch(l, LEECH_UP, 3, 5, 5, 0) && !leech_live_touch(l, 9, 3, 5, 5, 0) && leech_live_script(l, TEXT("fingers")) && says(l, LEECH_RESULT, "1"));
     MUST(leech_live_script(l, TEXT("ondragover = e => e.preventDefault(); ondrop = e => { window.got = e.dataTransfer.files[0].name + e.dataTransfer.files[0].size }")));
     MUST(leech_live_hand(l, TEXT("text/plain"), TEXT("a.txt"), TEXT("four")) && leech_live_drag(l, LEECH_MOVE, 40, 50, 0) == LEECH_COPY);
     MUST(leech_live_drag(l, LEECH_MOVE, 41, 50, 0) == LEECH_COPY && leech_live_drag(l, LEECH_UP, 41, 50, 0) == LEECH_COPY && leech_live_script(l, TEXT("got")) && says(l, LEECH_RESULT, "a.txt4"));
