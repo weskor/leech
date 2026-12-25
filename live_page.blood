@@ -276,7 +276,18 @@ fn app_url(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails
     let base: Option<Url> = .None
     if maybe_text(mut e, e.arg(c, 1))? is .Some(b) { base = read_url(b, .None); if base is .None { return .Null } }
     let .Some(u) = read_url(s, base) else { return .Null }
-    let list: leech.js.Val = text_list(mut e, [u.scheme.clone(), u.user.clone(), u.pass.clone(), u.host.clone(), u.port.clone(), u.path.clone(), u.query.clone(), u.hash.clone(), u.text(), u.origin()])
+    url_parts(mut e, u)
+}
+/// The address with one part of it changed: `n.urlWith(address, 'host', value)`.
+/// app: .urlWith
+fn app_url_with(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (s, part, v): (str, str, str) = (text_arg(mut e, e.arg(c, 0))?, text_arg(mut e, e.arg(c, 1))?, text_arg(mut e, e.arg(c, 2))?)
+    let .Some(u) = read_url(s, .None) else { return .Null }
+    let new: Url = u.with(part, v)
+    url_parts(mut e, new)
+}
+fn url_parts(mut e: leech.js.Engine<Live>, u: Url) -> leech.js.Val {
+    let list: leech.js.Val = text_list(mut e, [u.scheme.clone(), u.user.clone(), u.pass.clone(), u.host.clone(), u.port.clone(), u.path.clone(), if u.query == "?" { "" } else { u.query.clone() }, if u.hash == "#" { "" } else { u.hash.clone() }, u.text(), u.origin()])
     if list is .Obj(id) { e.heap.things[id.to_u64()].items.push(.Bool(u.wide)); let n: u32 = 11; let _ = e.set_length(id, n) }
     list
 }
@@ -430,6 +441,8 @@ fn laid(mut l: Live) {
         l.inner.insert(k, at)
         slide(mut f, id, -at[0], -at[1])
     }
+    if list.len() > 0 { pull_all(mut f) }
+    if l.across != 0.0 { l.across = std.f64.clamp(l.across, 0.0, room_sideways(f, l.page.w)); shift_page(mut f, -l.across) }
     l.page.flow = .Some(move f)
     if l.scroll != 0.0 { l.scroll = l.page.scroll(l.scroll) }
 }
@@ -467,6 +480,9 @@ priv fn room_to_scroll(f: Flow, id: u32) -> [f64; 2] {
     [std.f64.max(0.0, std.f64.round(r[0]) - std.f64.round(one.w - s.border[1] - s.border[3])), std.f64.max(0.0, std.f64.round(r[1]) - std.f64.round(one.h - s.border[0] - s.border[2]))]
 }
 
+/// How far the page can be scrolled sideways.
+priv fn room_sideways(f: Flow, w: f64) -> f64 { std.f64.max(0.0, std.f64.round(f.page_right) - w) }
+
 /// Moves what is in a box, and not the box.
 priv fn slide(mut f: Flow, id: u32, x: f64, y: f64) {
     if x == 0.0 && y == 0.0 { return }
@@ -474,6 +490,7 @@ priv fn slide(mut f: Flow, id: u32, x: f64, y: f64) {
     for k in 0..f.frames[i].cells.len() { f.frames[i].cells[k].x += x; f.frames[i].cells[k].y += y }
     for k in 0..f.frames[i].lines.len() { f.frames[i].lines[k].x += x; f.frames[i].lines[k].y += y; f.frames[i].lines[k].base += y }
     for k in 0..f.frames[i].parts.len() { f.frames[i].parts[k].x += x; f.frames[i].parts[k].y += y }
+    for k in 0..f.stuck.len() { if port_of(f, f.stuck[k].id) == id { let had: [f64; 2] = f.stuck[k].gone; f.stuck[k].gone = [had[0] - x, had[1] - y] } }
     let next: Vec<u32> = f.frames[i].kids.clone()
     while next.len() > 0 {
         let k: u32 = next[next.len() - 1]
@@ -651,19 +668,28 @@ priv fn box_measure(mut l: Live, k: u32, which: u32) -> f64 {
     let id: u32 = frame_for(l, k)
     if id == NO_NODE { return 0.0 }
     let root: bool = l.doc.is(k, "html") && l.doc.up(k) == 0
-    if root && which is 2 | 4 { return l.page.w }
+    if root && which == 2 { return l.page.w }
+    if root && which == 4 { return std.f64.max(l.page.w, match l.page.flow { .Some(f) => std.f64.round(f.page_right), .None => 0.0 }) }
     if root && which == 3 { return l.page.h }
     if root && which == 5 { return l.page.height() }
     if which is 10 | 11 {
-        let r: Rect = seen_rect(mut l, id)
-        let top: f64 = match l.page.flow { .Some(f) => f.scroll, .None => 0.0 }
+        // Where the layout put it: neither transforms nor scrolling count.
         let up: u32 = offset_parent(l, k)
-        let from: Rect = Rect { x: 0.0, y: -top, w: 0.0, h: 0.0 }
-        if up != NO_NODE && !(l.doc.is(up, "body")) {
-            let z: u32 = frame_for(l, up)
-            if z != NO_NODE { from = seen_rect(mut l, z); if l.page.flow is .Some(f) { from.x += f.look(z).border[3]; from.y += f.look(z).border[0] } }
+        let gone: [f64; 2] = [0.0, 0.0]
+        let at: u32 = l.doc.up(k)
+        while at != NO_NODE {
+            if l.doc.sort(at) == .Piece { at = l.doc.knots[at.to_u64()].host; continue }
+            let more: [f64; 2] = l.inner.get(at) ?? [0.0, 0.0]
+            gone = [gone[0] + more[0], gone[1] + more[1]]
+            if at == up { break }
+            at = l.doc.up(at)
         }
-        return std.f64.round(if which == 10 { r.x - from.x } else { r.y - from.y })
+        let .Some(f) = l.page.flow else { return 0.0 }
+        let r: Rect = frame_rect(f, id)
+        let z: u32 = if up == NO_NODE || (l.doc.is(up, "body") && (frame_for(l, up) == NO_NODE || f.look(frame_for(l, up)).position == "static")) { NO_NODE } else { frame_for(l, up) }
+        if z != NO_NODE { let from: Rect = frame_rect(f, z); let b: [f64; 4] = f.look(z).border; return std.f64.round(if which == 10 { r.x + gone[0] - from.x - b[3] } else { r.y + gone[1] - from.y - b[0] }) }
+        let pinned: bool = f.look(id).position == "fixed"
+        return std.f64.round(if which == 10 { r.x + gone[0] + (if pinned { 0.0 } else { l.across }) } else { r.y + gone[1] - (if pinned { f.scroll } else { 0.0 }) })
     }
     let kept: [f64; 2] = l.inner.get(k) ?? [0.0, 0.0]
     let .Some(f) = l.page.flow else { return 0.0 }
@@ -727,6 +753,7 @@ fn app_scroll_box(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     let most: [f64; 2] = room_to_scroll(f, id)
     let to: [f64; 2] = [if x > 0.0 { std.f64.min(x, most[0]) } else { 0.0 }, if y > 0.0 { std.f64.min(y, most[1]) } else { 0.0 }]
     slide(mut f, id, -to[0], -to[1])
+    pull_all(mut f)
     e.host.page.flow = .Some(move f)
     e.host.page.faults = .None
     e.host.shown = []
@@ -777,19 +804,29 @@ fn node_at(mut l: Live, x: f64, y: f64) -> u32 {
 fn app_window_size(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; let (w, h): (f64, f64) = (e.host.page.w, e.host.page.h); number_list(mut e, [w, h]) }
 /// app: .scrollY
 fn app_scroll_y(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; if e.host.scroll != 0.0 { settle_page(mut e)? }; .Num(e.host.scroll) }
+/// app: .scrollX
+fn app_scroll_x(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; if e.host.across != 0.0 { settle_page(mut e)? }; .Num(e.host.across) }
+/// Scrolls the window; true when that made a difference.
 /// app: .scrollTo
 fn app_scroll_to(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
-    let y: f64 = leech.js.to_number(mut e, e.arg(c, 0))?
-    if y == e.host.scroll { return .Undef }
+    let (x, y): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 0))?, leech.js.to_number(mut e, e.arg(c, 1))?)
+    if y == e.host.scroll && x == e.host.across { return .Bool(false) }
     settle_page(mut e)?
+    let had: (f64, f64) = (e.host.across, e.host.scroll)
     e.host.scroll = e.host.page.scroll(y)
+    let .Some(f) = move e.host.page.take_flow() else { return .Bool(false) }
+    let to: f64 = if x > 0.0 { std.f64.min(x, room_sideways(f, e.host.page.w)) } else { 0.0 }
+    shift_page(mut f, had.0 - to)
+    if to != had.0 { e.host.page.faults = .None }
+    e.host.page.flow = .Some(move f)
+    e.host.across = to
     e.host.shown = []
-    .Undef
+    .Bool(e.host.scroll != had.1 || to != had.0)
 }
 /// app: .seen
 fn app_seen(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Num(e.host.doc.seen.to_f64()) }
 /// app: .owe
-fn app_owe(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; e.host.owes = true; e.host.doc.seen += 1; .Undef }
+fn app_owe(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; e.host.owes = true; e.host.doc.seen += 1; e.host.doc.turn += 1; .Undef }
 /// app: .documentNode
 fn app_document_node(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; node_value_of(mut e, 0) }
 /// app: .isShadow

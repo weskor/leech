@@ -1,150 +1,582 @@
-/// Addresses, read by the steps of the URL standard, but for names of hosts in other letters, which stay as they are written.
+/// Addresses, read by the steps of the URL standard. Names of hosts in other letters are written with `xn--` (`host_name`).
 namespace leech
 
 pub struct Url {
     /// With its `:` left out, as `https`.
     pub scheme: str = "", pub user: str = "", pub pass: str = "", pub host: str = "", pub port: str = "", pub path: str = "",
-    /// With the `?` and `#`, or nothing.
+    /// With the `?` and `#`, or nothing. Only a `?` is a question without words, which is kept.
     pub query: str = "", pub hash: str = "",
     /// `//` stands behind the scheme.
     pub wide: bool = false,
+    /// The path is one text without parts, as that of `mailto:` is.
+    pub plain: bool = false,
 }
 
 priv fn usual_port(scheme: str) -> str { match scheme { "http" | "ws" => "80", "https" | "wss" => "443", "ftp" => "21", _ => "" } }
 /// Schemes that always have a host, but for files.
 priv fn is_special(scheme: str) -> bool { scheme is "http" | "https" | "ws" | "wss" | "ftp" | "file" }
 
-/// Writes what may not stand as it is as `%20`. `more` are characters that have to go too.
-priv fn guarded(s: str, more: str) -> str {
-    let b: [u8] = s
-    let plain: bool = true
-    for c in b { if c <= 0x20 || c >= 0x7F || c is '"' | '<' | '>' || std.bytes.find_byte(more, 0, more.len(), c) < more.len() { plain = false } }
-    if plain { return s.clone() }
-    let out: str = ""
-    let digits: str = "0123456789ABCDEF"
-    for i in 0..b.len {
-        let c: u8 = b[i]
-        if c <= 0x20 || c >= 0x7F || c is '"' | '<' | '>' || std.bytes.find_byte(more, 0, more.len(), c) < more.len() {
-            let (h, l): (u64, u64) = ((c >> 4).to_u64(), (c & 15).to_u64())
-            out.push("%")
-            out.push(digits[h..h + 1])
-            out.push(digits[l..l + 1])
-        } else { out.push(s[i..i + 1]) }
+/// What has to be written as `%20` in a part of an address.
+@derive(Copy)
+priv enum Guard { Plain, Hash, Query, Asked, Path, Name }
+priv fn must_go(c: u32, g: Guard) -> bool {
+    if c <= 0x1F || c > 0x7E { return true }
+    match g {
+        .Plain => false,
+        .Hash => c is ' ' | '"' | '<' | '>' | '`',
+        .Query => c is ' ' | '"' | '#' | '<' | '>',
+        .Asked => c is ' ' | '"' | '#' | '<' | '>' | '\'',
+        .Path => c is ' ' | '"' | '#' | '<' | '>' | '?' | '^' | '`' | '{' | '}',
+        .Name => c is ' ' | '"' | '#' | '<' | '>' | '?' | '^' | '`' | '{' | '}' | '/' | ':' | ';' | '=' | '@' | '[' | '\\' | ']' | '|',
     }
-    out
 }
 
-/// Without the tabs and line breaks anywhere in it, and the spaces around it.
-priv fn stripped(s: str) -> str {
+/// Puts a character behind a text, as `%20` where it has to be.
+priv fn guard(mut out: str, c: u32, g: Guard) {
+    if !must_go(c, g) { out.push_char(std.text.Char(c)); return }
+    let digits: str = "0123456789ABCDEF"
+    let one: str = char_text(c)
+    for i in 0..one.len() {
+        let (h, l): (u64, u64) = ((one.byte(i) >> 4).to_u64(), (one.byte(i) & 15).to_u64())
+        out.push("%")
+        out.push(digits[h..h + 1])
+        out.push(digits[l..l + 1])
+    }
+}
+priv fn guarded(s: str, g: Guard) -> str { let out: str = ""; for c in s.chars() { let v: u32 = c; guard(mut out, v, g) }; out }
+
+/// Without the tabs and line breaks anywhere in it, and, for a whole address, the spaces around it.
+priv fn stripped(s: str, whole: bool) -> str {
     let b: [u8] = s
     let (from, to): (u64, u64) = (0, b.len)
-    while from < to && b[from] <= 0x20 { from += 1 }
-    while to > from && b[to - 1] <= 0x20 { to -= 1 }
+    while whole && from < to && b[from] <= 0x20 { from += 1 }
+    while whole && to > from && b[to - 1] <= 0x20 { to -= 1 }
     let out: str = s[from..to].clone()
     if out.contains("\n") || out.contains("\t") || out.contains("\r") { out.replace("\n", "").replace("\t", "").replace("\r", "") } else { out }
 }
 
+/// Where the reading of an address is.
+@derive(Copy, Eq)
+priv enum UrlStage { Start, Scheme, NoScheme, SameScheme, PathOrWho, Relative, RelativeSlash, Slashes, MoreSlashes, Who, Host, HostOnly, Port, File, FileSlash, FileHost, PathStart, Path, Plain, Query, Hash }
+
 /// Reads an address, seen from `base` when there is one. Nothing when it makes no sense.
 pub fn read_url(text: str, base: Option<Url>) -> Option<Url> {
-    let s: str = stripped(text)
     let u: Url = Url {}
-    // The scheme.
-    let k: u64 = 0
-    while k < s.len() && ((s.byte(k) | 32 >= 'a' && s.byte(k) | 32 <= 'z') || (k > 0 && (is_digit(s.byte(k)) || s.byte(k) is '+' | '-' | '.'))) { k += 1 }
-    let rest: str = s.clone()
-    if k > 0 && k < s.len() && s.byte(k) == ':' { u.scheme = lower(s[0..k]); rest = s[k + 1..s.len()].clone() }
-    let at: u64 = std.bytes.find_byte(rest, 0, rest.len(), '#')
-    if at < rest.len() { u.hash = guarded(rest[at..rest.len()].clone(), "`"); if u.hash == "#" { u.hash = "" }; let less: str = rest[0..at].clone(); rest = move less }
-    let named: str = if u.scheme != "" { u.scheme.clone() } else { match base { .Some(b) => b.scheme.clone(), .None => "" } }
-    let special: bool = is_special(named)
-    if special { let q: u64 = std.bytes.find_byte(rest, 0, rest.len(), '?'); let part: str = rest[0..q].clone(); let head: str = part.replace("\\", "/"); head.push(rest[q..rest.len()]); rest = move head }
-    if u.scheme == "" || (special && !rest.starts_with("//") && match base { .Some(b) => b.scheme == u.scheme, .None => false }) {
-        let .Some(b) = base else { return .None }
-        if !b.wide && !b.path.starts_with("/") {
-            // Only a new place in the page can go by an address without parts.
-            if rest != "" || u.hash == "" { return .None }
-            return .Some(Url { hash: u.hash.clone(), ..b.clone() })
-        }
-        u.scheme = b.scheme.clone()
-        if !rest.starts_with("//") {
-            u.user = b.user.clone()
-            u.pass = b.pass.clone()
-            u.host = b.host.clone()
-            u.port = b.port.clone()
-            u.wide = b.wide
-            let q: u64 = std.bytes.find_byte(rest, 0, rest.len(), '?')
-            let path: str = rest[0..q].clone()
-            u.query = if q < rest.len() { guarded(rest[q..rest.len()].clone(), "'") } else if path == "" { b.query.clone() } else { "" }
-            if u.query == "?" { u.query = "" }
-            u.path = if path == "" { b.path.clone() } else if path.starts_with("/") { no_dots(path) } else { let cut: u64 = last_slash(b.path); no_dots("${b.path[0..cut]}$path") }
-            return .Some(move u)
-        }
-    }
-    let q: u64 = std.bytes.find_byte(rest, 0, rest.len(), '?')
-    if q < rest.len() { u.query = guarded(rest[q..rest.len()].clone(), if special { "'" } else { "" }); if u.query == "?" { u.query = "" } }
-    let body: str = rest[0..q].clone()
-    if !special && !body.starts_with("//") {
-        // As `mailto:` and `data:`.
-        u.path = if body.starts_with("/") { no_dots(body) } else { body.clone() }
-        return .Some(move u)
-    }
-    let from: u64 = 0
-    while from < body.len() && body.byte(from) == '/' && (from < 2 || (special && u.scheme != "file")) { from += 1 }
-    let end: u64 = std.bytes.find_byte(body, from, body.len(), '/')
-    let who: str = body[from..end].clone()
-    u.wide = true
-    u.path = no_dots(body[end..body.len()].clone())
-    if u.path == "" && special { u.path = "/" }
-    let tail: u64 = 0
-    for i in 0..who.len() { if who.byte(i) == '@' { tail = i + 1 } }
-    if tail > 0 {
-        let names: str = who[0..tail - 1].clone()
-        let c: u64 = std.bytes.find_byte(names, 0, names.len(), ':')
-        u.user = guarded(names[0..c].clone(), "/:;=@[]^|?{}`")
-        if c < names.len() { u.pass = guarded(names[c + 1..names.len()].clone(), "/:;=@[]^|?{}`") }
-        let less: str = who[tail..who.len()].clone()
-        who = move less
-    }
-    let colon: u64 = who.len()
-    for i in 0..who.len() { if who.byte(i) == ':' { colon = i }; if who.byte(i) == ']' { colon = who.len() } }
-    let port: str = if colon < who.len() { who[colon + 1..who.len()].clone() } else { "" }
-    for i in 0..port.len() { if !is_digit(port.byte(i)) { return .None } }
-    if port.len() > 0 {
-        let n: Option<f64> = try std.num.parse_f64(port)
-        if (n ?? 1e9) > 65535.0 { return .None }
-        port = "${(n ?? 0.0).to_u64()}"
-    }
-    let host: str = who[0..colon].clone()
-    host = if special { let named: Option<str> = try std.text.from_utf8(unescaped_url(host)); lower(named ?? host) } else { guarded(host, "") }
-    for i in 0..host.len() { if host.byte(i) <= 0x20 || host.byte(i) is '#' | '/' | '<' | '>' | '?' | '@' | '\\' | '^' | '|' || (special && host.byte(i) == '%') || (host.byte(i) is '[' | ']' && !host.starts_with("[")) { return .None } }
-    if u.scheme == "file" { if host == "localhost" { host = "" } } else if host == "" && special { return .None }
-    u.host = move host
-    u.port = if port == usual_port(u.scheme) { "" } else { port }
-    .Some(move u)
+    if read_into(mut u, stripped(text, true), base, .None) { .Some(move u) } else { .None }
 }
 
-/// Past the last slash of a path.
-priv fn last_slash(path: str) -> u64 { let out: u64 = 0; for i in 0..path.len() { if path.byte(i) == '/' { out = i + 1 } }; out }
-
-/// A path without `.` and `..` in it.
-priv fn no_dots(path: str) -> str {
-    if path == "" { return "" }
-    let whole: str = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
-    let out: Vec<str> = []
-    let parts: Vec<str> = whole.split("/")
-    for i in 0..parts.len() {
-        let one: str = lower(parts[i].replace("%2e", ".").replace("%2E", "."))
-        let ends: bool = i + 1 == parts.len()
-        if one == ".." { let _ = try out.pop(); if ends { out.push("") } } else if one == "." { if ends { out.push("") } } else { out.push(guarded(parts[i].clone(), "`{}^")) }
+/// The address with one part of it changed, as `url.host = ..` does; a part that cannot be so changes nothing.
+pub fn Url.with(was: Url, part: str, value: str) -> Url {
+    let u: Url = was.clone()
+    let s: str = stripped(value, false)
+    let bare: bool = u.host == "" || u.scheme == "file"
+    let ok: bool = match part {
+        "protocol" => read_into(mut u, "$s:", .None, .Some(.Start)),
+        "username" => if bare { false } else { u.user = guarded(value, .Name); true },
+        "password" => if bare { false } else { u.pass = guarded(value, .Name); true },
+        "host" => !u.plain && read_into(mut u, s, .None, .Some(.Host)),
+        "hostname" => !u.plain && read_into(mut u, s, .None, .Some(.HostOnly)),
+        "port" => if bare { false } else if value == "" { u.port = ""; true } else { read_into(mut u, s, .None, .Some(.Port)) },
+        "pathname" => if u.plain { false } else { u.path = ""; read_into(mut u, s, .None, .Some(.PathStart)) },
+        "search" => { u.query = ""; if s == "" { true } else { u.query = "?"; read_into(mut u, if s.starts_with("?") { s[1..s.len()].clone() } else { s }, .None, .Some(.Query)) } },
+        "hash" => { u.hash = ""; if s == "" { true } else { u.hash = "#"; read_into(mut u, if s.starts_with("#") { s[1..s.len()].clone() } else { s }, .None, .Some(.Hash)) } },
+        _ => false,
     }
-    "/${std.text.join(out, "/")}"
+    if ok { u } else { was.clone() }
+}
+
+priv fn is_letter_ascii(c: u32) -> bool { c | 32 >= 'a' && c | 32 <= 'z' }
+priv fn is_drive(s: str, tidy: bool) -> bool { s.len() == 2 && is_letter_ascii(s.byte(0).to_u32()) && (s.byte(1) == ':' || (!tidy && s.byte(1) == '|')) }
+/// `C:` or `C|` stands here, and nothing goes on behind it.
+priv fn drive_at(c: [u32], i: u64) -> bool { i + 1 < c.len && is_letter_ascii(c[i]) && c[i + 1] is ':' | '|' && (i + 2 >= c.len || c[i + 2] is '/' | '\\' | '?' | '#') }
+
+/// Takes the last part off a path; the letter of a disk stays.
+priv fn shorten(mut u: Url) {
+    let cut: u64 = u.path.len()
+    for i in 0..u.path.len() { if u.path.byte(i) == '/' { cut = i } }
+    if cut == u.path.len() { return }
+    if u.scheme == "file" && cut == 0 && is_drive(u.path[1..u.path.len()].clone(), true) { return }
+    let left: str = u.path[0..cut].clone()
+    u.path = move left
+}
+
+/// Goes on with an address from some stage. With `only` just that part is read, over what is there.
+priv fn read_into(mut u: Url, text: str, base: Option<Url>, only: Option<UrlStage>) -> bool {
+    let c: Vec<u32> = []
+    for x in text.chars() { let v: u32 = x; c.push(v) }
+    let part: bool = only is .Some(_)
+    let first: UrlStage = only ?? UrlStage.Start
+    let stage: UrlStage = first
+    let has: bool = base is .Some(_)
+    let b: Url = match base { .Some(x) => x.clone(), .None => Url {} }
+    let word: str = ""
+    let (at_seen, pass_seen, inside): (bool, bool, bool) = (false, false, false)
+    let i: u64 = 0
+    // One more round for the end, which is `END`.
+    let END: u32 = 0xFFFFFFFF
+    loop {
+        let x: u32 = if i < c.len() { c[i] } else { END }
+        let special: bool = is_special(u.scheme)
+        let slash: bool = x == '/' || (special && x == '\\')
+        let ends: bool = x == END || slash || x == '?' || x == '#'
+        match stage {
+            .Start => if x != END && is_letter_ascii(x) { word.push_char(std.text.Char(if x >= 'A' && x <= 'Z' { x + 32 } else { x })); stage = .Scheme } else if !part { stage = .NoScheme; continue } else { return false },
+            .Scheme => {
+                if x != END && (is_letter_ascii(x) || (x >= '0' && x <= '9') || x is '+' | '-' | '.') { word.push_char(std.text.Char(if x >= 'A' && x <= 'Z' { x + 32 } else { x })) } else if x == ':' {
+                    if part {
+                        if is_special(u.scheme) != is_special(word) || (word == "file" && (u.user != "" || u.pass != "" || u.port != "")) || (u.scheme == "file" && u.host == "") { return true }
+                        u.scheme = word.clone()
+                        if u.port == usual_port(u.scheme) { u.port = "" }
+                        return true
+                    }
+                    u.scheme = word.clone()
+                    word = ""
+                    if u.scheme == "file" { stage = .File } else if is_special(u.scheme) { stage = if has && b.scheme == u.scheme { .SameScheme } else { .Slashes } } else if i + 1 < c.len() && c[i + 1] == '/' { stage = .PathOrWho; i += 1 } else { u.plain = true; stage = .Plain }
+                } else if !part { word = ""; stage = .NoScheme; i = 0; continue } else { return false }
+            },
+            .NoScheme => {
+                if !has || (b.plain && x != '#') { return false }
+                if b.plain { u = b.clone(); u.hash = "#"; stage = .Hash } else if b.scheme != "file" { stage = .Relative; continue } else { stage = .File; continue }
+            },
+            .SameScheme => if x == '/' && i + 1 < c.len() && c[i + 1] == '/' { stage = .MoreSlashes; i += 1 } else { stage = .Relative; continue },
+            .PathOrWho => if x == '/' { stage = .Who } else { stage = .Path; continue },
+            .Relative => {
+                u.scheme = b.scheme.clone()
+                if x == '/' || (is_special(u.scheme) && x == '\\') { stage = .RelativeSlash } else {
+                    let (scheme, hash): (str, str) = (u.scheme.clone(), "")
+                    u = Url { scheme: move scheme, hash: move hash, ..b.clone() }
+                    if x == '?' { u.query = "?"; stage = .Query } else if x == '#' { u.hash = "#"; stage = .Hash } else if x != END { u.query = ""; shorten(mut u); stage = .Path; continue }
+                }
+            },
+            .RelativeSlash => {
+                if special && slash { stage = .MoreSlashes } else if x == '/' { stage = .Who } else {
+                    u.user = b.user.clone()
+                    u.pass = b.pass.clone()
+                    u.host = b.host.clone()
+                    u.port = b.port.clone()
+                    u.wide = b.wide
+                    stage = .Path
+                    continue
+                }
+            },
+            .Slashes => if x == '/' && i + 1 < c.len() && c[i + 1] == '/' { stage = .MoreSlashes; i += 1 } else { stage = .MoreSlashes; continue },
+            .MoreSlashes => if x != '/' && x != '\\' { stage = .Who; continue },
+            .Who => {
+                if x == '@' {
+                    let all: str = if at_seen { "%40$word" } else { word.clone() }
+                    at_seen = true
+                    for y in all.chars() {
+                        let v: u32 = y
+                        if v == ':' && !pass_seen { pass_seen = true; continue }
+                        if pass_seen { guard(mut u.pass, v, .Name) } else { guard(mut u.user, v, .Name) }
+                    }
+                    word = ""
+                } else if ends {
+                    if at_seen && word == "" { return false }
+                    for _ in word.chars() { i -= 1 }
+                    word = ""
+                    stage = .Host
+                    continue
+                } else { word.push_char(std.text.Char(x)) }
+            },
+            .Host | .HostOnly => {
+                if part && u.scheme == "file" { stage = .FileHost; continue }
+                if x == ':' && !inside {
+                    if word == "" || (part && stage == .HostOnly) { return false }
+                    let .Some(h) = host_name(word, special) else { return false }
+                    u.host = move h
+                    u.wide = true
+                    word = ""
+                    stage = .Port
+                } else if ends {
+                    if special && word == "" { return false }
+                    if part && word == "" && (u.user != "" || u.pass != "" || u.port != "") { return false }
+                    let .Some(h) = host_name(word, special) else { return false }
+                    u.host = move h
+                    u.wide = true
+                    word = ""
+                    stage = .PathStart
+                    if part { return true }
+                    continue
+                } else { if x == '[' { inside = true } else if x == ']' { inside = false }; word.push_char(std.text.Char(x)) }
+            },
+            .Port => {
+                if x != END && x >= '0' && x <= '9' { word.push_char(std.text.Char(x)) } else if ends || part {
+                    if word != "" {
+                        let n: f64 = 0.0
+                        for y in word.chars() { let v: u32 = y; n = std.f64.min(n * 10.0 + (v - '0').to_f64(), 1e9) }
+                        if n > 65535.0 { return part && first != .Port }
+                        u.port = "${n.to_u64()}"
+                        if u.port == usual_port(u.scheme) { u.port = "" }
+                        word = ""
+                        if part { return true }
+                    }
+                    if part { return first != .Port }
+                    stage = .PathStart
+                    continue
+                } else { return false }
+            },
+            .File => {
+                u.scheme = "file"
+                u.host = ""
+                u.wide = true
+                if x == '/' || x == '\\' { stage = .FileSlash } else if has && b.scheme == "file" {
+                    u.host = b.host.clone()
+                    u.path = b.path.clone()
+                    u.query = b.query.clone()
+                    if x == '?' { u.query = "?"; stage = .Query } else if x == '#' { u.hash = "#"; stage = .Hash } else if x != END {
+                        u.query = ""
+                        if !drive_at(c, i) { shorten(mut u) } else { u.path = "" }
+                        stage = .Path
+                        continue
+                    }
+                } else { stage = .Path; continue }
+            },
+            .FileSlash => {
+                if x == '/' || x == '\\' { stage = .FileHost } else {
+                    if has && b.scheme == "file" {
+                        u.host = b.host.clone()
+                        if !drive_at(c, i) && b.path.len() >= 3 && is_drive(b.path[1..3].clone(), true) && (b.path.len() == 3 || b.path.byte(3) == '/') { u.path = b.path[0..3].clone() }
+                    }
+                    stage = .Path
+                    continue
+                }
+            },
+            .FileHost => {
+                if ends || x == '\\' {
+                    if !part && is_drive(word, false) { stage = .Path; i -= 2; word = ""; continue }
+                    if word == "" { u.host = "" } else {
+                        let .Some(h) = host_name(word, true) else { return false }
+                        u.host = if h == "localhost" { "" } else { h }
+                    }
+                    u.wide = true
+                    if part { return true }
+                    word = ""
+                    stage = .PathStart
+                    continue
+                }
+                word.push_char(std.text.Char(x))
+            },
+            .PathStart => {
+                if special { stage = .Path; if !slash { continue } } else if !part && x == '?' { u.query = "?"; stage = .Query } else if !part && x == '#' { u.hash = "#"; stage = .Hash } else if x != END { stage = .Path; if x != '/' { continue } } else if part && !u.wide { u.path = "/" }
+            },
+            .Path => {
+                if x == END || slash || (!part && x is '?' | '#') {
+                    let dots: str = lower(word).replace("%2e", ".")
+                    if dots == ".." { shorten(mut u); if !slash { u.path.push("/") } } else if dots == "." { if !slash { u.path.push("/") } } else {
+                        if u.scheme == "file" && u.path == "" && is_drive(word, false) { let d: str = "${word[0..1]}:"; word = move d }
+                        u.path.push("/")
+                        u.path.push(word)
+                    }
+                    word = ""
+                    if x == '?' { u.query = "?"; stage = .Query } else if x == '#' { u.hash = "#"; stage = .Hash }
+                } else { guard(mut word, x, .Path) }
+            },
+            .Plain => {
+                if x == '?' { u.query = "?"; stage = .Query } else if x == '#' { u.hash = "#"; stage = .Hash } else if x == ' ' { if i + 1 < c.len() && c[i + 1] is '?' | '#' { u.path.push("%20") } else { u.path.push(" ") } } else if x != END { guard(mut u.path, x, .Plain) }
+            },
+            .Query => if !part && x == '#' { u.hash = "#"; stage = .Hash } else if x != END { guard(mut u.query, x, if special { .Asked } else { .Query }) },
+            .Hash => if x != END { guard(mut u.hash, x, .Hash) },
+        }
+        if x == END { return true }
+        i += 1
+    }
+}
+
+/// The name of a host as it is asked for: in small letters, numbers as numbers, other letters as `xn--`. Nothing when there can be no such host.
+priv fn host_name(s: str, special: bool) -> Option<str> {
+    if s.starts_with("[") { return if s.ends_with("]") { six_name(s[1..s.len() - 1].clone()) } else { .None } }
+    if !special {
+        for i in 0..s.len() { if s.byte(i) is 0 | 9 | 10 | 13 | ' ' | '#' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|' { return .None } }
+        return .Some(guarded(s, .Plain))
+    }
+    let read: Option<str> = try std.text.from_utf8(unescaped_url(s))
+    let .Some(whole) = read else { return .None }
+    let .Some(name) = in_ascii(whole) else { return .None }
+    if name == "" { return .None }
+    for i in 0..name.len() { if name.byte(i) <= 0x20 || name.byte(i) is '#' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|' | '%' | 0x7F { return .None } }
+    let parts: Vec<str> = name.split(".")
+    if parts.len() > 1 && parts[parts.len() - 1] == "" { let _ = try parts.pop() }
+    let last: str = parts[parts.len() - 1].clone()
+    let digits: bool = last != ""
+    for i in 0..last.len() { if !is_digit(last.byte(i)) { digits = false } }
+    if !digits && host_number(last) is .None { return .Some(move name) }
+    // The last part is a number, so all of it is.
+    if parts.len() > 4 { return .None }
+    let ip: f64 = 0.0
+    for k in 0..parts.len() {
+        let .Some(n) = host_number(parts[k]) else { return .None }
+        if k + 1 < parts.len() { if n > 255.0 { return .None }; ip = ip * 256.0 + n; continue }
+        let room: f64 = 256.0
+        for _ in 0..4 - parts.len() { room *= 256.0; ip *= 256.0 }
+        if n >= room { return .None }
+        ip = ip * 256.0 + n
+    }
+    let v: u64 = ip.to_u64()
+    .Some("${v >> 24}.${(v >> 16) & 255}.${(v >> 8) & 255}.${v & 255}")
+}
+
+/// A number as in an address: also with `0x` or, after a 0, by eights.
+priv fn host_number(s: str) -> Option<f64> {
+    if s == "" { return .None }
+    let (base, from): (u32, u64) = if s.len() >= 2 && s.byte(0) == '0' && s.byte(1) is 'x' | 'X' { (16, 2) } else if s.len() >= 2 && s.byte(0) == '0' { (8, 1) } else { (10, 0) }
+    let out: f64 = 0.0
+    for i in from..s.len() {
+        let b: u8 = s.byte(i)
+        let d: u32 = if is_digit(b) { (b - '0').to_u32() } else if b | 32 >= 'a' && b | 32 <= 'f' { ((b | 32) - 'a').to_u32() + 10 } else { 99 }
+        if d >= base { return .None }
+        out = std.f64.min(out * base.to_f64() + d.to_f64(), 1e15)
+    }
+    .Some(out)
+}
+
+/// An address of the sixth version, in brackets and as short as it goes.
+priv fn six_name(s: str) -> Option<str> {
+    let (parts, gap, i): (Vec<u32>, u64, u64) = ([], 99, 0)
+    let n: u64 = s.len()
+    if n > 0 && s.byte(0) == ':' { if n < 2 || s.byte(1) != ':' { return .None }; i = 2; gap = 0 }
+    while i < n {
+        if parts.len() == 8 { return .None }
+        if s.byte(i) == ':' { if gap != 99 { return .None }; i += 1; gap = parts.len(); continue }
+        let (v, from): (u32, u64) = (0, i)
+        while i < n && i - from < 4 && (is_digit(s.byte(i)) || (s.byte(i) | 32 >= 'a' && s.byte(i) | 32 <= 'f')) { let b: u8 = s.byte(i); v = v * 16 + if is_digit(b) { (b - '0').to_u32() } else { ((b | 32) - 'a').to_u32() + 10 }; i += 1 }
+        if i < n && s.byte(i) == '.' {
+            // The end may be written as four numbers.
+            if i == from || parts.len() > 6 { return .None }
+            let four: str = s[from..n].clone()
+            let list: Vec<str> = four.split(".")
+            if list.len() != 4 { return .None }
+            let all: u32 = 0
+            for x in list {
+                if x == "" || x.len() > 3 || (x.len() > 1 && x.byte(0) == '0') { return .None }
+                let w: u32 = 0
+                for k in 0..x.len() { if !is_digit(x.byte(k)) { return .None }; w = w * 10 + (x.byte(k) - '0').to_u32() }
+                if w > 255 { return .None }
+                all = all * 256 + w
+            }
+            parts.push(all >> 16)
+            parts.push(all & 0xFFFF)
+            i = n
+            break
+        }
+        if i < n { if s.byte(i) != ':' { return .None }; i += 1; if i == n { return .None } }
+        parts.push(v)
+    }
+    if gap != 99 { let more: u64 = 8 - parts.len(); if more == 0 { return .None }; for _ in 0..more { let _ = try parts.insert(gap, 0) } } else if parts.len() != 8 { return .None }
+    let (best, long): (u64, u64) = (99, 1)
+    for a in 0..8 { let e: u64 = a; while e < 8 && parts[e] == 0 { e += 1 }; if e - a > long { best = a; long = e - a } }
+    let out: str = "["
+    let k: u64 = 0
+    while k < 8 {
+        if k == best { out.push(if k == 0 { "::" } else { ":" }); k += long; continue }
+        out.push(in_hex(parts[k]))
+        if k < 7 { out.push(":") }
+        k += 1
+    }
+    out.push("]")
+    .Some(move out)
+}
+priv fn in_hex(v: u32) -> str {
+    let digits: str = "0123456789abcdef"
+    let (out, on): (str, bool) = ("", false)
+    for shift in [12u32, 8, 4, 0] { let d: u64 = ((v >> shift) & 15).to_u64(); if d != 0 || on || shift == 0 { on = true; out.push(digits[d..d + 1]) } }
+    out
+}
+
+/// A name in small letters, with `xn--` for the parts that have others. What Unicode says about names is followed as far as the tables here go:
+/// letters are brought to one form, and nothing that is hidden, private or not a character is let through.
+priv fn in_ascii(s: str) -> Option<str> {
+    let plain: bool = true
+    for i in 0..s.len() { if s.byte(i) >= 0x80 { plain = false } }
+    let small: str = lower(s)
+    // What is written with `xn--` already is taken as it is, right or wrong.
+    if plain { return .Some(move small) }
+    let u: Vec<u16> = []
+    for x in s.chars() {
+        let v: u32 = x
+        if v is 0xAD | 0x34F | 0x200B | 0x2060 | 0x2064 | 0xFEFF || (v >= 0x180B && v <= 0x180F) || (v >= 0xFE00 && v <= 0xFE0F) || (v >= 0xE0100 && v <= 0xE01EF) { continue }
+        if v is 0x3002 | 0xFF0E | 0xFF61 { leech.js.push_char(mut u, '.'); continue }
+        if v is 0xFE12 | 0xFFFD { return .None }
+        if v >= 0x80 {
+            let one: Vec<u16> = []
+            leech.js.push_char(mut one, v)
+            for y in leech.js.normal_text(one, false, true) { if y == '.' { return .None } }
+        }
+        leech.js.push_char(mut u, v)
+    }
+    let same: Vec<u16> = one_form(one_form(u))
+    let (out, part, first): (str, Vec<u32>, bool) = ("", [], true)
+    let k: u64 = 0
+    loop {
+        let (v, n): (u32, u64) = if k < same.len() { leech.js.point_at(same, k) } else { ('.', 1) }
+        if v != '.' { part.push(v); k += n; continue }
+        if !first { out.push(".") }
+        first = false
+        let .Some(done) = name_part(part) else { return .None }
+        out.push(done)
+        part = []
+        if k >= same.len() { break }
+        k += n
+    }
+    .Some(move out)
+}
+
+/// Small letters, and one way to write each. A capital sigma is always the same small one, also at the end of a word.
+priv fn one_form(u: [u16]) -> Vec<u16> {
+    let (norm, out, k): (Vec<u16>, Vec<u16>, u64) = (leech.js.normal_text(u, true, true), [], 0)
+    while k < norm.len() { let (c, n): (u32, u64) = leech.js.point_at(norm, k); leech.js.push_char(mut out, if c == 0x1E9E { 0xDF } else { leech.js.lower_of(c) }); k += n }
+    leech.js.normal_text(out, true, true)
+}
+
+/// One part of a name between dots.
+priv fn name_part(p: [u32]) -> Option<str> {
+    let ascii: bool = true
+    let text: str = ""
+    for c in p { if c >= 0x80 { ascii = false } else { text.push_char(std.text.Char(c)) } }
+    let whole: Vec<u32> = p.to_vec()
+    if text.starts_with("xn--") {
+        if !ascii { return .None }
+        let .Some(list) = unpuny(text[4..text.len()].clone()) else { return .None }
+        ascii = true
+        for c in list { if c >= 0x80 { ascii = false } }
+        if ascii { return .None }
+        let u: Vec<u16> = []
+        for c in list { leech.js.push_char(mut u, c) }
+        // What is written so has to be in its one form already.
+        if one_form(u) != u { return .None }
+        whole = move list
+    }
+    if ascii { return .Some(move text) }
+    if !may_name(whole) { return .None }
+    let .Some(code) = puny(whole) else { return .None }
+    .Some("xn--$code")
+}
+
+/// Whether these characters can be a part of a name.
+priv fn may_name(p: [u32]) -> bool {
+    for i in 0..p.len {
+        let k: u32 = leech.js.letter_kind(p[i])
+        // Marks do not start a name; and no controls, private or missing characters, spaces.
+        if i == 0 && k is 5 | 6 | 7 { return false }
+        if p[i] is 0x200C | 0x200D { if i > 0 && order_in(kind_of(p[i - 1])) == 9 { continue }; if p[i] == 0x200C && parts_joined(p, i) { continue }; return false }
+        if k >= 22 { return false }
+    }
+    rtl_name(p)
+}
+
+/// The rule for names from right to left: they start with such a letter and hold nothing that goes the other way.
+priv fn rtl_name(p: [u32]) -> bool {
+    let list: Vec<u64> = [bidi_in(kind_of(c)) for c in p]
+    if !list.any(|k| k == R || k == AL || k == AN) { return true }
+    let (first, last, en, an): (u64, u64, bool, bool) = (list[0], ON, false, false)
+    if first != L && first != R && first != AL { return false }
+    for k in list {
+        if k != NSM { last = k }
+        en = en || k == EN
+        an = an || k == AN
+        let any: bool = k == EN || k == ES || k == CS || k == ET || k == ON || k == BN || k == NSM
+        if !any && !(if first == L { k == L } else { k == R || k == AL || k == AN }) { return false }
+    }
+    if first == L { last == L || last == EN } else { (last == R || last == AL || last == EN || last == AN) && !(en && an) }
+}
+
+/// Whether what stands between two letters that join, on either side of `i`, may part them.
+priv fn parts_joined(p: [u32], i: u64) -> bool {
+    let (a, b): (u64, u64) = (i, i + 1)
+    while a > 0 && joins_in(kind_of(p[a - 1])) == 6 { a -= 1 }
+    while b < p.len && joins_in(kind_of(p[b])) == 6 { b += 1 }
+    if a == 0 || b >= p.len { return false }
+    let (x, y): (u64, u64) = (joins_in(kind_of(p[a - 1])), joins_in(kind_of(p[b])))
+    (x == 1 || x == 3) && y != 0 && y != 1
+}
+
+priv fn puny_step(delta: u64, count: u64, first: bool) -> u64 {
+    let d: u64 = if first { delta / 700 } else { delta / 2 }
+    d += d / count
+    let k: u64 = 0
+    while d > 455 { d /= 35; k += 36 }
+    k + 36 * d / (d + 38)
+}
+priv fn puny_digit(d: u64) -> str { let all: str = "abcdefghijklmnopqrstuvwxyz0123456789"; all[d..d + 1].clone() }
+
+/// Punycode, RFC 3492.
+priv fn puny(p: [u32]) -> Option<str> {
+    if p.len > 1000 { return .None }
+    let out: str = ""
+    for c in p { if c < 0x80 { out.push_char(std.text.Char(c)) } }
+    let base: u64 = out.len()
+    let done: u64 = base
+    if base > 0 { out.push("-") }
+    let (n, delta, bias): (u64, u64, u64) = (128, 0, 72)
+    while done < p.len {
+        let next: u64 = 0xFFFFFFFF
+        for c in p { if c.to_u64() >= n && c.to_u64() < next { next = c.to_u64() } }
+        delta += (next - n) * (done + 1)
+        n = next
+        for c in p {
+            if c.to_u64() < n { delta += 1 }
+            if c.to_u64() != n { continue }
+            let (q, k): (u64, u64) = (delta, 36)
+            loop {
+                let t: u64 = if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias }
+                if q < t { break }
+                out.push(puny_digit(t + (q - t) % (36 - t)))
+                q = (q - t) / (36 - t)
+                k += 36
+            }
+            out.push(puny_digit(q))
+            bias = puny_step(delta, done + 1, done == base)
+            delta = 0
+            done += 1
+        }
+        delta += 1
+        n += 1
+    }
+    .Some(move out)
+}
+
+/// What is written after `xn--`.
+priv fn unpuny(s: str) -> Option<Vec<u32>> {
+    let (out, from): (Vec<u32>, u64) = ([], 0)
+    if s.len() > 1000 { return .None }
+    for i in 0..s.len() { if s.byte(i) == '-' { from = i + 1 } }
+    for i in 0..from { if i + 1 < from { out.push(s.byte(i).to_u32()) } }
+    let (n, i, bias): (u64, u64, u64) = (128, 0, 72)
+    while from < s.len() {
+        let (old, w, k): (u64, u64, u64) = (i, 1, 36)
+        loop {
+            if from >= s.len() { return .None }
+            let b: u8 = s.byte(from)
+            from += 1
+            let d: u64 = if is_digit(b) { (b - '0').to_u64() + 26 } else if b >= 'a' && b <= 'z' { (b - 'a').to_u64() } else { return .None }
+            i += d * w
+            if i > 0xFFFFFFFF { return .None }
+            let t: u64 = if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias }
+            if d < t { break }
+            w *= 36 - t
+            if w > 0xFFFFFFFF { return .None }
+            k += 36
+        }
+        let count: u64 = out.len() + 1
+        bias = puny_step(i - old, count, old == 0)
+        n += i / count
+        i = i % count
+        if n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) { return .None }
+        let _ = try out.insert(i, n.to_u32())
+        i += 1
+    }
+    .Some(move out)
 }
 
 pub fn Url.host_text(u: Url) -> str { if u.port == "" { u.host.clone() } else { "${u.host}:${u.port}" } }
-pub fn Url.origin(u: Url) -> str { if u.scheme is "http" | "https" | "ws" | "wss" | "ftp" { "${u.scheme}://${u.host_text()}" } else { "null" } }
+pub fn Url.origin(u: Url) -> str {
+    if u.scheme is "http" | "https" | "ws" | "wss" | "ftp" { return "${u.scheme}://${u.host_text()}" }
+    if u.scheme == "blob" { if read_url(u.path, .None) is .Some(x) { if x.scheme is "http" | "https" { return x.origin() } } }
+    "null"
+}
 pub fn Url.text(u: Url) -> str {
     let out: str = "${u.scheme}:"
-    if u.wide { out.push("//"); if u.user != "" || u.pass != "" { out.push(u.user); if u.pass != "" { out.push(":"); out.push(u.pass) }; out.push("@") }; out.push(u.host_text()) }
+    if u.wide { out.push("//"); if u.user != "" || u.pass != "" { out.push(u.user); if u.pass != "" { out.push(":"); out.push(u.pass) }; out.push("@") }; out.push(u.host_text()) } else if !u.plain && u.path.starts_with("//") { out.push("/.") }
     out.push(u.path)
     out.push(u.query)
     out.push(u.hash)

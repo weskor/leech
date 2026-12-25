@@ -8,21 +8,18 @@ class URL {
   static createObjectURL(b) { const key = 'blob:' + G.location.origin + '/' + crypto.randomUUID(); blobs.set(key, b); return key; }
   static revokeObjectURL(key) { blobs.delete(key); }
   get href() { return this[OF][8]; }
-  set href(v) { const p = n.url(String(v), null); if (!p) throw new TypeError(`\`${v}\` is not an address`); this[OF] = p; this[IN]?.[NOW](p[6]); }
+  set href(v) { const p = n.url(String(v), null); if (!p) throw new TypeError(`\`${v}\` is not an address`); this[OF] = p; this[IN]?.[NOW](p[6].slice(1)); }
   get origin() { return this[OF][9]; }
   get protocol() { return this[OF][0] + ':'; }
   get username() { return this[OF][1]; } get password() { return this[OF][2]; }
   get hostname() { return this[OF][3]; } get port() { return this[OF][4]; }
   get host() { return this[OF][3] + (this[OF][4] ? ':' + this[OF][4] : ''); }
   get pathname() { return this[OF][5]; } get search() { return this[OF][6]; } get hash() { return this[OF][7]; }
-  set protocol(v) { this[STOP](0, String(v).replace(/:.*$/, '')); } set username(v) { this[STOP](1, encodeURIComponent(v)); } set password(v) { this[STOP](2, encodeURIComponent(v)); }
-  set hostname(v) { this[STOP](3, String(v)); } set port(v) { this[STOP](4, String(v)); }
-  set host(v) { const [h, p] = String(v).split(':'); this[STOP](3, h); if (p !== undefined) this[STOP](4, p); }
-  set pathname(v) { this[STOP](5, String(v).replace(/\?/g, '%3F').replace(/#/g, '%23').replace(/^(?!\/)/, '/')); }
-  set search(v) { v = String(v).replace(/#/g, '%23'); this[STOP](6, v === '' || v[0] === '?' ? v : '?' + v); this[IN]?.[NOW](this.search); }
-  set hash(v) { v = String(v); this[STOP](7, v === '' || v[0] === '#' ? v : '#' + v); }
-  // One part changed, and all read again.
-  [STOP](k, v) { const p = this[OF].slice(); p[k] = v; const wide = p[10], t = p[0] + ':' + (wide ? '//' + (p[1] || p[2] ? p[1] + (p[2] ? ':' + p[2] : '') + '@' : '') + p[3] + (p[4] ? ':' + p[4] : '') : '') + p[5] + p[6] + p[7]; const q = n.url(t, null); if (q) this[OF] = q; }
+  set protocol(v) { this[STOP]('protocol', v); } set username(v) { this[STOP]('username', v); } set password(v) { this[STOP]('password', v); }
+  set hostname(v) { this[STOP]('hostname', v); } set port(v) { this[STOP]('port', v); } set host(v) { this[STOP]('host', v); }
+  set pathname(v) { this[STOP]('pathname', v); } set hash(v) { this[STOP]('hash', v); }
+  set search(v) { this[STOP]('search', v); this[IN]?.[NOW](this.search.slice(1)); }
+  [STOP](part, v) { this[OF] = n.urlWith(this[OF][8], part, String(v).toWellFormed()) ?? this[OF]; }
   get searchParams() { if (!this[IN]) { const s = this[IN] = new URLSearchParams(this.search); s[OF] = this; } return this[IN]; }
   toString() { return this.href; }
   toJSON() { return this.href; }
@@ -30,26 +27,31 @@ class URL {
 listed(URL);
 const plus = s => { s = s.replace(/\+/g, ' '); try { return decodeURIComponent(s); } catch (_) { return n.unescape(s); } };
 const percent = s => encodeURIComponent(s.toWellFormed()).replace(/%20/g, '+').replace(/[!'()~]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+const usv = v => String(v).toWellFormed();
 class URLSearchParams {
   constructor(from = '') {
     this[OF] = null;
-    if (typeof from === 'object' && from !== null) { if (typeof from[Symbol.iterator] === 'function') this[LISTS] = [...from].map(p => { const [k, v] = [...p]; return [String(k), String(v)]; }); else this[LISTS] = Object.entries(from).map(([k, v]) => [k, String(v)]); }
-    else this[NOW](String(from));
+    if ((typeof from === 'object' || typeof from === 'function') && from !== null) {
+      if (typeof from[Symbol.iterator] === 'function') this[LISTS] = [...from].map(p => { const two = [...p]; if (two.length !== 2) refuse('a name and a value were expected'); return [usv(two[0]), usv(two[1])]; });
+      else { const all = new Map(); for (const k of Reflect.ownKeys(from)) if (Object.getOwnPropertyDescriptor(from, k)?.enumerable) all.set(usv(k), usv(from[k])); this[LISTS] = [...all]; }
+    }
+    else this[NOW](usv(from).replace(/^\?/, ''));
   }
-  [NOW](s) { s = s.replace(/^\?/, ''); this[LISTS] = s === '' ? [] : s.split('&').filter(Boolean).map(p => { const k = p.indexOf('='); return k < 0 ? [plus(p), ''] : [plus(p.slice(0, k)), plus(p.slice(k + 1))]; }); }
-  [WAIT]() { const u = this[OF]; if (u) { const s = this.toString(); u[STOP](6, s && '?' + s); } }
+  [NOW](s) { this[LISTS] = s === '' ? [] : s.split('&').filter(Boolean).map(p => { const k = p.indexOf('='); return k < 0 ? [plus(p), ''] : [plus(p.slice(0, k)), plus(p.slice(k + 1))]; }); }
+  [WAIT]() { const u = this[OF]; if (u) { const s = this.toString(); u[STOP]('search', s); } }
   get size() { return this[LISTS].length; }
-  append(k, v) { this[LISTS].push([String(k), String(v)]); this[WAIT](); }
-  delete(k, v) { this[LISTS] = this[LISTS].filter(x => x[0] !== String(k) || (v !== undefined && x[1] !== String(v))); this[WAIT](); }
-  get(k) { return this[LISTS].find(x => x[0] === String(k))?.[1] ?? null; }
-  getAll(k) { return this[LISTS].filter(x => x[0] === String(k)).map(x => x[1]); }
-  has(k, v) { return this[LISTS].some(x => x[0] === String(k) && (v === undefined || x[1] === String(v))); }
-  set(k, v) { k = String(k); let done = false; this[LISTS] = this[LISTS].filter(x => { if (x[0] !== k) return true; if (done) return false; done = true; x[1] = String(v); return true; }); if (!done) this[LISTS].push([k, String(v)]); this[WAIT](); }
+  append(k, v) { this[LISTS].push([usv(k), usv(v)]); this[WAIT](); }
+  delete(k, v) { k = usv(k); if (v !== undefined) v = usv(v); this[LISTS] = this[LISTS].filter(x => x[0] !== k || (v !== undefined && x[1] !== v)); this[WAIT](); }
+  get(k) { k = usv(k); return this[LISTS].find(x => x[0] === k)?.[1] ?? null; }
+  getAll(k) { k = usv(k); return this[LISTS].filter(x => x[0] === k).map(x => x[1]); }
+  has(k, v) { k = usv(k); if (v !== undefined) v = usv(v); return this[LISTS].some(x => x[0] === k && (v === undefined || x[1] === v)); }
+  set(k, v) { k = usv(k); v = usv(v); let done = false; this[LISTS] = this[LISTS].filter(x => { if (x[0] !== k) return true; if (done) return false; done = true; x[1] = v; return true; }); if (!done) this[LISTS].push([k, v]); this[WAIT](); }
   sort() { this[LISTS].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); this[WAIT](); }
-  forEach(f, self) { for (const [k, v] of this[LISTS]) f.call(self, v, k, this); }
-  *entries() { for (const x of this[LISTS]) yield [x[0], x[1]]; }
-  *keys() { for (const x of this[LISTS]) yield x[0]; }
-  *values() { for (const x of this[LISTS]) yield x[1]; }
+  forEach(f, self) { for (const [k, v] of this) f.call(self, v, k, this); }
+  // Goes on where it was, also when something is taken out on the way.
+  *entries() { for (let i = 0; i < this[LISTS].length; i++) yield [this[LISTS][i][0], this[LISTS][i][1]]; }
+  *keys() { for (const [k] of this.entries()) yield k; }
+  *values() { for (const [, v] of this.entries()) yield v; }
   [Symbol.iterator]() { return this.entries(); }
   toString() { return this[LISTS].map(([k, v]) => percent(k) + '=' + percent(v)).join('&'); }
 }

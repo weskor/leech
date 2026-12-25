@@ -112,7 +112,8 @@ fn app_set_style_text(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.j
     let s: str = text_arg(mut e, e.arg(c, 1))?
     if mode != OWN { return .Undef }
     let list: Vec<Decl> = []
-    for x in decls_in(s) { if is_taken(x.name, x.value) { put_decl(mut list, x.name, x.value, x.important) } else { refused(mut e.host, x.name, x.value) } }
+    let free: bool = e.host.doc.is(k, "cssface")
+    for x in decls_in(s) { if free || is_taken(x.name, x.value) { put_decl(mut list, x.name, x.value, x.important) } else { refused(mut e.host, x.name, x.value) } }
     write_style(mut e, k, list)?
     .Undef
 }
@@ -254,6 +255,8 @@ priv fn write_style(mut e: leech.js.Engine<Live>, k: u32, list: Vec<Decl>) fails
     let s: str = decls_text(list)
     if (e.host.doc.attr(k, "style") ?? "") == s { return }
     write_attr(mut e.host.doc, k, "style", s) catch { Wrong { .. } => {} }
+    // The declarations of a rule are kept in an element that is nowhere.
+    if e.host.doc.is(k, "cssrule") || e.host.doc.is(k, "cssface") { let at: leech.js.Val = node_value_of(mut e, k); let _ = tell(mut e, "ruleChanged", [at])?; return }
     heard(mut e)?
 }
 
@@ -267,7 +270,7 @@ fn style_write(mut e: leech.js.Engine<Live>, at: (u32, u32), name: str, value: s
         for x in list.clone() { let all: Vec<str> = longhands_of(x.name); if all.contains(name) { for j in 0..all.len() { put_decl(mut list, all[j], one_side(x.value, j, all.len()), x.important) } } }
         list = [x.clone() for x in list if x.name != name && !is_part(x.name, name) && !longhands_of(x.name).contains(name)]
     } else {
-        if !is_taken(name, v) { refused(mut e.host, name, v); return }
+        if !e.host.doc.is(k, "cssface") && !is_taken(name, v) { refused(mut e.host, name, v); return }
         put_decl(mut list, name, v, loud)
     }
     write_style(mut e, k, list)?
@@ -317,9 +320,53 @@ priv fn computed(mut l: Live, k: u32, pseudo: u32, name: str) -> str {
         s = f.css.style(l.page.dom, node, word, .Some(up), .None)
         boxed = false
     }
-    let out: str = if name.starts_with("--") { inherited(f.css.scopes, f.css.sheet, s.scope, name, false) ?? "" } else { computed_word(f, id, boxed, s, name) }
+    let out: str = if quiet_start(name) is .Some(usual) { quiet_word(l.page.dom, mut f, node, s, name) ?? usual } else if name.starts_with("--") { inherited(f.css.scopes, f.css.sheet, s.scope, name, false) ?? "" } else { computed_word(f, id, boxed, s, name) }
     l.page.flow = .Some(move f)
     out.trim().clone()
+}
+
+/// What a property is on an element of which nothing says it, for those that change nothing about a still picture and so are not in a `Style`.
+priv fn quiet_start(name: str) -> Option<str> {
+    match name {
+        "cursor" | "user-select" | "touch-action" | "scroll-behavior" | "caret-color" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" => .Some("auto"),
+        "scroll-snap-type" | "scroll-snap-align" | "scroll-timeline-name" | "view-timeline-name" | "view-transition-name" => .Some("none"), "scroll-snap-stop" => .Some("normal"),
+        _ => if name.starts_with("scroll-margin") { .Some("0px") } else if name.starts_with("scroll-padding") { .Some("auto") } else { .None },
+    }
+}
+
+/// The same when a rule does say it: looked up in the cascade, once more.
+priv fn quiet_word(d: Dom, mut f: Flow, node: u32, look: Style, name: str) -> Option<str> {
+    let ups: Vec<u32> = [node]
+    let up: u32 = d.nodes[node.to_u64()].parent
+    while up != NO_NODE { if d.nodes[up.to_u64()].tag != "" { ups.push(up) }; up = d.nodes[up.to_u64()].parent }
+    let (out, last): (Option<str>, Option<Style>) = (.None, .None)
+    let sides: [str; 4] = ["-top", "-right", "-bottom", "-left"]
+    f.css.watched = true
+    for i in 0..ups.len() {
+        let one: u32 = ups[ups.len() - 1 - i]
+        let s: Style = match last { .Some(p) => f.css.style(d, one, "", .Some(p), .None), .None => f.css.style(d, one, "", .None, .None) }
+        if !(name is "cursor" | "caret-color") { out = .None }
+        for w in f.css.won {
+            if w.value.contains("var(") { continue }
+            if w.property == name { out = .Some(w.value.clone()); continue }
+            for k in 0..4 {
+                let side: str = sides[k].clone()
+                if name.ends_with(side) && w.property == name[0..name.len() - side.len()] { let p: Vec<str> = split_top(w.value, ' '); let j: u64 = if k < p.len() { k } else if k == 3 && p.len() > 1 { 1 } else { 0 }; if p.len() > 0 { out = .Some(p[j].clone()) } }
+            }
+        }
+        last = .Some(move s)
+    }
+    f.css.watched = false
+    f.css.won.clear()
+    let .Some(v) = out else { return .None }
+    if v is "inherit" | "initial" | "unset" | "revert" | "revert-layer" { return .None }
+    if !name.starts_with("scroll-margin") && !name.starts_with("scroll-padding") { return .Some(move v) }
+    let at: Around = f.css.around
+    at.em = look.text.size
+    let read: Option<Size> = length(v, at)
+    // Without a base only what is no percentage has a size.
+    let px: Option<f64> = match read { .Some(z) => exact_px(z, .None), .None => .None }
+    if px is .Some(n) { .Some("${short(n)}px") } else { .Some(move v) }
 }
 
 /// One property of a style. Sizes are those of the box, when it has one.
@@ -338,10 +385,22 @@ priv fn computed_word(f: Flow, id: u32, boxed: bool, s: Style, name: str) -> str
             "padding-top" => px = e.t - s.border[0], "padding-right" => px = e.r - s.border[1], "padding-bottom" => px = e.b - s.border[2], "padding-left" => px = e.l - s.border[3],
             "margin-top" => px = e.mt, "margin-bottom" => px = e.mb, "margin-left" => px = if s.margin[3] == .Auto && one.up != NO_NODE { std.f64.max(0.0, one.x - f.frames[one.up.to_u64()].x - edges(f.look(one.up), cb).l) } else { e.ml },
             "margin-right" => px = if s.margin[1] == .Auto && one.up != NO_NODE { let r: Rect = frame_rect(f, one.up); std.f64.max(0.0, r.x + r.w - edges(f.look(one.up), cb).r - one.x - one.w) } else { e.mr },
-            "top" | "left" | "right" | "bottom" if s.position is "absolute" | "fixed" => {
-                let by: u32 = holder_of(f, id)
-                let r: Rect = if by == NO_NODE { Rect { x: 0.0, y: if s.position == "fixed" { f.scroll } else { 0.0 }, w: f.frames[0].w, h: f.frames[0].h } } else { inset(frame_rect(f, by), f.look(by).border) }
-                px = match name { "top" => one.y - e.mt - r.y, "left" => one.x - e.ml - r.x, "right" => r.x + r.w - one.x - one.w - e.mr, _ => r.y + r.h - one.y - one.h - e.mb }
+            "top" | "left" | "right" | "bottom" if s.position is "absolute" | "fixed" | "relative" | "sticky" => {
+                let k: u64 = match name { "top" => 0, "right" => 1, "bottom" => 2, _ => 3 }
+                let other: u64 = (k + 2) % 4
+                let r: Rect = if s.position == "relative" { let up: u32 = if one.up == NO_NODE { 0 } else { one.up }; Rect { x: 0.0, y: 0.0, w: cb, h: f.frames[up.to_u64()].known } } else if s.position == "sticky" {
+                    let port: u32 = port_of(f, id)
+                    if port == NO_NODE { Rect { x: 0.0, y: 0.0, w: f.frames[0].w, h: f.frames[0].h } } else { let pad: Edges = edges(f.look(port), f.frames[port.to_u64()].w); inset(frame_rect(f, port), [pad.t, pad.r, pad.b, pad.l]) }
+                } else { let by: u32 = holder_of(f, id); if by == NO_NODE { Rect { x: 0.0, y: if s.position == "fixed" { f.scroll } else { 0.0 }, w: f.frames[0].w, h: f.frames[0].h } } else { inset(frame_rect(f, by), f.look(by).border) } }
+                let base: Option<f64> = if k is 1 | 3 { .Some(r.w) } else if r.h >= 0.0 { .Some(r.h) } else { .None }
+                // What is asked for counts, also when it is not what comes out.
+                match (exact_px(s.inset[k], base), s.position) {
+                    (.Some(v), _) => px = v,
+                    (.None, "sticky") => {},
+                    (.None, "relative") => px = -(exact_px(s.inset[other], base) ?? 0.0),
+                    _ => px = match name { "top" => one.y - e.mt - r.y, "left" => one.x - e.ml - r.x, "right" => r.x + r.w - one.x - one.w - e.mr, _ => r.y + r.h - one.y - one.h - e.mb },
+                }
+                if px == 0.0 { px = 0.0 }
             },
             _ => {},
         }
@@ -380,7 +439,7 @@ priv fn computed_word(f: Flow, id: u32, boxed: bool, s: Style, name: str) -> str
         "transition-property" => return "all", "transition-timing-function" | "animation-timing-function" => return "ease",
         "animation-name" => return "none", "animation-iteration-count" => return "1", "animation-direction" => return "normal", "animation-fill-mode" => return "none", "animation-play-state" => return "running",
         "transition" => return "all", "animation" => return "none",
-        "cursor" | "user-select" | "touch-action" | "scroll-behavior" | "caret-color" | "will-change" | "accent-color" | "overscroll-behavior" => return "auto",
+        "will-change" | "accent-color" => return "auto",
         "content" => return "normal", "zoom" => return short(s.text.zoom), "text-rendering" => return "auto", "scrollbar-width" | "scrollbar-gutter" => return "auto", "color-scheme" => return if s.text.scheme == "" { "normal" } else { s.text.scheme.clone() },
         _ => {},
     }
@@ -415,6 +474,53 @@ fn rules_in(s: str) -> Vec<str> {
         if one != ";" { out.push(one) }
     }
     out
+}
+/// A rule in its parts: what stands before the braces, and then what is in them: declarations with a `d` before them and rules with an `r`.
+/// app: .ruleParts
+fn app_rule_parts(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let s: str = text_arg(mut e, e.arg(c, 0))?; let list: Vec<str> = parts_of_rule(s); text_list(mut e, list) }
+
+priv fn parts_of_rule(text: str) -> Vec<str> {
+    let b: [u8] = text
+    let i: u64 = head_end(b, 0)
+    if i >= b.len || b[i] != '{' { return [text[0..i].trim().clone()] }
+    let out: Vec<str> = [text[0..i].trim().clone()]
+    let end: u64 = std.num.min(b.len, past_close(b, i))
+    if end > i + 1 && b[end - 1] == '}' { end -= 1 }
+    i += 1
+    let own: str = ""
+    while i < end {
+        while i < end && (is_space(b[i]) || b[i] == ';') { i += 1 }
+        if i + 1 < end && b[i] == '/' && b[i + 1] == '*' { i = past_note(b, i); continue }
+        if i >= end { break }
+        let from: u64 = i
+        i = std.num.min(end, head_end(b, i))
+        // Braces in the value of a custom property.
+        if i < end && b[i] == '{' && b[from] == '-' && from + 1 < end && b[from + 1] == '-' { i = std.num.min(end, past_close(b, i)); while i < end && b[i] != ';' { i += 1 } }
+        if i < end && b[i] == '{' {
+            i = std.num.min(end, past_close(b, i))
+            if own != "" { out.push("d$own"); own = "" }
+            out.push("r${text[from..i].trim()}")
+            continue
+        }
+        let one: str = text[from..i].trim().clone()
+        if one.starts_with("@") { if own != "" { out.push("d$own"); own = "" }; out.push("r$one;"); continue }
+        if one != "" { own.push(one); own.push("; ") }
+    }
+    if own != "" { out.push("d$own") }
+    out
+}
+/// Where the next `;` or `{` is, but for those in texts, notes and brackets.
+priv fn head_end(b: [u8], from: u64) -> u64 {
+    let (i, depth): (u64, u64) = (from, 0)
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' || c == '\'' { i += 1; while i < b.len && b[i] != c { if b[i] == '\\' { i += 1 }; i += 1 }; i += 1; continue }
+        if c == '/' && i + 1 < b.len && b[i + 1] == '*' { i = past_note(b, i); continue }
+        if c == '(' || c == '[' { depth += 1 } else if (c == ')' || c == ']') && depth > 0 { depth -= 1 } else if depth == 0 && (c == ';' || c == '{') { return i }
+        i += 1
+    }
+    b.len
 }
 priv fn past_note(b: [u8], at: u64) -> u64 { let i: u64 = at + 2; while i + 1 < b.len && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }; std.num.min(b.len, i + 2) }
 

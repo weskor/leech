@@ -188,11 +188,11 @@ class Element extends Node {
   get scrollWidth() { return n.measure(this, 4); }
   get scrollHeight() { return n.measure(this, 5); }
   get scrollTop() { return isScroller(this) ? G.scrollY : n.scrolled(this, 1); }
-  set scrollTop(v) { if (isScroller(this)) G.scrollTo(0, v); else scrollBox(this, null, +v || 0); }
-  get scrollLeft() { return isScroller(this) ? 0 : n.scrolled(this, 0); }
-  set scrollLeft(v) { if (!isScroller(this)) scrollBox(this, +v || 0, null); }
-  scrollTo(x, y) { if (isScroller(this)) return G.scrollTo(x, y); const o = typeof x === 'object' && x ? x : { left: x, top: y }; scrollBox(this, o.left ?? null, o.top ?? null); }
-  scroll(x, y) { this.scrollTo(x, y); }
+  set scrollTop(v) { if (isScroller(this)) G.scrollTo(G.scrollX, v); else scrollBox(this, null, +v || 0); }
+  get scrollLeft() { return isScroller(this) ? G.scrollX : n.scrolled(this, 0); }
+  set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollBox(this, +v || 0, null); }
+  scrollTo(x, y) { if (isScroller(this)) return G.scrollTo(...arguments); const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}; scrollBox(this, o.left ?? null, o.top ?? null); }
+  scroll(...to) { this.scrollTo(...to); }
   scrollBy(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }; this.scrollTo(this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0)); }
   scrollIntoView(o) { intoView(this, o); }
   checkVisibility() { return this.isConnected && n.measure(this, 6) === 1; }
@@ -207,7 +207,26 @@ class Element extends Node {
 listed(Element);
 const isScroller = x => x === document.documentElement;
 function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => fire(at, 'scroll')); }
-function intoView(at, o) { const r = at.getBoundingClientRect(), h = G.innerHeight, how = typeof o === 'object' && o ? o.block || 'start' : o === false ? 'end' : 'start'; for (let up = at.parentElement; up; up = up.parentElement) { if (isScroller(up) || !n.measure(up, 7)) continue; const b = up.getBoundingClientRect(); if (r.top < b.top || r.bottom > b.bottom) { up.scrollTop += r.top - b.top; return intoView(up, o); } } let y = r.top; if (how === 'end') y = r.bottom - h; else if (how === 'center') y = r.top - (h - r.height) / 2; else if (how === 'nearest') { if (r.top >= 0 && r.bottom <= h) return; if (r.top >= 0) y = r.bottom - h; } G.scrollTo(0, G.scrollY + y); }
+// How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
+const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
+const INTO = ['start', 'center', 'end', 'nearest'];
+function intoView(at, o) {
+  if (!n.measure(at, 6) && !n.rect(at)) return;
+  const say = typeof o === 'object' && o ? o : {}, block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
+  if (!INTO.includes(block) || !INTO.includes(inline)) refuse('no such place to scroll to');
+  const s = getComputedStyle(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollMargin' + k]) || 0);
+  const go = (box, pads, move) => { const r = at.getBoundingClientRect(), [pt, pr, pb, pl] = pads, x = tillSeen(r.left - ml, r.right + mr, box[0] + pl, box[2] - pr, inline), y = tillSeen(r.top - mt, r.bottom + mb, box[1] + pt, box[3] - pb, block); if (x || y) move(x, y); };
+  const padsOf = x => { const s = getComputedStyle(x); return ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollPadding' + k]) || 0); };
+  for (const up of upFrom(at.parentNode)) {
+    if (up.nodeType !== 1 || isScroller(up) || up === document.body) continue;
+    const how = getComputedStyle(up);
+    if (![how.overflowX, how.overflowY].some(v => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
+    const b = up.getBoundingClientRect(), left = b.left + up.clientLeft, top = b.top + up.clientTop;
+    go([left, top, left + up.clientWidth, top + up.clientHeight], padsOf(up), (x, y) => scrollBox(up, up.scrollLeft + x, up.scrollTop + y));
+  }
+  for (const x of upFrom(at)) if (x.nodeType === 1 && getComputedStyle(x).position === 'fixed') return;
+  go([0, 0, G.innerWidth, G.innerHeight], padsOf(document.documentElement), (x, y) => G.scrollTo(G.scrollX + x, G.scrollY + y));
+}
 function beside(at, where, x) {
   const up = at.parentNode;
   switch (String(where).toLowerCase()) {

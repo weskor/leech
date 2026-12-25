@@ -151,7 +151,7 @@ function wheel(x, y, dx, dy, mods) {
   const at = n.at(x, y) ?? document.documentElement;
   if (!at || !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return;
   for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = z.scrollTop, b = z.scrollLeft; scrollBox(z, b + dx, a + dy); if (z.scrollTop !== a || z.scrollLeft !== b) return; }
-  G.scrollBy(0, dy);
+  G.scrollBy(dx, dy);
 }
 
 // ── keys ──
