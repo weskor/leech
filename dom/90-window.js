@@ -228,7 +228,7 @@ const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { valu
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, CSS, MediaQueryList, Animation, KeyframeEffect,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, CSS, MediaQueryList, Animation, KeyframeEffect,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
@@ -239,13 +239,11 @@ hang({
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
   alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '') { to = String(to); const at = to === '' ? '' : address(to); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
-  scrollTo(x, y) {
-    if (arguments.length === 1 && x !== null && x !== undefined && typeof x !== 'object') refuse('`scrollTo` takes two numbers or an object');
-    const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}, to = (v, now) => v === undefined ? now : Number.isFinite(v = +v) ? v : 0;
-    if (n.scrollTo(to(o.left, n.scrollX()), to(o.top, n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
+  scrollTo(...to) { return moved(() => {
+    if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();
-  },
-  scrollBy(x, y) { const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}; G.scrollTo(n.scrollX() + (+o.left || 0), n.scrollY() + (+o.top || 0)); },
+  }); },
+  scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); G.scrollTo(n.scrollX() + x, n.scrollY() + y); }); },
   reportError(e) { complain(e); }, postMessage(v, to) { const data = structuredClone(v); later(() => fire(G, 'message', { data, origin: location.origin, source: G }, kinds.MessageEvent)); },
 }, true);
 G.scroll = G.scrollTo;
@@ -259,5 +257,6 @@ define(Window, Symbol.hasInstance, { value: x => x === G });
 tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navigator);
 G.origin = location.origin;
 
+// False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { fieldsCalled, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), lonely };
+return { fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint };

@@ -12,7 +12,13 @@ const make = Object.create, define = Object.defineProperty;
 
 // How many scripts are at work around this one. After the last the promises get their turn.
 let busy = 0;
-function checkpoint() { if (busy === 0) { busy = 1; try { do { n.jobs(); } while (settleObservers()); } finally { busy = 0; } } }
+const asJob = queueMicrotask;
+function checkpoint() { if (busy === 0) { busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { busy = 0; } } }
+// Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
+function afterJobs() {
+  if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 2) if (lonely(l[i + 1], l[i])) n.sayLonely(l[i + 1]); }
+  if (n.hasJobs()) asJob(afterJobs);
+}
 
 // Calls something of the page. What goes wrong in it is said, and does not stop what comes after.
 function out(f, self, ...args) {

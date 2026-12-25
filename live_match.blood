@@ -215,23 +215,106 @@ priv fn state_of(d: Doc, n: Knot, k: u32, s: State) -> bool {
     }
 }
 
+/// What the options in it, if any, are not those of the list around it.
+priv fn holds_no_options(d: Doc, k: u32) -> bool {
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.sort != .Element { return false }
+    if n.tag is "option" | "select" | "hr" | "datalist" | "selectedcontent" { return true }
+    if n.tag != "optgroup" { return false }
+    let at: u32 = n.up
+    while at != NO_NODE && !d.is(at, "select") { if d.is(at, "optgroup") { return true }; at = d.up(at) }
+    false
+}
+
 /// The options of a `<select>`, those in groups as well.
 fn options_of(d: Doc, k: u32) -> Vec<u32> {
     let out: Vec<u32> = []
     let at: u32 = d.after(k, k, true)
-    while at != NO_NODE { let yes: bool = d.is(at, "option"); if yes { out.push(at) }; at = d.after(k, at, !yes) }
+    while at != NO_NODE {
+        if d.is(at, "option") { out.push(at) }
+        at = d.after(k, at, !holds_no_options(d, at))
+    }
     out
 }
 
-/// The option that a closed `<select>` shows: the last that is chosen, else the first that is not switched off.
+/// The list that something in it is an option of.
+fn select_of(d: Doc, k: u32) -> u32 {
+    let at: u32 = d.up(k)
+    while at != NO_NODE && !d.is(at, "select") { if holds_no_options(d, at) { return NO_NODE }; at = d.up(at) }
+    at
+}
+
+/// The option that a closed `<select>` shows; none when a script has taken away the choice (`ticked`): the last that is chosen, else the first that is not switched off.
 fn chosen_in(d: Doc, k: u32) -> u32 {
     let first: u32 = NO_NODE
     let last: u32 = NO_NODE
     for o in options_of(d, k) { if is_chosen(d, o) { last = o } else if first == NO_NODE && !shut_off(d, o) { first = o } }
-    if last != NO_NODE { last } else if d.has_attr(k, "multiple") || (d.attr(k, "size") ?? "1") != "1" { NO_NODE } else { first }
+    if last != NO_NODE { last } else if d.knots[k.to_u64()].ticked == .Some(false) || d.has_attr(k, "multiple") || (d.attr(k, "size") ?? "1") != "1" { NO_NODE } else { first }
 }
 
-priv fn shown_option(d: Doc, k: u32) -> bool { let at: u32 = d.up(k); while at != NO_NODE && !d.is(at, "select") { at = d.up(at) }; at != NO_NODE && chosen_in(d, at) == k }
+priv fn shown_option(d: Doc, k: u32) -> bool { let at: u32 = select_of(d, k); at != NO_NODE && chosen_in(d, at) == k }
+
+priv fn give_way(mut d: Doc, k: u32) { d.knots[k.to_u64()].ticked = .Some(false); d.knots[k.to_u64()].traits = d.knots[k.to_u64()].traits | GAVE_WAY }
+
+/// Of radio buttons that go together, and of the options of a list, only one is on: in `k` the last one, and that before all others. With `deep` all in `k` is new
+/// there; radio buttons off the page and in no form are then left alone.
+fn settle_ticks(mut d: Doc, k: u32, deep: bool) {
+    let list: u32 = NO_NODE
+    if d.up(k) != NO_NODE && d.knots[k.to_u64()].tag is "option" | "optgroup" | "" | "div" | "span" { list = select_of(d, k) }
+    // Lists with something chosen in what is new, and what; and the same for groups of radio buttons.
+    let lists: Vec<(u32, u32)> = []
+    let groups: Vec<(u32, str, u32)> = []
+    let home: u32 = NO_NODE
+    let at: u32 = k
+    while at != NO_NODE {
+        let n: view Knot = d.knots[at.to_u64()]
+        if n.sort == .Element && n.space == HTML {
+            if n.tag == "option" && is_chosen(d, at) {
+                home = select_of(d, at)
+                if home != NO_NODE && !d.has_attr(home, "multiple") { if lists.len() > 0 && lists[lists.len() - 1].0 == home { lists[lists.len() - 1].1 = at } else { lists.push((home, at)) } }
+            } else if n.tag == "input" && type_of(n) == "radio" && is_ticked(d, at) {
+                let name: str = n.attr("name") ?? ""
+                let f: u32 = form_of(d, at)
+                if name != "" && (!deep || n.here || f != NO_NODE) { let old: Option<u64> = .None; for i in 0..groups.len() { if groups[i].0 == f && groups[i].1 == name { old = .Some(i) } }; if old is .Some(i) { groups[i].2 = at } else { groups.push((f, name, at)) } }
+            }
+        }
+        if !deep { break }
+        at = d.after(k, at, true)
+    }
+    if list != NO_NODE && d.knots[list.to_u64()].ticked is .Some(_) { d.knots[list.to_u64()].ticked = .None }
+    for (s, it) in lists { for o in options_of(d, s) { if o != it && is_chosen(d, o) { give_way(mut d, o) } } }
+    if groups.len() == 0 { return }
+    let root: u32 = d.root(k, false)
+    let at: u32 = root
+    while at != NO_NODE {
+        if d.is(at, "input") && type_of(d.knots[at.to_u64()]) == "radio" && is_ticked(d, at) {
+            let (f, name): (u32, str) = (form_of(d, at), d.attr(at, "name") ?? "")
+            for g in groups { if g.0 == f && g.1 == name && g.2 != at { give_way(mut d, at) } }
+        }
+        at = d.after(root, at, true)
+    }
+}
+
+/// Before an option is put in front of others: a list that shows its first one, as nothing else was chosen, goes on with that.
+fn option_comes(mut d: Doc, up: u32, next: u32) {
+    if next == NO_NODE || !(d.knots[up.to_u64()].tag is "select" | "optgroup") { return }
+    let s: u32 = if d.is(up, "select") { up } else { select_of(d, up) }
+    if s == NO_NODE { return }
+    let o: u32 = chosen_in(d, s)
+    if o != NO_NODE && !is_chosen(d, o) { d.knots[o.to_u64()].ticked = .Some(true); d.knots[o.to_u64()].traits = d.knots[o.to_u64()].traits | GAVE_WAY }
+}
+
+/// When a list becomes one of which only one can be chosen, that is the first.
+fn settle_list(mut d: Doc, k: u32) { let had: bool = false; for o in options_of(d, k) { if is_chosen(d, o) { if had { give_way(mut d, o) }; had = true } } }
+
+/// Before `k` goes: it stays chosen by itself if it was, and a list that had nothing chosen chooses again.
+fn option_goes(mut d: Doc, k: u32) {
+    if !(d.knots[k.to_u64()].tag is "option" | "optgroup") { return }
+    let s: u32 = select_of(d, k)
+    if s == NO_NODE { return }
+    if chosen_in(d, s) == k && !is_chosen(d, k) { d.knots[k.to_u64()].ticked = .Some(true); d.knots[k.to_u64()].traits = d.knots[k.to_u64()].traits | GAVE_WAY }
+    d.knots[s.to_u64()].ticked = .None
+}
 
 /// The radio buttons that go together with `k`.
 fn group_of(d: Doc, k: u32) -> Vec<u32> {
@@ -251,6 +334,7 @@ priv fn group_ticked(d: Doc, k: u32) -> bool { for x in group_of(d, k) { if is_t
 /// The form a control belongs to.
 fn form_of(d: Doc, k: u32) -> u32 {
     if d.attr(k, "form") is .Some(id) && d.knots[k.to_u64()].here { let f: u32 = by_id(d, d.root(k, false), id); return if f != NO_NODE && d.is(f, "form") { f } else { NO_NODE } }
+    if d.knots[k.to_u64()].owner != NO_NODE { return d.knots[k.to_u64()].owner }
     let at: u32 = d.up(k)
     while at != NO_NODE && !d.is(at, "form") { at = d.up(at) }
     at

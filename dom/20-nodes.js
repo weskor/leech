@@ -187,7 +187,7 @@ class Element extends Node {
   get shadowRoot() { const s = n.shadowOf(this); return s && !n.isClosed(s) ? s : null; }
   get assignedSlot() { return openSlot(this); }
   getBoundingClientRect() { const r = n.rect(this); return r ? new DOMRect(...r) : new DOMRect(); }
-  getClientRects() { const l = n.rects(this), o = []; for (let i = 0; i < l.length; i += 4) o.push(new DOMRect(l[i], l[i + 1], l[i + 2], l[i + 3])); return Object.assign(o, { item: k => o[k] ?? null }); }
+  getClientRects() { const l = n.rects(this), o = []; for (let i = 0; i < l.length; i += 4) o.push(new DOMRect(l[i], l[i + 1], l[i + 2], l[i + 3])); return fixed(o, DOMRectList); }
   get clientLeft() { return n.measure(this, 0); }
   get clientTop() { return n.measure(this, 1); }
   get clientWidth() { return n.measure(this, 2); }
@@ -198,11 +198,16 @@ class Element extends Node {
   set scrollTop(v) { if (isScroller(this)) G.scrollTo(G.scrollX, v); else scrollBox(this, null, +v || 0); }
   get scrollLeft() { return isScroller(this) ? G.scrollX : n.scrolled(this, 0); }
   set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollBox(this, +v || 0, null); }
-  scrollTo(x, y) { if (isScroller(this)) return G.scrollTo(...arguments); const o = arguments.length > 1 ? { left: x, top: y } : x ?? {}; scrollBox(this, o.left ?? null, o.top ?? null); }
-  scroll(...to) { this.scrollTo(...to); }
-  scrollBy(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }; this.scrollTo(this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0)); }
-  scrollIntoView(o) { intoView(this, o); }
-  checkVisibility() { return this.isConnected && n.measure(this, 6) === 1; }
+  scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollBox(this, x, y); }); }
+  scroll(...to) { return this.scrollTo(...to); }
+  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollBox(this, this.scrollLeft + x, this.scrollTop + y); }); }
+  scrollIntoView(o) { return moved(() => intoView(this, o)); }
+  checkVisibility(o) {
+    if (!this.isConnected || !n.rects(this).length) return false;
+    if ((o?.checkVisibilityCSS || o?.visibilityProperty) && getComputedStyle(this).visibility !== 'visible') return false;
+    if (o?.checkOpacity || o?.opacityProperty) for (let at = this; at && at.nodeType === 1; at = slotOf(at) ?? (at.parentNode && n.isShadow(at.parentNode) ? at.parentNode.host : at.parentNode)) if (+getComputedStyle(at).opacity === 0) return false;
+    return true;
+  }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
   setPointerCapture(id) { captured = this; }
   releasePointerCapture(id) { if (captured === this) captured = null; }
@@ -217,14 +222,25 @@ const innerOf = x => x.localName === 'template' && x.content ? x.content : x;
 function htmlOf(at, o) { const l = [...(o?.shadowRoots ?? [])]; for (const s of l) if (!(s instanceof ShadowRoot)) refuse('`shadowRoots` takes shadows'); return n.html(at, !!o?.serializableShadowRoots, l); }
 // Markup in which a template can be a shadow.
 function putShady(at, s) { const to = at.nodeType === 1 ? innerOf(at) : at; n.fill(to, n.read(at, s, false, true)); seeShades(to); }
+// Scrolling is done at once, and answers with a promise as if it might take its time.
+function moved(f) { try { f(); } catch (e) { return Promise.reject(e); } return Promise.resolve({ interrupted: false }); }
+// Where to: two numbers, or an object with one or both; what is not said is `x` and `y`.
+function scrollGoal(to, x, y) {
+  const num = (v, now) => v === undefined ? now : Number.isFinite(v = +v) ? v : 0;
+  if (to.length > 1) return [num(to[0], 0), num(to[1], 0)];
+  const o = to[0] ?? {};
+  if (typeof o !== 'object' && typeof o !== 'function') refuse('scrolling takes two numbers or an object');
+  if (o.behavior !== undefined && !['auto', 'instant', 'smooth'].includes(String(o.behavior))) refuse(`no way \`${o.behavior}\` to scroll`);
+  return [num(o.left, x), num(o.top, y)];
+}
 const isScroller = x => x === document.documentElement;
-function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => fire(at, 'scroll')); }
+function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); }
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
 const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
 const INTO = ['start', 'center', 'end', 'nearest'];
 function intoView(at, o) {
   if (!n.measure(at, 6) && !n.rect(at)) return;
-  const say = typeof o === 'object' && o ? o : {}, block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
+  const say = typeof o === 'object' && o ? o : {}, near = say.container === 'nearest', block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
   if (!INTO.includes(block) || !INTO.includes(inline)) refuse('no such place to scroll to');
   const s = getComputedStyle(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollMargin' + k]) || 0);
   const go = (box, pads, move) => { const r = at.getBoundingClientRect(), [pt, pr, pb, pl] = pads, x = tillSeen(r.left - ml, r.right + mr, box[0] + pl, box[2] - pr, inline), y = tillSeen(r.top - mt, r.bottom + mb, box[1] + pt, box[3] - pb, block); if (x || y) move(x, y); };
@@ -235,6 +251,7 @@ function intoView(at, o) {
     if (![how.overflowX, how.overflowY].some(v => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
     const b = up.getBoundingClientRect(), left = b.left + up.clientLeft, top = b.top + up.clientTop;
     go([left, top, left + up.clientWidth, top + up.clientHeight], padsOf(up), (x, y) => scrollBox(up, up.scrollLeft + x, up.scrollTop + y));
+    if (near) return;
   }
   for (const x of upFrom(at)) if (x.nodeType === 1 && getComputedStyle(x).position === 'fixed') return;
   go([0, 0, G.innerWidth, G.innerHeight], padsOf(document.documentElement), (x, y) => G.scrollTo(G.scrollX + x, G.scrollY + y));

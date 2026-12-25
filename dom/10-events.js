@@ -90,7 +90,7 @@ const withKeys = name => {
 };
 kind('MouseEvent', 'UIEvent', { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...MODS, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 });
 withKeys('MouseEvent');
-const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect ? t.getBoundingClientRect() : null; return r ? (k ? e.clientY - r.top - (t.clientTop || 0) : e.clientX - r.left - (t.clientLeft || 0)) : k ? e.clientY : e.clientX; };
+const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect ? t.getBoundingClientRect() : null; return r ? (k ? e.clientY - r.top - (t.clientTop || 0) : e.clientX - r.left - (t.clientLeft || 0)) : k ? e.clientY + G.scrollY : e.clientX + G.scrollX; };
 for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
   ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
 kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 });

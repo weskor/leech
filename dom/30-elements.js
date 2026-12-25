@@ -196,6 +196,8 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   set width(v) { this.setAttribute('width', v >>> 0); }
   get height() { return this.isConnected && n.measure(this, 6) ? n.measure(this, 3) : parseInt(this.getAttribute('height'), 10) || natural(this, 1); }
   set height(v) { this.setAttribute('height', v >>> 0); }
+  get x() { return n.measure(this, 12); }
+  get y() { return n.measure(this, 13); }
   get naturalWidth() { return natural(this, 0); }
   get naturalHeight() { return natural(this, 1); }
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }

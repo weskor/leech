@@ -120,6 +120,8 @@ class DOMRectReadOnly {
 }
 listed(DOMRectReadOnly);
 class DOMRect extends DOMRectReadOnly {}
+class DOMRectList { item(k) { return this[k >>> 0] ?? null; } }
+define(DOMRectList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 class DOMPointReadOnly { constructor(x = 0, y = 0, z = 0, w = 1) { this.x = +x; this.y = +y; this.z = +z; this.w = +w; } matrixTransform(m) { return new DOMPoint(m.a * this.x + m.c * this.y + m.e, m.b * this.x + m.d * this.y + m.f); } static fromPoint(o = {}) { return new this(o.x, o.y, o.z, o.w); } }
 class DOMPoint extends DOMPointReadOnly {}
 // Flat ones only.

@@ -219,8 +219,8 @@ function stepBy(at, k) {
   if (k > 0 ? x < was : x > was) return;
   at.value = fromNumber(t, +x.toFixed(10));
 }
-// Ticks a box; of radio buttons that go together only one is.
-function tick(at, yes) { if (yes && n.type(at) === 'radio') for (const x of n.group(at)) if (x !== at && n.ticked(x)) n.setTicked(x, false); n.setTicked(at, yes); }
+// Ticks a box; of radio buttons that go together only one is, which Blood sees to.
+const tick = (at, yes) => n.setTicked(at, yes);
 const setRef = (at, name, x) => { if (x === null || x === undefined) { at.removeAttribute(name); at[IN] = null; } else { at.setAttribute(name, ''); at[IN] = x; } };
 const byRef = (at, name) => at[IN] instanceof Element ? at[IN] : at.hasAttribute(name) ? n.root(at, false).getElementById(at.getAttribute(name)) : null;
 
@@ -246,20 +246,20 @@ element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElem
   get value() { return this.getAttribute('value') ?? this.text; } set value(v) { this.setAttribute('value', v); }
   get text() { return this.textContent.trim().replace(/[\t\n\f\r ]+/g, ' '); } set text(v) { this.textContent = v; }
   get selected() { return n.ticked(this); }
-  set selected(v) { const s = this.closest('select'); if (s && !s.multiple) { if (v) for (const x of n.options(s)) if (x !== this) n.setTicked(x, false); } n.setTicked(this, !!v); }
+  set selected(v) { n.setTicked(this, !!v); }
   get index() { const s = this.closest('select'); return s ? n.options(s).indexOf(this) : 0; }
   get form() { const s = this.closest('select'); return s ? n.form(s) : null; }
 });
 element('Select', 'select', 'autocomplete disabled? multiple? name required? size#+0', class extends HTMLElement {
   get type() { return this.multiple ? 'select-multiple' : 'select-one'; }
-  get options() { const l = asKept(this, 'options', () => n.options(this)); if (!l[OF]) { l[OF] = this; Object.setPrototypeOf(l, HTMLOptionsCollection.prototype); } return l; }
+  get options() { const all = this[LISTS] || (this[LISTS] = make(null)); if (!all.options) { all.options = n.list(() => n.options(this), HTMLOptionsCollection.prototype, 2); all.options[OF] = this; } return all.options; }
   get selectedOptions() { return asKept(this, 'chosen', () => this.multiple ? n.options(this).filter(x => n.ticked(x)) : [n.chosen(this)].filter(Boolean)); }
   get selectedIndex() { if (this.multiple) return n.options(this).findIndex(x => n.ticked(x)); const x = n.chosen(this); return x ? n.options(this).indexOf(x) : -1; }
-  set selectedIndex(k) { n.options(this).forEach((x, i) => n.setTicked(x, i === k)); if (k < 0) this[STOP] = true; }
+  set selectedIndex(k) { n.choose(this, n.options(this)[toInt(k, 32)]); }
   get value() { const x = this.multiple ? n.options(this).find(x => n.ticked(x)) : n.chosen(this); return x ? x.value : ''; }
-  set value(v) { v = String(v); let done = false; for (const x of n.options(this)) { const yes = !done && x.value === v; n.setTicked(x, yes); if (yes) done = true; } }
+  set value(v) { v = String(v); n.choose(this, n.options(this).find(x => x.value === v)); }
   get length() { return n.options(this).length; }
-  set length(k) { const l = n.options(this); for (let i = l.length; i > k; i--) l[i - 1].remove(); for (let i = l.length; i < k; i++) this.appendChild(n.element('option', 0)); }
+  set length(k) { const l = n.options(this); k = toInt(k, 32) >>> 0; if (k > 100000 && k > l.length) return; for (let i = l.length; i > k; i--) l[i - 1].remove(); for (let i = l.length; i < k; i++) this.appendChild(n.element('option', 0)); }
   item(k) { return n.options(this)[k] ?? null; }
   namedItem(s) { return n.options(this).find(x => x.id === s || x.getAttribute('name') === s) ?? null; }
   add(x, before = null) { const at = typeof before === 'number' ? n.options(this)[before] ?? null : before; (at ? at.parentNode : this).insertBefore(x, at); }
@@ -267,6 +267,16 @@ element('Select', 'select', 'autocomplete disabled? multiple? name required? siz
   showPicker() { n.missing('`showPicker`'); }
   [Symbol.iterator]() { return n.options(this).values(); }
 });
+// `options[k] = x`, `options.length = k` and `select[k] = x`; Blood sends them here, with -1 for the length.
+function setOption(to, k, x) {
+  const s = to[OF] ?? to, l = n.options(s);
+  if (k < 0) { s.length = x; return; }
+  if (x === null || x === undefined) { l[k]?.remove(); return; }
+  if (!(x instanceof classes.HTMLOptionElement)) refuse('only an option can be put in there');
+  if (k < l.length) { l[k].parentNode.replaceChild(x, l[k]); return; }
+  if (k > 100000) return;
+  s.length = k; s.appendChild(x);
+}
 Object.defineProperties(HTMLOptionsCollection.prototype, Object.getOwnPropertyDescriptors({ get selectedIndex() { return this[OF].selectedIndex; }, set selectedIndex(v) { this[OF].selectedIndex = v; }, add(x, b) { this[OF].add(x, b); }, remove(k) { this[OF].remove(k); } }));
 for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) { const C = classes[`HTML${k}Element`], own = Object.getOwnPropertyNames(C.prototype); for (const [m, d] of Object.entries(Object.getOwnPropertyDescriptors(controlled))) if (!own.includes(m) && !(m === 'labels' && (k === 'FieldSet' || k === 'Object'))) define(C.prototype, m, d); }
 also([classes.HTMLInputElement, classes.HTMLTextAreaElement], typedIn);
@@ -290,7 +300,7 @@ const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocompl
       for (const x of n.controls(this)) {
         n.setBit(x, 2048, false);
         if (x[FACE] !== undefined || x[MAKES]) { faces.push(x); continue; }
-        if (x.localName === 'select') { x[STOP] = false; for (const o of n.options(x)) n.setTicked(o, null); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); n.setTicked(x, null); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
+        if (x.localName === 'select') { n.setTicked(x, undefined); for (const o of n.options(x)) n.setTicked(o, undefined); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); n.setTicked(x, undefined); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
         x[IN] = undefined;
       }
       for (const x of faces) react(x, 'formResetCallback');
