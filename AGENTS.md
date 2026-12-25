@@ -33,7 +33,7 @@ Done:
 - `files.blood`: what a page asks for next to pictures: sheets by `<link>` and `@import`, and fonts by `@font-face` (`unicode-range`, `local()`, the
   `-override`s, `size-adjust`). The host asks `wanted` for names and answers with `add_file`, until nothing is left. Names in a sheet are as seen from the page
   (`resolved`). Lines of a sheet are counted from `FILE_LINES` times its number, so a line says which file it is in: `place_of`.
-  What is on the page before layout says which fonts and instances are needed (`wishes_of`). Names on the page start from its first `<base href>` (`Dom.base`).
+  Which fonts and instances a page needs is found out once, by styling all of it (`Faced`, `wishes_of`), and added to after a layout when that had other text (`Faced.more`); then it is laid out once more. Names on the page start from its first `<base href>` (`Dom.base`).
 - `woff.blood`, `brotli.blood`, `brotli_data.blood`: WOFF and WOFF2. No collections. Checked: 66 fonts packed with `woff2_compress` came back with the same
   127,590 glyphs, and 96 texts packed with `brotli` byte for byte.
 - `vary.blood`: variable fonts with `glyf` or CFF2 outlines (`gvar`, `blend`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a copy of the font, at most 100
@@ -88,6 +88,7 @@ Done:
   in do not change it; and what is styled before the layout, for counters and fonts, is kept for it (`Kept`, `Cascade.keeping`). Rules are filed by pseudo-element and by class, `id`, kind or that of the parent (`keys_of`), and a condition that
   stands in many rules, as `:where(.dark, .dark *)`, is worked out for the whole page at once (`Known`). On 25 December 2026, in processor time: a change on a page of 2,000 rows of four elements went from 110 to 34 ms, one on the saved front
   page of Tailwind (2,500 elements, 5,800 selectors) from 155 to 77, and to open that one live, with its 52 pictures, from 8.9 s to 0.23 s.
+- `Ready` in `style.blood` holds what follows from the rules alone and goes from one cascade to the next. A page is styled for its counters only when a rule with one is for something on it (`Cascade.reaches`).
 - `renew.blood`: on a live page styles stay from one layout to the next. The new `Dom` is held against the old one, element by element (`compare_pages`, by the numbers of the `Knot`s): what the element is itself, and what rules can see of what
   is around it (`Facts`). An element that changed is styled again by itself, and all in it and behind it only when a part of a selector before the last says something else of it. What an element hands down has a number (`Kept.look`); its kids are
   styled again when that is another one, and what is in a container when its size is (`Holder.mark`). Another window or other sheets, a change of `<html>`, or `@scope` anywhere on the page: all is styled again. With shadows an element is held against itself in the tree as it is shown and as it is written, and a host from inside its shadow too; a new shadow with a sheet still has everything styled again (`Reading.serves`). What a style newly comes to depend on has to go in
@@ -478,6 +479,7 @@ and net, providers supplied by the host, a very fast cold start.
 
 - A view of a local inside a loop often fails with `view_escapes`. Take an owned copy first:
   `let part: str = s[a..b].clone()`, then pass `part`.
+- What a pattern binds is a copy: `if me.x is .Some(v) { v.change() }` changes nothing and says nothing. Take it out with `std.mem.replace` and put it back.
 - Closures only work as direct call arguments. `priv fn Type.method` is private to its file.
 - `f.look(id)` borrows all of `f`. Before a call that takes `mut f`, copy with `.to_owned()`.
 - Two outlines on top of each other leave slivers with the even-odd rule: draw a ring with `ring_of`.
