@@ -9,7 +9,7 @@ function together(list) {
   for (const x of list) p.appendChild(nodeOf(x));
   return p;
 }
-const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : document; };
+const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : n.homeOf(x); };
 
 class Node extends EventTarget {
   constructor() { refuse('Illegal constructor'); }
@@ -40,7 +40,7 @@ listed(Node);
 [['DISCONNECTED', 1], ['PRECEDING', 2], ['FOLLOWING', 4], ['CONTAINS', 8], ['CONTAINED_BY', 16], ['IMPLEMENTATION_SPECIFIC', 32]].forEach(([k, v]) => { for (const o of [Node, Node.prototype]) define(o, 'DOCUMENT_POSITION_' + k, { value: v, enumerable: true }); });
 
 // Methods several classes have.
-function also(classes, from) { for (const C of classes) for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(from))) define(C.prototype, k, d); }
+function also(classes, from) { for (const C of classes) n.lend(from, C.prototype); }
 
 class CharacterData extends Node {
   set data(s) { n.setData(this, s === null ? '' : String(s)); }
@@ -120,7 +120,7 @@ class DOMTokenList {
   remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
   toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
   replace(a, b) { a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
-  supports(w) { return this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : refuse('this list has no words of its own'); }
+  supports(w) { return this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
   toString() { return this.value; }
   forEach(f, self) { n.words(this[OF], this[IN]).forEach((w, i) => f.call(self, w, i, this)); }
   entries() { return n.words(this[OF], this[IN]).entries(); }
@@ -153,7 +153,7 @@ class Siblings {
   after(...list) { const up = this.parentNode; if (!up) return; let at = this.nextSibling; while (at && list.includes(at)) at = at.nextSibling; up.insertBefore(together(list), at); }
   replaceWith(...list) { const up = this.parentNode; if (!up) return; let at = this.nextSibling; while (at && list.includes(at)) at = at.nextSibling; const x = together(list); if (this.parentNode === up) up.replaceChild(x, this); else up.insertBefore(x, at); }
 }
-const bare = C => { const d = Object.getOwnPropertyDescriptors(listed(C).prototype); delete d.constructor; return make(null, Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v]))); };
+const bare = C => listed(C).prototype;
 
 class Element extends Node {
   get namespaceURI() { return this[SPACED] ?? SPACES[n.spaceOf(this)]; }

@@ -336,7 +336,8 @@ function setOption(to, k, x) {
   s.length = k; s.appendChild(x);
 }
 Object.defineProperties(HTMLOptionsCollection.prototype, Object.getOwnPropertyDescriptors({ get selectedIndex() { return this[OF].selectedIndex; }, set selectedIndex(v) { this[OF].selectedIndex = v; }, add(x, b) { this[OF].add(x, b); }, remove(k) { this[OF].remove(k); } }));
-for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) { const C = classes[`HTML${k}Element`], own = Object.getOwnPropertyNames(C.prototype); for (const [m, d] of Object.entries(Object.getOwnPropertyDescriptors(controlled))) if (!own.includes(m) && !(m === 'labels' && (k === 'FieldSet' || k === 'Object'))) define(C.prototype, m, d); }
+for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) n.lend(controlled, classes[`HTML${k}Element`].prototype, true);
+for (const k of ['FieldSet', 'Object']) delete classes[`HTML${k}Element`].prototype.labels;
 also([classes.HTMLInputElement, classes.HTMLTextAreaElement], typedIn);
 for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototype, 'labels', { get() { return labelList(this); }, enumerable: true, configurable: true });
 
@@ -393,17 +394,19 @@ function submitForm(form, by) {
 }
 function sendForm(form, by) {
   if (!form.isConnected) return;
+  if (n.isBarred('allow-forms')) { n.say('error', 'a form in a `sandbox` without `allow-forms` is not sent'); return; }
   const own = (k, usual) => (by && by.hasAttribute('form' + k) ? by.getAttribute('form' + k) : form.getAttribute(k)) ?? usual;
   const method = own('method', 'get').toLowerCase();
   if (method === 'dialog') { const d = form.closest('dialog'); if (d) d.close(by && by.localName !== 'form' ? by.getAttribute('value') ?? undefined : undefined); return; }
   if (form[LISTS]?.busy) return;
   const data = new FormData(form, by && by.nodeType ? by : null), to = URL.parse(own('action', '') || n.address(), document.baseURI);
   if (!to) return;
+  const w = aimAt(own('target', undefined)), send = (at, how, body, kind) => !maySend(w) ? undefined : w === n.thisFrame() || w < 0 ? travel(at, how, body, kind) : w === 0 ? n.tellFrame(0, 'travel', at, how, body, kind) : n.tellHolder(w, 'frameGoes', at, how, body, kind, n.thisFrame());
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
-  if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); n.go(to.href, 'get', ''); }
-  else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); n.go(to.href, 'post', body, type); }
-  else if (kind === 'text/plain') n.go(to.href, 'post', pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind);
-  else n.go(to.href, 'post', new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded');
+  if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); send(to.href, 'get', ''); }
+  else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); send(to.href, 'post', body, type); }
+  else if (kind === 'text/plain') send(to.href, 'post', pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind);
+  else send(to.href, 'post', new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded');
 }
 class FormData {
   constructor(form, by) {
@@ -486,5 +489,5 @@ class ElementInternals {
   reportValidity() { const ok = this.checkValidity(); if (!ok) focusOn(this[OF], true); return ok; }
 }
 listed(ElementInternals);
-for (const k of Object.getOwnPropertyNames(Element.prototype)) if (k === 'role' || /^aria[A-Z]/.test(k)) define(ElementInternals.prototype, k, { get() { return this[LISTS][k] ?? null; }, set(v) { this[LISTS][k] = v === null || v === undefined ? null : /Elements$/.test(k) ? Object.freeze([...v]) : /Element$/.test(k) ? v : String(v); }, enumerable: true, configurable: true });
+for (const k of Object.getOwnPropertyNames(Element.prototype)) if (k === 'role' || /^aria[A-Z]/.test(k)) n.pair(ElementInternals.prototype, k, function () { return this[LISTS][k] ?? null; }, function (v) { this[LISTS][k] = v === null || v === undefined ? null : /Elements$/.test(k) ? Object.freeze([...v]) : /Element$/.test(k) ? v : String(v); });
 const inForms = x => x[OF][MAKES]?.own ? true : bad('this element takes no part in forms', 'NotSupportedError');

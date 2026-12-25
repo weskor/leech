@@ -4,23 +4,23 @@ function react(el, name, ...args) { const d = el[MAKES], f = d && d.on[name]; if
 // A new one by its class, as `createElement` does.
 function made(d) {
   let el;
-  busy++;
+  S.busy++;
   try {
     el = new d.C();
     if (!(el instanceof HTMLElement)) refuse('the constructor did not give an element');
     if (el.localName !== d.name || el.attributes.length || el.firstChild || el.parentNode) bad('the constructor gave an element that is not new', 'NotSupportedError');
     return el;
-  } catch (e) { complain(e); el = n.element(d.name, 0); el[MAKES] = null; Object.setPrototypeOf(el, classes.HTMLUnknownElement.prototype); return el; } finally { busy--; }
+  } catch (e) { complain(e); el = n.element(d.name, 0); el[MAKES] = null; Object.setPrototypeOf(el, classes.HTMLUnknownElement.prototype); return el; } finally { S.busy--; }
 }
 function upgrade(el, d) {
   if (el[MAKES] !== undefined) return;
   el[MAKES] = d;
   const names = d.watches.size ? el.getAttributeNames().filter(k => d.watches.has(k)) : [], on = el.isConnected;
   d.stack.push(el);
-  busy++;
+  S.busy++;
   try { if (d.noShadow && n.shadowOf(el)) bad('this element has a shadow, which its class does not want', 'NotSupportedError'); if (new d.C() !== el) refuse('the constructor gave another element'); n.setBit(el, 256, true); }
   catch (e) { el[MAKES] = null; complain(e); return; }
-  finally { d.stack.pop(); busy--; checkpoint(); }
+  finally { d.stack.pop(); S.busy--; checkpoint(); }
   for (const k of names) react(el, 'attributeChangedCallback', k, null, el.getAttribute(k), null);
   if (on && el.isConnected) react(el, 'connectedCallback');
   if (d.own) joinForms(el);
@@ -131,6 +131,7 @@ function changed(came, went, set, changes) {
     slotsAround(changes[i + 1], changes[i] === 1);
     if (changes[i] === 0) for (const x of changes[i + 3] ?? []) if (x.nodeType === 1) for (const k of [x, ...n.tagged(x, 'slot')]) if (k.localName === 'slot') slotGone(k);
   }
+  for (const x of went) if (x.localName === 'iframe') frameWent(x);
   for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x);
   for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); leftPage(x); react(x, 'disconnectedCallback'); }
   for (const x of came) {
@@ -140,6 +141,7 @@ function changed(came, went, set, changes) {
     else if (tag === 'img') watchFile(x);
     else if (tag === 'link') watchFile(x);
     else if (tag === 'details') detailsCame(x);
+    else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
     else if (tag === 'style') { if (/@import/i.test(x.textContent)) { files.set(x, true); later(lookAtFiles); } else later(() => fire(x, 'load')); }
     else { const d = customs.get(tag); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
   }
@@ -148,6 +150,7 @@ function changed(came, went, set, changes) {
     if (d) { if (d.watches.has(k)) react(x, 'attributeChangedCallback', k, set[i + 2], set[i + 3], null); }
     else if (k === 'popover') { if (n.bit(x, 128) && (set[i + 3] === null || x.popover !== x[PATH])) { if (x.popover === null) { hideFrom(x, true, true); soonToggle(x, 'open', 'closed'); letDown(x); } else hidePopover(x, true, true, false); } }
     else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
+    else if (x.localName === 'iframe') { if (x.isConnected) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc'))) loadFrame(x); else if (k === 'name') n.nameFrame(x); } }
     else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);
     else if ((k === 'src' || k === 'srcset') && x.localName === 'img') watchFile(x);
     else if ((k === 'href' || k === 'rel' || k === 'disabled') && x.localName === 'link' && x.isConnected) { if (k === 'disabled') sheets.delete(x); watchFile(x); }

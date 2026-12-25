@@ -11,9 +11,11 @@ const make = Object.create, define = Object.defineProperty;
 // ── calling scripts ──
 
 // How many scripts are at work around this one. After the last the promises get their turn.
-let busy = 0;
+// What the windows of a page share, this among it.
+const S = n.shared();
+S.busy ??= 0;
 const asJob = queueMicrotask;
-function checkpoint() { if (busy === 0) { busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { busy = 0; } } }
+function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } } }
 // Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
 function afterJobs() {
   if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 2) if (lonely(l[i + 1], l[i])) n.sayLonely(l[i + 1]); }
@@ -22,8 +24,8 @@ function afterJobs() {
 
 // Calls something of the page. What goes wrong in it is said, and does not stop what comes after.
 function out(f, self, ...args) {
-  busy++;
-  try { return f.apply(self, args); } catch (e) { complain(e); } finally { busy--; checkpoint(); }
+  S.busy++;
+  try { return f.apply(self, args); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
 }
 
 let complaining = false;
@@ -42,12 +44,12 @@ function complain(e) {
 
 function refuse(text) { throw new TypeError(text); }
 const bad = (text, name) => { throw new DOMException(text, name); };
-const tagged = (C, name) => { define(C.prototype, Symbol.toStringTag, { value: name || C.name, configurable: true }); return C; };
+const tagged = (C, name) => { n.tag(C.prototype, name || C.name); return C; };
 // Getters and methods the way browsers have them: they can be listed.
 // What a browser hands out with a class of its own: `rows(C, 'a b')` gives it properties to read, and `row(C, { a, b })` makes one.
-function rows(C, names) { for (const k of names.split(' ')) define(C.prototype, k, { get() { return this[OF]?.[k]; }, enumerable: true, configurable: true }); define(C.prototype, 'toJSON', { value() { return { ...this[OF] }; }, writable: true, configurable: true }); return C; }
+function rows(C, names) { for (const k of names.split(' ')) n.pair(C.prototype, k, function () { return this[OF]?.[k]; }); define(C.prototype, 'toJSON', { value() { return { ...this[OF] }; }, writable: true, configurable: true }); return C; }
 function row(C, o) { const x = make(C.prototype); x[OF] = o; return x; }
-function listed(C) { for (const k of Object.getOwnPropertyNames(C.prototype)) if (k !== 'constructor') { const d = Object.getOwnPropertyDescriptor(C.prototype, k); d.enumerable = true; define(C.prototype, k, d); } return C; }
+function listed(C) { n.listed(C.prototype); return C; }
 
 const WRONGS = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
 class DOMException extends Error {
@@ -57,4 +59,14 @@ class DOMException extends Error {
   get code() { return WRONGS[this[OF][1]] || 0; }
 }
 listed(DOMException);
+class QuotaExceededError extends DOMException {
+  constructor(message = '', o = {}) {
+    super(message, 'QuotaExceededError');
+    for (const k of ['quota', 'requested']) { const v = o?.[k]; if (v !== undefined && !Number.isFinite(+v)) refuse(`\`${k}\` is no number`); if (v < 0) throw new RangeError(`\`${k}\` is below zero`); this[OF].push(v === undefined ? null : +v); }
+    if (o?.requested < o?.quota) throw new RangeError('less was asked for than there may be');
+  }
+  get quota() { return this[OF][2]; }
+  get requested() { return this[OF][3]; }
+}
+listed(QuotaExceededError);
 'INDEX_SIZE DOMSTRING_SIZE HIERARCHY_REQUEST WRONG_DOCUMENT INVALID_CHARACTER NO_DATA_ALLOWED NO_MODIFICATION_ALLOWED NOT_FOUND NOT_SUPPORTED INUSE_ATTRIBUTE INVALID_STATE SYNTAX INVALID_MODIFICATION NAMESPACE INVALID_ACCESS VALIDATION TYPE_MISMATCH SECURITY NETWORK ABORT URL_MISMATCH QUOTA_EXCEEDED TIMEOUT INVALID_NODE_TYPE DATA_CLONE'.split(' ').forEach((k, i) => { for (const o of [DOMException, DOMException.prototype]) define(o, k + '_ERR', { value: i + 1, enumerable: true }); });

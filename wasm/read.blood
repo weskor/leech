@@ -1,0 +1,374 @@
+namespace leech.wasm
+
+// A module from its bytes: what it says about itself. The functions in it are checked and rewritten in `write.blood`.
+
+pub const I32: u8 = 0x7F
+pub const I64: u8 = 0x7E
+pub const F32: u8 = 0x7D
+pub const F64: u8 = 0x7C
+pub const FUNC: u8 = 0x70
+pub const EXTERN: u8 = 0x6F
+/// What stands on the stack where nothing can come: it is of any type.
+const ANY: u8 = 0
+pub const NOTHING: u32 = 0xFFFFFFFF
+/// `null` among references.
+pub const NULL: u64 = 0xFFFFFFFFFFFFFFFF
+/// Most pages of 64 KB there are addresses for, and that many with addresses of 64 bits.
+pub const PAGES: u64 = 65536
+pub const PAGES_LONG: u64 = 281474976710656
+
+@derive(Eq)
+pub struct Sig { pub takes: Vec<u8> = [], pub gives: Vec<u8> = [] }
+
+@derive(Copy)
+pub struct Limits { pub least: u64 = 0, pub most: u64 = NULL, pub long: bool = false }
+
+@derive(Copy, Eq)
+pub enum Sort { Func, Table, Memory, Global }
+
+/// What a module takes or gives: `at` is the number of the type for a function, `kind` that of the values in a table or global.
+pub struct Import { pub from: str, pub name: str, pub sort: Sort, pub at: u32 = 0, pub kind: u8 = 0, pub changes: bool = false, pub size: Limits = Limits {} }
+pub struct Export { pub name: str, pub sort: Sort, pub at: u32 }
+
+/// A value that is known before anything runs: a few steps on a stack.
+@derive(Copy)
+pub enum Known { Value(u64), Global(u32), Func(u32), Add(bool), Sub(bool), Mul(bool) }
+
+pub struct GlobalIn { pub kind: u8, pub changes: bool, pub start: Vec<Known> }
+pub struct TableIn { pub kind: u8, pub size: Limits, pub start: Vec<Known> }
+/// `how`: 0 goes in a table at the start, 1 waits to be asked for, 2 only says which functions are pointed at.
+pub struct Elements { pub how: u8, pub table: u32, pub at: Vec<Known>, pub kind: u8, pub items: Vec<Vec<Known>> }
+pub struct Data { pub waits: bool, pub at: Vec<Known>, pub bytes: Vec<u8> }
+
+/// A function as it is run: where its steps start in `Module.all`, and how many places it needs.
+@derive(Copy)
+pub struct Code { pub from: u64 = 0, pub takes: u32 = 0, pub locals: u32 = 0, pub places: u32 = 0, pub gives: u32 = 0 }
+
+pub struct Module {
+    /// What is wrong with it, or empty.
+    pub why: str = "",
+    /// It is wrong only in that it asks for something that is not here.
+    pub missing: bool = false,
+    pub sigs: Vec<Sig> = [],
+    pub imports: Vec<Import> = [],
+    pub exports: Vec<Export> = [],
+    /// The type of every function, those that are taken from outside first; and so on.
+    pub funcs: Vec<u32> = [],
+    pub tables: Vec<(u8, Limits)> = [],
+    pub memories: Vec<Limits> = [],
+    pub globals: Vec<(u8, bool)> = [],
+    pub outer_funcs: u64 = 0,
+    pub outer_globals: u64 = 0,
+    pub own_tables: Vec<TableIn> = [],
+    pub own_globals: Vec<GlobalIn> = [],
+    pub start: u32 = NOTHING,
+    pub elements: Vec<Elements> = [],
+    pub data: Vec<Data> = [],
+    /// How many bytes it was read from.
+    pub size: u64 = 0,
+    /// How many pieces of data it says there are, when it says so.
+    counted: u32 = NOTHING,
+    /// Functions that something else than a call may point at.
+    pointed: Vec<bool> = [],
+    pub codes: Vec<Code> = [],
+    pub all: Vec<Ins> = [],
+    pub jumps: Vec<u32> = [],
+    /// The parts with a name of their own, and where they are; `extras` is for the host to keep them in.
+    pub customs: Vec<(str, u64, u64)> = [],
+    pub extras: Vec<(str, Vec<u8>)> = [],
+}
+
+/// Goes through the bytes. The first thing that is wrong stays, and all that is read after that is nothing.
+struct Bytes { at: u64 = 0, end: u64 = 0, why: str = "", missing: bool = false }
+
+fn Bytes.wrong(mut r: Bytes, why: str) { if r.why == "" { r.why = "$why at byte ${r.at}" }; r.at = r.end }
+fn Bytes.lacks(mut r: Bytes, what: str) { if r.why == "" { r.why = "$what at byte ${r.at}: not supported"; r.missing = true }; r.at = r.end }
+
+@inline
+fn Bytes.byte(mut r: Bytes, b: [u8]) -> u8 {
+    if r.at >= r.end { r.wrong("the module ends too early"); return 0 }
+    r.at += 1
+    b[r.at - 1]
+}
+
+/// A number in pieces of 7 bits, the lowest first, of at most `size` bits.
+fn Bytes.long(mut r: Bytes, b: [u8], size: u32) -> u64 {
+    let (out, by): (u64, u32) = (0, 0)
+    loop {
+        let x: u8 = r.byte(b)
+        let part: u64 = (x & 127).to_u64()
+        if by + 7 > size && part >> (size - by) != 0 { r.wrong("a number that is too large"); return 0 }
+        out |= part << by
+        by += 7
+        if x < 128 { return out }
+        if by >= size { r.wrong("a number that is too long"); return 0 }
+    }
+}
+
+@inline
+fn Bytes.num(mut r: Bytes, b: [u8]) -> u32 {
+    if r.at < r.end && b[r.at] < 128 { r.at += 1; return b[r.at - 1].to_u32() }
+    r.long(b, 32).to_u32()
+}
+
+/// The same with a sign, spread over 64 bits.
+fn Bytes.signed(mut r: Bytes, b: [u8], size: u32) -> u64 {
+    let (out, by): (u64, u32) = (0, 0)
+    loop {
+        let x: u8 = r.byte(b)
+        let part: u64 = (x & 127).to_u64()
+        if by + 7 > size {
+            // The bits that have no place all have to be the sign.
+            let rest: u64 = part >> (size - by - 1)
+            let ones: u64 = 127u64 >> (size - by - 1)
+            if rest != 0 && rest != ones { r.wrong("a number that is too large"); return 0 }
+        }
+        out |= part << by
+        by += 7
+        if x < 128 { return if by < 64 && x & 64 != 0 { out | (NULL << by) } else { out } }
+        if by >= size { r.wrong("a number that is too long"); return 0 }
+    }
+}
+
+/// How many things follow, each of at least one byte.
+fn Bytes.count(mut r: Bytes, b: [u8]) -> u64 { let n: u64 = r.num(b).to_u64(); if n > r.end - r.at { r.wrong("more things than there are bytes"); return 0 }; n }
+
+fn Bytes.part(mut r: Bytes, n: u64) -> (u64, u64) { if n > r.end - r.at { r.wrong("something that is longer than the module"); return (0, 0) }; r.at += n; (r.at - n, r.at) }
+
+fn Bytes.name(mut r: Bytes, b: [u8]) -> str {
+    let n: u64 = r.num(b).to_u64()
+    let (from, to): (u64, u64) = r.part(n)
+    let got: Option<str> = text_from(b[from..to])
+    let .Some(s) = move got else { r.wrong("a name that is no UTF-8"); return "" }
+    s
+}
+
+fn text_from(b: [u8]) -> Option<str> { std.bytes.validate_utf8(b) catch { std.Malformed => return .None }; let out: std.bytes.Bytes = std.bytes.Bytes.new(); out.push_bytes(b); .Some(out.into_str_lossy()) }
+
+fn Bytes.kind(mut r: Bytes, b: [u8]) -> u8 {
+    let x: u8 = r.byte(b)
+    match x {
+        I32 | I64 | F32 | F64 | FUNC | EXTERN => {},
+        0x7B => r.lacks("numbers side by side (v128)"),
+        0x63 | 0x64 | 0x6E | 0x6D | 0x6C | 0x6B | 0x6A | 0x69 | 0x71 | 0x72 | 0x73 | 0x74 => r.lacks("references of other kinds"),
+        _ => r.wrong("a type that is not there"),
+    }
+    x
+}
+fn Bytes.pointer(mut r: Bytes, b: [u8]) -> u8 { let x: u8 = r.kind(b); if r.why == "" && !(x is FUNC | EXTERN) { r.wrong("a reference was expected") }; x }
+
+fn Bytes.limits(mut r: Bytes, b: [u8], table: bool) -> Limits {
+    let flag: u8 = r.byte(b)
+    if flag & 2 != 0 && flag < 8 { r.lacks("memory that is shared") } else if flag > 5 { r.wrong("limits of an unknown kind") }
+    let long: bool = flag & 4 != 0
+    let bits: u32 = if long { 64 } else { 32 }
+    let out: Limits = Limits { least: r.long(b, bits), long }
+    if flag & 1 == 1 { out.most = r.long(b, bits); if out.least > out.most { r.wrong("limits where the least is more than the most") } }
+    let most: u64 = if table { NULL } else if long { PAGES_LONG } else { PAGES }
+    if out.least > most || (flag & 1 == 1 && out.most > most) { r.wrong("a memory with more pages than there are addresses") }
+    out
+}
+
+/// A module. `b` are all its bytes.
+pub fn read_module(b: [u8]) -> Module {
+    let m: Module = Module { size: b.len }
+    let r: Bytes = Bytes { end: b.len }
+    if b.len < 8 || b[0] != 0 || b[1] != 97 || b[2] != 115 || b[3] != 109 { m.why = "these are not the bytes of a WebAssembly module"; return m }
+    if b[4] != 1 || b[5] != 0 || b[6] != 0 || b[7] != 0 { m.why = "a module of an unknown version"; return m }
+    r.at = 8
+    let last: u32 = 0
+    let bodies: Vec<(u64, u64)> = []
+    while r.at < b.len && r.why == "" {
+        let which: u8 = r.byte(b)
+        let n: u64 = r.num(b).to_u64()
+        let (from, to): (u64, u64) = r.part(n)
+        if r.why != "" { break }
+        r.at = from
+        r.end = to
+        if which == 0 { let name: str = r.name(b); if r.why == "" { m.customs.push((move name, r.at, to)) }; r.at = to; r.end = b.len; continue }
+        // Each comes once, in this order.
+        let place: u32 = match which { 13 => 6, 12 => 10, 10 => 11, 11 => 12, _ => if which <= 5 { which.to_u32() } else if which <= 9 { which.to_u32() + 1 } else { 0 } }
+        if place == 0 { r.wrong("a part of an unknown kind"); break }
+        if place <= last { r.wrong("parts in the wrong order"); break }
+        last = place
+        match which {
+            1 => read_sigs(mut m, mut r, b),
+            2 => read_imports(mut m, mut r, b),
+            3 => { for _ in 0..r.count(b) { let t: u32 = r.num(b); m.has_sig(mut r, t); m.funcs.push(t) } },
+            4 => read_tables(mut m, mut r, b),
+            5 => { for _ in 0..r.count(b) { let l: Limits = r.limits(b, false); m.memories.push(l) }; m.one_memory(mut r) },
+            6 => { for _ in 0..r.count(b) { let kind: u8 = r.kind(b); let changes: bool = r.may_change(b); let start: Vec<Known> = m.known(mut r, b, kind); m.globals.push((kind, changes)); m.own_globals.push(GlobalIn { kind, changes, start: move start }) } },
+            7 => read_exports(mut m, mut r, b),
+            8 => {
+                let f: u32 = r.num(b)
+                m.start = f
+                if f.to_u64() >= m.funcs.len() { r.wrong("a start that is no function") } else { let s: view Sig = m.sigs[m.funcs[f.to_u64()].to_u64()]; if s.takes.len() + s.gives.len() != 0 { r.wrong("a start that takes or gives something") } }
+            },
+            9 => read_elements(mut m, mut r, b),
+            10 => { for _ in 0..r.count(b) { let n: u64 = r.num(b).to_u64(); bodies.push(r.part(n)) } },
+            11 => read_data(mut m, mut r, b),
+            12 => m.counted = r.num(b),
+            _ => r.lacks("exceptions"),
+        }
+        if r.why == "" && r.at != to { r.wrong("a part with something behind its end") }
+        r.at = if r.why == "" { to } else { b.len }
+        r.end = b.len
+    }
+    let own: u64 = m.funcs.len() - m.outer_funcs
+    if r.why == "" && bodies.len() != own { r.wrong("$own functions with ${bodies.len()} bodies") }
+    if r.why == "" && m.counted != NOTHING && m.counted.to_u64() != m.data.len() { r.wrong("another number of data than was said") }
+    for k in 0..bodies.len() {
+        if r.why != "" { break }
+        let (from, to): (u64, u64) = bodies[k]
+        r.at = from
+        r.end = to
+        write_code(mut m, mut r, b, (m.outer_funcs + k).to_u32())
+    }
+    m.why = r.why.clone()
+    m.missing = r.missing
+    m
+}
+
+fn Module.has_sig(m: Module, mut r: Bytes, t: u32) { if r.why == "" && t.to_u64() >= m.sigs.len() { r.wrong("a type with a number that is not there") } }
+fn Module.one_memory(m: Module, mut r: Bytes) { if m.memories.len() > 1 { r.lacks("more than one memory") } }
+fn Bytes.may_change(mut r: Bytes, b: [u8]) -> bool { let x: u8 = r.byte(b); if x > 1 { r.wrong("a global that is neither fixed nor changes") }; x == 1 }
+
+fn read_sigs(mut m: Module, mut r: Bytes, b: [u8]) {
+    for _ in 0..r.count(b) {
+        let form: u8 = r.byte(b)
+        if form is 0x4E | 0x4F | 0x50 | 0x5E | 0x5F { r.lacks("types of objects") } else if form != 0x60 { r.wrong("a type of an unknown kind") }
+        let s: Sig = Sig {}
+        for _ in 0..r.count(b) { s.takes.push(r.kind(b)) }
+        for _ in 0..r.count(b) { s.gives.push(r.kind(b)) }
+        if s.takes.len() > 1000 || s.gives.len() > 1000 { r.wrong("a function with more than 1000 values") }
+        if r.why != "" { return }
+        m.sigs.push(move s)
+    }
+}
+
+fn read_imports(mut m: Module, mut r: Bytes, b: [u8]) {
+    for _ in 0..r.count(b) {
+        let from: str = r.name(b)
+        let name: str = r.name(b)
+        let what: u8 = r.byte(b)
+        let one: Import = Import { from: move from, name: move name, sort: .Func }
+        match what {
+            0 => { one.at = r.num(b); m.has_sig(mut r, one.at); m.funcs.push(one.at); m.outer_funcs += 1 },
+            1 => { one.sort = .Table; one.kind = r.pointer(b); one.size = r.limits(b, true); m.tables.push((one.kind, one.size)) },
+            2 => { one.sort = .Memory; one.size = r.limits(b, false); m.memories.push(one.size); m.one_memory(mut r) },
+            3 => { one.sort = .Global; one.kind = r.kind(b); one.changes = r.may_change(b); m.globals.push((one.kind, one.changes)); m.outer_globals += 1 },
+            4 => r.lacks("exceptions"),
+            _ => r.wrong("something of an unknown kind is taken from outside"),
+        }
+        if r.why != "" { return }
+        m.imports.push(move one)
+    }
+}
+
+fn read_tables(mut m: Module, mut r: Bytes, b: [u8]) {
+    for _ in 0..r.count(b) {
+        let given: bool = r.at < r.end && b[r.at] == 0x40
+        if given { r.at += 1; if r.byte(b) != 0 { r.wrong("a table of an unknown kind") } }
+        let kind: u8 = r.pointer(b)
+        let size: Limits = r.limits(b, true)
+        let start: Vec<Known> = if given { m.known(mut r, b, kind) } else { [.Value(NULL)] }
+        m.tables.push((kind, size))
+        m.own_tables.push(TableIn { kind, size, start: move start })
+    }
+}
+
+fn read_exports(mut m: Module, mut r: Bytes, b: [u8]) {
+    let names: std.Set<str> = std.Set.new()
+    for _ in 0..r.count(b) {
+        let name: str = r.name(b)
+        let what: u8 = r.byte(b)
+        let at: u32 = r.num(b)
+        let (sort, many): (Sort, u64) = match what { 0 => (.Func, m.funcs.len()), 1 => (.Table, m.tables.len()), 2 => (.Memory, m.memories.len()), 3 => (.Global, m.globals.len()), _ => { if what == 4 { r.lacks("exceptions") } else { r.wrong("something of an unknown kind is given out") }; return } }
+        if at.to_u64() >= many { r.wrong("something is given out that is not there") }
+        if r.why == "" && names.contains(name) { r.wrong("the name `$name` is given out twice") }
+        if r.why != "" { return }
+        if sort == .Func { m.point(at) }
+        names.insert(name.clone())
+        m.exports.push(Export { name: move name, sort, at })
+    }
+}
+
+fn Module.point(mut m: Module, f: u32) { while m.pointed.len() <= f.to_u64() { m.pointed.push(false) }; m.pointed[f.to_u64()] = true }
+
+fn read_elements(mut m: Module, mut r: Bytes, b: [u8]) {
+    for _ in 0..r.count(b) {
+        let flag: u32 = r.num(b)
+        if flag > 7 { r.wrong("elements of an unknown kind"); return }
+        let one: Elements = Elements { how: if flag & 1 == 0 { 0 } else if flag & 2 == 0 { 1 } else { 2 }, table: 0, at: [], kind: FUNC, items: [] }
+        if one.how == 0 {
+            if flag & 2 != 0 { one.table = r.num(b) }
+            if r.why == "" && one.table.to_u64() >= m.tables.len() { r.wrong("elements for a table that is not there") }
+            one.at = m.known(mut r, b, if r.why == "" && m.tables[one.table.to_u64()].1.long { I64 } else { I32 })
+        }
+        if flag & 3 != 0 { if flag & 4 != 0 { one.kind = r.pointer(b) } else if r.byte(b) != 0 { r.wrong("elements of an unknown kind") } }
+        if r.why == "" && one.how == 0 && m.tables[one.table.to_u64()].0 != one.kind { r.wrong("elements that the table cannot hold") }
+        for _ in 0..r.count(b) {
+            if flag & 4 != 0 { one.items.push(m.known(mut r, b, one.kind)); continue }
+            let f: u32 = r.num(b)
+            if f.to_u64() >= m.funcs.len() { r.wrong("a function with a number that is not there"); return }
+            m.point(f)
+            one.items.push([.Func(f)])
+        }
+        if r.why != "" { return }
+        m.elements.push(move one)
+    }
+}
+
+fn read_data(mut m: Module, mut r: Bytes, b: [u8]) {
+    for _ in 0..r.count(b) {
+        let flag: u32 = r.num(b)
+        if flag > 2 { r.wrong("data of an unknown kind"); return }
+        if flag == 2 && r.num(b) != 0 { r.wrong("data for a memory that is not there") }
+        if flag != 1 && r.why == "" && m.memories.len() == 0 { r.wrong("data without a memory") }
+        let at: Vec<Known> = if flag == 1 { [] } else { m.known(mut r, b, if r.why == "" && m.memories[0].long { I64 } else { I32 }) }
+        let n: u64 = r.num(b).to_u64()
+        let (from, to): (u64, u64) = r.part(n)
+        if r.why != "" { return }
+        m.data.push(Data { waits: flag == 1, at: move at, bytes: b[from..to].to_vec() })
+    }
+}
+
+/// A value of type `kind` that is known beforehand.
+fn Module.known(mut m: Module, mut r: Bytes, b: [u8], kind: u8) -> Vec<Known> {
+    let out: Vec<Known> = []
+    let kinds: Vec<u8> = []
+    loop {
+        let x: u8 = r.byte(b)
+        if r.why != "" { return [] }
+        match x {
+            0x0B => break,
+            0x41 => { out.push(.Value(r.signed(b, 32) & 0xFFFFFFFF)); kinds.push(I32) },
+            0x42 => { out.push(.Value(r.signed(b, 64))); kinds.push(I64) },
+            0x43 => { out.push(.Value(r.raw(b, 4))); kinds.push(F32) },
+            0x44 => { out.push(.Value(r.raw(b, 8))); kinds.push(F64) },
+            0xD0 => { kinds.push(r.pointer(b)); out.push(.Value(NULL)) },
+            0xD2 => { let f: u32 = r.num(b); if f.to_u64() >= m.funcs.len() { r.wrong("a function with a number that is not there") } else { m.point(f); out.push(.Func(f)); kinds.push(FUNC) } },
+            0x23 => {
+                let g: u32 = r.num(b)
+                if g.to_u64() >= m.globals.len() { r.wrong("a global with a number that is not there") } else {
+                    if m.globals[g.to_u64()].1 { r.wrong("a global that changes is not known beforehand") }
+                    out.push(.Global(g))
+                    kinds.push(m.globals[g.to_u64()].0)
+                }
+            },
+            0x6A | 0x6B | 0x6C | 0x7C | 0x7D | 0x7E => {
+                let long: bool = x >= 0x7C
+                let n: u64 = kinds.len()
+                let of: u8 = if long { I64 } else { I32 }
+                if n < 2 || kinds[n - 1] != of || kinds[n - 2] != of { r.wrong("values of the wrong type") } else { kinds.truncate(n - 1) }
+                out.push(match x { 0x6A | 0x7C => .Add(long), 0x6B | 0x7D => .Sub(long), _ => .Mul(long) })
+            },
+            0xFB | 0xFD => r.lacks("a value of another kind"),
+            _ => r.wrong("a step that cannot stand in a value that is known beforehand"),
+        }
+    }
+    if r.why == "" && (kinds.len() != 1 || kinds[0] != kind) { r.wrong("a value of the wrong type") }
+    out
+}
+
+fn Bytes.raw(mut r: Bytes, b: [u8], n: u64) -> u64 { let out: u64 = 0; for k in 0..n { out |= r.byte(b).to_u64() << (8 * k) }; out }
