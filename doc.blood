@@ -40,6 +40,10 @@ pub struct Knot {
     ticked: Option<bool> = .None,
     /// `HOVER` and the like, as in `Node.bits`.
     bits: u16 = 0,
+    marks: str = "",
+    /// The slot a script has put it in, and for a shadow that its slots are filled that way.
+    put: u32 = NO_NODE,
+    by_hand: bool = false,
     /// Something has to be done when it comes or goes: it is a script, a picture, a sheet, or an element of the page's own.
     minds: bool = false,
     /// A script that was run, or never will be.
@@ -47,7 +51,7 @@ pub struct Knot {
 }
 
 /// A change that somebody waits to hear of: `kind` 0 among the kids, 1 an attribute, 2 a text.
-pub struct Change { kind: u8, at: u32, added: Vec<u32> = [], gone: Vec<u32> = [], prev: u32 = NO_NODE, next: u32 = NO_NODE, name: str = "", old: Option<str> = .None }
+pub struct Change { kind: u8, at: u32, added: Vec<u32> = [], gone: Vec<u32> = [], prev: u32 = NO_NODE, next: u32 = NO_NODE, name: str = "", old: Option<str> = .None, place: u32 = 0 }
 
 pub struct Doc {
     knots: Vec<Knot> = [],
@@ -67,6 +71,8 @@ pub struct Doc {
     adopted: Vec<(u32, str)> = [],
     /// How many wait for changes, and those changes.
     watched: u32 = 0,
+    /// Ranges want to know at which place kids came and went.
+    ranged: bool = false,
     changes: Vec<Change> = [],
 }
 
@@ -210,7 +216,7 @@ fn Doc.twin(mut d: Doc, k: u32, deep: bool) -> u32 {
 
 priv fn Doc.twin_one(mut d: Doc, k: u32) -> u32 {
     let n: view Knot = d.knots[k.to_u64()]
-    let twin: Knot = Knot { sort: n.sort, tag: n.tag.clone(), space: n.space, attrs: n.attrs.clone(), text: n.text.clone(), line: n.line, value: n.value.clone(), ticked: n.ticked, minds: n.minds, ran: n.ran }
+    let twin: Knot = Knot { sort: n.sort, tag: n.tag.clone(), space: n.space, attrs: n.attrs.clone(), text: n.text.clone(), line: n.line, value: n.value.clone(), ticked: n.ticked, minds: n.minds, ran: n.ran, bits: n.bits & HALF }
     let inner: bool = n.inner != NO_NODE
     let out: u32 = d.add(move twin)
     if inner { let p: u32 = d.add(Knot { sort: .Piece, within: out }); d.knots[out.to_u64()].inner = p }
@@ -377,6 +383,12 @@ fn Doc.push_open(d: Doc, k: u32, mut out: str) {
 }
 
 /// The markup of what is in `k`, or with `whole` of `k` itself.
+/// Notes a change, and when there are ranges the place of its first kid.
+fn Doc.tell(mut d: Doc, move c: Change) {
+    if d.ranged && c.kind == 0 { let at: u32 = c.prev; while at != NO_NODE { c.place += 1; at = d.knots[at.to_u64()].prev } }
+    d.changes.push(move c)
+}
+
 fn Doc.markup(d: Doc, k: u32, whole: bool) -> str {
     let out: str = ""
     // What is still to be written: a node, or with `true` its end tag.
@@ -389,7 +401,7 @@ fn Doc.markup(d: Doc, k: u32, whole: bool) -> str {
         if ends { out.push("</"); out.push(spelled(n)); out.push(">"); continue }
         match n.sort {
             .Text => { let raw: bool = n.up != NO_NODE && d.knots[n.up.to_u64()].space == HTML && d.knots[n.up.to_u64()].tag is "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript"; if raw { out.push(n.text) } else { push_escaped(mut out, n.text, false) } },
-            .Comment => { out.push("<!--"); out.push(n.text); out.push("-->") },
+            .Comment => if n.tag == "" { out.push("<!--"); out.push(n.text); out.push("-->") } else { out.push("<?"); out.push(n.tag); out.push(" "); out.push(n.text); out.push(">") },
             .Type => { out.push("<!DOCTYPE "); out.push(n.tag); out.push(">") },
             .Element => {
                 d.push_open(at, mut out)
@@ -411,6 +423,17 @@ fn Doc.markup(d: Doc, k: u32, whole: bool) -> str {
 /// The flat tree of a page, and for each node of the live one its number in that, and the other way around. Two texts next to
 /// each other are one there.
 struct Shown { dom: Dom, to: Vec<u32>, from: Vec<u32> }
+
+/// Slots that a script fills go by a name nobody can write.
+priv fn slot_by_hand(d: Doc, k: u32, mut one: Node) {
+    let n: view Knot = d.knots[k.to_u64()]
+    let to: u32 = if n.tag == "slot" && d.knots[d.root(k, false).to_u64()].by_hand { k } else { n.put }
+    if to == NO_NODE || (to != k && (n.up == NO_NODE || d.knots[n.up.to_u64()].shadow != d.root(to, false))) { return }
+    let word: str = if to == k { "name" } else { "slot" }
+    let v: str = "\u{1}$to"
+    for i in 0..one.attrs.len() { if one.attrs[i].name == word { one.attrs[i].value = v; return } }
+    one.attrs.push(Attr { name: word, value: v })
+}
 
 fn dom_of(d: Doc) -> Shown {
     let out: Dom = Dom { odd: [StyleText { text: x.text.clone(), line: x.line } for x in d.odd], too_deep: d.too_deep }
@@ -434,12 +457,15 @@ fn dom_of(d: Doc) -> Shown {
             if n.text == "" { continue }
             to[k.to_u64()] = id
             from.push(k)
-            out.nodes.push(Node { text: n.text.clone(), parent: up, line: n.line })
+            let one: Node = Node { text: n.text.clone(), parent: up, line: n.line }
+            if n.put != NO_NODE { slot_by_hand(d, k, mut one) }
+            out.nodes.push(move one)
             out.nodes[up.to_u64()].kids.push(id)
             continue
         }
         if n.sort != .Element { continue }
-        let one: Node = Node { tag: n.tag.clone(), attrs: n.attrs.clone(), classes: classes_of(attr_in(n.attrs, "class")), parent: up, line: n.line, bits: n.bits }
+        let one: Node = Node { tag: n.tag.clone(), attrs: n.attrs.clone(), classes: classes_of(attr_in(n.attrs, "class")), parent: up, line: n.line, bits: n.bits, marks: n.marks.clone() }
+        if n.put != NO_NODE || n.tag == "slot" { slot_by_hand(d, k, mut one) }
         to[k.to_u64()] = id
         from.push(k)
         if n.space == HTML {

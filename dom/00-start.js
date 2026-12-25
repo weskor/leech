@@ -5,7 +5,7 @@
 const G = globalThis;
 const hidden = n.hidden;
 // What belongs to an object and nobody gets to see.
-const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
+const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
 const make = Object.create, define = Object.defineProperty;
 
 // ── calling scripts ──
@@ -40,7 +40,12 @@ const tagged = (C, name) => { define(C.prototype, Symbol.toStringTag, { value: n
 // Getters and methods the way browsers have them: they can be listed.
 function listed(C) { for (const k of Object.getOwnPropertyNames(C.prototype)) if (k !== 'constructor') { const d = Object.getOwnPropertyDescriptor(C.prototype, k); d.enumerable = true; define(C.prototype, k, d); } return C; }
 
+const WRONGS = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
 class DOMException extends Error {
-  constructor(message = '', name = 'Error') { super(message); define(this, 'name', { value: String(name), configurable: true }); }
-  get code() { return { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, NamespaceError: 14, SecurityError: 18, NetworkError: 19, AbortError: 20, QuotaExceededError: 22, TimeoutError: 23, DataCloneError: 25 }[this.name] || 0; }
+  constructor(message = '', name = 'Error') { super(); this[OF] = [String(message), String(name)]; }
+  get name() { return this[OF]?.[1] ?? 'Error'; }
+  get message() { return this[OF]?.[0] ?? ''; }
+  get code() { return WRONGS[this[OF][1]] || 0; }
 }
+listed(DOMException);
+'INDEX_SIZE DOMSTRING_SIZE HIERARCHY_REQUEST WRONG_DOCUMENT INVALID_CHARACTER NO_DATA_ALLOWED NO_MODIFICATION_ALLOWED NOT_FOUND NOT_SUPPORTED INUSE_ATTRIBUTE INVALID_STATE SYNTAX INVALID_MODIFICATION NAMESPACE INVALID_ACCESS VALIDATION TYPE_MISMATCH SECURITY NETWORK ABORT URL_MISMATCH QUOTA_EXCEEDED TIMEOUT INVALID_NODE_TYPE DATA_CLONE'.split(' ').forEach((k, i) => { for (const o of [DOMException, DOMException.prototype]) define(o, k + '_ERR', { value: i + 1, enumerable: true }); });

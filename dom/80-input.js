@@ -8,6 +8,7 @@ function canFocus(x) {
   if (!x || x.nodeType !== 1 || !x.isConnected || n.off(x)) return false;
   const tag = x.localName;
   if (tag === 'input' && n.type(x) === 'hidden') return false;
+  if (x[MAKES]?.own && n.off(x)) return false;
   return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'summary' && x.parentNode?.localName === 'details') || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
 }
 function lit(x, on, seen) {
@@ -33,28 +34,28 @@ function lostFocus() { const x = focused; focused = null; lit(x, false); }
 function focusIn(top) { focusOn(n.find(top, '[autofocus]').find(canFocus) ?? n.find(top, '*').find(canFocus) ?? null, false); }
 // A field that someone typed in says so when it is left.
 const typedAt = new WeakMap();
-function changedLast(x) { if (typedAt.has(x)) { const was = typedAt.get(x); typedAt.delete(x); if (x.value !== was) fire(x, 'change', { bubbles: true }); } }
+function changedLast(x) { if (typedAt.has(x)) { const was = typedAt.get(x); typedAt.delete(x); if (x.value !== was) n.setBit(x, 2048, true); if (x.value !== was) fire(x, 'change', { bubbles: true }); } }
 
 // ── what a click does ──
 
+const BUSY = 'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type=hidden i]), label, select, textarea, video[controls], object[usemap]';
 // Finds who has something to do with a click, does what comes before it, and gives back what comes after.
 function startAction(way) {
   for (const at of way) {
     if (!isNode(at) || at.nodeType !== 1) continue;
     const tag = at.localName;
     if (tag === 'input') {
-      if (n.off(at)) return null;
       const t = n.type(at);
       if (t === 'checkbox') { const was = at.checked, half = at.indeterminate; tick(at, !was); at.indeterminate = false; return ev => { if (ev.defaultPrevented) { tick(at, was); at.indeterminate = half; } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
       if (t === 'radio') { const was = n.group(at).find(x => x.checked); if (was === at) return () => {}; tick(at, true); return ev => { if (ev.defaultPrevented) { tick(at, false); if (was) tick(was, true); } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
-      if (t === 'submit' || t === 'image' || t === 'reset') return ev => { const f = n.form(at); if (f && !ev.defaultPrevented) t === 'reset' ? f.reset() : submitForm(f, at); };
+      if (t === 'submit' || t === 'image' || t === 'reset') return ev => { at[NOW] = [Math.round(ev.offsetX) || 0, Math.round(ev.offsetY) || 0]; const f = n.form(at); if (f && !ev.defaultPrevented && !n.off(at)) t === 'reset' ? resetForm(f) : submitForm(f, at); };
       return () => {};
     }
     if (tag === 'button') return ev => {
       if (ev.defaultPrevented || n.off(at)) return;
       const f = n.form(at), t = at.type;
       if (f && t === 'submit' && !at.hasAttribute('commandfor')) { submitForm(f, at); return; }
-      if (f && t === 'reset') { f.reset(); return; }
+      if (f && t === 'reset') { resetForm(f); return; }
       const to = at.commandForElement, how = at.getAttribute('command');
       if (to && how) { if (!fire(to, 'command', { cancelable: true, source: at, command: how }, kinds.CommandEvent)) return; if (how === 'show-modal') { if (!to.open) to.showModal(); } else if (how === 'close') to.close?.(at.value || undefined); else if (how === 'request-close') to.requestClose?.(at.value || undefined); else if (how === 'toggle-popover') to.togglePopover(); else if (how === 'show-popover') { if (!n.bit(to, 128)) to.showPopover(); } else if (how === 'hide-popover') { if (n.bit(to, 128)) to.hidePopover(); } return; }
       const p = at.popoverTargetElement;
@@ -62,7 +63,7 @@ function startAction(way) {
     };
     if ((tag === 'a' || tag === 'area') && at.hasAttribute('href')) return ev => { if (!ev.defaultPrevented) follow(at, ev); };
     if (tag === 'summary' && at.parentNode?.localName === 'details' && at.parentNode.querySelector('summary') === at) return ev => { if (!ev.defaultPrevented) at.parentNode.open = !at.parentNode.open; };
-    if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(x => isNode(x) && canFocus(x))) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) { focusOn(to, false); send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G }))); } }; }
+    if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(x => x.nodeType === 1 && x.matches(BUSY))) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) { focusOn(to, false); send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G }))); } }; }
   }
   return null;
 }
@@ -145,7 +146,7 @@ function pointer(kind, x, y, button, mods) {
   else { mouse(both, 'auxclick', { ...o, ...POINTER, button, detail: p.count }, PointerEvent); if (button === 2) mouse(both, 'contextmenu', { ...o, ...POINTER, button }, PointerEvent); }
 }
 function drag(at, x) { const f = pressed && pressed.at; if (!f || f.localName !== 'input' || n.type(f) !== 'range' || n.off(f)) return; const r = f.getBoundingClientRect(), lo = +f.min || 0, hi = f.max === '' ? 100 : +f.max, was = f.value; if (!typedAt.has(f)) typedAt.set(f, was); f.value = String(lo + (hi - lo) * Math.min(1, Math.max(0, (x - r.left - 8) / Math.max(1, r.width - 16)))); if (f.value !== was) fire(f, 'input', { bubbles: true, composed: true }); }
-function putCaret(at, x, y, count) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return at.setSelectionRange(0, v.length); if (count === 2) { let a = k, b = k; while (a > 0 && /[\p{L}\p{N}_]/u.test(v[a - 1])) a--; while (b < v.length && /[\p{L}\p{N}_]/u.test(v[b])) b++; return at.setSelectionRange(a, b); } at.setSelectionRange(k, k); }
+function putCaret(at, x, y, count) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return picked(at, 0, v.length); if (count === 2) { let a = k, b = k; while (a > 0 && /[\p{L}\p{N}_]/u.test(v[a - 1])) a--; while (b < v.length && /[\p{L}\p{N}_]/u.test(v[b])) b++; return picked(at, a, b); } picked(at, k, k); }
 function wheel(x, y, dx, dy, mods) {
   const at = n.at(x, y) ?? document.documentElement;
   if (!at || !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return;
@@ -176,14 +177,14 @@ function doKey(at, k, m, text) {
   if (types && (tag === 'textarea' || TEXTS[type] || type === 'number')) {
     if (m.ctrlKey || m.metaKey) { if (k.toLowerCase() === 'a') { at.select(); return true; } return false; }
     if (text) { type_in(at, k, 'insertText'); return true; }
-    const v = at.value, a = at.selectionStart ?? v.length, b = at.selectionEnd ?? v.length;
+    const v = at.value, a = n.caret(at)?.[0] ?? v.length, b = n.caret(at)?.[1] ?? v.length;
     switch (k) {
       case 'Enter': if (tag === 'textarea') { type_in(at, '\n', 'insertLineBreak'); return true; } break;
       case 'Backspace': if (a !== b) type_in(at, '', 'deleteContentBackward'); else if (a > 0) { const w = [...new Intl_segments(v.slice(0, a))].at(-1).length; n.setCaret(at, a - w, a); type_in(at, '', 'deleteContentBackward'); } return true;
       case 'Delete': if (a !== b) type_in(at, '', 'deleteContentForward'); else if (b < v.length) { n.setCaret(at, b, b + [...new Intl_segments(v.slice(b))][0].length); type_in(at, '', 'deleteContentForward'); } return true;
-      case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = at.selectionDirection === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) at.setSelectionRange(Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else at.setSelectionRange(to, to); return true; }
-      case 'Home': case 'End': { let to; if (k === 'Home') to = tag === 'textarea' ? v.lastIndexOf('\n', a - 1) + 1 : 0; else { to = tag === 'textarea' ? v.indexOf('\n', b) : -1; if (to < 0) to = v.length; } m.shiftKey ? at.setSelectionRange(Math.min(to, a), Math.max(to, b)) : at.setSelectionRange(to, to); return true; }
-      case 'ArrowUp': case 'ArrowDown': if (tag === 'textarea') { const s = v.lastIndexOf('\n', a - 1) + 1, col = a - s; let to; if (k === 'ArrowUp') { if (s === 0) to = 0; else { const p = v.lastIndexOf('\n', s - 2) + 1; to = Math.min(p + col, s - 1); } } else { const e = v.indexOf('\n', b); if (e < 0) to = v.length; else { const f = v.indexOf('\n', e + 1); to = Math.min(e + 1 + col, f < 0 ? v.length : f); } } at.setSelectionRange(to, to); return true; }
+      case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = (at[QUIET] || 'none') === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else picked(at, to, to); return true; }
+      case 'Home': case 'End': { let to; if (k === 'Home') to = tag === 'textarea' ? v.lastIndexOf('\n', a - 1) + 1 : 0; else { to = tag === 'textarea' ? v.indexOf('\n', b) : -1; if (to < 0) to = v.length; } m.shiftKey ? picked(at, Math.min(to, a), Math.max(to, b)) : picked(at, to, to); return true; }
+      case 'ArrowUp': case 'ArrowDown': if (tag === 'textarea') { const s = v.lastIndexOf('\n', a - 1) + 1, col = a - s; let to; if (k === 'ArrowUp') { if (s === 0) to = 0; else { const p = v.lastIndexOf('\n', s - 2) + 1; to = Math.min(p + col, s - 1); } } else { const e = v.indexOf('\n', b); if (e < 0) to = v.length; else { const f = v.indexOf('\n', e + 1); to = Math.min(e + 1 + col, f < 0 ? v.length : f); } } picked(at, to, to); return true; }
     }
   }
   if ((type === 'number' || type === 'range') && !at.readOnly) { const by = { ArrowUp: 1, ArrowDown: -1, ArrowRight: type === 'range' ? 1 : 0, ArrowLeft: type === 'range' ? -1 : 0 }[k]; if (by) { const was = at.value; stepBy(at, by); if (at.value !== was) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } return true; } }

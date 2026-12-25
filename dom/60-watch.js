@@ -3,46 +3,79 @@
 function react(el, name, ...args) { const d = el[MAKES], f = d && d.on[name]; if (f) out(f, el, ...args); }
 // A new one by its class, as `createElement` does.
 function made(d) {
+  let el;
+  busy++;
   try {
-    const el = new d.C();
+    el = new d.C();
     if (!(el instanceof HTMLElement)) refuse('the constructor did not give an element');
+    if (el.localName !== d.name || el.attributes.length || el.firstChild || el.parentNode) bad('the constructor gave an element that is not new', 'NotSupportedError');
     return el;
-  } catch (e) { complain(e); return n.element(d.name, 0); }
+  } catch (e) { complain(e); el = n.element(d.name, 0); el[MAKES] = null; Object.setPrototypeOf(el, classes.HTMLUnknownElement.prototype); return el; } finally { busy--; }
 }
 function upgrade(el, d) {
   if (el[MAKES] !== undefined) return;
   el[MAKES] = d;
-  const names = d.watches.size ? el.getAttributeNames().filter(k => d.watches.has(k)) : [];
+  const names = d.watches.size ? el.getAttributeNames().filter(k => d.watches.has(k)) : [], on = el.isConnected;
   d.stack.push(el);
   busy++;
-  try { if (new d.C() !== el) refuse('the constructor gave another element'); n.setBit(el, 256, true); }
+  try { if (d.noShadow && n.shadowOf(el)) bad('this element has a shadow, which its class does not want', 'NotSupportedError'); if (new d.C() !== el) refuse('the constructor gave another element'); n.setBit(el, 256, true); }
   catch (e) { el[MAKES] = null; complain(e); return; }
   finally { d.stack.pop(); busy--; checkpoint(); }
   for (const k of names) react(el, 'attributeChangedCallback', k, null, el.getAttribute(k), null);
-  if (el.isConnected) react(el, 'connectedCallback');
+  if (on && el.isConnected) react(el, 'connectedCallback');
+  if (d.own) joinForms(el);
 }
 function upgradeAll(top) { for (const x of [top, ...n.find(top, ':not(:defined)')]) if (x.nodeType === 1) { const d = customs.get(x.localName); if (d && x[MAKES] === undefined) upgrade(x, d); const s = n.shadowOf(x); if (s) upgradeAll(s); } }
+
+// Elements of the page's own that take part in forms hear which form they are in, and whether they are switched off.
+let faces = [];
+function joinForms(el) { n.setBit(el, 512, true); el[LISTS] ??= make(null); el[LISTS].face = { form: null, off: false }; faces.push(new WeakRef(el)); lookOn(); lookAtFace(el); }
+function lookAtFace(x) { const was = x[LISTS].face, f = n.form(x), off = n.off(x); if (f !== was.form) { was.form = f; react(x, 'formAssociatedCallback', f); } if (off !== was.off) { was.off = off; react(x, 'formDisabledCallback', off); } }
+function lookAtFaces() { for (const r of faces) { const x = r.deref(); if (x) lookAtFace(x); else faces = faces.filter(y => y.deref()); } }
+
+const CALLBACKS = ['connectedCallback', 'disconnectedCallback', 'adoptedCallback', 'connectedMoveCallback', 'attributeChangedCallback'], IN_FORMS = ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback'];
+const canMake = C => { if (typeof C !== 'function') return false; try { new (new Proxy(C, { construct: () => ({}) }))(); return true; } catch (_) { return false; } };
+const isOwnName = s => /^[a-z][^\0\t\n\f\r />A-Z]*$/.test(s) && s.includes('-') && !['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].includes(s);
+let defining = false;
 class CustomElementRegistry {
   define(name, C, o) {
+    if (arguments.length < 2) refuse('`define` takes a name and a class');
     name = String(name);
-    if (typeof C !== 'function' || !C.prototype) refuse('`define` takes a class');
-    if (!/^[a-z][^A-Z\s/>]*-[^A-Z\s/>]*$/.test(name)) bad(`\`${name}\` cannot be the name of an element of a page's own`, 'SyntaxError');
+    if (!canMake(C)) refuse('`define` takes a class');
+    if (!isOwnName(name)) bad(`\`${name}\` cannot be the name of an element of a page's own`, 'SyntaxError');
     if (customs.has(name)) bad(`\`${name}\` was defined already`, 'NotSupportedError');
     if (madeBy.has(C)) bad('this class was used already', 'NotSupportedError');
-    if (o && o.extends) { n.missing('`extends` for elements of a page\'s own'); return; }
-    const on = {};
-    for (const k of ['connectedCallback', 'disconnectedCallback', 'adoptedCallback', 'attributeChangedCallback', 'connectedMoveCallback', 'formAssociatedCallback', 'formDisabledCallback', 'formResetCallback', 'formStateRestoreCallback']) if (typeof C.prototype[k] === 'function') on[k] = C.prototype[k];
-    const d = { name, C, on, watches: new Set(on.attributeChangedCallback ? C.observedAttributes ?? [] : []), stack: [], own: !!C.formAssociated };
+    if (o && o.extends !== undefined) { n.missing('`extends` for elements of a page\'s own'); return; }
+    if (defining) bad('an element is being defined already', 'NotSupportedError');
+    defining = true;
+    let d;
+    try {
+      const proto = C.prototype, on = {};
+      if (proto === null || typeof proto !== 'object') refuse('the class has no prototype');
+      const take = k => { const f = proto[k]; if (f !== undefined) { if (typeof f !== 'function') refuse(`\`${k}\` is no function`); on[k] = f; } };
+      CALLBACKS.forEach(take);
+      const texts = v => v === undefined ? [] : Array.from(v, String);
+      const watches = on.attributeChangedCallback ? texts(C.observedAttributes) : [], without = texts(C.disabledFeatures), own = !!C.formAssociated;
+      if (own) IN_FORMS.forEach(take);
+      d = { name, C, on, watches: new Set(watches), stack: [], own, noInternals: without.includes('internals'), noShadow: without.includes('shadow') };
+    } finally { defining = false; }
     customs.set(name, d); madeBy.set(C, d);
     const all = r => { for (const x of n.tagged(r, name)) upgrade(x, d); for (const x of n.find(r, ':defined')) { const s = n.shadowOf(x); if (s) all(s); } };
     all(document);
     this[WAIT]?.get(name)?.ok(C);
   }
-  get(name) { return customs.get(name)?.C; }
-  getName(C) { return madeBy.get(C)?.name ?? null; }
-  whenDefined(name) { const d = customs.get(name); if (d) return Promise.resolve(d.C); const all = this[WAIT] || (this[WAIT] = new Map()); if (!all.has(name)) { const o = {}; o.p = new Promise(ok => { o.ok = ok; }); all.set(name, o); } return all.get(name).p; }
-  upgrade(x) { upgradeAll(x); }
+  get(name) { return customs.get(String(name))?.C; }
+  getName(C) { if (typeof C !== 'function') refuse('`getName` takes a class'); return madeBy.get(C)?.name ?? null; }
+  whenDefined(name) {
+    name = String(name);
+    if (!isOwnName(name)) return Promise.reject(new DOMException(`\`${name}\` cannot be the name of an element of a page's own`, 'SyntaxError'));
+    const d = customs.get(name), all = this[WAIT] || (this[WAIT] = new Map());
+    if (!all.has(name)) { const o = {}; o.p = new Promise(ok => { o.ok = ok; }); if (d) o.ok(d.C); all.set(name, o); }
+    return all.get(name).p;
+  }
+  upgrade(x) { if (!isNode(x)) refuse('`upgrade` takes a node'); upgradeAll(x); }
 }
+listed(CustomElementRegistry); tagged(CustomElementRegistry);
 
 // ── who waits for changes ──
 
@@ -55,12 +88,13 @@ class MutationObserver {
     o = { ...o };
     if (o.attributes === undefined && (o.attributeOldValue !== undefined || o.attributeFilter !== undefined)) o.attributes = true;
     if (o.characterData === undefined && o.characterDataOldValue !== undefined) o.characterData = true;
+    if ((o.attributeOldValue || o.attributeFilter !== undefined) && !o.attributes || o.characterDataOldValue && !o.characterData) refuse('`observe` asks for more of something it does not look at');
     if (!o.childList && !o.attributes && !o.characterData) refuse('`observe` has to be told what to look at');
     const had = this[IN].find(x => x.at === at);
     if (had) had.o = o; else this[IN].push({ at, o });
-    if (!watchers.includes(this)) { watchers.push(this); n.watch(watchers.length); }
+    if (!watchers.includes(this)) { watchers.push(this); lookOn(); }
   }
-  disconnect() { this[IN] = []; this[LISTS] = []; const k = watchers.indexOf(this); if (k >= 0) { watchers.splice(k, 1); n.watch(watchers.length); } }
+  disconnect() { this[IN] = []; this[LISTS] = []; const k = watchers.indexOf(this); if (k >= 0) { watchers.splice(k, 1); lookOn(); } }
   takeRecords() { const l = this[LISTS]; this[LISTS] = []; return l; }
 }
 let observersWait = false;
@@ -77,15 +111,23 @@ function record(kind, at, added, gone, prev, next, name, old) {
     if (!want) continue;
     const o = { type: ['childList', 'attributes', 'characterData'][kind], target: at, addedNodes: fixed(added || []), removedNodes: fixed(gone || []), previousSibling: prev, nextSibling: next, attributeName: name, attributeNamespace: null, oldValue: tell ? old : null };
     w[LISTS].push(rec = new MutationRecord(o));
-    if (!observersWait) { observersWait = true; queueMicrotask(tellObservers); }
+    soonTold();
   }
 }
-function tellObservers() { observersWait = false; for (const w of [...watchers]) { const l = w.takeRecords(); if (l.length) out(w[OF], w, l, w); } }
+function soonTold() { if (!observersWait) { observersWait = true; queueMicrotask(tellObservers); } }
+function tellObservers() {
+  observersWait = false;
+  const slots = [...slotsWait];
+  slotsWait.clear();
+  for (const w of [...watchers]) { const l = w.takeRecords(); if (l.length) out(w[OF], w, l, w); }
+  for (const x of slots) fire(x, 'slotchange', { bubbles: true });
+}
 const settleObservers = () => false;
 
 // What Blood says after a change of the tree.
 function changed(came, went, set, changes) {
-  for (let i = 0; i < changes.length; i += 8) record(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 6], changes[i + 7]);
+  for (let i = 0; i < changes.length; i += 9) { followChange(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 7], changes[i + 8]); if (watchers.length) record(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 6], changes[i + 7]); }
+  if (shaded) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && (changes[i + 6] === 'slot' || changes[i + 6] === 'name'))) slotsAround(changes[i + 1], changes[i] === 1);
   for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); react(x, 'disconnectedCallback'); }
   for (const x of came) {
     if (!x.isConnected) continue;
@@ -103,6 +145,7 @@ function changed(came, went, set, changes) {
     else if ((k === 'src' || k === 'srcset') && x.localName === 'img') watchFile(x);
     else if ((k === 'href' || k === 'rel') && x.localName === 'link' && x.isConnected) watchFile(x);
   }
+  if (faces.length) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && ['disabled', 'form', 'id'].includes(changes[i + 6]))) { lookAtFaces(); break; }
 }
 
 // ── what is seen ──

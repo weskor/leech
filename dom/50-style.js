@@ -52,7 +52,9 @@ class CSSStyleSheet extends StyleSheet {
 // What rules were put in goes where the page is styled from, once all are in.
 const unwritten = new Set();
 function write(sheet) { if (!unwritten.size) n.owe(); unwritten.add(sheet); }
-function writeSheets() { for (const s of unwritten) { const text = s[WAIT] ? '' : (s[LISTS] || []).join('\n'); if (s[OF]) { if (s[OF].localName === 'style') n.setValue(s[OF], text); else n.missing('changing a sheet of a `<link>`'); } else { s[MAKES] = (s[LISTS] || []).join('\n'); for (const r of s[IN]) putAdopted(r); } } unwritten.clear(); }
+// `:invalid` goes by a mark, as only scripts can tell for a pattern.
+function markFaults() { const look = r => { for (const x of n.find(r, '*')) { const s = n.shadowOf(x); if (s) look(s); if (n.canForm(x)) { const f = checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } } }; if (n.wantsFaults()) look(document); }
+function writeSheets() { markFaults(); for (const s of unwritten) { const text = s[WAIT] ? '' : (s[LISTS] || []).join('\n'); if (s[OF]) { if (s[OF].localName === 'style') n.setValue(s[OF], text); else n.missing('changing a sheet of a `<link>`'); } else { s[MAKES] = (s[LISTS] || []).join('\n'); for (const r of s[IN]) putAdopted(r); } } unwritten.clear(); }
 const adopted = new WeakMap(), adoptedFor = r => adopted.get(r) || (adopted.set(r, watchedList(r, [])), adopted.get(r));
 const watchedList = (r, list) => new Proxy(list, { set(t, k, v) { t[k] = v; if (k !== 'length') { v[IN].includes(r) || v[IN].push(r); } putAdopted(r, t); return true; }, deleteProperty(t, k) { delete t[k]; putAdopted(r, t); return true; } });
 function adopt(r, list) { list = [...list]; for (const s of list) { if (!(s instanceof CSSStyleSheet)) refuse('`adoptedStyleSheets` takes sheets'); if (!s[IN].includes(r)) s[IN].push(r); } const t = watchedList(r, list); adopted.set(r, t); putAdopted(r, list); }

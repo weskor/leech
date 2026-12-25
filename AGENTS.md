@@ -209,6 +209,9 @@ Done:
   `perl bench/dom.pl > dom_natives.blood.new && mv dom_natives.blood.new dom_natives.blood`. What is missing calls `n.missing`, so that it is said.
 - `live_page.blood`: places and sizes, scrolled boxes (`Live.inner`, `slide`). `live_style.blood`: `style`, `getComputedStyle`, sheets. `pick.blood`: what stands at a point, by painting one pixel with every box in its own number.
 - `live_run.blood`: `leech live PAGE W H FONTS [STEPS]`, steps such as `click SELECTOR`, `type TEXT`, `wait MS`, `run SCRIPT`, `draw FILE.png`; the clock is that of the page, so waiting takes no time.
+- `dom/26-ranges.js`: `Range`, `Selection`, `TreeWalker` and `NodeIterator`, which go along with every change of the tree. `dom/28-xml.js`: XML read and written. A form is asked for its fields by name in Blood
+  (`field_called` in `live_page.blood`), and a field may be called `reset` or `elements`: nothing in `dom/*.js` may ask a form for something by a name.
+- What is wrong with a field is known in `dom/40-forms.js` only. `markFaults` puts it in `Node.bits` before a layout, and only when a sheet has `valid` in it.
 - `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:target`, `:modal` and `:popover-open` go by `Node.bits`, which only a `Doc` sets.
 - `url.blood`: addresses by the URL standard, but names of hosts in other letters stay as they are written.
 - `js/`: a JavaScript engine by itself, a package that knows nothing of pages. `lex` and `parse` give leaves, `code` finds what belongs to which scope, `emit` writes steps for a machine with a stack, `run` runs them, `flow` has what
@@ -375,7 +378,9 @@ Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here),
 
 Of pages with scripts, on 25 December 2026: 15 small ones with React 18, Preact, Vue 3, Alpine, htmx, jQuery, Stimulus, Mithril, Knockout, Backbone, petite-vue, D3, Lodash with Marked, DOMPurify and highlight.js, and Chart.js,
 driven by the same clicks and keys as Chromium: the console and the markup are the same on all but Chart.js, which needs a canvas, D3, where an attribute stands in another place, and a line of React's about its tools.
-Of web-platform-tests' `dom/nodes` about half passes: XML, processing instructions and frames are not there. 1,000 damaged pages with clicks, keys and scripts: no failures.
+Of web-platform-tests, passed and failed on 25 December 2026, all without frames (`<iframe>` has no page in it, so what needs one fails): `dom/nodes` 7,632 and 2,355, `dom/ranges` 40,064 and 37, `dom/traversal` 1,598 and 12,
+`selection` 33,520 and 159, `dom/events` 583 and 134, `html/dom` 56,226 and 6,516 (6,040 of what fails is about properties that stand for an attribute, most of those looked at obsolete ones, left out on purpose), `html/semantics/forms` 3,697 and 1,135, `custom-elements` 2,667 and 1,975 (331 of what fails is one file about `is=`, which is not there, and 418 one about which names are allowed),
+`shadow-dom` 1,884 and 6,917 (nearly all `getHTML`), `domparsing` 274 and 2,362 (nearly all new ways to stream and to clean markup). The tests are not kept here. 1,000 damaged pages with clicks, keys and scripts: no failures.
 
 Of the C interface, on this desktop: the shared library is 4.6 MB and needs only libc and libm. A page drawn from C came out
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (5.2 MB, 1.9 MB

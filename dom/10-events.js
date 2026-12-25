@@ -1,70 +1,105 @@
 // ── events ──
 
+// What an event knows is in `ev[OF]`, and read through getters of its class, as in browsers.
 class Event {
   constructor(type, o) {
     if (arguments.length === 0) refuse('an event without a type');
-    this.type = String(type);
-    this.bubbles = !!(o && o.bubbles);
-    this.cancelable = !!(o && o.cancelable);
-    this.composed = !!(o && o.composed);
-    this.target = null;
-    this.currentTarget = null;
-    this.eventPhase = 0;
-    this.defaultPrevented = false;
-    this.isTrusted = false;
-    this.timeStamp = n.clock();
+    if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') refuse('what goes with an event is an object');
+    const s = this[OF] = make(null);
+    s.type = String(type);
+    s.bubbles = !!(o && o.bubbles); s.cancelable = !!(o && o.cancelable); s.composed = !!(o && o.composed);
+    s.target = null; s.currentTarget = null; s.eventPhase = 0; s.defaultPrevented = false; s.trusted = false; s.ready = true;
+    s.timeStamp = n.clock();
     this[STOP] = false; this[NOW] = false; this[QUIET] = false; this[PATH] = null;
+    define(this, 'isTrusted', TRUSTED);
   }
-  get srcElement() { return this.target; }
-  get returnValue() { return !this.defaultPrevented; }
+  get type() { return this[OF].type; }
+  get target() { return this[OF].target; }
+  get srcElement() { return this[OF].target; }
+  get currentTarget() { return this[OF].currentTarget; }
+  get eventPhase() { return this[OF].eventPhase; }
+  get bubbles() { return this[OF].bubbles; }
+  get cancelable() { return this[OF].cancelable; }
+  get composed() { return this[OF].composed; }
+  get defaultPrevented() { return this[OF].defaultPrevented; }
+  get timeStamp() { return this[OF].timeStamp; }
+  get returnValue() { return !this[OF].defaultPrevented; }
   set returnValue(v) { if (!v) this.preventDefault(); }
   get cancelBubble() { return this[STOP]; }
   set cancelBubble(v) { if (v) this[STOP] = true; }
-  preventDefault() { if (this.cancelable && !this[QUIET]) this.defaultPrevented = true; }
+  preventDefault() { const s = this[OF]; if (s.cancelable && !this[QUIET]) s.defaultPrevented = true; }
   stopPropagation() { this[STOP] = true; }
   stopImmediatePropagation() { this[STOP] = true; this[NOW] = true; }
   composedPath() {
-    const list = this[PATH];
-    if (!list || !this.currentTarget) return [];
+    const list = this[PATH], at = this[OF].currentTarget;
+    if (!list || !at) return [];
     // What is in a closed shadow stays there.
-    return list.filter(x => sees(this.currentTarget, x));
+    return list.filter(x => sees(at, x));
   }
-  initEvent(type, bubbles, cancelable) { if (this[PATH]) return; this.type = String(type); this.bubbles = !!bubbles; this.cancelable = !!cancelable; this.defaultPrevented = false; }
+  initEvent(type, bubbles, cancelable) {
+    if (arguments.length === 0) refuse('an event without a type');
+    if (this[PATH]) return;
+    const s = this[OF];
+    s.type = String(type); s.bubbles = !!bubbles; s.cancelable = !!cancelable; s.defaultPrevented = false; s.trusted = false; s.ready = true; s.target = null;
+    this[STOP] = this[NOW] = false;
+  }
 }
+const TRUSTED = { get: { get isTrusted() { return this[OF].trusted; } }.__lookupGetter__('isTrusted'), enumerable: true, configurable: false };
 for (const [k, v] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) { define(Event, k, { value: v, enumerable: true }); define(Event.prototype, k, { value: v, enumerable: true }); }
+listed(Event);
 
-// A kind of event: what else it has, with what that is when nobody says.
+// A kind of event: what else it has, with what that is when nobody says. Numbers, texts and answers stay what they are.
 const kinds = { Event };
+const toInt = (v, bits) => { v = +v; if (!isFinite(v)) return 0; v = Math.trunc(v) % 2 ** bits; return v >= 2 ** (bits - 1) ? v - 2 ** bits : v < -(2 ** (bits - 1)) ? v + 2 ** bits : v; };
+const REALS = new Set(['pressure', 'tangentialPressure', 'width', 'height', 'deltaX', 'deltaY', 'deltaZ', 'elapsedTime', 'loaded', 'total', 'clientX', 'clientY', 'screenX', 'screenY', 'movementX', 'movementY']);
+function asField(k, was, v) {
+  if (v === undefined) return was;
+  if (typeof was === 'number') return REALS.has(k) ? +v : k === 'button' ? toInt(v, 16) : k === 'code' ? (+v & 0xFFFF) : toInt(v, 32);
+  if (typeof was === 'string') return String(v);
+  if (typeof was === 'boolean') return !!v;
+  if (v !== null && (k === 'view' ? v !== G : k === 'relatedTarget' ? !(v instanceof EventTarget) && v !== G : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
+  return v;
+}
 function kind(name, up, rest) {
-  const keys = Object.keys(rest);
+  const keys = Object.keys(rest).sort();
   const C = { [name]: class extends kinds[up] {
-    constructor(type, o) { super(type, o); for (const k of keys) { const v = o ? o[k] : undefined; this[k] = v === undefined ? rest[k] : v; } }
+    constructor(type, o) { super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); }
   } }[name];
+  for (const k of Object.keys(rest)) define(C.prototype, k, { get: { get [k]() { return this[OF][k]; } }.__lookupGetter__(k), enumerable: true, configurable: true });
   define(C, 'length', { value: 1 });
   kinds[name] = tagged(C);
 }
+// `initMouseEvent` and the like: all fields in a row.
+const starts = (name, how, ...keys) => define(kinds[name].prototype, how, { value: { [how](type, bubbles, cancelable, ...rest) { if (arguments.length === 0) refuse('an event without a type'); if (this[PATH]) return; this.initEvent(type, bubbles, cancelable); keys.forEach((k, i) => { const was = kinds[name][NOW][k]; this[OF][k] = asField(k, was, rest[i]); }); } }[how], writable: true, configurable: true, enumerable: true });
 tagged(Event);
 kind('CustomEvent', 'Event', { detail: null });
-kinds.CustomEvent.prototype.initCustomEvent = function (type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.detail = detail; };
 kind('UIEvent', 'Event', { view: null, detail: 0, which: 0 });
 const MODS = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
-const withKeys = C => { C.prototype.getModifierState = function (k) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k]; }; };
+const LOCKS = ['AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'NumLock', 'ScrollLock', 'Super', 'Symbol', 'SymbolLock'];
+const withKeys = name => {
+  const Up = kinds[name], C = kinds[name] = tagged({ [name]: class extends Up { constructor(type, o) { super(type, o); if (o) for (const k of LOCKS) if (o['modifier' + k]) (this[OF].locks ??= []).push(k); } } }[name]);
+  define(C, 'length', { value: 1 });
+  C.prototype.getModifierState = function getModifierState(k) { const s = this[OF]; k = String(k); return !!{ Control: s.ctrlKey, Shift: s.shiftKey, Alt: s.altKey, Meta: s.metaKey }[k] || !!s.locks?.includes(k); };
+};
 kind('MouseEvent', 'UIEvent', { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...MODS, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 });
-withKeys(kinds.MouseEvent);
-for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY],
-  ['offsetX', e => e.target && e.target.getBoundingClientRect ? e.clientX - e.target.getBoundingClientRect().left - (e.target.clientLeft || 0) : e.clientX],
-  ['offsetY', e => e.target && e.target.getBoundingClientRect ? e.clientY - e.target.getBoundingClientRect().top - (e.target.clientTop || 0) : e.clientY],
-  ['layerX', e => e.clientX], ['layerY', e => e.clientY]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
-kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: '', isPrimary: false });
-kinds.PointerEvent.prototype.getCoalescedEvents = function () { return []; };
+withKeys('MouseEvent');
+const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect ? t.getBoundingClientRect() : null; return r ? (k ? e.clientY - r.top - (t.clientTop || 0) : e.clientX - r.left - (t.clientLeft || 0)) : k ? e.clientY : e.clientX; };
+for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
+  ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
+kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 });
+kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() { return []; };
+kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 kind('DragEvent', 'MouseEvent', { dataTransfer: null });
 kind('KeyboardEvent', 'UIEvent', { key: '', code: '', location: 0, ...MODS, repeat: false, isComposing: false, charCode: 0, keyCode: 0 });
-withKeys(kinds.KeyboardEvent);
-kind('InputEvent', 'UIEvent', { data: null, isComposing: false, inputType: '', dataTransfer: null });
-kinds.InputEvent.prototype.getTargetRanges = function () { return []; };
+withKeys('KeyboardEvent');
+define(kinds.KeyboardEvent.prototype, 'which', { get() { const s = this[OF]; return s.which || s.keyCode || s.charCode; }, configurable: true, enumerable: true });
+kind('InputEvent', 'UIEvent', { data: null, isComposing: false, inputType: '', dataTransfer: null, targetRanges: null });
+delete kinds.InputEvent.prototype.targetRanges;
+kinds.InputEvent.prototype.getTargetRanges = function getTargetRanges() { return [...(this[OF].targetRanges ?? [])]; };
 kind('FocusEvent', 'UIEvent', { relatedTarget: null });
 kind('CompositionEvent', 'UIEvent', { data: '' });
+kind('TextEvent', 'UIEvent', { data: '' });
 kind('TouchEvent', 'UIEvent', { touches: [], targetTouches: [], changedTouches: [], ...MODS });
 kind('ErrorEvent', 'Event', { message: '', filename: '', lineno: 0, colno: 0, error: undefined });
 kind('PromiseRejectionEvent', 'Event', { promise: null, reason: undefined });
@@ -73,6 +108,7 @@ kind('PopStateEvent', 'Event', { state: null, hasUAVisualTransition: false });
 kind('HashChangeEvent', 'Event', { oldURL: '', newURL: '' });
 kind('PageTransitionEvent', 'Event', { persisted: false });
 kind('BeforeUnloadEvent', 'Event', {});
+define(kinds.BeforeUnloadEvent.prototype, 'returnValue', { get() { return this[OF].back ?? ''; }, set(v) { this[OF].back = String(v); }, configurable: true, enumerable: true });
 kind('ProgressEvent', 'Event', { lengthComputable: false, loaded: 0, total: 0 });
 kind('SubmitEvent', 'Event', { submitter: null });
 kind('FormDataEvent', 'Event', { formData: null });
@@ -84,30 +120,42 @@ kind('TransitionEvent', 'Event', { propertyName: '', elapsedTime: 0, pseudoEleme
 kind('AnimationEvent', 'Event', { animationName: '', elapsedTime: 0, pseudoElement: '' });
 kind('MediaQueryListEvent', 'Event', { media: '', matches: false });
 kind('ClipboardEvent', 'Event', { clipboardData: null });
+kind('DeviceMotionEvent', 'Event', { acceleration: null, accelerationIncludingGravity: null, rotationRate: null, interval: 0 });
+kind('DeviceOrientationEvent', 'Event', { alpha: null, beta: null, gamma: null, absolute: false });
+for (const [name, rest] of [['CustomEvent', { detail: null }], ['UIEvent', { view: null, detail: 0 }], ['CompositionEvent', { view: null, data: '' }], ['TextEvent', { view: null, data: 'undefined' }],
+  ['MouseEvent', { view: null, detail: 0, screenX: 0, screenY: 0, clientX: 0, clientY: 0, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, button: 0, relatedTarget: null }],
+  ['KeyboardEvent', { view: null, key: '', location: 0, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }], ['MessageEvent', { data: null, origin: '', lastEventId: '', source: null, ports: [] }],
+  ['StorageEvent', { key: null, oldValue: null, newValue: null, url: '', storageArea: null }]]) { kinds[name][NOW] = rest; starts(name, 'init' + name, ...Object.keys(rest)); }
 const { ErrorEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, CustomEvent } = kinds;
 
+// Moving a finger or a wheel over the whole page scrolls it at once, so nobody can keep that from happening without asking for it.
+const EAGER = new Set(['touchstart', 'touchmove', 'wheel', 'mousewheel']);
+const isPassive = (me, type, asked) => asked !== undefined ? !!asked : EAGER.has(type) && (me === G || me === document || (isNode(me) && (me === document.documentElement || me === document.body)));
 class EventTarget {
   addEventListener(type, f, o) {
     if (arguments.length < 2) refuse('`addEventListener` takes a type and a function');
-    if (f == null) return;
-    const me = this ?? G, capture = typeof o === 'object' && o ? !!o.capture : !!o, once = !!(o && o.once), signal = o && o.signal;
-    if (signal && signal.aborted) return;
+    if (f !== null && f !== undefined && typeof f !== 'object' && typeof f !== 'function') refuse('that cannot hear an event');
+    const me = this ?? G, some = o !== null && (typeof o === 'object' || typeof o === 'function'), capture = some ? !!o.capture : !!o, once = some && !!o.once, asked = some ? o.passive : undefined, signal = some ? o.signal : undefined;
+    if (signal !== undefined && !(signal instanceof AbortSignal)) refuse('`signal` takes an `AbortSignal`');
+    if (f === null || f === undefined || (signal && signal.aborted)) return;
     const all = me[HEARS] || (me[HEARS] = make(null));
     type = String(type);
     const list = all[type] || (all[type] = []);
     for (const x of list) if (x.f === f && x.capture === capture && !x.on) return;
-    list.push({ f, capture, once, passive: !!(o && o.passive), on: false, gone: false });
-    if (signal) signal.addEventListener('abort', () => me.removeEventListener(type, f, capture), { once: true });
+    list.push({ f, capture, once, passive: isPassive(me, type, asked), on: false, gone: false });
+    if (signal) onAbort(signal, () => EventTarget.prototype.removeEventListener.call(me, type, f, capture));
   }
   removeEventListener(type, f, o) {
-    const me = this ?? G, capture = typeof o === 'object' && o ? !!o.capture : !!o, list = me[HEARS] && me[HEARS][type];
+    if (arguments.length < 2) refuse('`removeEventListener` takes a type and a function');
+    const me = this ?? G, capture = o !== null && typeof o === 'object' ? !!o.capture : !!o, list = me[HEARS] && me[HEARS][type = String(type)];
     if (!list) return;
     for (let i = 0; i < list.length; i++) if (list[i].f === f && list[i].capture === capture && !list[i].on) { list[i].gone = true; me[HEARS][type] = list.toSpliced(i, 1); return; }
   }
   dispatchEvent(ev) {
     if (!(ev instanceof Event)) refuse('`dispatchEvent` takes an event');
     if (ev[PATH]) bad('the event is on its way already', 'InvalidStateError');
-    ev.isTrusted = false;
+    if (!ev[OF].ready) bad('the event was never given a type', 'InvalidStateError');
+    ev[OF].trusted = false;
     return send(this ?? G, ev);
   }
 }
@@ -125,82 +173,105 @@ function within(at, r) { for (let k = n.root(at, false); ; k = n.root(k.host, fa
 // What `x` looks like from `at`: the host, when it stands in a shadow that `at` is not in.
 function seenAs(x, at) { while (isNode(x)) { const r = n.root(x, false); if (!n.isShadow(r) || (isNode(at) && within(at, r))) return x; x = r.host; } return x; }
 
-// Everything an event comes by, from the inside out.
+// Everything an event comes by, from the inside out. `aims` says for each what the target is seen from there, or nothing where that is
+// the same as further in, and `related` the same for the other element. An event that would tell nothing about either stops there.
 function wayOf(target, ev) {
-  const list = [target];
-  if (!isNode(target)) return list;
-  let at = target, apart = false;
-  const home = n.root(target, false);
-  for (;;) {
-    let up;
-    if (n.isShadow(at)) { if (at === home && !ev.composed) break; up = at.host; apart = true; }
-    else { up = at.parentNode; if (up && up.nodeType === 1 && n.shadowOf(up)) { const s = slotOf(at); if (s) { up = s; apart = true; } } }
-    if (!up) { if (at === document && ev.type !== 'load') list.push(G); break; }
-    list.push(at = up);
+  const list = [target], other = ev[OF].relatedTarget ?? null;
+  let related = other && seenAs(other, target);
+  if (other && related === target && target !== other) return null;
+  const aims = [target], others = [related], s = ev[OF];
+  if (isNode(target)) {
+    const home = n.root(target, false);
+    let at = target, aim = target;
+    for (;;) {
+      let up;
+      if (n.isShadow(at)) { if (at === home && !s.composed) break; up = at.host; }
+      else { up = at.parentNode; if (up && up.nodeType === 1 && n.shadowOf(up)) up = slotOf(at) ?? up; }
+      if (!up) { if (at === document && s.type !== 'load') { list.push(G); aims.push(null); others.push(other && seenAs(other, G)); } break; }
+      if (other) related = seenAs(other, up);
+      if (within(up, n.root(aim, false))) aims.push(null);
+      else if (up === related) break;
+      else aims.push(aim = up);
+      list.push(up); others.push(related); at = up;
+    }
   }
-  list.apart = apart;
-  return list;
+  // Afterwards what stands in a shadow is not to be found in the event.
+  let last = aims.length - 1;
+  while (!aims[last]) last--;
+  const inside = x => isNode(x) && n.isShadow(n.root(x, false));
+  return { list, aims, others, hides: inside(aims[last]) || inside(others[last]) };
 }
 
 function send(target, ev, act) {
-  const way = wayOf(target, ev), last = way.length;
-  ev[PATH] = way;
+  const s = ev[OF], way = wayOf(target, ev);
+  if (!way) return true;
+  const { list, aims, others } = way, last = list.length;
+  ev[PATH] = list;
   // What a click does is known before anyone hears of it, as a box is ticked by then.
-  const acts = act !== false && ev.type === 'click' && ev instanceof MouseEvent ? startAction(way) : null;
-  const related = way.apart && ev.relatedTarget;
-  for (let i = last - 1; i >= 0 && !ev[STOP]; i--) hearAt(way, i, target, ev, true, related);
-  for (let i = 0; i < last && !ev[STOP]; i++) { if (i > 0 && !ev.bubbles && !(way.apart && seenAs(target, way[i]) === way[i])) continue; hearAt(way, i, target, ev, false, related); }
-  ev.eventPhase = 0; ev.currentTarget = null; ev[PATH] = null; ev[STOP] = ev[NOW] = false;
-  if (way.apart) { ev.target = seenAs(target, G); if (related) ev.relatedTarget = seenAs(related, G); }
+  const acts = act !== false && s.type === 'click' && ev instanceof MouseEvent ? startAction(s.bubbles ? list : [target]) : null;
+  const other = s.relatedTarget;
+  let aim = null;
+  const seen = aims.map(x => aim = x ?? aim);
+  for (let i = last - 1; i >= 0; i--) { if (ev[STOP]) break; hearAt(list[i], seen[i], others[i], ev, true, aims[i] ? 2 : 1); }
+  for (let i = 0; i < last; i++) { if (ev[STOP]) break; if (aims[i]) hearAt(list[i], seen[i], others[i], ev, false, 2); else if (s.bubbles) hearAt(list[i], seen[i], others[i], ev, false, 3); }
+  s.eventPhase = 0; s.currentTarget = null; ev[PATH] = null; ev[STOP] = ev[NOW] = false;
+  s.target = seen[last - 1]; if (other) s.relatedTarget = others[last - 1];
+  if (way.hides) { s.target = null; if (other) s.relatedTarget = null; }
   if (acts) acts(ev);
-  return !ev.defaultPrevented;
+  return !s.defaultPrevented;
 }
 
-function hearAt(way, i, target, ev, capture, related) {
-  const at = way[i], list = at[HEARS] && at[HEARS][ev.type];
-  const written = !capture && at[OF] === undefined ? writtenHandler(at, ev.type) : null;
-  if (!list && !written) return;
-  ev.target = way.apart ? seenAs(target, at) : target;
-  if (related) ev.relatedTarget = seenAs(related, at);
-  ev.currentTarget = at;
-  ev.eventPhase = ev.target === at ? 2 : capture ? 1 : 3;
-  const before = G.event;
-  G.event = ev;
-  if (written && callHandler(written, at, ev) === false) ev.preventDefault();
+// The names some events had before they were agreed on.
+const OLDER = { animationend: 'webkitAnimationEnd', animationiteration: 'webkitAnimationIteration', animationstart: 'webkitAnimationStart', transitionend: 'webkitTransitionEnd' };
+let hearing;
+define(G, 'event', { get() { return hearing; }, set(v) { define(G, 'event', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+function hearAt(at, target, related, ev, capture, phase) {
+  const s = ev[OF], all = at[HEARS], list = all && all[s.type];
+  const written = !capture && at[OF] === undefined ? writtenHandler(at, s.type) : null;
+  if (!list && !written) { if (s.trusted && all && OLDER[s.type] && all[OLDER[s.type]]) { const was = s.type; s.type = OLDER[was]; hearAt(at, target, related, ev, capture, phase); s.type = was; } return; }
+  s.target = target;
+  if (related) s.relatedTarget = related;
+  s.currentTarget = at;
+  s.eventPhase = phase;
+  const before = hearing;
+  hearing = isNode(at) && n.isShadow(n.root(at, false)) ? undefined : ev;
+  if (written) callHandler(written, at, ev);
   if (list) for (const x of list.slice()) {
     if (x.gone || x.capture !== capture) continue;
-    if (x.once) { x.gone = true; at[HEARS][ev.type] = at[HEARS][ev.type].filter(y => y !== x); }
+    if (x.once) { x.gone = true; all[s.type] = all[s.type].filter(y => y !== x); }
     ev[QUIET] = x.passive;
     if (x.on) callHandler(x.f, at, ev);
     else if (typeof x.f === 'function') out(x.f, at, ev);
-    else if (typeof x.f.handleEvent === 'function') out(x.f.handleEvent, x.f, ev);
+    else out(hearWith, x.f, ev);
     ev[QUIET] = false;
     if (ev[NOW]) break;
   }
-  G.event = before;
+  hearing = before;
 }
+function hearWith(ev) { const f = this.handleEvent; if (typeof f !== 'function') refuse('`handleEvent` is no function'); f.call(this, ev); }
 
 function callHandler(f, at, ev) {
+  if (typeof f !== 'function') return;
   if (ev.type === 'error' && ev instanceof ErrorEvent && at === G) { if (out(f, at, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) === true) ev.preventDefault(); return; }
   if (out(f, at, ev) === false) ev.preventDefault();
 }
 
 // `onclick` and the like: what a script sets, and what is written in the page.
-const HANDLERS = ('abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart volumechange waiting wheel').split(' ');
+const HANDLERS = ('abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel').split(' ');
 const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload'.split(' ');
 const ofWindow = new Set([...WINDOWS, 'blur', 'error', 'focus', 'load', 'resize', 'scroll']);
 
 function handlers(proto, names) {
-  for (const type of names) define(proto, 'on' + type, {
+  for (const type of names) define(proto, 'on' + type.toLowerCase(), {
     configurable: true, enumerable: true,
     get() { const me = this ?? G, list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type) || null; },
     set(f) {
       const me = this ?? G, all = me[HEARS] || (me[HEARS] = make(null)), list = all[type] || (all[type] = []);
-      if (typeof f !== 'function') f = null;
+      if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null;
       // One that was set stands where the first stood, and covers what is written.
       const at = list.findIndex(x => x.on);
       if (at >= 0) { if (f) list[at].f = f; else { list[at].gone = true; all[type] = list.toSpliced(at, 1); } }
-      else if (f) list.push({ f, capture: false, once: false, passive: false, on: true, gone: false });
+      else if (f) list.push({ f, capture: false, once: false, passive: isPassive(me, type), on: true, gone: false });
       (me[LISTS] || (me[LISTS] = make(null)))['on' + type] = true;
     },
   });
@@ -225,21 +296,36 @@ function writtenHandler(at, type) {
 // ── stopping things ──
 
 class AbortSignal extends EventTarget {
-  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); this[OF] = { aborted: false, reason: undefined }; }
+  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); this[OF] = { aborted: false, reason: undefined, then: [], after: [], from: null }; }
   get aborted() { return this[OF].aborted; }
   get reason() { return this[OF].reason; }
   throwIfAborted() { if (this.aborted) throw this.reason; }
   static abort(reason) { const s = new AbortSignal(WAIT); abort(s, reason); return s; }
   static timeout(ms) { const s = new AbortSignal(WAIT); setTimeout(() => abort(s, new DOMException('it took too long', 'TimeoutError')), ms); return s; }
-  static any(list) { const s = new AbortSignal(WAIT); for (const x of list) { if (x.aborted) { abort(s, x.reason); break; } x.addEventListener('abort', () => abort(s, x.reason), { once: true }); } return s; }
+  static any(list) {
+    list = [...list];
+    for (const x of list) if (!(x instanceof AbortSignal)) refuse('`any` takes signals');
+    const s = new AbortSignal(WAIT), done = list.find(x => x.aborted);
+    s[OF].from = [];
+    if (done) { s[OF].aborted = true; s[OF].reason = done.reason; return s; }
+    for (const x of list) for (const y of x[OF].from ?? [x]) if (!s[OF].from.includes(y)) { s[OF].from.push(y); y[OF].after.push(s); }
+    return s;
+  }
 }
 handlers(AbortSignal.prototype, ['abort']);
-function abort(s, reason) { if (s.aborted) return; s[OF].aborted = true; s[OF].reason = reason === undefined ? new DOMException('it was aborted', 'AbortError') : reason; send(s, trust(new Event('abort'))); }
+const onAbort = (s, f) => { s[OF].then.push(f); };
+function abort(s, reason) {
+  if (s.aborted) return;
+  reason = reason === undefined ? new DOMException('it was aborted', 'AbortError') : reason;
+  const all = [s, ...s[OF].after.filter(x => !x.aborted)];
+  for (const x of all) { x[OF].aborted = true; x[OF].reason = reason; }
+  for (const x of all) { for (const f of x[OF].then.splice(0)) f(); send(x, trust(new Event('abort'))); }
+}
 class AbortController {
   constructor() { this[OF] = new AbortSignal(WAIT); }
   get signal() { return this[OF]; }
   abort(reason) { abort(this[OF], reason); }
 }
 tagged(AbortSignal); tagged(AbortController);
-const trust = ev => { ev.isTrusted = true; return ev; };
+const trust = ev => { ev[OF].trusted = true; return ev; };
 const fire = (at, type, o, C = Event) => send(at, trust(new C(type, o)));

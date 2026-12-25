@@ -223,11 +223,14 @@ n.install(classes);
 const document = n.documentNode();
 const history = new History(WAIT);
 const hang = (o, flags) => { for (const k of Object.keys(o)) define(G, k, { value: o[k], writable: true, configurable: true, enumerable: !!flags }); };
-hang({
-  ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument: Document, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, CSSStyleRule, CSSMediaRule, CSSGroupingRule, CSS, MediaQueryList, Animation, KeyframeEffect,
+// Every class a page can reach says its own name.
+const shown = {
+  ...classes, ...kinds, DOMException, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
+  DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, CSSStyleRule, CSSMediaRule, CSSGroupingRule, CSS, MediaQueryList, Animation, KeyframeEffect,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
-});
+};
+for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
+hang(shown);
 hang({
   window: G, self: G, frames: G, parent: G, top: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage(), sessionStorage: storage(), opener: null, frameElement: null, name: '', status: '', closed: false, length: 0, origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, fetch, getComputedStyle, matchMedia,
@@ -242,7 +245,6 @@ G.scroll = G.scrollTo;
 for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => 0], ['scrollY', () => n.scrollY()], ['pageXOffset', () => 0], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 G.visualViewport = Object.assign(new EventTarget(), { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, get pageTop() { return G.scrollY; } });
 define(G, 'location', { get: () => location, set(v) { location.href = v; }, enumerable: true, configurable: true });
-define(G, 'event', { value: undefined, writable: true, configurable: true, enumerable: true });
 for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) define(Window.prototype, k, { value: EventTarget.prototype[k], writable: true, configurable: true, enumerable: true });
 Object.setPrototypeOf(Window.prototype, n.names(EventTarget.prototype));
 Object.setPrototypeOf(G, Window.prototype);
@@ -251,4 +253,4 @@ tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navig
 G.origin = location.origin;
 
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(0, y), choose: (at, k) => choose(at, k), lonely };
+return { fieldsCalled, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(0, y), choose: (at, k) => choose(at, k), lonely };

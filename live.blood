@@ -36,8 +36,14 @@ pub struct Live {
     imports: Vec<(str, str)> = [],
     /// Scripts put rules in sheets that are not written to the tree yet.
     owes: bool = false,
+    /// `Doc.seen` when scripts last said which fields are wrong.
+    judged: u64 = 0,
     /// How far boxes on the page are scrolled, and how far there is to scroll in those that were asked about.
     inner: Map<u32, [f64; 2]> = Map.new(),
+    /// What the fields of the form asked last go by: the names, and `NO_NODE` where there are more of one name.
+    form_at: u32 = 0,
+    form_turn: u64 = 0,
+    form_names: Vec<(str, u32)> = [],
     /// What a list goes over is kept under this name.
     list_key: u32 = 0,
     style_proto: u32 = 0,
@@ -57,8 +63,8 @@ priv const FUEL: u64 = 100_000_000
 impl leech.js.Host for Live {
     fn host_call(mut e: leech.js.Engine<Self>, id: u32, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { dom_call(mut e, id - leech.js.HOST, c)? }
     fn host_get(mut e: leech.js.Engine<Self>, id: u32, key: u32) -> Option<leech.js.Val> fails { leech.js.Halt } { list_get(mut e, id, key)? }
-    fn host_set(mut e: leech.js.Engine<Self>, id: u32, key: u32, v: leech.js.Val) -> bool fails { leech.js.Halt } { let _ = (e.fuel, id, key, v); false }
-    fn host_keys(mut e: leech.js.Engine<Self>, id: u32) -> Vec<u32> { [k.to_u32() for k in 0..e.heap.things[id.to_u64()].items.len()] }
+    fn host_set(mut e: leech.js.Engine<Self>, id: u32, key: u32, v: leech.js.Val) -> bool fails { leech.js.Halt } { list_set(mut e, id, key, v)? }
+    fn host_keys(mut e: leech.js.Engine<Self>, id: u32) -> Vec<u32> { list_keys(mut e, id) }
     fn host_marks(mut e: leech.js.Engine<Self>, mut m: leech.js.Marker) {
         let v: leech.js.Val = e.host.hear
         e.heap.mark(mut m, v)
@@ -123,6 +129,7 @@ fn node_in(e: leech.js.Engine<Live>, v: leech.js.Val) -> u32 {
 fn node_arg(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> u32 fails { leech.js.Halt } { let k: u32 = node_in(e, v); if k == NO_NODE { let s: str = e.show(v); fail e.type_error("$s is not a node") }; k }
 fn maybe_node(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<u32> fails { leech.js.Halt } { if leech.js.is_missing(v) { .None } else { .Some(node_arg(mut e, v)?) } }
 fn text_arg(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> str fails { leech.js.Halt } { leech.js.to_str(mut e, v)? }
+fn texts_arg(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Vec<str> fails { leech.js.Halt } { let out: Vec<str> = []; for x in leech.js.list_from(mut e, v)? { out.push(leech.js.to_str(mut e, x)?) }; out }
 fn maybe_text(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<str> fails { leech.js.Halt } { if leech.js.is_missing(v) { .None } else { .Some(leech.js.to_str(mut e, v)?) } }
 
 /// What a script gets for a node: always the same one.
@@ -135,6 +142,8 @@ fn node_value_of(mut e: leech.js.Engine<Live>, k: u32) -> leech.js.Val {
     let id: u32 = e.heap.thing(.Host, up)
     let more: u32 = e.heap.add_more(.Host { a: k, b: 0 })
     e.heap.things[id.to_u64()].more = more
+    // The fields of a form can be asked for by name.
+    e.heap.things[id.to_u64()].hooked = is_form(e.host.doc, k)
     e.host.wraps[i] = .Obj(id)
     leech.js.held(mut e, .Obj(id))
 }
@@ -142,7 +151,7 @@ fn node_value_of(mut e: leech.js.Engine<Live>, k: u32) -> leech.js.Val {
 priv fn proto_of(l: Live, k: u32) -> u32 {
     let n: view Knot = l.doc.knots[k.to_u64()]
     let name: str = match n.sort {
-        .Text => "#text", .Comment => "#comment", .Page => "#document", .Type => "#doctype", .Piece => if n.host != NO_NODE { "#shadow" } else { "#piece" }, .Free => "#piece",
+        .Text => if n.tag == "" { "#text" } else { "#cdata" }, .Comment => if n.tag == "" { "#comment" } else { "#pi" }, .Page => "#document", .Type => "#doctype", .Piece => if n.host != NO_NODE { "#shadow" } else { "#piece" }, .Free => "#piece",
         .Element => match n.space { HTML => if n.tag.contains("-") { "-" } else { n.tag.clone() }, DRAWING => "svg:${n.tag}", FORMULA => "math:", _ => "xml:" },
     }
     let known: Option<u32> = try l.protos.get(name)
@@ -193,6 +202,7 @@ fn heard(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
         all.push(node_value_of(mut e, x.next))
         all.push(if x.kind == 1 { e.heap.text(x.name) } else { .Null })
         all.push(match x.old { .Some(s) => e.heap.text(s), .None => .Null })
+        all.push(.Num(x.place.to_f64()))
     }
     let (s, t): (leech.js.Val, leech.js.Val) = (e.array(move list), e.array(move all))
     let _ = tell(mut e, "changed", [a, b, s, t])?
@@ -329,7 +339,7 @@ pub fn App.asks(mut me: App) -> Vec<Errand> {
     }
     std.mem.take(mut me.e.host.asks)
 }
-priv fn App.write_sheets(mut me: App) { me.e.host.owes = false; let _ = me.act("writeSheets", []) }
+priv fn App.write_sheets(mut me: App) { let _ = me.act("writeSheets", []); me.e.host.judged = me.e.host.doc.seen }
 
 /// The answer to what was asked: `status` as in HTTP, or 0 when nothing came; `headers` as lines of `name: value`; `url` where it came from in the end.
 pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Vec<u8>, url: str) {
@@ -390,7 +400,7 @@ priv fn scripted(mut e: leech.js.Engine<Live>, src: str) -> str fails { leech.js
 }
 
 /// The page as it is now is laid out and scrolled; the rest is as with `Page`.
-priv fn App.ready(mut me: App) { if me.e.host.owes { me.write_sheets() }; laid(mut me.e.host) }
+priv fn App.ready(mut me: App) { if is_owed(mut me.e.host) { me.write_sheets() }; laid(mut me.e.host) }
 pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> { me.ready(); me.e.host.page.draw(top, rows) }
 pub fn App.inspect(mut me: App) -> str { me.ready(); me.e.host.page.inspect() }
 pub fn App.report(mut me: App) -> str { me.ready(); me.e.host.page.report() }

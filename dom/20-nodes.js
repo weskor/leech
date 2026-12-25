@@ -19,9 +19,21 @@ class Node extends EventTarget {
   getRootNode(o) { return n.root(this, !!(o && o.composed)); }
   isSameNode(x) { return this === x; }
   cloneNode(deep) { const c = n.twin(this, !!deep); if (customs.size > 0) upgradeAll(c); return c; }
-  lookupNamespaceURI() { return this.nodeType === 1 ? this.namespaceURI : SPACES[0]; }
-  lookupPrefix() { return null; }
-  isDefaultNamespace(s) { return s === this.lookupNamespaceURI(null); }
+  lookupNamespaceURI(before) {
+    before = before === undefined || before === '' ? null : before === null ? null : String(before);
+    let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
+    if (before === 'xml') return x ? XML : null;
+    if (before === 'xmlns') return x ? XMLNS : null;
+    for (; x; x = x.parentElement) { if (x.prefix === before && x.namespaceURI !== null) return x.namespaceURI; const v = x.getAttribute(before === null ? 'xmlns' : 'xmlns:' + before); if (v !== null) return v || null; }
+    return null;
+  }
+  lookupPrefix(space) {
+    if (space === null || space === undefined || space === '') return null;
+    let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
+    for (; x; x = x.parentElement) { if (x.namespaceURI === space && x.prefix !== null) return x.prefix; for (const k of x.getAttributeNames()) if (k.startsWith('xmlns:') && x.getAttribute(k) === space) return k.slice(6); }
+    return null;
+  }
+  isDefaultNamespace(s) { return (s || null) === this.lookupNamespaceURI(null); }
 }
 listed(Node);
 ['ELEMENT_NODE', 'ATTRIBUTE_NODE', 'TEXT_NODE', 'CDATA_SECTION_NODE', 'ENTITY_REFERENCE_NODE', 'ENTITY_NODE', 'PROCESSING_INSTRUCTION_NODE', 'COMMENT_NODE', 'DOCUMENT_NODE', 'DOCUMENT_TYPE_NODE', 'DOCUMENT_FRAGMENT_NODE', 'NOTATION_NODE'].forEach((k, i) => { for (const o of [Node, Node.prototype]) define(o, k, { value: i + 1, enumerable: true }); });
@@ -33,22 +45,24 @@ function also(classes, from) { for (const C of classes) for (const [k, d] of Obj
 class CharacterData extends Node {
   set data(s) { n.setData(this, s === null ? '' : String(s)); }
   get length() { return this.data.length; }
-  substringData(from, count) { from >>>= 0; if (from > this.length) bad('past the end of the text', 'IndexSizeError'); return this.data.slice(from, from + (count >>> 0)); }
-  appendData(s) { this.data = this.data + s; }
-  insertData(at, s) { this.replaceData(at, 0, s); }
-  deleteData(at, count) { this.replaceData(at, count, ''); }
-  replaceData(at, count, s) { at >>>= 0; const d = this.data; if (at > d.length) bad('past the end of the text', 'IndexSizeError'); n.setData(this, d.slice(0, at) + s + d.slice(at + (count >>> 0))); }
+  substringData(from, count) { if (arguments.length < 2) refuse('`substringData` takes two numbers'); from >>>= 0; if (from > this.length) bad('past the end of the text', 'IndexSizeError'); return this.data.slice(from, from + (count >>> 0)); }
+  appendData(s) { if (!arguments.length) refuse('`appendData` takes a text'); replaceIn(this, this.length, 0, String(s)); }
+  insertData(at, s) { if (arguments.length < 2) refuse('`insertData` takes a place and a text'); replaceIn(this, at, 0, String(s)); }
+  deleteData(at, count) { if (arguments.length < 2) refuse('`deleteData` takes a place and a number'); replaceIn(this, at, count, ''); }
+  replaceData() {}
 }
 listed(CharacterData);
 class Text extends CharacterData {
   constructor(s = '') { return n.text(String(s)); }
-  get wholeText() { let a = this, s = ''; while (a.previousSibling && a.previousSibling.nodeType === 3) a = a.previousSibling; for (; a && a.nodeType === 3; a = a.nextSibling) s += a.data; return s; }
-  splitText(at) { at >>>= 0; const d = this.data; if (at > d.length) bad('past the end of the text', 'IndexSizeError'); const t = n.text(d.slice(at)); if (this.parentNode) this.parentNode.insertBefore(t, this.nextSibling); this.data = d.slice(0, at); return t; }
+  get wholeText() { let a = this, s = ''; while (a.previousSibling && isText(a.previousSibling)) a = a.previousSibling; for (; a && isText(a); a = a.nextSibling) s += a.data; return s; }
+  splitText() {}
   get assignedSlot() { return openSlot(this); }
 }
 listed(Text);
 class Comment extends CharacterData { constructor(s = '') { return n.comment(String(s)); } }
-class DocumentType extends Node { get name() { return this.nodeName; } get publicId() { return ''; } get systemId() { return ''; } }
+class CDATASection extends Text { constructor() { refuse('Illegal constructor'); } }
+class ProcessingInstruction extends CharacterData { get target() { return this.nodeName; } get sheet() { return null; } }
+class DocumentType extends Node { get name() { return this.nodeName; } get publicId() { return n.docTypeWord(this, 0); } get systemId() { return n.docTypeWord(this, 1); } }
 class DocumentFragment extends Node { constructor() { return n.piece(); } }
 
 // ── lists ──
@@ -68,7 +82,7 @@ class NamedNodeMap {
 const AP = Array.prototype;
 for (const C of [NodeList, HTMLCollection, NamedNodeMap]) define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 for (const k of ['forEach', 'entries', 'keys', 'values']) define(NodeList.prototype, k, { value: AP[k], writable: true, configurable: true, enumerable: true });
-const fixed = (list, C = NodeList) => n.list(list, C.prototype);
+const fixed = (list, C = NodeList) => n.list(list, C.prototype, C !== NodeList);
 
 class Attr extends Node {
   constructor(key, at, name, value) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at, value }; a.name = name; return a; }
@@ -87,7 +101,8 @@ class Attr extends Node {
   set textContent(v) { this.value = v; }
 }
 
-// Words in an attribute, as `classList`.
+// Words in an attribute, as `classList`. One that cannot be one stops all of them.
+const goodWords = list => { for (let i = 0; i < list.length; i++) { const w = list[i] = String(list[i]); if (w === '') bad('an empty word', 'SyntaxError'); if (/[ \t\n\f\r]/.test(w)) bad(`\`${w}\` has a space in it`, 'InvalidCharacterError'); } return list; };
 class DOMTokenList {
   constructor(key, at, name) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = at; this[IN] = name; }
   get length() { return n.words(this[OF], this[IN]).length; }
@@ -95,10 +110,10 @@ class DOMTokenList {
   set value(v) { this[OF].setAttribute(this[IN], v); }
   item(k) { return n.words(this[OF], this[IN])[k >>> 0] ?? null; }
   contains(w) { return n.hasWord(this[OF], this[IN], String(w)); }
-  add(...list) { for (const w of list) n.setWord(this[OF], this[IN], String(w), true); }
-  remove(...list) { for (const w of list) n.setWord(this[OF], this[IN], String(w), false); }
-  toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; if (yes !== has) n.setWord(this[OF], this[IN], w, yes); else if (w === '' || /\s/.test(w)) n.setWord(this[OF], this[IN], w, yes); return yes; }
-  replace(a, b) { const list = n.words(this[OF], this[IN]), at = list.indexOf(String(a)); if (at < 0) return false; list[at] = String(b); this.value = [...new Set(list)].join(' '); return true; }
+  add(...list) { n.setWords(this[OF], this[IN], goodWords(list), true); }
+  remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
+  toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
+  replace(a, b) { a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
   supports(w) { return this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : refuse('this list has no words of its own'); }
   toString() { return this.value; }
   forEach(f, self) { n.words(this[OF], this[IN]).forEach((w, i) => f.call(self, w, i, this)); }
@@ -113,7 +128,7 @@ const wordsOf = (at, name) => { const all = at[LISTS] || (at[LISTS] = make(null)
 
 // ── what elements, documents and pieces share ──
 
-const asKept = (at, name, f) => { const all = at[LISTS] || (at[LISTS] = make(null)); return all[name] || (all[name] = n.list(f, HTMLCollection.prototype)); };
+const asKept = (at, name, f) => { const all = at[LISTS] || (at[LISTS] = make(null)); return all[name] || (all[name] = n.list(f, HTMLCollection.prototype, true)); };
 class Parents {
   get children() { return asKept(this, 'children', () => n.kidElements(this)); }
   append(...list) { this.appendChild(together(list)); }
@@ -124,7 +139,7 @@ class Parents {
 }
 class Finders {
   getElementsByTagName(tag) { tag = String(tag); return asKept(this, 'tag ' + tag, () => n.tagged(this, tag)); }
-  getElementsByTagNameNS(_, tag) { return this.getElementsByTagName(tag); }
+  getElementsByTagNameNS(space, tag) { space = space === '' ? null : space; tag = String(tag); return asKept(this, `in ${space} ${tag}`, () => n.tagged(this, '*').filter(x => (space === '*' || x.namespaceURI === space) && (tag === '*' || x.localName === tag))); }
   getElementsByClassName(names) { names = String(names); return asKept(this, 'class ' + names, () => n.classed(this, names)); }
 }
 class Siblings {
@@ -135,8 +150,8 @@ class Siblings {
 const bare = C => { const d = Object.getOwnPropertyDescriptors(listed(C).prototype); delete d.constructor; return make(null, Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v]))); };
 
 class Element extends Node {
-  get namespaceURI() { return SPACES[n.spaceOf(this)]; }
-  get prefix() { return null; }
+  get namespaceURI() { return this[SPACED] ?? SPACES[n.spaceOf(this)]; }
+  get prefix() { const s = n.spaceOf(this) ? this.nodeName : '', k = s.indexOf(':'); return k > 0 ? s.slice(0, k) : null; }
   get className() { return n.className(this); }
   set className(v) { n.setClassName(this, String(v)); }
   get classList() { return wordsOf(this, 'class'); }
@@ -146,8 +161,10 @@ class Element extends Node {
   set slot(v) { this.setAttribute('slot', v); }
   get attributes() { const l = n.list(this.getAttributeNames().map(k => new Attr(WAIT, this, k, this.getAttribute(k))), NamedNodeMap.prototype); l[OF] = this; return l; }
   getAttributeNode(name) { return this.hasAttribute(name) ? new Attr(WAIT, this, n.spaceOf(this) ? String(name) : String(name).toLowerCase(), this.getAttribute(name)) : null; }
-  setAttributeNode(a) { const old = this.getAttributeNode(a.name); this.setAttribute(a.name, a.value); a[OF].at = this; return old; }
+  setAttributeNode(a) { if (a[OF].at && a[OF].at !== this) bad('the attribute is on another element', 'InUseAttributeError'); const old = this.getAttributeNode(a.name); this.setAttribute(a.name, a.value); a[OF].at = this; return old; }
   removeAttributeNode(a) { this.removeAttribute(a.name); a[OF].at = null; return a; }
+  getAttributeNodeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttributeNode(k); }
+  setAttributeNodeNS(a) { return this.setAttributeNode(a); }
   getAttributeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttribute(k); }
   hasAttributeNS(_, name) { return n.attrBehind(this, String(name)) !== null; }
   setAttributeNS(_, name, v) { this.setAttribute(name, v); }
@@ -159,7 +176,7 @@ class Element extends Node {
   insertAdjacentElement(where, x) { return beside(this, where, x) ? x : null; }
   insertAdjacentText(where, s) { beside(this, where, n.text(String(s))); }
   insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, n.read(around.nodeType === 1 ? around : document.body, String(s), false)); }
-  attachShadow(o) { if (!o || !['open', 'closed'].includes(o.mode)) refuse('`attachShadow` takes a mode, `open` or `closed`'); const s = n.attachShadow(this, o.mode === 'closed'); s[IN] = { focus: !!o.delegatesFocus, manual: o.slotAssignment === 'manual' }; return s; }
+  attachShadow(o) { if (!o || !['open', 'closed'].includes(o.mode)) refuse('`attachShadow` takes a mode, `open` or `closed`'); const s = n.attachShadow(this, o.mode === 'closed'); s[IN] = { focus: !!o.delegatesFocus, manual: o.slotAssignment === 'manual', clonable: !!o.clonable, serializable: !!o.serializable }; if (s[IN].manual) n.slotsByHand(s); if (!shaded) { shaded = true; lookOn(); } return s; }
   get shadowRoot() { const s = n.shadowOf(this); return s && !n.isClosed(s) ? s : null; }
   get assignedSlot() { return openSlot(this); }
   getBoundingClientRect() { const r = n.rect(this); return r ? new DOMRect(...r) : new DOMRect(); }
@@ -236,6 +253,7 @@ const openSlot = x => { const s = slotOf(x); return s && !n.isClosed(n.root(s, f
 function slotted(slot) {
   const r = n.root(slot, false);
   if (!n.isShadow(r)) return [];
+  if (r[IN] && r[IN].manual) return (slot[OF] ?? []).filter(x => x.parentNode === r.host);
   return n.kids(r.host).filter(x => slotOf(x) === slot);
 }
 function slottedDeep(slot) {
@@ -244,12 +262,22 @@ function slottedDeep(slot) {
   return list.flatMap(x => x.nodeType === 1 && x.localName === 'slot' && n.isShadow(n.root(x, false)) ? slottedDeep(x) : [x]);
 }
 // After a change in a host or its shadow: slots with something else in them hear of it.
+let shaded = false;
 const slotsHeard = new WeakMap(), slotsWait = new Set();
-function lookAtSlots(host) {
-  const s = n.shadowOf(host);
-  if (!s) return;
+function slotsAround(at, named) {
+  const host = at.nodeType === 11 ? at : named ? at.parentNode ?? at : at;
+  if (host.nodeType === 1 && n.shadowOf(host)) lookAtSlots(n.shadowOf(host));
+  const r = n.root(at, false);
+  if (n.isShadow(r)) lookAtSlots(r);
+}
+function lookAtSlots(s) {
   for (const k of n.tagged(s, 'slot')) {
-    const now = slotted(k), was = slotsHeard.get(k) || [];
-    if (now.length !== was.length || now.some((x, i) => x !== was[i])) { slotsHeard.set(k, now); if (!slotsWait.size) queueMicrotask(() => { const all = [...slotsWait]; slotsWait.clear(); for (const x of all) fire(x, 'slotchange', { bubbles: true }); }); slotsWait.add(k); }
+    let now = slotted(k);
+    // What it shows for want of anything else counts too, once that changes.
+    const own = now.length === 0, was = slotsHeard.get(k);
+    if (own) now = n.kids(k);
+    slotsHeard.set(k, { now, own });
+    if (was ? was.own === own && now.length === was.now.length && now.every((x, i) => x === was.now[i]) : own) continue;
+    slotsWait.add(k); soonTold();
   }
 }

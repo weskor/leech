@@ -1,138 +1,239 @@
 // ── forms ──
 
-class ValidityState { constructor(o) { Object.assign(this, o); this.valid = !Object.values(o).some(Boolean); } }
-const SKIPS = { hidden: 1, reset: 1, button: 1, submit: 1, image: 1 };
-const willCheck = at => !(at.localName === 'button' || at.localName === 'output' || at.localName === 'fieldset' || at.localName === 'object') && !n.off(at) && !(at.localName === 'input' && SKIPS[n.type(at)]) && !at.hasAttribute('readonly') && !at.closest('datalist');
+const FAULTS = 'valueMissing typeMismatch patternMismatch tooLong tooShort rangeUnderflow rangeOverflow stepMismatch badInput customError'.split(' ');
+// What is wrong with a field, asked anew each time.
+class ValidityState { constructor(key, f) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = f; } get valid() { const o = this[OF](); return !FAULTS.some(k => o[k]); } }
+for (const k of FAULTS) define(ValidityState.prototype, k, { get() { return !!this[OF]()[k]; }, configurable: true });
+listed(ValidityState);
+const SKIPS = { hidden: 1, reset: 1, button: 1 }, READS = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number']);
+function willCheck(at) {
+  const tag = at.localName, type = tag === 'input' ? n.type(at) : tag;
+  if (tag === 'output' || tag === 'fieldset' || tag === 'object' || (tag === 'button' && at.type !== 'submit') || (tag === 'input' && SKIPS[type]) || n.off(at)) return false;
+  if ((tag !== 'input' || READS.has(type)) && tag !== 'select' && tag !== 'button' && at.hasAttribute('readonly')) return false;
+  return !at.closest('datalist');
+}
+
+// Days, times and numbers as fields write them. `scale` is how long one step is, `usual` the step without `step`, and `zero` where steps start.
+const DAY = 86400000, STEPS = { number: [1, 1, 0], range: [1, 1, 0], date: [DAY, 1, 0], month: [1, 1, 0], week: [7 * DAY, 1, -3 * DAY], time: [1000, 60, 0], 'datetime-local': [1000, 60, 0] };
+const NUMBER = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?$/, two = x => String(x).padStart(2, '0');
+const readNumber = s => s !== null && s !== undefined && NUMBER.test(s) && Number.isFinite(+s) ? +s : NaN;
+const dayOf = (y, m, d) => { const t = new Date(0); t.setUTCFullYear(y, m - 1, d); return y > 0 && m > 0 && m < 13 && d > 0 && t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? +t : NaN; };
+const clockOf = s => { const m = /^(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/.exec(s); return m && m[1] < 24 && m[2] < 60 && (m[3] ?? 0) < 60 ? ((+m[1] * 60 + +m[2]) * 60 + +(m[3] ?? 0)) * 1000 + +(m[4] ?? '').padEnd(3, '0') : NaN; };
+const firstWeek = y => { const t = dayOf(y, 1, 4); return t - ((new Date(t).getUTCDay() + 6) % 7) * DAY; };
+function toNumber(type, s) {
+  let m;
+  if (s === null || s === undefined) return NaN;
+  if (type === 'number' || type === 'range') return readNumber(s);
+  if (type === 'time') return clockOf(s);
+  if (type === 'date') return (m = /^(\d{4,})-(\d\d)-(\d\d)$/.exec(s)) ? dayOf(+m[1], +m[2], +m[3]) : NaN;
+  if (type === 'month') return (m = /^(\d{4,})-(\d\d)$/.exec(s)) && +m[1] > 0 && m[2] > 0 && m[2] < 13 ? (m[1] - 1970) * 12 + (m[2] - 1) : NaN;
+  if (type === 'week') return (m = /^(\d{4,})-W(\d\d)$/.exec(s)) && +m[1] > 0 && m[2] > 0 && firstWeek(+m[1]) + (m[2] - 1) * 7 * DAY < firstWeek(+m[1] + 1) ? firstWeek(+m[1]) + (m[2] - 1) * 7 * DAY : NaN;
+  if (type === 'datetime-local') return (m = /^(\d{4,})-(\d\d)-(\d\d)[T ](.*)$/.exec(s)) ? dayOf(+m[1], +m[2], +m[3]) + clockOf(m[4]) : NaN;
+  return NaN;
+}
+function fromNumber(type, x) {
+  if (type === 'number' || type === 'range') return String(x);
+  if (type === 'month') { const y = 1970 + Math.floor(x / 12); return `${String(y).padStart(4, '0')}-${two(((x % 12) + 12) % 12 + 1)}`; }
+  const t = new Date(x), y = t.getUTCFullYear(), day = `${String(y).padStart(4, '0')}-${two(t.getUTCMonth() + 1)}-${two(t.getUTCDate())}`;
+  const s = t.getUTCSeconds(), ms = t.getUTCMilliseconds(), clock = `${two(t.getUTCHours())}:${two(t.getUTCMinutes())}` + (s || ms ? ':' + two(s) + (ms ? '.' + String(ms).padStart(3, '0').replace(/0+$/, '') : '') : '');
+  if (type === 'date') return day;
+  if (type === 'time') return clock;
+  if (type === 'datetime-local') return day + 'T' + clock;
+  let k = y + 1; while (firstWeek(k) > x) k--;
+  return `${String(k).padStart(4, '0')}-W${two(Math.floor((x - firstWeek(k)) / (7 * DAY)) + 1)}`;
+}
+function stepsOf(at, type) {
+  const [scale, usual, zero] = STEPS[type], by = at.getAttribute('step'), v = readNumber(by);
+  const lo = toNumber(type, at.getAttribute('min')), hi = toNumber(type, at.getAttribute('max')), own = toNumber(type, at.getAttribute('value'));
+  return { step: by !== null && by.toLowerCase() === 'any' ? 0 : (v > 0 ? v : usual) * scale, base: !Number.isNaN(lo) ? lo : !Number.isNaN(own) ? own : zero, lo: type === 'range' && Number.isNaN(lo) ? 0 : lo, hi: type === 'range' && Number.isNaN(hi) ? 100 : hi };
+}
+// Sums of tenths come out a hair off, so what is as good as a whole step is one.
+const offStep = (x, o) => { if (!o.step) return 0; const k = (x - o.base) / o.step, r = Math.round(k); return Math.abs(k - r) < 1e-7 * Math.max(1, Math.abs(r) * 1e-6) ? 0 : k - Math.floor(k); };
+
+const EMAIL = /^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/i;
+const patterns = new Map();
+const patternOf = p => { let r = patterns.get(p); if (r === undefined) { r = null; try { new RegExp(p, 'v'); r = new RegExp(`^(?:${p})$`, 'v'); } catch (_) {} patterns.set(p, r); } return r; };
 function faultsOf(at) {
-  const o = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: !!at[WAIT] };
-  if (!willCheck(at)) return o;
-  const type = at.localName === 'input' ? n.type(at) : at.localName, v = at.value, asks = at.hasAttribute('required');
-  if (type === 'checkbox') o.valueMissing = asks && !at.checked;
-  else if (type === 'radio') { const g = n.group(at); o.valueMissing = g.some(x => x.hasAttribute('required')) && !g.some(x => x.checked); }
-  else if (type !== 'range' && type !== 'color') o.valueMissing = asks && v === '';
-  if (v === '' || type === 'select') return o;
-  if (type === 'email') o.typeMismatch = !v.split(at.hasAttribute('multiple') ? ',' : '\n').every(x => /^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*$/i.test(x.trim()));
+  const own = at[FACE];
+  if (own) return own[PATH];
+  const o = { customError: !!at[WAIT] }, tag = at.localName;
+  if (tag === 'button' || tag === 'output' || tag === 'fieldset' || tag === 'object') return o;
+  const type = tag === 'input' ? n.type(at) : tag, asks = at.hasAttribute('required');
+  if (type === 'select') { if (asks) { const all = n.options(at), on = at.multiple ? all.filter(x => n.ticked(x)) : [n.chosen(at)].filter(Boolean), first = all[0]; o.valueMissing = !on.length || (!at.multiple && (+at.getAttribute('size') || 1) === 1 && on[0] === first && first.value === '' && first.parentNode === at); } return o; }
+  if (type === 'checkbox') { o.valueMissing = asks && !at.checked; return o; }
+  if (type === 'radio') { const g = n.group(at); o.valueMissing = (asks || g.some(x => x.hasAttribute('required'))) && !at.checked && !g.some(x => x.checked); return o; }
+  if (type === 'file') { o.valueMissing = asks && !at.files.length; return o; }
+  if (type === 'hidden' || type === 'submit' || type === 'image' || type === 'reset' || type === 'button') return o;
+  const v = at.value;
+  if (type !== 'range' && type !== 'color') o.valueMissing = asks && v === '' && !n.off(at) && !at.hasAttribute('readonly');
+  if (v === '') return o;
+  if (type === 'email') o.typeMismatch = !(at.hasAttribute('multiple') ? v.split(',') : [v]).every(x => EMAIL.test(x));
   if (type === 'url') o.typeMismatch = !URL.canParse(v);
-  const p = at.getAttribute('pattern');
-  if (p !== null && ['text', 'search', 'tel', 'url', 'email', 'password'].includes(type)) try { o.patternMismatch = !new RegExp(`^(?:${p})$`, 'v').test(v); } catch (_) {}
-  if (at[IN]) { const most = parseInt(at.getAttribute('maxlength'), 10), least = parseInt(at.getAttribute('minlength'), 10); if (most >= 0) o.tooLong = v.length > most; if (least >= 0) o.tooShort = v.length < least; }
-  if (type === 'number' || type === 'range') {
-    const x = +v, lo = parseFloat(at.getAttribute('min')), hi = parseFloat(at.getAttribute('max')), by = at.getAttribute('step'), step = by === 'any' ? 0 : parseFloat(by) > 0 ? parseFloat(by) : 1;
-    if (x < lo) o.rangeUnderflow = true; if (x > hi) o.rangeOverflow = true;
-    if (step) { const k = (x - (Number.isNaN(lo) ? parseFloat(at.getAttribute('value')) || 0 : lo)) / step; o.stepMismatch = Math.abs(k - Math.round(k)) > 1e-7; }
-  } else if (['date', 'month', 'week', 'time', 'datetime-local'].includes(type)) { const lo = at.getAttribute('min'), hi = at.getAttribute('max'); if (lo && v < lo) o.rangeUnderflow = true; if (hi && v > hi) o.rangeOverflow = true; }
+  if (type === 'textarea' || TEXTS[type]) {
+    const p = type === 'textarea' ? null : at.getAttribute('pattern'), r = p === null ? null : patternOf(p);
+    if (r) o.patternMismatch = !(type === 'email' && at.hasAttribute('multiple') ? v.split(',') : [v]).every(x => r.test(x));
+    if (at[IN] === true) { const most = parseInt(at.getAttribute('maxlength'), 10), least = parseInt(at.getAttribute('minlength'), 10); if (most >= 0) o.tooLong = v.length > most; if (least >= 0) o.tooShort = v.length < least; }
+  }
+  if (STEPS[type]) {
+    const x = toNumber(type, v), q = stepsOf(at, type), around = type === 'time' && q.hi < q.lo;
+    o.rangeUnderflow = around ? x < q.lo && x > q.hi : x < q.lo; o.rangeOverflow = around ? x < q.lo && x > q.hi : x > q.hi;
+    o.stepMismatch = offStep(x, q) !== 0;
+  }
   return o;
 }
 const SAYS = { customError: '', valueMissing: 'Please fill out this field.', typeMismatch: 'Please enter a value of the right kind.', patternMismatch: 'Please match the requested format.', tooLong: 'Please shorten this text.', tooShort: 'Please lengthen this text.', rangeUnderflow: 'The value is too low.', rangeOverflow: 'The value is too high.', stepMismatch: 'Please enter a valid value.', badInput: 'Please enter a value.' };
 class Checked {
-  get validity() { return new ValidityState(faultsOf(this)); }
+  get validity() { return this[VALID] ??= new ValidityState(WAIT, () => faultsOf(this)); }
   get willValidate() { return willCheck(this); }
   get validationMessage() { if (!willCheck(this)) return ''; if (this[WAIT]) return this[WAIT]; const o = faultsOf(this); for (const k in o) if (o[k]) return SAYS[k]; return ''; }
-  setCustomValidity(s) { this[WAIT] = String(s); }
+  setCustomValidity(s) { if (!arguments.length) refuse('`setCustomValidity` takes a text'); this[WAIT] = String(s).replace(/\r\n?/g, '\n'); n.owe(); }
   checkValidity() { return !willCheck(this) || this.validity.valid || (fire(this, 'invalid', { cancelable: true }), false); }
   reportValidity() { const ok = this.checkValidity(); if (!ok) focusOn(this, true); return ok; }
   get form() { return n.form(this); }
-  get labels() { return fixed(labelsOf(this)); }
+  get labels() { return this.localName === 'input' && n.type(this) === 'hidden' ? null : labelList(this); }
 }
+const labelList = at => { const all = at[LISTS] || (at[LISTS] = make(null)); return all.labels ??= n.list(() => labelsOf(at), NodeList.prototype); };
 const labelsOf = at => { const r = n.root(at, false); return n.tagged(r, 'label').filter(l => l.control === at); };
 const controlled = bare(Checked);
 
 // Where someone types, in fields with text.
 class Typed {
-  get selectionStart() { return n.caret(this)?.[0] ?? null; }
-  set selectionStart(v) { this.setSelectionRange(v, Math.max(v, this.selectionEnd)); }
-  get selectionEnd() { return n.caret(this)?.[1] ?? null; }
-  set selectionEnd(v) { this.setSelectionRange(Math.min(v, this.selectionStart), v); }
-  get selectionDirection() { return this[QUIET] || 'none'; }
-  set selectionDirection(v) { this[QUIET] = v; }
-  setSelectionRange(a, b, way) { const m = this.value.length; b = Math.min(b >>> 0, m); a = Math.min(a >>> 0, b); this[QUIET] = way || 'none'; n.setCaret(this, a, b); if (focused === this) selected(); }
-  setRangeText(s, a = this.selectionStart, b = this.selectionEnd, how = 'preserve') { s = String(s); const v = this.value, from = this.selectionStart, to = this.selectionEnd, by = s.length - (b - a); this.value = v.slice(0, a) + s + v.slice(b); if (how === 'select') this.setSelectionRange(a, a + s.length); else if (how === 'start') this.setSelectionRange(a, a); else if (how === 'end') this.setSelectionRange(a + s.length, a + s.length); else this.setSelectionRange(from > b ? from + by : from > a ? a : from, to > b ? to + by : to > a ? a + s.length : to); }
-  select() { this.setSelectionRange(0, this.value.length); fire(this, 'select', { bubbles: true }); }
-  get textLength() { return this.value.length; }
+  get selectionStart() { return canPick(this) ? n.caret(this)?.[0] ?? null : null; }
+  set selectionStart(v) { mustPick(this); v >>>= 0; this.setSelectionRange(v, Math.max(v, this.selectionEnd), this.selectionDirection); }
+  get selectionEnd() { return canPick(this) ? n.caret(this)?.[1] ?? null : null; }
+  set selectionEnd(v) { mustPick(this); this.setSelectionRange(this.selectionStart, v, this.selectionDirection); }
+  get selectionDirection() { return canPick(this) ? this[QUIET] || 'none' : null; }
+  set selectionDirection(v) { mustPick(this); this.setSelectionRange(this.selectionStart, this.selectionEnd, v); }
+  setSelectionRange(a, b, way) { if (arguments.length < 2) refuse('`setSelectionRange` takes a start and an end'); mustPick(this); picked(this, a >>> 0, b >>> 0, way); }
+  setRangeText(s, a, b, how = 'preserve') {
+    if (!arguments.length) refuse('`setRangeText` takes a text');
+    if (arguments.length === 2) refuse('`setRangeText` takes a start and an end');
+    mustPick(this);
+    if (!['select', 'start', 'end', 'preserve'].includes(how = String(how))) refuse(`no way \`${how}\` to go on`);
+    s = String(s);
+    const v = this.value;
+    let from = this.selectionStart, to = this.selectionEnd;
+    if (a === undefined) { a = from; b = to; } else { a >>>= 0; b >>>= 0; if (a > b) bad('the end stands before the start', 'IndexSizeError'); }
+    a = Math.min(a, v.length); b = Math.min(b, v.length);
+    n.setValue(this, v.slice(0, a) + s + v.slice(b));
+    const end = a + s.length, by = s.length - (b - a);
+    if (how === 'select') { from = a; to = end; } else if (how === 'start') from = to = a; else if (how === 'end') from = to = end; else { from = from > b ? from + by : from > a ? a : from; to = to > b ? to + by : to > a ? end : to; }
+    picked(this, from, to);
+  }
+  select() { if (this.localName === 'input' && !canPick(this)) { if (modeOf(n.type(this)) === 3) return; return; } picked(this, 0, this.value.length); }
 }
+define(Typed.prototype, 'textLength', { get() { return this.value.length; }, configurable: true, enumerable: true });
+const PICKS = new Set(['text', 'search', 'url', 'tel', 'password']);
+const canPick = at => at.localName === 'textarea' || PICKS.has(n.type(at)), mustPick = at => { if (!canPick(at)) bad('nothing can be picked in this kind of field', 'InvalidStateError'); };
+// What is picked in a field from here on; it says so when that is something else than before.
+function picked(at, a, b, way) {
+  const len = at.value.length, was = n.caret(at) ?? [0, 0], how = at[QUIET] || 'none';
+  b = Math.min(b, len); a = Math.min(a, b);
+  way = way === 'forward' || way === 'backward' ? way : 'none';
+  at[QUIET] = way;
+  n.setCaret(at, a, b);
+  if (was[0] === a && was[1] === b && how === way) return;
+  later(() => fire(at, 'select', { bubbles: true }));
+  pickedSoon(at);
+}
+const pickedIn = new Set();
+function pickedSoon(at) { if (pickedIn.has(at)) return; pickedIn.add(at); later(() => { pickedIn.delete(at); fire(at, 'selectionchange', { bubbles: true }); }); }
 const typedIn = bare(Typed);
 const TEXTS = { text: 1, search: 1, tel: 1, url: 1, email: 1, password: 1 };
 
 // What a value of a field becomes, as `number` only takes numbers.
-function clean(type, v) {
-  if (type === 'number') return v !== '' && Number.isFinite(+v) && v.trim() === v ? v : '';
+const strip = v => v.replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
+function clean(at, type, v) {
+  if (type === 'number') return Number.isNaN(readNumber(v)) ? '' : v;
   if (type === 'color') return /^#[\da-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
-  if (type === 'email' || type === 'url') return v.replace(/[\r\n]/g, '').trim();
+  if (type === 'range') return ranged(at, v);
+  if (type === 'email' && at.hasAttribute('multiple')) return v.split(',').map(strip).join(',');
+  if (type === 'email' || type === 'url') return strip(v.replace(/[\r\n]/g, ''));
   if (TEXTS[type]) return v.replace(/[\r\n]/g, '');
-  if (type === 'date') return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
-  if (type === 'time') return /^\d\d:\d\d(:\d\d(\.\d{1,3})?)?$/.test(v) ? v : '';
-  if (type === 'month') return /^\d{4,}-\d\d$/.test(v) ? v : '';
-  if (type === 'week') return /^\d{4,}-W\d\d$/.test(v) ? v : '';
+  if (STEPS[type]) { const x = toNumber(type, v); return Number.isNaN(x) ? '' : type === 'datetime-local' ? fromNumber(type, x) : v; }
   return v;
 }
 function ranged(at, v) {
-  const lo = parseFloat(at.getAttribute('min')) || 0, hi0 = parseFloat(at.getAttribute('max')), hi = Math.max(lo, Number.isNaN(hi0) ? 100 : hi0), by = at.getAttribute('step'), step = parseFloat(by) > 0 ? parseFloat(by) : 1;
-  let x = v === '' || !Number.isFinite(+v) ? lo + (hi - lo) / 2 : Math.min(hi, Math.max(lo, +v));
-  if (by !== 'any') { x = lo + Math.round((x - lo) / step) * step; if (x > hi) x -= step; x = +x.toFixed(10); }
+  const o = stepsOf(at, 'range'), hi = Math.max(o.lo, o.hi);
+  let x = readNumber(v);
+  if (Number.isNaN(x)) x = o.lo + (hi - o.lo) / 2;
+  x = Math.min(hi, Math.max(o.lo, x));
+  if (offStep(x, o)) { x = o.base + Math.round((x - o.base) / o.step) * o.step; if (x > hi) x -= o.step; if (x < o.lo) x += o.step; x = +x.toFixed(10); }
+  else if (NUMBER.test(v) && +v === x) return v;
   return String(x);
 }
-element('Input', 'input', 'accept alt autocomplete defaultValue defaultChecked? dirName disabled? formAction@ formEnctype formMethod formNoValidate? formTarget max maxLength#-1 min minLength#-1 multiple? name pattern placeholder readOnly? required? size#20 src@ step popoverTargetAction', class extends HTMLElement {
+const modeOf = t => t === 'hidden' || t === 'submit' || t === 'image' || t === 'reset' || t === 'button' ? 0 : t === 'checkbox' || t === 'radio' ? 1 : t === 'file' ? 2 : 3;
+element('Input', 'input', 'accept alt autocomplete defaultValue defaultChecked? dirName disabled? formEnctype formMethod formNoValidate? formTarget max maxLength#! min minLength#! multiple? name pattern placeholder readOnly? required? size#>20 src@ step popoverTargetAction', class extends HTMLElement {
   get type() { return n.type(this); }
-  set type(v) { this.setAttribute('type', v); }
+  set type(v) { const was = modeOf(n.type(this)), old = was === 3 ? this.value : ''; this.setAttribute('type', v); const now = modeOf(n.type(this)); if (was === 3 && now < 2 && old !== '') this.setAttribute('value', old); if (was !== 3 && now === 3) n.setValue(this, null); }
   get value() {
     const t = n.type(this);
     if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'image') return this.getAttribute('value') ?? '';
     if (t === 'checkbox' || t === 'radio') return this.getAttribute('value') ?? 'on';
     if (t === 'file') return '';
-    const v = n.value(this);
-    return t === 'range' ? ranged(this, v) : clean(t, v);
+    return clean(this, t, n.value(this));
   }
   set value(v) {
     v = v === null ? '' : String(v);
     const t = n.type(this);
     if (t === 'file') { if (v !== '') bad('a file is chosen by the user', 'InvalidStateError'); return; }
     if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'image' || t === 'checkbox' || t === 'radio') { this.setAttribute('value', v); return; }
-    v = t === 'range' ? ranged(this, v) : clean(t, v);
+    v = clean(this, t, v);
     const old = this.value;
     n.setValue(this, v);
     if (old !== v) n.setCaret(this, v.length, v.length);
   }
   get checked() { return n.ticked(this); }
   set checked(v) { tick(this, !!v); }
-  get indeterminate() { return !!this[STOP]; }
-  set indeterminate(v) { this[STOP] = !!v; }
+  get indeterminate() { return n.bit(this, 8192); }
+  set indeterminate(v) { n.setBit(this, 8192, !!v); }
   get files() { return n.type(this) === 'file' ? this[OF] || (this[OF] = fixed([], FileList)) : null; }
-  set files(v) { this[OF] = v; }
+  set files(v) { if (v instanceof FileList && n.type(this) === 'file') this[OF] = v; }
   get list() { const id = this.getAttribute('list'); const l = id ? n.root(this, false).getElementById(id) : null; return l && l.localName === 'datalist' ? l : null; }
-  get valueAsNumber() { const t = n.type(this), v = this.value; if (t === 'number' || t === 'range') return v === '' ? NaN : +v; if (v === '') return NaN; return t === 'date' ? Date.parse(v) : t === 'datetime-local' ? Date.parse(v + 'Z') : t === 'time' ? Date.parse('1970-01-01T' + v + 'Z') : NaN; }
-  set valueAsNumber(x) { const t = n.type(this); this.value = Number.isNaN(x) ? '' : t === 'date' ? new Date(x).toISOString().slice(0, 10) : t === 'time' ? new Date(x).toISOString().slice(11, 16) : String(x); }
-  get valueAsDate() { const x = this.valueAsNumber; return Number.isNaN(x) || !['date', 'time'].includes(n.type(this)) ? null : new Date(x); }
-  set valueAsDate(d) { this.valueAsNumber = d === null ? NaN : +d; }
-  get width() { return n.measure(this, 2); } get height() { return n.measure(this, 3); }
+  get valueAsNumber() { const t = n.type(this); return STEPS[t] ? toNumber(t, this.value) : NaN; }
+  set valueAsNumber(x) { const t = n.type(this); x = +x; if (Math.abs(x) === Infinity) refuse('that is no number a field can have'); if (!STEPS[t]) bad('this field holds no number', 'InvalidStateError'); this.value = Number.isNaN(x) ? '' : fromNumber(t, x); }
+  get valueAsDate() { const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) return null; const x = toNumber(t, this.value); return Number.isNaN(x) ? null : new Date(t === 'month' ? Date.UTC(1970, x) : x); }
+  set valueAsDate(d) { const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) bad('this field holds no day', 'InvalidStateError'); if (d !== null && !(d instanceof Date)) refuse('`valueAsDate` takes a `Date`'); this.value = d === null || Number.isNaN(+d) ? '' : t === 'month' ? fromNumber(t, (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : t === 'time' ? fromNumber(t, ((+d % DAY) + DAY) % DAY) : fromNumber(t, +d); }
+  get width() { return sideOf(this, 'width'); } set width(v) { this.setAttribute('width', toInt(v, 32) >>> 0); } get height() { return sideOf(this, 'height'); } set height(v) { this.setAttribute('height', toInt(v, 32) >>> 0); }
   stepUp(k = 1) { stepBy(this, k); } stepDown(k = 1) { stepBy(this, -k); }
   showPicker() { n.missing('`showPicker`'); }
   get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { this[IN] = x; }
 });
+const sideOf = (at, k) => n.type(at) !== 'image' ? 0 : n.measure(at, 6) ? n.measure(at, k === 'width' ? 2 : 3) : Math.max(0, wholeIn(at.getAttribute(k)) || 0);
 class FileList { item(k) { return this[k >>> 0] ?? null; } }
 define(FileList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 function stepBy(at, k) {
-  const t = n.type(at); if (t !== 'number' && t !== 'range') bad('this field has no steps', 'InvalidStateError');
-  const lo = parseFloat(at.getAttribute('min')), hi = parseFloat(at.getAttribute('max')), step = parseFloat(at.getAttribute('step')) > 0 ? parseFloat(at.getAttribute('step')) : 1, base = Number.isNaN(lo) ? 0 : lo;
-  let x = +at.value || 0; const on = (x - base) / step;
-  x = Math.abs(on - Math.round(on)) < 1e-7 ? x + k * step : base + (k > 0 ? Math.ceil(on) : Math.floor(on)) * step;
-  if (x < lo) x = lo; if (x > hi) x = hi;
-  at.value = String(+x.toFixed(10));
+  const t = n.type(at);
+  if (!STEPS[t]) bad('this field has no steps', 'InvalidStateError');
+  const o = stepsOf(at, t), { step, base, lo, hi } = o;
+  k = toInt(k, 32);
+  if (!step) bad('this field has no steps', 'InvalidStateError');
+  const least = Number.isNaN(lo) ? -Infinity : lo, most = Number.isNaN(hi) ? Infinity : hi, up = x => base + Math.ceil((x - base) / step - 1e-9) * step, down = x => base + Math.floor((x - base) / step + 1e-9) * step;
+  if (least > most || (least !== -Infinity && most !== Infinity && up(least) > most)) return;
+  const was = toNumber(t, at.value) || 0;
+  let x = was;
+  if (k === 0) return;
+  if (offStep(x, o)) x = k > 0 ? up(x) : down(x); else x += k * step;
+  if (x < least) x = up(least);
+  if (x > most) x = down(most);
+  if (k > 0 ? x < was : x > was) return;
+  at.value = fromNumber(t, +x.toFixed(10));
 }
 // Ticks a box; of radio buttons that go together only one is.
 function tick(at, yes) { if (yes && n.type(at) === 'radio') for (const x of n.group(at)) if (x !== at && n.ticked(x)) n.setTicked(x, false); n.setTicked(at, yes); }
 const byRef = (at, name) => at[IN] instanceof Element ? at[IN] : at.hasAttribute(name) ? n.root(at, false).getElementById(at.getAttribute(name)) : null;
 
-element('TextArea', 'textarea', 'autocomplete cols#20 dirName disabled? maxLength#-1 minLength#-1 name placeholder readOnly? required? rows#2 wrap', class extends HTMLElement {
+element('TextArea', 'textarea', 'autocomplete cols#~20 dirName disabled? maxLength#! minLength#! name placeholder readOnly? required? rows#~2 wrap', class extends HTMLElement {
   get type() { return 'textarea'; }
   get value() { return n.value(this).replace(/\r\n?/g, '\n'); }
   set value(v) { v = v === null ? '' : String(v).replace(/\r\n?/g, '\n'); const old = this.value; n.setValue(this, v); if (old !== v) n.setCaret(this, v.length, v.length); }
   get defaultValue() { return this.textContent; }
   set defaultValue(v) { this.textContent = v; }
 });
-element('Button', 'button', 'disabled? formAction@ formEnctype formMethod formNoValidate? formTarget name type=submit,button,reset value popoverTargetAction command', class extends HTMLElement { get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { this[IN] = x; } get commandForElement() { return byRef(this, 'commandfor'); } set commandForElement(x) { this[IN] = x; } });
-element('Output', 'output', 'name', class extends HTMLElement { get type() { return 'output'; } get value() { return this.textContent; } set value(v) { this.textContent = v; } get defaultValue() { return this.textContent; } get htmlFor() { return wordsOf(this, 'for'); } });
-element('FieldSet', 'fieldset', 'disabled? name', class extends HTMLElement { get type() { return 'fieldset'; } get elements() { return n.list(() => n.find(this, 'button, fieldset, input:not([type=image i]), object, output, select, textarea'), HTMLFormControlsCollection.prototype); } });
-element('Legend', 'legend', '', class extends HTMLElement { get form() { return this.closest('form'); } });
+element('Button', 'button', 'disabled? formEnctype formMethod formNoValidate? formTarget name value popoverTargetAction', class extends HTMLElement { get type() { const t = lowered(this.getAttribute('type') ?? ''); return t === 'submit' || t === 'reset' || t === 'button' ? t : this.hasAttribute('command') || this.hasAttribute('commandfor') ? 'button' : 'submit'; } set type(v) { this.setAttribute('type', v); } get command() { const v = this.getAttribute('command') ?? '', w = lowered(v); return v.startsWith('--') ? v : ['toggle-popover', 'show-popover', 'hide-popover', 'close', 'request-close', 'show-modal'].includes(w) ? w : ''; } set command(v) { this.setAttribute('command', v); } get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { this[IN] = x; } get commandForElement() { return byRef(this, 'commandfor'); } set commandForElement(x) { this[IN] = x; } });
+element('Output', 'output', 'name', class extends HTMLElement { get type() { return 'output'; } get value() { return this.textContent; } set value(v) { if (this[OF] === undefined) this[OF] = this.textContent; this.textContent = v; } get defaultValue() { return this[OF] ?? this.textContent; } set defaultValue(v) { if (this[OF] === undefined) this.textContent = v; else this[OF] = String(v); } get htmlFor() { return wordsOf(this, 'for'); } set htmlFor(v) { wordsOf(this, 'for').value = v; } });
+element('FieldSet', 'fieldset', 'disabled? name', class extends HTMLElement { get type() { return 'fieldset'; } get elements() { const all = this[LISTS] || (this[LISTS] = make(null)); return all.elements ??= n.list(() => n.find(this, '*').filter(x => n.canForm(x) && !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype, true); } });
+element('Legend', 'legend', '', class extends HTMLElement { get form() { const f = this.parentNode; return f && f.localName === 'fieldset' ? n.form(f) : null; } });
 element('DataList', 'datalist', '', class extends HTMLElement { get options() { return asKept(this, 'options', () => n.tagged(this, 'option')); } });
 element('OptGroup', 'optgroup', 'disabled? label');
 element('Label', 'label', 'htmlFor', class extends HTMLElement {
@@ -140,7 +241,7 @@ element('Label', 'label', 'htmlFor', class extends HTMLElement {
   get form() { return this.control ? n.form(this.control) : null; }
 });
 element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElement {
-  get label() { return this.getAttribute('label') || this.text; } set label(v) { this.setAttribute('label', v); }
+  get label() { return this.getAttribute('label') ?? this.text; } set label(v) { this.setAttribute('label', v); }
   get value() { return this.getAttribute('value') ?? this.text; } set value(v) { this.setAttribute('value', v); }
   get text() { return this.textContent.trim().replace(/[\t\n\f\r ]+/g, ' '); } set text(v) { this.textContent = v; }
   get selected() { return n.ticked(this); }
@@ -148,7 +249,7 @@ element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElem
   get index() { const s = this.closest('select'); return s ? n.options(s).indexOf(this) : 0; }
   get form() { const s = this.closest('select'); return s ? n.form(s) : null; }
 });
-element('Select', 'select', 'autocomplete disabled? multiple? name required? size#', class extends HTMLElement {
+element('Select', 'select', 'autocomplete disabled? multiple? name required? size#+0', class extends HTMLElement {
   get type() { return this.multiple ? 'select-multiple' : 'select-one'; }
   get options() { const l = asKept(this, 'options', () => n.options(this)); if (!l[OF]) { l[OF] = this; Object.setPrototypeOf(l, HTMLOptionsCollection.prototype); } return l; }
   get selectedOptions() { return asKept(this, 'chosen', () => this.multiple ? n.options(this).filter(x => n.ticked(x)) : [n.chosen(this)].filter(Boolean)); }
@@ -166,77 +267,141 @@ element('Select', 'select', 'autocomplete disabled? multiple? name required? siz
   [Symbol.iterator]() { return n.options(this).values(); }
 });
 Object.defineProperties(HTMLOptionsCollection.prototype, Object.getOwnPropertyDescriptors({ get selectedIndex() { return this[OF].selectedIndex; }, set selectedIndex(v) { this[OF].selectedIndex = v; }, add(x, b) { this[OF].add(x, b); }, remove(k) { this[OF].remove(k); } }));
-for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) { const C = classes[`HTML${k}Element`], own = Object.getOwnPropertyNames(C.prototype); for (const [m, d] of Object.entries(Object.getOwnPropertyDescriptors(controlled))) if (!own.includes(m)) define(C.prototype, m, d); }
+for (const k of ['Input', 'TextArea', 'Button', 'Output', 'FieldSet', 'Select', 'Object']) { const C = classes[`HTML${k}Element`], own = Object.getOwnPropertyNames(C.prototype); for (const [m, d] of Object.entries(Object.getOwnPropertyDescriptors(controlled))) if (!own.includes(m) && !(m === 'labels' && (k === 'FieldSet' || k === 'Object'))) define(C.prototype, m, d); }
 also([classes.HTMLInputElement, classes.HTMLTextAreaElement], typedIn);
-for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototype, 'labels', { get() { return fixed(labelsOf(this)); }, enumerable: true, configurable: true });
+for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototype, 'labels', { get() { return labelList(this); }, enumerable: true, configurable: true });
 
-const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocomplete encoding enctype method=get,post,dialog name noValidate? target rel', class extends HTMLElement {
-  get elements() { return n.list(() => n.controls(this).filter(x => !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype); }
-  get length() { return this.elements.length; }
+for (const k of ['Input', 'Button']) define(classes[`HTML${k}Element`].prototype, 'formAction', { get() { return this.getAttribute('formaction') ? address(this.getAttribute('formaction')) ?? this.getAttribute('formaction') : n.address(); }, set(v) { this.setAttribute('formaction', v); }, enumerable: true, configurable: true });
+const fieldList = f => { const all = f[LISTS] || (f[LISTS] = make(null)); return all.elements ??= n.list(() => n.controls(f).filter(x => !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype, true); };
+// A field may have any name, that of a method too, so nothing here asks a form by a name.
+const fieldsCalled = (f, name) => fieldList(f).namedItem(name), resetForm = f => HTMLFormElement.prototype.reset.call(f);
+const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocomplete=on,off encoding enctype method=get,post,dialog name noValidate? target rel', class extends HTMLElement {
+  get elements() { return fieldList(this); }
+  get length() { return fieldList(this).length; }
   submit() { sendForm(this, null); }
-  requestSubmit(by) { if (by && n.form(by) !== this) bad('the button is not of this form', 'NotFoundError'); submitForm(this, by ?? null); }
-  reset() { if (!fire(this, 'reset', { bubbles: true, cancelable: true })) return; for (const x of n.controls(this)) { if (x.localName === 'select') for (const o of n.options(x)) n.setTicked(o, null); else { n.setValue(x, null); n.setTicked(x, null); } x[IN] = undefined; if (x[MAKES]) react(x, 'formResetCallback'); } }
-  checkValidity() { let ok = true; for (const x of n.controls(this)) if (x.checkValidity && !x.checkValidity()) ok = false; return ok; }
-  reportValidity() { const ok = this.checkValidity(); if (!ok) focusOn(n.controls(this).find(x => willCheck(x) && !x.validity.valid) ?? null, true); return ok; }
-  [Symbol.iterator]() { return this.elements[Symbol.iterator](); }
+  requestSubmit(by) { if (by !== undefined && by !== null) mustSend(by, this); submitForm(this, by ?? null); }
+  reset() {
+    if (this[QUIET]) return;
+    this[QUIET] = true;
+    try {
+      if (!fire(this, 'reset', { bubbles: true, cancelable: true })) return;
+      const faces = [];
+      for (const x of n.controls(this)) {
+        n.setBit(x, 2048, false);
+        if (x[FACE] !== undefined || x[MAKES]) { faces.push(x); continue; }
+        if (x.localName === 'select') { x[STOP] = false; for (const o of n.options(x)) n.setTicked(o, null); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); n.setTicked(x, null); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
+        x[IN] = undefined;
+      }
+      for (const x of faces) react(x, 'formResetCallback');
+    } finally { this[QUIET] = false; }
+  }
+  checkValidity() { let ok = true; for (const x of n.controls(this)) if (checks(x) && !(x[FACE] ?? x).checkValidity()) ok = false; return ok; }
+  reportValidity() { const wrong = n.controls(this).filter(x => checks(x) && FAULTS.some(k => faultsOf(x)[k])), unheard = wrong.filter(x => fire(x, 'invalid', { cancelable: true })); for (const x of n.controls(this)) n.setBit(x, 2048, true); n.owe(); if (unheard.length) focusOn(unheard[0], true); return !wrong.length; }
+  [Symbol.iterator]() { return fieldList(this)[Symbol.iterator](); }
 });
-define(HTMLFormElement.prototype, 'action', { get() { return address(this.getAttribute('action') || '') ?? ''; }, set(v) { this.setAttribute('action', v); }, enumerable: true, configurable: true });
+define(HTMLFormElement.prototype, 'action', { get() { return this.getAttribute('action') ? address(this.getAttribute('action')) ?? this.getAttribute('action') : n.address(); }, set(v) { this.setAttribute('action', v); }, enumerable: true, configurable: true });
 
+const checks = x => x[FACE] ? x[FACE].willValidate : !x[MAKES] && willCheck(x);
+function mustSend(by, form) { const t = by instanceof HTMLElement ? by.localName === 'button' ? by.type : by.localName === 'input' ? n.type(by) : '' : ''; if (t !== 'submit' && t !== 'image') refuse('that is no button that sends a form'); if (n.form(by) !== form) bad('the button is not of this form', 'NotFoundError'); }
 function submitForm(form, by) {
   if (!form.isConnected || form[STOP]) return;
   if (!form.noValidate && !(by && by.formNoValidate)) { form[STOP] = true; try { if (!form.reportValidity()) return; } finally { form[STOP] = false; } }
   if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by })))) sendForm(form, by);
 }
 function sendForm(form, by) {
+  if (!form.isConnected) return;
   const own = (k, usual) => (by && by.hasAttribute('form' + k) ? by.getAttribute('form' + k) : form.getAttribute(k)) ?? usual;
-  const method = own('method', 'get').toLowerCase(), data = new FormData(form, by);
-  if (method === 'dialog') { const d = form.closest('dialog'); if (d) d.close(by ? by.value : undefined); return; }
-  const to = URL.parse(own('action', '') || n.address(), document.baseURI);
+  const method = own('method', 'get').toLowerCase();
+  if (method === 'dialog') { const d = form.closest('dialog'); if (d) d.close(by && by.localName !== 'form' ? by.getAttribute('value') ?? undefined : undefined); return; }
+  if (form[LISTS]?.busy) return;
+  const data = new FormData(form, by && by.nodeType ? by : null), to = URL.parse(own('action', '') || n.address(), document.baseURI);
   if (!to) return;
-  const text = new URLSearchParams([...data].map(([k, v]) => [k, typeof v === 'string' ? v : v.name])).toString();
-  if (method === 'post') { if (own('enctype', '').toLowerCase() === 'multipart/form-data') n.missing('sending a form in parts: it goes as `application/x-www-form-urlencoded`'); n.go(to.href, 'post', text); }
-  else { to.search = text; n.go(to.href, 'get', ''); }
+  const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
+  if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); n.go(to.href, 'get', ''); }
+  else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); n.go(to.href, 'post', body, type); }
+  else if (kind === 'text/plain') n.go(to.href, 'post', pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind);
+  else n.go(to.href, 'post', new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded');
 }
 class FormData {
   constructor(form, by) {
     this[OF] = [];
     if (form === undefined) return;
     if (!(form instanceof HTMLFormElement)) refuse('`FormData` takes a form');
-    for (const x of n.controls(form)) {
-      if (n.off(x) || x.closest('datalist')) continue;
-      const tag = x.localName, name = x.getAttribute('name') ?? '', type = tag === 'input' ? n.type(x) : tag;
-      if (x[MAKES]) { const v = x[IN]?.value; if (v instanceof FormData) this[OF].push(...v[OF]); else if (v != null && name) this[OF].push([name, v]); continue; }
-      if (!name || tag === 'fieldset' || tag === 'object' || tag === 'output') continue;
-      if ((tag === 'button' || type === 'submit' || type === 'image' || type === 'reset' || type === 'button') && x !== by) continue;
-      if ((type === 'checkbox' || type === 'radio') && !x.checked) continue;
-      if (tag === 'select') { for (const o of n.options(x)) if ((x.multiple ? n.ticked(o) : o === n.chosen(x)) && !n.off(o)) this[OF].push([name, o.value]); continue; }
-      if (type === 'file') { const l = [...x.files]; if (!l.length) this[OF].push([name, new File([], '')]); for (const f of l) this[OF].push([name, f]); continue; }
-      this[OF].push([name, x.value]);
-    }
-    fire(form, 'formdata', { bubbles: true, formData: this }, kinds.FormDataEvent);
+    if (by !== undefined && by !== null) mustSend(by, form);
+    const kept = form[LISTS] || (form[LISTS] = make(null));
+    if (kept.busy) bad('the form is being read already', 'InvalidStateError');
+    kept.busy = true;
+    try {
+      const put = (k, v) => this[OF].push([sound(k), typeof v === 'string' ? sound(v) : v]);
+      for (const x of n.controls(form)) {
+        if (n.off(x) || x.closest('datalist')) continue;
+        const tag = x.localName, name = x.getAttribute('name') ?? '', type = tag === 'input' ? n.type(x) : tag, button = tag === 'button' || type === 'submit' || type === 'image' || type === 'reset' || type === 'button';
+        if (button && x !== by) continue;
+        if (type === 'image') { const [a, b] = x[NOW] ?? [0, 0], p = name ? name + '.' : ''; put(p + 'x', String(a)); put(p + 'y', String(b)); continue; }
+        if (x[MAKES]) { const v = x[FACE]?.[NOW]; if (v instanceof FormData) for (const [k, y] of v[OF]) put(k, y); else if (v !== null && v !== undefined && name) put(name, v); continue; }
+        if (!name || tag === 'fieldset' || tag === 'object' || tag === 'output') continue;
+        if ((type === 'checkbox' || type === 'radio') && !x.checked) continue;
+        if (tag === 'select') { for (const o of n.options(x)) if ((x.multiple ? n.ticked(o) : o === n.chosen(x)) && !n.off(o)) put(name, o.value); continue; }
+        if (type === 'file') { const l = [...x.files]; if (!l.length) put(name, new File([], '', { type: 'application/octet-stream' })); for (const f of l) put(name, f); continue; }
+        put(name, type === 'hidden' && name.toLowerCase() === '_charset_' ? 'UTF-8' : tag === 'button' ? x.getAttribute('value') ?? '' : x.value);
+        const way = x.getAttribute('dirname');
+        if (way && (tag === 'textarea' || TEXTS[type] || type === 'hidden')) put(way, x.matches(':dir(rtl)') ? 'rtl' : 'ltr');
+      }
+      fire(form, 'formdata', { bubbles: true, formData: this }, kinds.FormDataEvent);
+    } finally { kept.busy = false; }
   }
-  append(k, v, as) { this[OF].push([String(k), v instanceof Blob ? (v instanceof File && as === undefined ? v : new File([v], as ?? 'blob', { type: v.type })) : String(v)]); }
-  set(k, v, as) { k = String(k); const i = this[OF].findIndex(x => x[0] === k); this.append(k, v, as); if (i >= 0) { const x = this[OF].pop(); this[OF] = this[OF].filter((y, j) => j <= i || y[0] !== k); this[OF][i] = x; } }
+  append(k, v, as) { if (arguments.length < 2) refuse('`append` takes a name and a value'); this[OF].push(entryOf(k, v, as, arguments.length > 2)); }
+  set(k, v, as) { if (arguments.length < 2) refuse('`set` takes a name and a value'); const x = entryOf(k, v, as, arguments.length > 2), i = this[OF].findIndex(y => y[0] === x[0]); if (i < 0) this[OF].push(x); else { this[OF] = this[OF].filter((y, j) => j <= i || y[0] !== x[0]); this[OF][i] = x; } }
   delete(k) { this[OF] = this[OF].filter(x => x[0] !== String(k)); }
   get(k) { const x = this[OF].find(x => x[0] === String(k)); return x ? x[1] : null; }
   getAll(k) { return this[OF].filter(x => x[0] === String(k)).map(x => x[1]); }
   has(k) { return this[OF].some(x => x[0] === String(k)); }
   forEach(f, self) { for (const [k, v] of this) f.call(self, v, k, this); }
-  *entries() { for (const [k, v] of this[OF]) yield [k, v]; }
-  *keys() { for (const [k] of this[OF]) yield k; }
-  *values() { for (const [, v] of this[OF]) yield v; }
-  [Symbol.iterator]() { return this.entries(); }
+  entries() { return walkOf(this, x => [x[0], x[1]]); }
+  keys() { return walkOf(this, x => x[0]); }
+  values() { return walkOf(this, x => x[1]); }
 }
+define(FormData.prototype, Symbol.iterator, { value: FormData.prototype.entries, writable: true, configurable: true });
+function* walkOf(at, f) { for (let i = 0; i < at[OF].length; i++) yield f(at[OF][i]); }
+const sound = s => String(s).toWellFormed();
+function entryOf(k, v, as, named) { if (v instanceof Blob) return [sound(k), v instanceof File && !named ? v : new File([v], named ? sound(as) : 'blob', { type: v.type, lastModified: v.lastModified })]; if (named) refuse('a text has no file name'); return [sound(k), sound(v)]; }
+
+// ── what an element of the page's own has to itself ──
+
+class CustomStateSet {
+  constructor(key, at) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = new Set(); this[IN] = at; }
+  add(k) { this[OF].add(String(k)); n.setMarks(this[IN], [...this[OF]]); return this; }
+  delete(k) { const had = this[OF].delete(String(k)); if (had) n.setMarks(this[IN], [...this[OF]]); return had; }
+  clear() { this[OF].clear(); n.setMarks(this[IN], []); }
+  has(k) { return this[OF].has(String(k)); }
+  get size() { return this[OF].size; }
+  forEach(f, self) { this[OF].forEach(k => f.call(self, k, k, this)); }
+  entries() { return this[OF].entries(); } keys() { return this[OF].keys(); } values() { return this[OF].values(); }
+  [Symbol.iterator]() { return this[OF].values(); }
+}
+listed(CustomStateSet); tagged(CustomStateSet);
 class ElementInternals {
-  constructor(key, at) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = at; at[IN] = this; this.states = new Set(); this.value = null; this[WAIT] = {}; }
+  constructor(key, at) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = at; at[FACE] = this; this[IN] = new CustomStateSet(WAIT, at); this[NOW] = null; this[PATH] = {}; this[STOP] = ''; this[LISTS] = make(null); }
   get shadowRoot() { return n.shadowOf(this[OF]); }
-  get form() { return n.form(this[OF]) ?? this[OF].closest('form'); }
-  get labels() { return fixed(labelsOf(this[OF])); }
-  setFormValue(v) { this.value = v; }
-  setValidity(o = {}, text = '') { this[WAIT] = o; this[STOP] = text; }
-  get validity() { return new ValidityState({ ...this[WAIT] }); }
-  get validationMessage() { return this[STOP] || ''; }
-  get willValidate() { return true; }
-  checkValidity() { return this.validity.valid || (fire(this[OF], 'invalid', { cancelable: true }), false); }
-  reportValidity() { return this.checkValidity(); }
+  get states() { return this[IN]; }
+  get form() { return (inForms(this), 1) && n.form(this[OF]); }
+  get labels() { return (inForms(this), 1) && labelList(this[OF]); }
+  setFormValue(v) { if (!arguments.length) refuse('`setFormValue` takes a value'); inForms(this); if (v instanceof FormData) { this[NOW] = new FormData(); this[NOW][OF] = v[OF].map(x => [...x]); } else this[NOW] = v === null || v === undefined ? null : v instanceof Blob ? v : String(v); }
+  setValidity(o = {}, text, anchor) {
+    inForms(this);
+    const now = {}; for (const k of FAULTS) if (o?.[k]) now[k] = true;
+    const some = Object.keys(now).length > 0;
+    if (some && (text === undefined || String(text) === '')) refuse('something wrong has to be said in words');
+    if (anchor !== undefined && !(anchor instanceof HTMLElement)) refuse('what a message points at is an element');
+    if (anchor && !(anchor !== this[OF] && within(anchor, n.shadowOf(this[OF]) ?? 0)) && !this[OF].contains(anchor)) bad('what a message points at has to be inside the element', 'NotFoundError');
+    this[PATH] = now; this[STOP] = some ? String(text).replace(/\r\n?/g, '\n') : ''; n.owe();
+  }
+  get validity() { return (inForms(this), 1) && (this[VALID] ??= new ValidityState(WAIT, () => this[PATH])); }
+  get validationMessage() { return (inForms(this), 1) && this[STOP]; }
+  get willValidate() { inForms(this); const at = this[OF]; return !n.off(at) && !at.hasAttribute('readonly') && !at.closest('datalist'); }
+  checkValidity() { return !this.willValidate || !Object.keys(this[PATH]).length || (fire(this[OF], 'invalid', { cancelable: true }), false); }
+  reportValidity() { const ok = this.checkValidity(); if (!ok) focusOn(this[OF], true); return ok; }
 }
+listed(ElementInternals);
+for (const k of Object.getOwnPropertyNames(Element.prototype)) if (k === 'role' || /^aria[A-Z]/.test(k)) define(ElementInternals.prototype, k, { get() { return this[LISTS][k] ?? null; }, set(v) { this[LISTS][k] = v === null || v === undefined ? null : /Elements$/.test(k) ? Object.freeze([...v]) : /Element$/.test(k) ? v : String(v); }, enumerable: true, configurable: true });
+const inForms = x => x[OF][MAKES]?.own ? true : bad('this element takes no part in forms', 'NotSupportedError');

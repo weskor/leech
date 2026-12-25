@@ -79,13 +79,15 @@ fn app_import_map(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
 // ── lists ───────────────────────────────────────────────────────────────────────────────────
 
 priv const LISTS: u32 = 100
+/// A list of elements that can be asked for by name as well.
+priv const CALLED: u32 = 102
 
 /// A list as `childNodes` is one: from an array, or from a function that is asked again after the tree changed.
 /// app: .list
 fn app_list(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let .Obj(up) = e.arg(c, 1) else { fail e.type_error("a list needs a prototype") }
     let id: u32 = e.heap.thing(.Host, up)
-    let more: u32 = e.heap.add_more(.Host { a: 0, b: LISTS })
+    let more: u32 = e.heap.add_more(.Host { a: 0, b: if e.arg(c, 2) == .Bool(true) { CALLED } else { LISTS } })
     e.heap.things[id.to_u64()].more = more
     e.heap.things[id.to_u64()].hooked = true
     let me: leech.js.Val = leech.js.held(mut e, .Obj(id))
@@ -102,6 +104,17 @@ fn app_list(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fail
 }
 
 /// An object that has every element of the page with an `id` under that name: it stands behind the window.
+/// Whether some sheet asks what is wrong with a field.
+/// app: .wantsFaults
+fn app_wants_faults(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Bool(asks_faults(e.host)) }
+priv fn asks_faults(l: Live) -> bool {
+    for g in l.page.sheets { if g.text.contains("valid") { return true } }
+    for k in 0..l.doc.knots.len() { let n: view Knot = l.doc.knots[k]; if n.here && n.tag == "style" { if n.value is .Some(v) { if v.contains("valid") { return true } } else if l.doc.text_of(k.to_u32()).contains("valid") { return true } } }
+    for (_, t) in l.doc.adopted { if t.contains("valid") { return true } }
+    false
+}
+/// Before the page is laid out anew, scripts may have something to write into its sheets, and to say which fields are wrong.
+fn is_owed(mut l: Live) -> bool { let yes: bool = l.owes || (l.doc.seen != l.made && l.doc.seen != l.judged && asks_faults(l)); l.owes = false; yes }
 /// app: .names
 fn app_names(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let .Obj(up) = e.arg(c, 0) else { return .Undef }
@@ -129,21 +142,130 @@ fn list_get(mut e: leech.js.Engine<Live>, id: u32, key: u32) -> Option<leech.js.
     let i: u64 = id.to_u64()
     let more: u64 = e.heap.things[i].more.to_u64()
     let .Host { a: turn, b } = e.heap.more[more] else { return .None }
+    if b == 0 { return field_called(mut e, turn, key)? }
     if b == NAMED { return named_element(mut e, key) }
-    if b != LISTS || !(leech.js.is_index(key) || key == e.k.length) { return .None }
-    let now: u32 = (e.host.doc.turn & 0xFFFFFFFF).to_u32()
-    if turn != now {
-        let kept: u32 = e.host.list_key
-        if kept != 0 && e.heap.find(id, kept) is .Some((slot, _)) {
-            let f: leech.js.Val = e.heap.things[i].slots[slot.to_u64()]
-            let got: leech.js.Val = leech.js.call(mut e, f, .Undef, [])?
-            let items: Vec<leech.js.Val> = leech.js.list_from(mut e, got)?
-            e.heap.things[i].items = move items
-        }
-        e.heap.more[more] = .Host { a: now, b: LISTS }
-    }
+    if b != LISTS && b != CALLED { return .None }
+    if !leech.js.is_index(key) && key != e.k.length { return if b == CALLED { called_in(mut e, id, key)? } else { .None } }
+    fresh_list(mut e, id)?
     if key == e.k.length { return .Some(.Num(e.heap.things[i].items.len().to_f64())) }
     if key.to_u64() < e.heap.things[i].items.len() { .Some(e.heap.things[i].items[key.to_u64()]) } else { .None }
+}
+
+fn is_form(d: Doc, k: u32) -> bool { let n: view Knot = d.knots[k.to_u64()]; n.sort == .Element && n.space == HTML && n.tag == "form" }
+
+/// The fields of a form as `elements` has them.
+priv fn fields_in(d: Doc, k: u32) -> Vec<u32> { [x for x in get_controls(d, k) if !(d.knots[x.to_u64()].tag == "input" && lower(d.knots[x.to_u64()].attr("type") ?? "") == "image")] }
+
+/// Lists what the fields of a form are called, unless that is what was listed last. Pictures count only for names no field has.
+priv fn name_fields(mut l: Live, form: u32) {
+    if l.form_at == form && l.form_turn == l.doc.turn { return }
+    let list: Vec<(str, u32)> = []
+    let fields: Vec<u32> = fields_in(l.doc, form)
+    let many: Map<str, u64> = Map.new()
+    for x in fields {
+        let n: view Knot = l.doc.knots[x.to_u64()]
+        let (a, b): (str, str) = (n.attr("id") ?? "", n.attr("name") ?? "")
+        for turn in 0..2 {
+            let s: str = if turn == 0 { a.clone() } else { b.clone() }
+            if s == "" || (turn == 1 && a == b) { continue }
+            let had: Option<u64> = try many.get(s)
+            if had is .Some(j) { list[j].1 = NO_NODE } else { many.insert(s.clone(), list.len()); list.push((s.clone(), x)) }
+        }
+    }
+    let at: u32 = form
+    loop {
+        at = l.doc.after(form, at, true)
+        if at == NO_NODE { break }
+        let n: view Knot = l.doc.knots[at.to_u64()]
+        if n.sort != .Element || n.tag != "img" { continue }
+        for word in ["id", "name"] { let s: str = n.attr(word) ?? ""; let had: Option<u64> = try many.get(s); if s != "" && had is .None { many.insert(s.clone(), list.len()); list.push((s, at)) } }
+    }
+    l.form_names = move list
+    l.form_at = form
+    l.form_turn = l.doc.turn
+}
+
+/// The field of a form with this number or name; a list of them when there are more.
+priv fn field_called(mut e: leech.js.Engine<Live>, form: u32, key: u32) -> Option<leech.js.Val> fails { leech.js.Halt } {
+    if key & leech.js.SYMBOL == leech.js.SYMBOL { return .None }
+    if leech.js.is_index(key) { let all: Vec<u32> = fields_in(e.host.doc, form); let i: u64 = key.to_u64(); return if i < all.len() { let x: u32 = all[i]; .Some(node_value_of(mut e, x)) } else { .None } }
+    name_fields(mut e.host, form)
+    if e.host.form_names.is_empty() { return .None }
+    let name: str = e.key_text(key)
+    for x in 0..e.host.form_names.len() {
+        if e.host.form_names[x].0 != name { continue }
+        let k: u32 = e.host.form_names[x].1
+        if k != NO_NODE { return .Some(node_value_of(mut e, k)) }
+        let (at, s): (leech.js.Val, leech.js.Val) = (node_value_of(mut e, form), e.heap.text(name))
+        return .Some(tell(mut e, "fieldsCalled", [at, s])?)
+    }
+    .None
+}
+
+/// Asks the function of a live list again when the tree has changed.
+priv fn fresh_list(mut e: leech.js.Engine<Live>, id: u32) fails { leech.js.Halt } {
+    let i: u64 = id.to_u64()
+    let more: u64 = e.heap.things[i].more.to_u64()
+    let .Host { a: turn, b } = e.heap.more[more] else { return }
+    let now: u32 = (e.host.doc.turn & 0xFFFFFFFF).to_u32()
+    if turn == now || b == NAMED { return }
+    let kept: u32 = e.host.list_key
+    if kept != 0 && e.heap.find(id, kept) is .Some((slot, _)) {
+        let f: leech.js.Val = e.heap.things[i].slots[slot.to_u64()]
+        let got: leech.js.Val = leech.js.call(mut e, f, .Undef, [])?
+        let items: Vec<leech.js.Val> = leech.js.list_from(mut e, got)?
+        e.heap.things[i].items = move items
+    }
+    e.heap.more[more] = .Host { a: now, b }
+}
+
+/// The names the elements of an `HTMLCollection` go by.
+priv fn list_names(mut e: leech.js.Engine<Live>, id: u32) -> Vec<(str, leech.js.Val)> {
+    let out: Vec<(str, leech.js.Val)> = []
+    for v in e.heap.things[id.to_u64()].items.clone() {
+        let k: u32 = node_in(e, v)
+        if k == NO_NODE { continue }
+        let n: view Knot = e.host.doc.knots[k.to_u64()]
+        for word in ["id", "name"] {
+            if word == "name" && n.space != HTML { continue }
+            let s: str = n.attr(word) ?? ""
+            if s != "" && !out.any(|x| x.0 == s) { out.push((move s, v)) }
+        }
+    }
+    out
+}
+
+/// The element of that name, unless the list has something of that name already.
+priv fn called_in(mut e: leech.js.Engine<Live>, id: u32, key: u32) -> Option<leech.js.Val> fails { leech.js.Halt } {
+    if key & leech.js.SYMBOL == leech.js.SYMBOL { return .None }
+    let at: u32 = id
+    while at != leech.js.NOTHING { if e.heap.find(at, key) is .Some(_) { return .None }; at = e.heap.things[at.to_u64()].proto }
+    fresh_list(mut e, id)?
+    let name: str = e.key_text(key)
+    for x in list_names(mut e, id) { if x.0 == name { return .Some(x.1) } }
+    .None
+}
+
+fn list_keys(mut e: leech.js.Engine<Live>, id: u32) -> Vec<u32> {
+    let .Host { a: k, b } = e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] else { return [] }
+    if b == NAMED { return [] }
+    if b == 0 {
+        let all: Vec<u32> = [n.to_u32() for n in 0..fields_in(e.host.doc, k).len()]
+        name_fields(mut e.host, k)
+        for x in e.host.form_names.clone() { all.push(e.heap.key(x.0)) }
+        return all
+    }
+    let _ = try fresh_list(mut e, id)
+    let out: Vec<u32> = [k.to_u32() for k in 0..e.heap.things[id.to_u64()].items.len()]
+    if b == CALLED { for x in list_names(mut e, id) { out.push(e.heap.key(x.0)) } }
+    out
+}
+
+/// What is in a live list stays as it is.
+fn list_set(mut e: leech.js.Engine<Live>, id: u32, key: u32, v: leech.js.Val) -> bool fails { leech.js.Halt } {
+    let .Host { a: _, b } = e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] else { return false }
+    if v == .Hole { return false }
+    (b == LISTS || b == CALLED) && leech.js.is_index(key)
 }
 
 // ── addresses and what goes to the host ─────────────────────────────────────────────────────
@@ -193,8 +315,10 @@ fn app_unask(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fai
 fn app_go(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let url: str = text_arg(mut e, e.arg(c, 0))?
     let how: str = text_arg(mut e, e.arg(c, 1))?
-    let body: str = text_arg(mut e, e.arg(c, 2))?
-    let _ = errand(mut e.host, "go", url, how, if how == "post" { "content-type: application/x-www-form-urlencoded" } else { "" }, std.bytes.of_str(body))
+    let body: Vec<u8> = []
+    if leech.js.bytes_in(e, e.arg(c, 2)) is .Some(b) { body = b } else { let s: str = text_arg(mut e, e.arg(c, 2))?; body = std.bytes.of_str(s) }
+    let kind: Option<str> = maybe_text(mut e, e.arg(c, 3))?
+    let _ = errand(mut e.host, "go", url, how, match kind { .Some(k) => "content-type: $k", .None => "" }, move body)
     .Undef
 }
 
@@ -274,7 +398,7 @@ fn app_unescape(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val 
 
 /// Makes the page anew from the tree when that has changed, and lays it out. After this `page.flow` is there, scrolled as it should be.
 fn settle_page(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
-    if e.host.owes { e.host.owes = false; let _ = tell(mut e, "writeSheets", [])? }
+    if is_owed(mut e.host) { let _ = tell(mut e, "writeSheets", [])?; e.host.judged = e.host.doc.seen }
     laid(mut e.host)
 }
 
@@ -402,12 +526,98 @@ priv fn text_rects(l: Live, k: u32) -> Vec<Rect> {
     for i in 0..f.frames.len() {
         let one: view Frame = f.frames[i]
         for z in one.lines {
-            let (lo, hi, size): (f64, f64, f64) = (1e30, -1e30, 0.0)
-            for q in z.from..z.to { let x: Cell = one.cells[q]; if !(x.kind is .Glyph | .Space | .Tab) || x.gone || f.frames[x.frame.to_u64()].node != n { continue }; lo = std.f64.min(lo, x.x); hi = std.f64.max(hi, x.x + x.w); size = f.look(x.frame).text.size }
-            if hi >= lo { out.push(Rect { x: one.x + lo, y: one.y + z.y + z.base - size - f.scroll, w: hi - lo, h: size * 1.2 }) }
+            let (lo, hi, mine, up): (f64, f64, u32, f64) = (1e30, -1e30, NO_NODE, 0.0)
+            for q in z.from..z.to { let x: Cell = one.cells[q]; if !(x.kind is .Glyph | .Space | .Tab) || x.gone || f.frames[x.frame.to_u64()].node != n { continue }; lo = std.f64.min(lo, x.x); hi = std.f64.max(hi, x.x + x.w); mine = x.frame; up = x.y }
+            if mine != NO_NODE { out.push(text_box(f, one, mine, up, lo, hi)) }
         }
     }
     out
+}
+
+/// The box of a piece of text whose baseline is at `y` of block `one`: as high as its font says.
+priv fn text_box(f: Flow, one: Frame, id: u32, y: f64, lo: f64, hi: f64) -> Rect {
+    let (a, b, _) = font_reach(f, f.frames[id.to_u64()].style)
+    Rect { x: one.x + lo, y: one.y + y - a - f.scroll, w: hi - lo, h: a + b }
+}
+
+/// The words and spaces of a text, as places in it: what is shown as one space is one.
+priv fn runs_in(t: [u32]) -> Vec<(u64, u64, bool)> {
+    let out: Vec<(u64, u64, bool)> = []
+    let i: u64 = 0
+    while i < t.len {
+        let from: u64 = i
+        let blank: bool = is_blank(t[i])
+        while i < t.len && is_blank(t[i]) == blank { i += 1 }
+        out.push((from, i, blank))
+    }
+    out
+}
+priv fn is_blank(c: u32) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+
+/// The boxes of the letters from `from` to `to` of a text, one for every line. Glyphs do not know their letter, so in a word with
+/// fewer or more glyphs than letters they are shared out evenly.
+priv fn letter_rects(l: Live, k: u32, from: u64, to: u64) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    let .Some(f) = l.page.flow else { return out }
+    if k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { return out }
+    let n: u32 = l.to[k.to_u64()]
+    // Places in a text go by 16 bits, as scripts count them.
+    let text: Vec<u32> = []
+    for c in l.doc.knots[k.to_u64()].text.chars() { let v: u32 = c; text.push(v); if v > 0xFFFF { text.push(v) } }
+    let words: Vec<(u64, u64)> = []
+    for r in runs_in(text) { if !r.2 { words.push((r.0, r.1)) } }
+    let at: u64 = 0
+    let done: u64 = 0
+    for i in 0..f.frames.len() {
+        let one: view Frame = f.frames[i]
+        for z in one.lines {
+            let (lo, hi, mine, up): (f64, f64, u32, f64) = (1e30, -1e30, NO_NODE, 0.0)
+            for q in z.from..z.to {
+                let x: Cell = one.cells[q]
+                if f.frames[x.frame.to_u64()].node != n || !(x.kind is .Glyph | .Space | .Tab) { continue }
+                if x.kind == .Glyph {
+                    let (start, end): (u64, u64) = glyphs_around(one.cells, q)
+                    if q == start { if done > 0 { at += 1 }; done += 1 }
+                    if at >= words.len() || x.gone { continue }
+                    let w: (u64, u64) = words[at]
+                    let (count, all): (f64, f64) = ((w.1 - w.0).to_f64(), (end - start).to_f64())
+                    // The letters this glyph stands for, and how much of it is asked for.
+                    let (a, b): (f64, f64) = (w.0.to_f64() + (q - start).to_f64() * count / all, w.0.to_f64() + (q - start + 1).to_f64() * count / all)
+                    let (c, d): (f64, f64) = (std.f64.max(a, from.to_f64()), std.f64.min(b, to.to_f64()))
+                    if d <= c { continue }
+                    let (p, r): (f64, f64) = ((c - a) / (b - a) * x.w, (d - a) / (b - a) * x.w)
+                    let right: bool = x.level % 2 == 1
+                    lo = std.f64.min(lo, if right { x.x + x.w - r } else { x.x + p })
+                    hi = std.f64.max(hi, if right { x.x + x.w - p } else { x.x + r })
+                    mine = x.frame; up = x.y
+                } else if !x.gone {
+                    // A space stands before the word that comes next.
+                    let place: u64 = if done == 0 { 0 } else if at < words.len() { words[at].1 } else { text.len() }
+                    if place >= from && place < to { lo = std.f64.min(lo, x.x); hi = std.f64.max(hi, x.x + x.w); mine = x.frame; up = x.y }
+                }
+            }
+            if mine != NO_NODE { out.push(text_box(f, one, mine, up, lo, hi)) }
+        }
+    }
+    out
+}
+
+/// The glyphs of the word that one stands in: of the same text, without a space between.
+priv fn glyphs_around(cells: Vec<Cell>, q: u64) -> (u64, u64) {
+    let (a, b): (u64, u64) = (q, q + 1)
+    while a > 0 && cells[a - 1].kind == .Glyph && cells[a - 1].frame == cells[q].frame { a -= 1 }
+    while b < cells.len() && cells[b].kind == .Glyph && cells[b].frame == cells[q].frame { b += 1 }
+    (a, b)
+}
+
+/// app: .letterRects
+fn app_letter_rects(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let (.Num(from), .Num(to)): (leech.js.Val, leech.js.Val) = (e.arg(c, 1), e.arg(c, 2)) else { return number_list(mut e, []) }
+    settle_page(mut e)?
+    let out: Vec<f64> = []
+    for r in letter_rects(e.host, k, std.f64.max(from, 0.0).to_u64(), std.f64.max(to, 0.0).to_u64()) { for v in [r.x, r.y, r.w, r.h] { out.push(v) } }
+    number_list(mut e, out)
 }
 
 /// app: .rects

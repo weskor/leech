@@ -6,12 +6,12 @@ const TAKEN = {};
 
 class HTMLElement extends Element {
   constructor() {
-    const d = madeBy.get(new.target);
+    const d = new.target === HTMLElement ? null : madeBy.get(new.target);
     if (!d) refuse('Illegal constructor');
     let el = d.stack.at(-1);
     if (el === TAKEN) bad('this element was made already', 'InvalidStateError');
     if (el) d.stack[d.stack.length - 1] = TAKEN;
-    else { el = n.element(d.name, 0); n.setBit(el, 256, true); el[MAKES] = d; }
+    else { el = n.element(d.name, 0); n.setBit(el, 256, true); el[MAKES] = d; if (d.own) { Object.setPrototypeOf(el, new.target.prototype); joinForms(el); } }
     Object.setPrototypeOf(el, new.target.prototype);
     return el;
   }
@@ -26,8 +26,10 @@ class HTMLElement extends Element {
   get offsetLeft() { return n.measure(this, 10); }
   get offsetTop() { return n.measure(this, 11); }
   get offsetParent() { return n.offsetParent(this); }
-  get tabIndex() { const v = parseInt(this.getAttribute('tabindex'), 10); return Number.isNaN(v) ? (canFocus(this) ? 0 : -1) : v; }
-  set tabIndex(v) { this.setAttribute('tabindex', v | 0); }
+  get tabIndex() { const v = wholeIn(this.getAttribute('tabindex')); return Number.isNaN(v) ? (canFocus(this) ? 0 : -1) : v; }
+  set tabIndex(v) { this.setAttribute('tabindex', toInt(v, 32)); }
+  get nonce() { return this[LISTS]?.nonce ?? this.getAttribute('nonce') ?? ''; }
+  set nonce(v) { (this[LISTS] || (this[LISTS] = make(null))).nonce = String(v); }
   get hidden() { return this.getAttribute('hidden') === 'until-found' ? 'until-found' : this.hasAttribute('hidden'); }
   set hidden(v) { if (v) this.setAttribute('hidden', v === 'until-found' ? v : ''); else this.removeAttribute('hidden'); }
   get draggable() { const v = this.getAttribute('draggable'); return v === 'true' || (v !== 'false' && (this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href')))); }
@@ -42,7 +44,7 @@ class HTMLElement extends Element {
   click() { if (n.off(this)) return; send(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 })); }
   focus(o) { focusOn(this, false, o); }
   blur() { if (focused === this) focusOn(null, false); }
-  attachInternals() { const d = this[MAKES]; if (!d) bad('only elements of a page\'s own have internals', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
+  attachInternals() { const d = this[MAKES]; if (!d) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
   showPopover(o) { togglePopover(this, true, true, o && o.source); }
   hidePopover() { togglePopover(this, false, true); }
   togglePopover(want) { const on = n.bit(this, 128), yes = typeof want === 'object' && want ? want.force ?? !on : want ?? !on; if (yes !== on) togglePopover(this, yes, true); return yes; }
@@ -61,35 +63,69 @@ const dataOf = el => ({
   defineProperty(t, k, d) { el.setAttribute('data-' + kebab(k), d.value); return true; },
 });
 
-// Properties that are an attribute by another name. After the name: `?` it is there or not, `#` a whole number (with what it is
-// when it is not there), `@` an address, `=` one of some words, of which the first counts when it is none of them.
-const ATTRS = { className: 'class', htmlFor: 'for', httpEquiv: 'http-equiv', acceptCharset: 'accept-charset', defaultValue: 'value', defaultChecked: 'checked', defaultSelected: 'selected', defaultMuted: 'muted', noModule: 'nomodule' };
+// Properties that are an attribute by another name. After the name: `?` it is there or not, `@` an address, `=` one of some words, of
+// which the first counts when it is none of them, and `#` a whole number: with what it is when it is not there, after `+` for one that is
+// never below 0, `>` never 0 either, `~` the same but a wrong one is the usual one, `!` for a limit, which is -1 without one, and
+// `1..1000` for one that is kept between these.
+const ATTRS = { className: 'class', htmlFor: 'for', httpEquiv: 'http-equiv', acceptCharset: 'accept-charset', defaultValue: 'value', defaultChecked: 'checked', defaultSelected: 'selected', defaultMuted: 'muted', noModule: 'nomodule', encoding: 'enctype' };
+// What is one of some words under this name: what it is when it is not there, what it is when it is none of them, and the words.
+const FORM_KINDS = ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'];
+const WORDS = {
+  crossOrigin: [null, 'anonymous', ['anonymous', 'use-credentials']], preload: ['auto', 'auto', ['none', 'metadata', 'auto']], scope: ['', '', ['row', 'col', 'rowgroup', 'colgroup']], kind: ['subtitles', 'metadata', ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata']],
+  referrerPolicy: ['', '', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']],
+  as: ['', '', 'fetch audio document embed font image json manifest object report script sharedworker style track video worker xslt'.split(' ')], enctype: [FORM_KINDS[0], FORM_KINDS[0], FORM_KINDS], encoding: [FORM_KINDS[0], FORM_KINDS[0], FORM_KINDS],
+  formEnctype: ['', FORM_KINDS[0], FORM_KINDS], formMethod: ['', 'get', ['get', 'post', 'dialog']], inputMode: ['', '', ['none', 'text', 'tel', 'url', 'email', 'numeric', 'decimal', 'search']], enterKeyHint: ['', '', ['enter', 'done', 'go', 'next', 'previous', 'search', 'send']],
+  autocapitalize: ['', 'sentences', ['none', 'off', 'on', 'sentences', 'words', 'characters']], popoverTargetAction: ['toggle', 'toggle', ['toggle', 'show', 'hide']],
+};
+const lowered = s => s.replace(/[A-Z]/g, c => c.toLowerCase());
+const wholeIn = s => { const m = s === null ? null : /^[ \t\n\f\r]*([-+]?\d+)/.exec(s), v = m ? +m[1] + 0 : NaN; return Math.abs(v) > 2147483648 || v === 2147483648 ? NaN : v; };
+function numbered(attr, rest) {
+  const kind = rest[0], span = /^(\d+)\.\.(\d+)$/.exec(rest);
+  if (span) { const lo = +span[1], hi = +span[2]; return [function () { const m = /^[ \t\n\f\r]*\+?(\d+)/.exec(this.getAttribute(attr) ?? ''); return m ? Math.min(hi, Math.max(lo, +m[1])) : 1; }, function (v) { v = toInt(v, 32) >>> 0; this.setAttribute(attr, v > 2147483647 ? 1 : v); }]; }
+  if (kind === '!') return [function () { const v = wholeIn(this.getAttribute(attr)); return v >= 0 ? v : -1; }, function (v) { v = toInt(v, 32); if (v < 0) bad('a limit cannot be below 0', 'IndexSizeError'); this.setAttribute(attr, v); }];
+  const usual = parseInt(rest.replace(/^[+>~]/, ''), 10) || 0;
+  if (kind === '+' || kind === '>' || kind === '~') { const least = kind === '+' ? 0 : 1; return [function () { const v = wholeIn(this.getAttribute(attr)); return v >= least ? v : usual; }, function (v) { v = toInt(v, 32) >>> 0; if (v === 0 && kind === '>') bad('this cannot be 0', 'IndexSizeError'); this.setAttribute(attr, v < least || v > 2147483647 ? usual : v); }]; }
+  return [function () { const v = wholeIn(this.getAttribute(attr)); return Number.isNaN(v) ? usual : v; }, function (v) { this.setAttribute(attr, toInt(v, 32)); }];
+}
 function reflect(C, text) {
   for (const word of text.split(' ')) {
     const [, prop, how, rest] = /^(\w+)([?#@=]?)(.*)$/.exec(word), attr = ATTRS[prop] || prop.toLowerCase();
     let get, set;
     if (how === '?') { get = function () { return this.hasAttribute(attr); }; set = function (v) { this.toggleAttribute(attr, !!v); }; }
-    else if (how === '#') { const usual = +rest || 0; get = function () { const v = parseInt(this.getAttribute(attr), 10); return Number.isNaN(v) ? usual : v; }; set = function (v) { this.setAttribute(attr, Math.trunc(+v) || 0); }; }
+    else if (how === '#') [get, set] = numbered(attr, rest);
     else if (how === '@') { get = function () { const v = this.getAttribute(attr); return v === null ? '' : address(v) ?? v; }; }
-    else if (how === '=') { const all = rest.split(','); get = function () { const v = (this.getAttribute(attr) ?? '').toLowerCase(); return all.includes(v) ? v : all[0]; }; }
-    else get = function () { return this.getAttribute(attr) ?? ''; };
+    else if (how === '=' || WORDS[prop]) {
+      const all = rest.split(','), [none, wrong, words] = how === '=' ? [all[0], all[0], all] : WORDS[prop];
+      get = function () { const s = this.getAttribute(attr); if (s === null) return none; const v = lowered(s); return words.includes(v) ? v : wrong; };
+      if (none === null) set = function (v) { if (v === null || v === undefined) this.removeAttribute(attr); else this.setAttribute(attr, String(v)); };
+    } else get = function () { return this.getAttribute(attr) ?? ''; };
     define(C.prototype, prop, { get, set: set || function (v) { this.setAttribute(attr, String(v)); }, enumerable: true, configurable: true });
   }
 }
-reflect(HTMLElement, 'title lang dir=,ltr,rtl,auto accessKey nonce enterKeyHint inputMode autocapitalize inert? autofocus?');
+reflect(HTMLElement, 'title lang dir=,ltr,rtl,auto accessKey enterKeyHint inputMode autocapitalize inert? autofocus?');
 define(HTMLElement.prototype, 'translate', { get() { return this.getAttribute('translate') !== 'no'; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); }, enumerable: true, configurable: true });
 for (const k of 'Atomic AutoComplete Busy Checked ColCount ColIndex ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Required RoleDescription RowCount RowIndex RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText'.split(' ')) {
   const attr = 'aria-' + k.toLowerCase();
   define(Element.prototype, 'aria' + k, { get() { return this.getAttribute(attr); }, set(v) { if (v === null) this.removeAttribute(attr); else this.setAttribute(attr, v); }, enumerable: true, configurable: true });
 }
 define(Element.prototype, 'role', { get() { return this.getAttribute('role'); }, set(v) { if (v === null) this.removeAttribute('role'); else this.setAttribute('role', v); }, enumerable: true, configurable: true });
+// Those that say it with elements: by their `id`, or by a script, as long as they are in a tree this one can see.
+for (const [k, many] of [['ActiveDescendant', 0], ['Controls', 1], ['DescribedBy', 1], ['Details', 1], ['ErrorMessage', 1], ['FlowTo', 1], ['LabelledBy', 1], ['Owns', 1]]) {
+  const attr = 'aria-' + k.toLowerCase(), prop = 'aria' + k + (many ? 'Elements' : 'Element');
+  const seenFrom = (at, x) => { for (let r = n.root(at, false); ; r = n.root(r.host, false)) { if (n.root(x, false) === r) return true; if (!n.isShadow(r)) return false; } };
+  define(Element.prototype, prop, {
+    get() { const set = this[LISTS]?.[prop]; if (set && this.getAttribute(attr) === '') { const l = set.filter(x => seenFrom(this, x)); return many ? Object.freeze(l) : l[0] ?? null; } const v = this.getAttribute(attr); if (v === null) return null; const r = n.root(this, false), l = v.split(/[ \t\n\f\r]+/).filter(Boolean).map(id => r.getElementById?.(id)).filter(Boolean); return many ? Object.freeze(l) : l[0] ?? null; },
+    set(v) { const all = this[LISTS] || (this[LISTS] = make(null)); if (v === null || v === undefined) { all[prop] = undefined; this.removeAttribute(attr); return; } const l = many ? [...v] : [v]; for (const x of l) if (!(x instanceof Element)) refuse(`\`${prop}\` takes elements`); this.setAttribute(attr, ''); all[prop] = l; },
+    enumerable: true, configurable: true,
+  });
+}
 handlers(Element.prototype, HANDLERS);
 also([Element, Document, DocumentFragment], bare(Parents));
 also([Element, Document], bare(Finders));
 also([Element, CharacterData, DocumentType], bare(Siblings));
 
 // The classes of HTML: name, tags, and what they reflect.
-const classes = { XPathResult, XPathExpression, XPathEvaluator, EventTarget, Node, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, Element, HTMLElement, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, NamedNodeMap, Attr, DOMTokenList, DOMStringMap };
+const classes = { CDATASection, ProcessingInstruction, XPathResult, XPathExpression, XPathEvaluator, EventTarget, Node, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, Element, HTMLElement, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, NamedNodeMap, Attr, DOMTokenList, DOMStringMap };
 function element(name, tags, text, C) {
   const full = 'HTML' + name + 'Element';
   C = C || { [full]: class extends HTMLElement {} }[full];
@@ -126,10 +162,10 @@ Track track kind src@ srclang label default?
 Map map name
 Table table
 TableCaption caption
-TableCol col colgroup span#1
+TableCol col colgroup span#1..1000
 TableSection thead tbody tfoot
 TableRow tr
-TableCell td th colSpan#1 rowSpan#1 headers scope abbr
+TableCell td th colSpan#1..1000 rowSpan#0..65534 headers scope abbr
 Param param name value
 Unknown`.split('\n')) {
   const words = row.split(' '), tags = [], rest = [];
@@ -174,12 +210,12 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
   static supports(t) { return t === 'classic' || t === 'module' || t === 'importmap'; }
 });
 element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy sizes fetchPriority=auto,high,low disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } get sheet() { return this[WAIT] === 'load' ? sheetOf(this) : null; } });
-element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return this.isConnected ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
+element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
 element('Template', 'template', 'shadowRootMode');
 element('Slot', 'slot', 'name', class extends HTMLElement {
   assignedNodes(o) { return o && o.flatten ? (n.isShadow(n.root(this, false)) ? slottedDeep(this) : []) : slotted(this); }
   assignedElements(o) { return this.assignedNodes(o).filter(x => x.nodeType === 1); }
-  assign(...list) { this[OF] = list; n.missing('assign'); }
+  assign(...list) { for (const x of list) if (!isNode(x) || (x.nodeType !== 1 && x.nodeType !== 3)) refuse('`assign` takes elements and texts'); const now = [...new Set(list)]; for (const x of this[OF] ?? []) if (!now.includes(x)) { n.putIn(x, null); x[SLOT] = undefined; } for (const x of now) { if (x[SLOT] && x[SLOT] !== this) x[SLOT][OF] = x[SLOT][OF].filter(y => y !== x); x[SLOT] = this; n.putIn(x, this); } this[OF] = now; const r = n.root(this, false); if (n.isShadow(r)) lookAtSlots(r); }
 });
 element('Details', 'details', 'name', class extends HTMLElement { get open() { return this.hasAttribute('open'); } set open(v) { this.toggleAttribute('open', !!v); } });
 element('Dialog', 'dialog', 'open?', class extends HTMLElement {
@@ -193,7 +229,7 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
 element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height');
-element('Canvas', 'canvas', 'width#300 height#150', class extends HTMLElement { getContext(kind) { n.missing(`a canvas of kind \`${kind}\``); return null; } toDataURL() { return 'data:,'; } toBlob(f) { later(() => out(f, undefined, null)); } });
+element('Canvas', 'canvas', 'width#+300 height#+150', class extends HTMLElement { getContext(kind) { n.missing(`a canvas of kind \`${kind}\``); return null; } toDataURL() { return 'data:,'; } toBlob(f) { later(() => out(f, undefined, null)); } });
 class HTMLMediaElement extends HTMLElement {
   get paused() { return true; } get ended() { return false; } get duration() { return NaN; } get currentTime() { return 0; } set currentTime(v) {} get readyState() { return 0; } get networkState() { return 0; } get error() { return null; }
   get muted() { return this[OF]?.muted ?? this.hasAttribute('muted'); } set muted(v) { (this[OF] ||= {}).muted = !!v; }
@@ -202,8 +238,8 @@ class HTMLMediaElement extends HTMLElement {
   pause() {} load() {} canPlayType() { return ''; }
 }
 classes.HTMLMediaElement = HTMLMediaElement;
-reflect(HTMLMediaElement, 'src@ crossOrigin preload autoplay? loop? controls? defaultMuted?');
-element('Video', 'video', 'poster@ width# height# playsInline?', class extends HTMLMediaElement { get videoWidth() { return 0; } get videoHeight() { return 0; } });
+reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin preload autoplay? loop? controls? defaultMuted?');
+element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return 0; } get videoHeight() { return 0; } });
 element('Audio', 'audio', '', class extends HTMLMediaElement {});
 element('Progress', 'progress', '', class extends HTMLElement { get max() { const v = parseFloat(this.getAttribute('max')); return v > 0 ? v : 1; } set max(v) { this.setAttribute('max', v); } get value() { const v = parseFloat(this.getAttribute('value')); return v > 0 ? Math.min(v, this.max) : 0; } set value(v) { this.setAttribute('value', v); } get position() { return this.hasAttribute('value') ? this.value / this.max : -1; } });
 const number = (name, usual) => ({ get() { const v = parseFloat(this.getAttribute(name)); return Number.isNaN(v) ? usual : v; }, set(v) { this.setAttribute(name, v); }, enumerable: true, configurable: true });
@@ -280,4 +316,4 @@ function lengthsOn(name, names, usual = '0') { for (const k of names.split(' '))
 lengthsOn('SVGSVGElement', 'x y'); lengthsOn('SVGSVGElement', 'width height', '100%'); lengthsOn('SVGRectElement', 'x y width height rx ry'); lengthsOn('SVGCircleElement', 'cx cy r'); lengthsOn('SVGEllipseElement', 'cx cy rx ry'); lengthsOn('SVGLineElement', 'x1 y1 x2 y2'); lengthsOn('SVGUseElement', 'x y width height'); lengthsOn('SVGImageElement', 'x y width height'); lengthsOn('SVGForeignObjectElement', 'x y width height');
 define(SVGSVGElement.prototype, 'viewBox', { get() { const l = (this.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number), b = l.length === 4 && l.every(Number.isFinite) ? new DOMRect(...l) : new DOMRect(); return { baseVal: b, animVal: b }; }, enumerable: true, configurable: true });
 Object.assign(classes, { SVGAnimatedLength, SVGLength });
-n.proto('#text', Text.prototype); n.proto('#comment', Comment.prototype); n.proto('#doctype', DocumentType.prototype); n.proto('#piece', DocumentFragment.prototype); n.proto('#shadow', ShadowRoot.prototype);
+n.proto('#text', Text.prototype); n.proto('#comment', Comment.prototype); n.proto('#cdata', CDATASection.prototype); n.proto('#pi', ProcessingInstruction.prototype); n.proto('#doctype', DocumentType.prototype); n.proto('#piece', DocumentFragment.prototype); n.proto('#shadow', ShadowRoot.prototype);
