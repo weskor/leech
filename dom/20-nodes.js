@@ -196,7 +196,12 @@ class Element extends Node {
   scrollBy(x, y) { const o = typeof x === 'object' && x ? x : { left: x, top: y }; this.scrollTo(this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0)); }
   scrollIntoView(o) { intoView(this, o); }
   scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
-  checkVisibility() { return this.isConnected && n.measure(this, 6) === 1; }
+  checkVisibility(o) {
+    if (!this.isConnected || !n.rect(this)) return false;
+    if ((o?.visibilityProperty || o?.checkVisibilityCSS) && n.measure(this, 6) !== 1) return false;
+    if (o?.opacityProperty || o?.checkOpacity) for (const x of upFrom(this)) if (x.nodeType === 1 && G.getComputedStyle(x).opacity === '0') return false;
+    return true;
+  }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
   setPointerCapture(id) { captured = this; }
   releasePointerCapture(id) { if (captured === this) captured = null; }
@@ -207,7 +212,7 @@ class Element extends Node {
 }
 listed(Element);
 const isScroller = x => x === document.documentElement;
-function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => fire(at, 'scroll')); }
+function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) { later(() => fire(at, 'scroll')); soonFrame(); } }
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
 const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
 const INTO = ['start', 'center', 'end', 'nearest'];

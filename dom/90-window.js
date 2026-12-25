@@ -187,12 +187,14 @@ function whenStyled(x, go) {
 let came = false;
 function filesCame() { if (!came) { came = true; later(() => { came = false; lookAtFiles(); lookAtFonts(); }); } }
 
-function setState(s) { state = s; fire(document, 'readystatechange'); }
+// Scripts look at when something of this happened to know whether it did, so it is never 0 after it.
+function stamp(k) { const t = Math.max(n.clock(), .1); arrived()[OF][k] = t; performance.timing[k] = Math.ceil(n.born() + t); }
+function setState(s) { state = s; stamp(s === 'complete' ? 'domComplete' : 'domInteractive'); fire(document, 'readystatechange'); }
 function atEnd() {
   if (loaded || state === 'loading' || holds > 0) return;
   for (const x of files.keys()) if (x.isConnected && !(x.localName === 'img' && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
-  later(() => { setState('complete'); send(G, trust(new Event('load')), false); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
+  later(() => { setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); });
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin() {
@@ -201,7 +203,7 @@ function begin() {
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
   const run = (l, end) => { const x = l.shift(); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => run(l, end))); };
-  run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
+  run(first, () => { setState('interactive'); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──
@@ -223,7 +225,7 @@ const performance = Object.assign(new Performance(), {
   measure(name, a, b) { const at = x => typeof x === 'number' ? x : marks.findLast(m => m.name === x)?.startTime, o = typeof a === 'object' && a ? a : { start: a, end: b }, s = o.start === undefined ? 0 : at(o.start) ?? 0, m = entry(String(name), 'measure', s, { duration: (o.end === undefined ? n.clock() : at(o.end) ?? n.clock()) - s, detail: o.detail ?? null }); marks.push(m); return m; },
   clearMarks(name) { marks = marks.filter(m => m.entryType !== 'mark' || (name !== undefined && m.name !== name)); }, clearMeasures(name) { marks = marks.filter(m => m.entryType !== 'measure' || (name !== undefined && m.name !== name)); }, clearResourceTimings() {},
   getEntries: () => [arrived(), ...marks], getEntriesByType: k => performance.getEntries().filter(m => m.entryType === k), getEntriesByName: (k, t) => performance.getEntries().filter(m => m.name === k && (!t || m.entryType === t)),
-  timing: { navigationStart: n.born(), domContentLoadedEventEnd: 0, loadEventEnd: 0 }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
+  timing: { navigationStart: n.born(), ...Object.fromEntries([...TIMES.split(' ').slice(5, 14), 'domLoading'].map(k => [k, n.born()])), ...Object.fromEntries(['redirectStart', 'redirectEnd', ...LOADS.split(' ').slice(0, 8)].map(k => [k, 0])) }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
 });
 class Navigator {}
 const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false,
