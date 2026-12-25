@@ -128,6 +128,7 @@ const settleObservers = () => false;
 function changed(came, went, set, changes) {
   for (let i = 0; i < changes.length; i += 9) { followChange(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 7], changes[i + 8]); if (watchers.length) record(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 6], changes[i + 7]); }
   if (shaded) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && (changes[i + 6] === 'slot' || changes[i + 6] === 'name'))) slotsAround(changes[i + 1], changes[i] === 1);
+  for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x);
   for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); leftPage(x); react(x, 'disconnectedCallback'); }
   for (const x of came) {
     if (!x.isConnected) continue;

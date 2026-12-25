@@ -40,7 +40,8 @@ function putRule(x, list, text, at, sheet, up) {
   if (r instanceof CSSStyleRule) readRule(r), goodPick(r[MAKES], !!up);
   if (up && (o === 1 || o === 2)) bad('that cannot stand in another rule', 'HierarchyRequestError');
   if (!up && o === 1 && !sheet[OF]) bad('a sheet that was made here can have no `@import`', 'SyntaxError');
-  if (!up && ((o === 1 || o === 2 || o === 3) && list.slice(at).some(z => ORDER(z) !== 0 && ORDER(z) < o) || (o === 1 || o === 2) && list.slice(0, at).some(z => ORDER(z) > o))) bad('the rule cannot stand here', 'HierarchyRequestError');
+  // A rule like any other can stand where one stands already, or at the end.
+  if (!up && !(o === 3 && (at === list.length || ORDER(list[at]) === 3)) && ((o === 1 || o === 2 || o === 3) && list.slice(at).some(z => ORDER(z) !== 0 && ORDER(z) < o) || (o === 1 || o === 2) && list.slice(0, at).some(z => ORDER(z) > o))) bad('the rule cannot stand here', 'HierarchyRequestError');
   if (o === 2 && list.some(z => ORDER(z) === 3 || ORDER(z) === 0)) bad('`@namespace` has to come before other rules', 'InvalidStateError');
   list.splice(at, 0, r);
   return at;
@@ -216,7 +217,7 @@ function markFaults() { const look = r => { for (const x of n.find(r, '*')) { co
 const seenFrom = (text, base) => text.replace(/url\(\s*(["']?)([^"')]*)\1\s*\)|(@import\s+)(["'])([^"']*)\4/gi, (m, q, a, imp, r, b) => { const at = (a ?? b).trim(); if (!at || at[0] === '#' || /^data:/i.test(at)) return m; const to = n.url(at, base); return to ? `${imp ?? ''}url("${to[8]}")` : m; });
 function writeSheets() {
   markFaults();
-  for (const s of unwritten) { const at = s[OF]; if (!at) { for (const r of s[IN]) putAdopted(r); continue; } if (sheets.get(at) === s) n.setValue(at, at.localName === 'link' ? seenFrom(sourceOf(s), at.href) : sourceOf(s)); }
+  for (const s of unwritten) { const at = s[OF]; if (!at) { for (const r of s[IN]) putAdopted(r); continue; } if (sheets.get(at) === s && s[STOP] === keyOf(at)) n.setValue(at, at.localName === 'link' ? seenFrom(sourceOf(s), at.href) : sourceOf(s)); }
   unwritten.clear();
 }
 const adopted = new WeakMap(), adoptedFor = r => adopted.get(r) || (adopted.set(r, watchedList(r, [])), adopted.get(r));
@@ -226,7 +227,8 @@ function adopt(r, list) { list = [...list]; for (const s of list) mayAdopt(r, s)
 function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n') + (r === document ? madeFaces() : '')); }
 const sheets = new WeakMap();
 // The sheet of a `<style>` or `<link>`: a new one when its text is another.
-function sheetOf(at) { const key = at.localName === 'style' ? at.textContent : at.getAttribute('href'); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }
+const keyOf = at => at.localName === 'style' ? at.textContent : at.getAttribute('href');
+function sheetOf(at) { const key = keyOf(at); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }
 class StyleSheetList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } }
 StyleSheetList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const sheetsIn = r => { const all = r[LISTS] || (r[LISTS] = make(null)); return all.sheets ??= n.list(() => n.find(r, 'style, link[rel~=stylesheet i]').map(x => x.sheet).filter(Boolean), StyleSheetList.prototype); };
