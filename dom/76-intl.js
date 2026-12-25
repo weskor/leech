@@ -15,7 +15,7 @@ define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { defi
   put(String, { localeCompare(that, l, o) { return l === undefined && o === undefined ? same.call(this, that) : inWords().compare(String(this), String(that), l, o); } });
 }
 
-// later: n define make refuse hidden tagged
+// later: n define make refuse hidden tagged namesInEnglish
 function makeSpeech() {
   const wrong = text => { throw new RangeError(text); }, words = s => s.split(' '), DASH = '\u2009–\u2009';
   // In the tables `~` stands for a space where no line ends and `^` for a narrow one.
@@ -45,7 +45,7 @@ function makeSpeech() {
   const NARROW = 'PLNzł RUB₽ TRY₺ UAH₴ SEKkr NOKkr DKKkr ISKkr CZKKč HUFFt THB฿ SGD$ ARS$ CLP$ COP$ ZARR IDRRp MYRRM NGN₦ KZT₸ GEL₾';
   const CENTS = 'BHD3 JOD3 KWD3 LYD3 OMR3 TND3 AFN ALL BIF CLP COP DJF GNF HUF IDR IQD IRR ISK JPY KMF KPW KRW LAK LBP MGA MMK PKR PYG RWF SLL SOS SYP UGX VND VUV XAF XOF XPF YER';
   // How a unit is written when short, narrow and long, as far as that does not follow. `!`: without a space.
-  const MEASURES = new Map(words('gigabyte:GB gram:g kilobyte:kB kilogram:kg kilometer:km megabyte:MB meter:m centimeter:cm millimeter:mm microsecond:μs millisecond:ms ounce:oz terabyte:TB yard:yd mile:mi percent:!%:%:percent/percent acre:ac bit:bit byte:byte:B celsius:!°C::degree_Celsius/degrees_Celsius day:day/days:d degree:deg:° fahrenheit:!°F:°:degree_Fahrenheit/degrees_Fahrenheit fluid-ounce:fl_oz::fluid_ounce/fluid_ounces gigabit:Gb hectare:ha kilobit:kb megabit:Mb nanosecond:ns petabyte:PB terabit:Tb stone:st::stones/stones mile-scandinavian:smi::mile-scandinavian/miles-scandinavian foot:ft:′:foot/feet gallon:gal hour:hr:h inch:in:″:inch/inches liter:L milliliter:mL minute:min:m month:mth/mths:m pound:lb:# second:sec:s week:wk/wks:w year:yr/yrs:y')
+  const MEASURES = new Map(words('gigabyte:GB gram:g kilobyte:kB kilogram:kg kilometer:km megabyte:MB meter:m centimeter:cm millimeter:mm microsecond:μs millisecond:ms ounce:oz terabyte:TB yard:yd mile:mi percent:!%:%:percent/percent acre:ac bit:bit byte:byte:B celsius:!°C::degree_Celsius/degrees_Celsius day:day/days:d degree:deg:° fahrenheit:!°F:°:degree_Fahrenheit/degrees_Fahrenheit fluid-ounce:fl_oz::fluid_ounce/fluid_ounces gigabit:Gb hectare:ha kilobit:kb megabit:Mb nanosecond:ns petabyte:PB terabit:Tb stone:st mile-scandinavian:smi::mile-scandinavian/miles-scandinavian foot:ft:′:foot/feet gallon:gal hour:hr:h inch:in:″:inch/inches liter:L milliliter:mL minute:min:m month:mth/mths:m pound:lb:# second:sec:s week:wk/wks:w year:yr/yrs:y')
     .map(w => { const [k, a, b, c] = w.replace(/_/g, ' ').split(':'); return [k, { short: a, narrow: '!' + (b || a.replace('!', '')), long: c ?? `${k}/${k}s` }]; }));
 
   // ── languages and options ──
@@ -88,6 +88,7 @@ function makeSpeech() {
   // A number is a whole one, written in `s`, times ten to the power `e`; `odd` is what has no digits.
   const plain = (minus, a, b, e) => ({ minus, s: (a + b).replace(/^0+(?=.)/, ''), e: e - b.length });
   function digitsOf(v) {
+    if (Object(v) === v) { const f = v[Symbol.toPrimitive]; v = f != null ? f.call(v, 'number') : typeof v.valueOf?.() !== 'object' ? v.valueOf() : `${v}`; }
     if (typeof v === 'object' && v) { const w = v.valueOf(); v = typeof w === 'object' ? String(v) : w; }
     const m = typeof v === 'string' && /^\s*([+-]?)(?=\.?\d)(\d*)\.?(\d*)(?:e([+-]?\d{1,4}))?\s*$/i.exec(v);
     if (m) return plain(m[1] === '-', m[2], m[3], +(m[4] ?? 0));
@@ -99,30 +100,43 @@ function makeSpeech() {
   }
   const size = x => x.s === '0' ? 1 : x.s.length + x.e;
   // To the nearest ten to the power `p`.
-  function cut(x, p, how) {
+  function cut(x, p, how, by) {
     const k = p - x.e;
+    if (by > 1) {
+      // To the nearest so many of them.
+      const all = BigInt(x.s) * 10n ** BigInt(Math.max(0, -k)), one = BigInt(by) * 10n ** BigInt(Math.max(0, k)), q = all / one, twice = all % one * 2n, away = x.minus ? 'loor' : 'eil';
+      const up = !twice ? false : how[0] !== 'h' ? how === 'expand' || how.slice(1) === away : twice === one ? how === 'halfExpand' || how.endsWith(away) || how === 'halfEven' && q % 2n === 1n : twice > one;
+      return { minus: x.minus, s: String((up ? q + 1n : q) * BigInt(by)), e: p };
+    }
     if (x.s === '0' || k <= 0) return x;
     const s = x.s.padStart(k + 1, '0'), q = s.slice(0, -k), rest = s.slice(-k), away = x.minus ? 'loor' : 'eil';
     const half = rest[0] === '5' && !/[1-9]/.test(rest.slice(1)), up = !/[1-9]/.test(rest) ? false : how[0] !== 'h' ? how === 'expand' || how.slice(1) === away : half ? how === 'halfExpand' || how.endsWith(away) || how === 'halfEven' && q.at(-1) % 2 : rest[0] >= '5';
     return { minus: x.minus, s: (up ? String(BigInt(q) + 1n) : q).replace(/^0+(?=.)/, ''), e: p };
   }
   const DIGITS = words('minimumFractionDigits maximumFractionDigits minimumSignificantDigits maximumSignificantDigits');
-  const ROUNDING = [['roundingIncrement', 1], ['roundingPriority', 'auto'], ['trailingZeroDisplay', 'auto']];
+  const STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
   function setDigits(s, o, low, high) {
     s.minimumIntegerDigits = count(o.minimumIntegerDigits, 1, 21, 1);
     let [a, b, c, d] = DIGITS.map(k => o[k]);
+    const by = s.roundingIncrement = count(o.roundingIncrement, 1, 5000, 1);
+    if (!STEPS.includes(by)) wrong(`\`${by}\` is no \`roundingIncrement\``);
     s.roundingMode = pick(o, 'roundingMode', 'ceil floor expand trunc halfCeil halfFloor halfExpand halfTrunc halfEven', 'halfExpand');
-    for (const [k, v] of ROUNDING) { s[k] = v; if (o[k] !== undefined && String(o[k]) !== String(v)) n.missing(`\`${k}\` (${o[k]})`); }
-    if (c !== undefined || d !== undefined) { a = b = undefined; c = count(c, 1, 21, 1); d = count(d, c, 21, 21); }
-    else if (a !== undefined || b !== undefined || s.notation !== 'compact') { a = count(a, 0, 100); b = count(b, 0, 100); a ??= Math.min(low, b ?? low); b ??= Math.max(high, a); if (a > b) wrong('fewer digits at most than at least'); }
-    else { a = b = 0; c = 1; d = 2; s.roundingPriority = 'morePrecision'; }
+    const by2 = s.roundingPriority = pick(o, 'roundingPriority', 'auto morePrecision lessPrecision', 'auto'), told = c !== undefined || d !== undefined, both = by2 !== 'auto';
+    s.trailingZeroDisplay = pick(o, 'trailingZeroDisplay', 'auto stripIfInteger', 'auto');
+    if (by !== 1) high = low;
+    const [e, f] = [a, b]; a = b = undefined;
+    if (told || both) { c = count(c, 1, 21, 1); d = count(d, c, 21, 21); }
+    if (both || !told && (e !== undefined || f !== undefined || s.notation !== 'compact')) { a = count(e, 0, 100); b = count(f, 0, 100); a ??= Math.min(low, b ?? low); b ??= Math.max(high, a); if (a > b) wrong('fewer digits at most than at least'); }
+    else if (!told) { a = b = 0; c = 1; d = 2; s.roundingPriority = 'morePrecision'; }
+    if (by !== 1) { if (told || both || s.roundingPriority !== 'auto') refuse('a `roundingIncrement` goes with digits behind the point only'); if (a !== b) wrong('a `roundingIncrement` needs as many digits at least as at most'); }
     [a, b, c, d].forEach((v, k) => { if (v !== undefined) s[DIGITS[k]] = v; });
   }
   // Rounded as `s` asks: the digits before and after the point, and how many there are before it.
   function rounded(s, x) {
-    const [a, b, c, d] = DIGITS.map(k => s[k]), top = size(x), sig = d !== undefined && (b === undefined || top <= d), y = cut(x, sig ? top - d : -b, s.roundingMode), least = sig ? Math.max(0, c - size(y)) : a;
+    const [a, b, c, d] = DIGITS.map(k => s[k]), top = size(x), sig = d !== undefined && (b === undefined || top - d <= -b === (s.roundingPriority !== 'lessPrecision')), y = cut(x, sig ? top - d : -b, s.roundingMode, s.roundingIncrement), least = sig ? Math.max(0, c - size(y)) : a;
     const all = (y.e > 0 && y.s !== '0' ? y.s + '0'.repeat(y.e) : y.s).padStart(1 - y.e, '0'), at = all.length + Math.min(y.e, 0);
-    return { i: all.slice(0, at).padStart(s.minimumIntegerDigits, '0'), f: all.slice(at).replace(/0+$/, '').padEnd(least, '0'), size: y.s === '0' ? 0 : size(y) };
+    const f = all.slice(at).replace(/0+$/, '');
+    return { i: all.slice(0, at).padStart(s.minimumIntegerDigits, '0'), f: f || s.trailingZeroDisplay !== 'stripIfInteger' ? f.padEnd(least, '0') : '', size: y.s === '0' ? 0 : size(y) };
   }
   function plural(L, { i, f }, ordinal) {
     const k = +i;
@@ -166,12 +180,15 @@ function makeSpeech() {
     s.signDisplay = pick(o, 'signDisplay', 'auto never always exceptZero negative', 'auto');
     return s;
   }
+  // The names a unit has in Britain where those are others.
+  const BRITISH = new Map(words('kilometer:km centimeter:cm millimeter:mm meter:m liter:l milliliter:ml hour:hr/hrs:h minute:min/mins:m second:sec/secs:s fahrenheit:!°F:°F:degree_Fahrenheit/degrees_Fahrenheit gallon:US_gal:USgal:US_gallon/US_gallons fluid-ounce:US_fl_oz:US_fl_oz:US_fluid_ounce/US_fluid_ounces percent:!%:%:per_cent/per_cent pound:lb:lb stone:st:st:stone/stone mile-scandinavian:smi:smi:Scandinavian_mile/Scandinavian_miles')
+    .map(w => { const [k, a, b, c] = w.replace(/_/g, ' ').split(':'), long = k.replace(/er$/, x => /(met|lit)er$/.test(k) ? 're' : x); return [k, { short: a, narrow: '!' + (b ?? a), long: c ?? `${long}/${long}s` }]; }));
   // What comes after a number for one and for more of a unit.
   function measured(L, unit, wide, tag) {
-    const [one, per] = unit.split('-per-'), named = (u, w) => MEASURES.get(u)[w].split('/'), long = wide === 'long';
+    const [one, per] = unit.split('-per-'), named = (u, w) => (L === GB && BRITISH.get(u) || MEASURES.get(u))[w].split('/'), long = wide === 'long';
     if (!english(L) && !(wide === 'short' && /^((kilo|centi|milli)?(gram|meter)|(kilo|mega|giga)byte|percent)$/.test(unit))) n.missing(`the unit \`${unit}\` (${wide}) in \`${tag}\``);
     const tail = !per ? '' : long ? ` per ${named(per, wide)[0]}` : '/' + (per === 'minute' ? 'min' : /^(second|hour|day|week|month|year)$/.test(per) ? per[0] : named(per, 'short')[0]);
-    const whole = long ? undefined : { 'mile-per-hour': 'mph', 'mile-per-gallon': 'mpg' }[unit], [a, b = a] = whole ? [(wide === 'narrow' ? '!' : '') + whole] : named(one, wide);
+    const whole = long ? undefined : { 'mile-per-hour': 'mph', 'mile-per-gallon': L !== GB ? 'mpg' : wide === 'narrow' ? 'mpgUS' : 'mpg US' }[unit], [a, b = a] = whole ? [(wide === 'narrow' ? '!' : '') + whole] : named(one, wide);
     return [a, b].map(t => (t[0] === '!' ? t.slice(1) : (L === fr ? '\u202f' : ' ') + t) + (whole ? '' : tail));
   }
   // The number itself as `[type, value]`s, and what the text around it depends on.
@@ -329,14 +346,14 @@ function makeSpeech() {
   function klass(name, free, begin, methods) {
     const C = { [name]: function (l, o) { if (!new.target && !free) refuse(`\`Intl.${name}\` goes with \`new\``); return define(new.target ? this : make(C.prototype), INSIDE, { value: [C, begin(l, o)] }); } }[name];
     const mine = x => x !== null && typeof x === 'object' && x[INSIDE]?.[0] === C ? x[INSIDE][1] : refuse(`this is not an \`Intl.${name}\``);
-    define(C, 'length', { value: 0 }); define(C, 'prototype', { writable: false });
+    define(C, 'length', { value: name === 'DisplayNames' ? 2 : 0 }); define(C, 'prototype', { writable: false });
     for (const [k, f] of Object.entries(methods)) {
       const length = { value: f.length - 1 };
       // `format` and `compare` can be passed on by themselves.
       if (k === 'format' && free || k === 'compare') define(C.prototype, k, { get: define(function () { const s = mine(this); return s.own ??= define(define((...a) => f(s, ...a), 'length', length), 'name', { value: '' }); }, 'name', { value: 'get ' + k }), configurable: true });
       else hang(C.prototype, k, define({ [k](...a) { return f(mine(this), ...a); } }[k], 'length', length));
     }
-    hang(C, 'supportedLocalesOf', { supportedLocalesOf(l, o) { l = listOf(l); matcher(asked(o)); return l.filter(t => name === 'RelativeTimeFormat' ? /^en\b/.test(t) : nearest(t)); } }.supportedLocalesOf);
+    hang(C, 'supportedLocalesOf', { supportedLocalesOf(l, o = undefined) { l = listOf(l); matcher(asked(o)); return l.filter(t => name === 'RelativeTimeFormat' ? /^en\b/.test(t) : nearest(t)); } }.supportedLocalesOf);
     tagged(C, `Intl.${name}`);
     hang(Intl, name, C);
   }
@@ -452,7 +469,135 @@ function makeSpeech() {
     if (s.granularity !== 'grapheme' && /^(ja|zh|th|lo|km|my)\b/.test(s.locale)) n.missing(`\`Intl.Segmenter\` for words in \`${s.locale}\``);
     return s;
   }, { segment(s, text) { text = String(text); const all = pieces(s, text); return { containing(at = 0) { return all.findLast(x => x.index <= at && at < text.length); }, [Symbol.iterator]: () => all.values() }; }, resolvedOptions: s => show(s, 'locale granularity') });
-  for (const k of words('DisplayNames DurationFormat supportedValuesOf')) define(Intl, k, { get() { n.missing(`\`Intl.${k}\``); }, set(value) { hang(Intl, k, value); }, configurable: true });
+  // Names in English, read when somebody first asks.
+  let known;
+  const namesOf = kind => { known ??= namesInEnglish(); const t = known[kind]; if (typeof t !== 'string') return t; const by = kind === 'language' || kind === 'briefLanguage' ? /^([a-z]{2,3})([^]*)$/ : /^(\S+) ([^]*)$/; return known[kind] = new Map(t.split('|').map(x => by.exec(x).slice(1))); };
+  const CODES = { language: /^(?:[a-z]{2,3}|[a-z]{5,8})(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*$/i, region: /^(?:[a-z]{2}|\d{3})$/i, script: /^[a-z]{4}$/i, currency: /^[a-z]{3}$/i, calendar: /^[a-z\d]{3,8}(?:-[a-z\d]{3,8})*$/i };
+  function languageName(code, brief, dialect, strict) {
+    const [, l, script, region, more] = /^([a-z]+)(?:-([A-Z][a-z]{3}))?(?:-([A-Z]{2}|\d{3})(?=-|$))?(.*)$/.exec(code), plain = k => (brief ? namesOf('briefLanguage').get(k) : undefined) ?? namesOf('language').get(k), placed = k => (brief ? namesOf('briefDialect').get(k) : undefined) ?? namesOf('dialect').get(k);
+    let name, rest = [script, region];
+    if (dialect && (name = placed([l, script, region].filter(Boolean).join('-')))) rest = [];
+    const known = (v, code) => v ?? (strict ? undefined : code);
+    name ??= known(plain(l), l);
+    if (!name) return;
+    const inside = [];
+    if (rest[0]) inside.push(known(namesOf('script').get(rest[0]), rest[0]));
+    if (rest[1]) inside.push(known(regionName(rest[1], brief), rest[1]));
+    for (const v of more.split('-').slice(1)) inside.push(known(namesOf('variant').get(v.toLowerCase()), v.toUpperCase()));
+    if (inside.includes(undefined)) return;
+    return inside.length ? `${name.replace(/\((.*)\)$/, '[$1]')} (${inside.map(x => x.replace(/\((.*)\)/, '[$1]')).join(', ')})` : name;
+  }
+  const regionName = (k, brief) => (brief ? namesOf('briefRegion').get(k) : undefined) ?? namesOf('region').get(k);
+  klass('DisplayNames', false, (l, o) => {
+    l = listOf(l);
+    if (o === undefined) refuse('`Intl.DisplayNames` has to be told the `type` of names');
+    o = asked(o);
+    const { L, tag } = settle(l, o), s = { locale: tag, style: pick(o, 'style', 'narrow short long', 'long'), type: pick(o, 'type', 'language region script currency calendar dateTimeField') };
+    if (s.type === undefined) refuse('`Intl.DisplayNames` has to be told the `type` of names');
+    s.fallback = pick(o, 'fallback', 'code none', 'code');
+    const how = pick(o, 'languageDisplay', 'dialect standard', 'dialect');
+    if (s.type === 'language') s.languageDisplay = how;
+    if (!english(L)) n.missing(`\`Intl.DisplayNames\` in \`${tag}\` (the names are the English ones)`);
+    return s;
+  }, {
+    of(s, code) {
+      code = String(code);
+      const { type } = s, brief = s.style !== 'long';
+      let name;
+      if (type === 'dateTimeField') { const t = namesOf(type), at = words(t.keys).indexOf(code); if (at < 0) wrong(`\`${code}\` is no part of a date`); return t[s.style].split('|')[at]; }
+      if (!CODES[type].test(code)) wrong(`\`${code}\` is no ${type}`);
+      if (type === 'language') name = languageName(code = tidy(code), brief, s.languageDisplay === 'dialect', s.fallback === 'none');
+      else if (type === 'region') name = regionName(code = code.toUpperCase(), brief);
+      else name = namesOf(type).get(code = type === 'script' ? code[0].toUpperCase() + code.slice(1).toLowerCase() : type === 'currency' ? code.toUpperCase() : code.toLowerCase());
+      return name ?? (s.fallback === 'code' ? code : undefined);
+    },
+    resolvedOptions: s => show(s, 'locale style type fallback languageDisplay'),
+  });
+  // Lengths of time. The parts below a second go with the seconds as a fraction when they have no style of their own.
+  const SPANS = words('years months weeks days hours minutes seconds milliseconds microseconds nanoseconds'), CLOCK = x => x === 'numeric' || x === '2-digit';
+  klass('DurationFormat', false, (l, o) => {
+    l = listOf(l); if (o !== undefined && (o === null || typeof o !== 'object' && typeof o !== 'function')) refuse('options are an object');
+    o = asked(o);
+    const { tag, ext } = settle(l, o), set = pick(o, 'numberingSystem') ?? ext('nu'); if (set !== undefined && !/^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i.test(set)) wrong(`\`${set}\` is no way to write numbers`);
+    usualOnly(set, 'latn', 'digits of');
+    const s = { locale: tag, numberingSystem: 'latn', style: pick(o, 'style', 'long short narrow digital', 'short') }, digital = s.style === 'digital';
+    let last = '';
+    SPANS.forEach((k, i) => {
+      let style = pick(o, k, 'long short narrow' + (i > 3 ? ' numeric' : '') + (i > 3 && i < 7 ? ' 2-digit' : '')), show = 'always';
+      if (style === undefined) {
+        if (digital) { if (i < 4 || i > 6) show = 'auto'; style = i < 4 ? 'short' : 'numeric'; }
+        else if (last === 'fractional' || CLOCK(last)) { if (i !== 5 && i !== 6) show = 'auto'; style = 'numeric'; }
+        else { show = 'auto'; style = s.style; }
+      }
+      if (style === 'numeric' && i > 6) { style = 'fractional'; show = 'auto'; }
+      show = pick(o, k + 'Display', 'auto always', show);
+      if (show === 'always' && style === 'fractional' || last === 'fractional' && style !== 'fractional' || CLOCK(last) && style !== 'fractional' && !CLOCK(style)) wrong(`\`${k}\` cannot be written like that behind what is before it`);
+      if ((i === 5 || i === 6) && CLOCK(last)) style = '2-digit';
+      s[k] = style; s[k + 'Display'] = show;
+      if (i > 3) last = style;
+    });
+    const f = count(o.fractionalDigits, 0, 9); if (f !== undefined) s.fractionalDigits = f;
+    return s;
+  }, {
+    format: (s, d) => textOf(durationParts(s, d)),
+    formatToParts: (s, d) => durationParts(s, d).map(x => ({ ...x })),
+    resolvedOptions: s => { const o = show(s, `locale numberingSystem style ${SPANS.map(k => `${k} ${k}Display`).join(' ')} fractionalDigits`); for (const k of SPANS) if (o[k] === 'fractional') o[k] = 'numeric'; return o; },
+  });
+  function spansOf(d) {
+    const out = {};
+    if (typeof d === 'string') {
+      const m = /^([+-])?P(?!$)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?!$)(?:(\d+)(?:[.,](\d{1,9})(?=H$))?H)?(?:(\d+)(?:[.,](\d{1,9})(?=M$))?M)?(?:(\d+)(?:[.,](\d{1,9}))?S)?)?$/i.exec(d);
+      if (!m) wrong(`\`${d}\` is no length of time`);
+      const by = m[1] === '-' ? -1 : 1, part = (x, size) => Math.round(+('0.' + (x ?? 0)) * size);
+      let small = part(m[7], 36e11) + part(m[9], 6e10) + part(m[11], 1e9);
+      const [mins, secs] = [Math.floor(small / 6e10), Math.floor(small % 6e10 / 1e9)];
+      [m[2], m[3], m[4], m[5], m[6], +(m[8] ?? 0) + mins, +(m[10] ?? 0) + secs, Math.floor(small % 1e9 / 1e6), Math.floor(small % 1e6 / 1e3), small % 1e3].forEach((v, i) => { out[SPANS[i]] = by * +(v ?? 0) + 0; });
+    } else {
+      if (d === null || typeof d !== 'object' && typeof d !== 'function') refuse('a length of time is an object or a text');
+      let some = false;
+      for (const k of [...SPANS].sort()) { let v = d[k]; if (v !== undefined) { some = true; v = Number(v); if (!Number.isInteger(v)) wrong(`\`${k}\` has to be a whole number`); } out[k] = (v ?? 0) + 0; }
+      if (!some) refuse('a length of time needs at least one part');
+    }
+    const all = SPANS.map(k => out[k]);
+    if (all.some(v => v < 0) && all.some(v => v > 0)) wrong('the parts of a length of time go the same way');
+    if (all.slice(0, 3).some(v => Math.abs(v) >= 2 ** 32)) wrong('that is too long');
+    const whole = [86400n, 3600n, 60n, 1n].reduce((t, by, i) => t + BigInt(all[3 + i]) * by * 1000000000n, 0n) + BigInt(all[7]) * 1000000n + BigInt(all[8]) * 1000n + BigInt(all[9]);
+    if ((whole < 0n ? -whole : whole) >= 2n ** 53n * 1000000000n) wrong('that is too long');
+    out.back = all.some(v => v < 0);
+    return out;
+  }
+  // The value of a part with all below it as a fraction, as a text, since a number would round it.
+  function withRest(d, i) {
+    let v = 0n; for (let k = i; k < 10; k++) v = v * (k > i ? 1000n : 1n) + BigInt(d[SPANS[k]]);
+    const long = 3 * (9 - i), t = String(v < 0n ? -v : v).padStart(long + 1, '0');
+    return (v < 0n ? '-' : '') + (long ? t.slice(0, -long) + '.' + t.slice(-long) : t);
+  }
+  function durationParts(s, d) {
+    d = spansOf(d);
+    const rows = [], fine = { minimumFractionDigits: s.fractionalDigits ?? 0, maximumFractionDigits: s.fractionalDigits ?? 9, roundingMode: 'trunc' };
+    let sign = true;
+    const none = v => typeof v === 'string' ? !/[1-9]/.test(v) : v === 0;
+    const put = (v, o, k) => { if (sign) { sign = false; if (none(v) && d.back) v = typeof v === 'string' ? '-' + v.replace('-', '') : -0; } else o.signDisplay = 'never'; return partsOf(numberParts(newNumbers(s.locale, o), v), { unit: k.slice(0, -1) }); };
+    for (let i = 0; i < 10; i++) {
+      const k = SPANS[i], style = s[k], own = s[k + 'Display'], loose = i > 5 && i < 9 && s[SPANS[i + 1]] === 'fractional', v = loose ? withRest(d, i) : d[k];
+      if (CLOCK(style)) {
+        const told = j => { const u = SPANS[j], x = j === 6 && s.milliseconds === 'fractional' ? withRest(d, 6) : d[u]; return [u, x, !none(x) || s[u + 'Display'] !== 'auto']; };
+        const h = i === 4 ? told(4) : [, , false], sec = told(6), m = i < 6 ? told(5) : [, , false];
+        if (h[2] && sec[2]) m[2] = true;
+        const row = [];
+        for (const [u, x, shown] of [h, m, sec]) if (shown) { if (row.length) row.push({ type: 'literal', value: ':' }); row.push(...put(x, { useGrouping: false, ...(s[u] === '2-digit' && { minimumIntegerDigits: 2 }), ...(u === 'seconds' && fine) }, u)); }
+        if (row.length) rows.push(row);
+        break;
+      }
+      if (own === 'always' || !none(v)) rows.push(put(v, { style: 'unit', unit: k.slice(0, -1), unitDisplay: style, ...(loose && fine) }, k));
+      if (loose) break;
+    }
+    const out = []; let at = 0;
+    for (const x of new Intl.ListFormat(s.locale, { type: 'unit', style: s.style === 'digital' ? 'short' : s.style }).formatToParts(rows.map(String))) if (x.type === 'element') out.push(...rows[at++]); else out.push({ type: 'literal', value: x.value });
+    return out;
+  }
+  const VALUES = { calendar: () => ['gregory'], collation: () => [], currency: () => [...namesOf('currency').keys()], numberingSystem: () => ['latn'], timeZone: () => ['UTC'], unit: () => [...MEASURES.keys()] };
+  hang(Intl, 'supportedValuesOf', { supportedValuesOf(key) { key = String(key); return Object.hasOwn(VALUES, key) ? VALUES[key]().sort() : wrong(`\`${key}\` is nothing to list`); } }.supportedValuesOf);
   define(Intl, Symbol.toStringTag, { value: 'Intl', configurable: true });
 
   // Numbers and dates without options come by the thousand, so what writes them is kept.
