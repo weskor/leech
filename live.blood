@@ -410,6 +410,7 @@ pub fn App.run(mut me: App, now: f64) -> f64 {
         for w in 0..me.e.host.panes.len() { if me.e.host.panes[w].open && me.e.host.panes[w].runs && me.act_in(w.to_u16(), "isDue", []) == .Bool(true) { again = true } }
         if !again { break }
     }
+    turn_to(mut me.e.host, 0)
     next
 }
 
@@ -467,16 +468,79 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
 
 /// The pointer: `kind` is `move`, `down`, `up` or `leave`, the place is in the window, `button` is 0 for the left one, 1 for the middle, 2 for the
 /// right, and `mods` adds up 1 for control, 2 for shift, 4 for alt and 8 for the key with the logo.
-pub fn App.pointer(mut me: App, kind: str, x: f64, y: f64, button: u32, mods: u32) { let k: leech.js.Val = me.e.heap.text(kind); let _ = me.act("pointer", [k, .Num(x), .Num(y), .Num(button.to_f64()), .Num(mods.to_f64())]) }
-pub fn App.wheel(mut me: App, x: f64, y: f64, dx: f64, dy: f64, mods: u32) { let _ = me.act("wheel", [.Num(x), .Num(y), .Num(dx), .Num(dy), .Num(mods.to_f64())]) }
+pub fn App.pointer(mut me: App, kind: str, x: f64, y: f64, button: u32, mods: u32) {
+    if me.e.host.panes.len() > 1 { me.pointer_in(kind, x, y, button, mods); return }
+    me.point(0, kind, [x, y], button, mods)
+}
+priv fn App.point(mut me: App, w: u16, kind: str, at: [f64; 2], button: u32, mods: u32) {
+    let k: leech.js.Val = me.e.heap.text(kind)
+    let _ = me.act_in(w, "pointer", [k, .Num(at[0]), .Num(at[1]), .Num(button.to_f64()), .Num(mods.to_f64())])
+}
+/// With frames: it goes to the innermost page at that place, or to the one a button went down in. Those around it only see that it is over the frame.
+@inline(never)
+priv fn App.pointer_in(mut me: App, kind: str, x: f64, y: f64, button: u32, mods: u32) {
+    me.ready()
+    let way: Vec<(u16, [f64; 2])> = way_to(mut me.e.host, x, y, me.e.host.pressed_in)
+    let (w, at): (u16, [f64; 2]) = way[way.len() - 1]
+    let was: u16 = me.e.host.over_in
+    let gone: bool = kind == "leave"
+    if was != w || gone {
+        let old: u16 = was
+        while old != 0 {
+            let still: bool = false
+            for p in way { if p.0 == old && !gone { still = true } }
+            let up: u16 = me.e.host.panes[old.to_u64()].up
+            if !still { me.point(old, "leave", at, button, mods) }
+            old = up
+        }
+        if gone { me.e.host.over_in = 0; me.e.host.pressed_in = .None; me.point(0, "leave", [x, y], button, mods); turn_to(mut me.e.host, 0); return }
+        me.e.host.over_in = w
+        for p in way { if p.0 != w { me.point(p.0, "enter", p.1, button, mods) } }
+    }
+    if me.wakes(w) {
+        if kind == "down" { me.e.host.pressed_in = .Some(w) }
+        me.point(w, kind, at, button, mods)
+    }
+    if kind == "up" { me.e.host.pressed_in = .None }
+    turn_to(mut me.e.host, 0)
+}
+/// Has window `w` ready to hear something: false when it was closed meanwhile.
+priv fn App.wakes(mut me: App, w: u16) -> bool {
+    if !me.e.host.panes[w.to_u64()].open { return false }
+    me.e.fuel = FUEL
+    let ok: bool = true
+    give_realm(mut me.e, w) catch { _ => { ok = false } }
+    ok
+}
+pub fn App.wheel(mut me: App, x: f64, y: f64, dx: f64, dy: f64, mods: u32) {
+    if me.e.host.panes.len() < 2 { let _ = me.act("wheel", [.Num(x), .Num(y), .Num(dx), .Num(dy), .Num(mods.to_f64())]); return }
+    me.ready()
+    let way: Vec<(u16, [f64; 2])> = way_to(mut me.e.host, x, y, .None)
+    let first: bool = true
+    // Where nothing is left to scroll the page around it goes on, which hears nothing of the wheel.
+    while way.len() > 0 {
+        let (w, at): (u16, [f64; 2]) = way[way.len() - 1]
+        way.truncate(way.len() - 1)
+        if !me.wakes(w) { continue }
+        let fixed: bool = w != 0 && lower(me.e.host.doc.attr(me.e.host.panes[w.to_u64()].holder, "scrolling") ?? "") is "no" | "off"
+        if me.act_in(w, "wheel", [.Num(at[0]), .Num(at[1]), .Num(dx), .Num(dy), .Num(mods.to_f64()), .Bool(!first), .Bool(fixed)]) == .Bool(true) { break }
+        first = false
+    }
+    turn_to(mut me.e.host, 0)
+}
 
 /// A key: `kind` is `down` or `up`, `key` and `code` as in `KeyboardEvent`. True when the page did something with it.
 pub fn App.key(mut me: App, kind: str, key: str, code: str, mods: u32, again: bool) -> bool {
     let (a, b, c): (leech.js.Val, leech.js.Val, leech.js.Val) = (me.e.heap.text(kind), me.e.heap.text(key), me.e.heap.text(code))
-    me.act("key", [a, b, c, .Num(mods.to_f64()), .Bool(again)]) == .Bool(true)
+    let w: u16 = me.typed_in()
+    let did: bool = me.act_in(w, "key", [a, b, c, .Num(mods.to_f64()), .Bool(again)]) == .Bool(true)
+    turn_to(mut me.e.host, 0)
+    did
 }
 /// Text that is put in at once where someone types: pasted, or put together from more than one key.
-pub fn App.text(mut me: App, s: str) -> bool { let v: leech.js.Val = me.e.heap.text(s); me.act("text", [v]) == .Bool(true) }
+pub fn App.text(mut me: App, s: str) -> bool { let v: leech.js.Val = me.e.heap.text(s); let w: u16 = me.typed_in(); let did: bool = me.act_in(w, "text", [v]) == .Bool(true); turn_to(mut me.e.host, 0); did }
+/// The window that has the keys.
+priv fn App.typed_in(me: App) -> u16 { let w: u16 = me.e.host.typed_in; if w != 0 && me.e.host.panes[w.to_u64()].open && me.e.host.panes[w.to_u64()].runs { w } else { 0 } }
 
 pub fn App.resize(mut me: App, w: f64, h: f64) -> bool {
     turn_to(mut me.e.host, 0)

@@ -100,6 +100,8 @@ function pointer(kind, x, y, button, mods) {
   const found = n.at(x, y) ?? document.documentElement;
   if (!found) return;
   hover(found, o);
+  // It went on to a frame in here.
+  if (kind === 'enter') return;
   const at = captured && captured.isConnected ? captured : found;
   if (kind === 'move') { mouse(at, 'pointermove', { ...o, ...POINTER, button: -1 }, PointerEvent); mouse(at, 'mousemove', o); if (pressed && last.buttons & 1) drag(at, x); return; }
   if (kind === 'down') {
@@ -134,10 +136,13 @@ function pointer(kind, x, y, button, mods) {
 }
 function drag(at, x) { const f = pressed && pressed.at; if (!f || f.localName !== 'input' || n.type(f) !== 'range' || n.off(f)) return; const r = f.getBoundingClientRect(), lo = +f.min || 0, hi = f.max === '' ? 100 : +f.max, was = f.value; if (!typedAt.has(f)) typedAt.set(f, was); f.value = String(lo + (hi - lo) * Math.min(1, Math.max(0, (x - r.left - 8) / Math.max(1, r.width - 16)))); if (f.value !== was) fire(f, 'input', { bubbles: true, composed: true }); }
 function putCaret(at, x, y, count) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return picked(at, 0, v.length); if (count === 2) { let a = k, b = k; while (a > 0 && /[\p{L}\p{N}_]/u.test(v[a - 1])) a--; while (b < v.length && /[\p{L}\p{N}_]/u.test(v[b])) b++; return picked(at, a, b); } picked(at, k, k); }
-function wheel(x, y, dx, dy, mods) {
+// `quiet` is when a frame in here had nothing left to scroll, `fixed` when this page does not scroll by hand.
+function wheel(x, y, dx, dy, mods, quiet, fixed) {
   const at = n.at(x, y) ?? document.documentElement;
-  if (!at || !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
+  if (!at) return true;
+  if (!quiet && !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
   for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = z.scrollTop, b = z.scrollLeft; scrollBox(z, b + dx, a + dy); if (z.scrollTop !== a || z.scrollLeft !== b) return true; }
+  if (fixed) return false;
   const was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
   // At its end the page around a frame goes on.
