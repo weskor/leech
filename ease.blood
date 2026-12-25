@@ -1,0 +1,147 @@
+/// The ways something can go from its start to its end: `ease`, `cubic-bezier()`, `steps()` and `linear()`.
+namespace leech
+
+enum Ease {
+    Line,
+    /// Two points that steer a curve from corner to corner.
+    Bend([f64; 4]),
+    /// So many steps, and whether there is one at the start and one at the end.
+    Steps { n: f64, first: bool, last: bool },
+    /// Straight pieces between points: how far in time, and what comes out.
+    Points(Vec<[f64; 2]>),
+}
+
+/// None for what is no easing function.
+priv fn read_ease(v: str) -> Option<Ease> {
+    let w: str = lower(v.trim())
+    match w {
+        "linear" => return .Some(.Line),
+        "ease" => return .Some(.Bend([0.25, 0.1, 0.25, 1.0])),
+        "ease-in" => return .Some(.Bend([0.42, 0.0, 1.0, 1.0])),
+        "ease-out" => return .Some(.Bend([0.0, 0.0, 0.58, 1.0])),
+        "ease-in-out" => return .Some(.Bend([0.42, 0.0, 0.58, 1.0])),
+        "step-start" => return .Some(.Steps { n: 1.0, first: true, last: false }),
+        "step-end" => return .Some(.Steps { n: 1.0, first: false, last: true }),
+        _ => {},
+    }
+    let .Some((name, arg)) = call(w) else { return .None }
+    let a: Vec<str> = split_plain(arg, ',')
+    let c: Around = Around {}
+    if name == "cubic-bezier" {
+        let p: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        if a.len() != 4 { return .None }
+        for k in 0..4 { let .Some(n) = plain(a[k], c) else { return .None }; p[k] = n }
+        // What was calculated is brought within the limits.
+        for k in [0u64, 2] { if p[k] < 0.0 || p[k] > 1.0 { if !a[k].contains("(") { return .None }; p[k] = std.f64.clamp(p[k], 0.0, 1.0) } }
+        return .Some(.Bend(p))
+    }
+    if name == "steps" {
+        if a.len() < 1 || a.len() > 2 { return .None }
+        let .Some(x) = plain(a[0], c) else { return .None }
+        if x != std.f64.floor(x) && !a[0].contains("(") { return .None }
+        let n: i64 = std.f64.floor(std.f64.clamp(x, -1e6, 1e6) + 0.5).to_i64()
+        let how: str = if a.len() == 2 { a[1].trim().clone() } else { "end" }
+        if !(how is "start" | "end" | "jump-start" | "jump-end" | "jump-none" | "jump-both") { return .None }
+        let least: i64 = if how == "jump-none" { 2 } else { 1 }
+        if n < least { if !a[0].contains("(") { return .None }; n = least }
+        return .Some(.Steps { n: n.to_f64(), first: how is "start" | "jump-start" | "jump-both", last: how is "end" | "jump-end" | "jump-both" })
+    }
+    if name != "linear" || a.len() == 0 { return .None }
+    let list: Vec<[f64; 2]> = []
+    let open: Vec<bool> = []
+    for one in a {
+        let (out, at): (Option<f64>, Vec<f64>) = (.None, [])
+        let parts: Vec<str> = split_top(one, ' ')
+        for i in 0..parts.len() {
+            let t: str = parts[i].clone()
+            // Two places stand next to each other.
+            if i == 1 && parts.len() == 3 && plain(t, c) is .Some(_) { return .None }
+            if plain(t, c) is .Some(x) { if out is .Some(_) { return .None }; out = .Some(x) }
+            else if num(t, c) is .Some(x) && x.kind == .Length && x.v == 0.0 && !x.cut && t != "0" { at.push(x.pct / 100.0) } else { return .None }
+        }
+        let .Some(y) = out else { return .None }
+        if at.len() > 2 { return .None }
+        if at.len() == 0 { list.push([0.0, y]); open.push(true) }
+        for x in at { list.push([x, y]); open.push(false) }
+    }
+    let end: u64 = list.len() - 1
+    if open[0] { list[0] = [0.0, list[0][1]]; open[0] = false }
+    if a.len() == 1 { return .None }
+    if open[end] { list[end] = [std.f64.max(1.0, list[0][0]), list[end][1]]; open[end] = false }
+    let most: f64 = list[0][0]
+    for k in 0..list.len() { if !open[k] { most = std.f64.max(most, list[k][0]); list[k] = [most, list[k][1]] } }
+    // Those without a place of their own stand at even distances.
+    let k: u64 = 1
+    while k < list.len() {
+        if !open[k] { k += 1; continue }
+        let to: u64 = k
+        while open[to] { to += 1 }
+        let (from, step): (f64, f64) = (list[k - 1][0], (list[to][0] - list[k - 1][0]) / (to - k + 1).to_f64())
+        for j in k..to { list[j] = [from + step * (j - k + 1).to_f64(), list[j][1]] }
+        k = to
+    }
+    .Some(.Points(list))
+}
+
+priv fn ease_bend(a: f64, b: f64, s: f64) -> f64 { ((1.0 - 3.0 * b + 3.0 * a) * s + (3.0 * b - 6.0 * a)) * s * s + 3.0 * a * s }
+priv fn ease_way(a: f64, b: f64, s: f64) -> f64 { 3.0 * (1.0 - 3.0 * b + 3.0 * a) * s * s + 2.0 * (3.0 * b - 6.0 * a) * s + 3.0 * a }
+
+/// What comes out at `t`. `early` is before the start of what moves, where a step that is right there was not taken yet.
+fn Ease.along(e: Ease, t: f64, early: bool) -> f64 {
+    match e {
+        .Line => t,
+        .Bend(p) => {
+            if p[0] == p[1] && p[2] == p[3] { return t }
+            // Beyond the ends it goes straight on.
+            if t < 0.0 { return if p[0] > 0.0 { t * p[1] / p[0] } else if p[1] == 0.0 && p[2] > 0.0 { t * p[3] / p[2] } else { 0.0 } }
+            if t > 1.0 { return if p[2] < 1.0 { 1.0 + (t - 1.0) * (p[3] - 1.0) / (p[2] - 1.0) } else if p[3] == 1.0 && p[0] < 1.0 { 1.0 + (t - 1.0) * (p[1] - 1.0) / (p[0] - 1.0) } else { 1.0 } }
+            if t == 0.0 || t == 1.0 { return t }
+            let s: f64 = t
+            for _ in 0..8 {
+                let off: f64 = ease_bend(p[0], p[2], s) - t
+                if off.abs() < 1e-9 { return ease_bend(p[1], p[3], s) }
+                let way: f64 = ease_way(p[0], p[2], s)
+                if way.abs() < 1e-6 { break }
+                s -= off / way
+            }
+            let (lo, hi): (f64, f64) = (0.0, 1.0)
+            for _ in 0..50 { s = (lo + hi) / 2.0; if ease_bend(p[0], p[2], s) < t { lo = s } else { hi = s } }
+            ease_bend(p[1], p[3], s)
+        },
+        .Steps { n, first, last } => {
+            let k: f64 = std.f64.floor(t * n + 1e-12)
+            if first { k += 1.0 }
+            if early && std.f64.floor(t * n) == t * n { k -= 1.0 }
+            let all: f64 = if first && last { n + 1.0 } else if first || last { n } else { n - 1.0 }
+            if t >= 0.0 && k < 0.0 { k = 0.0 }
+            if t <= 1.0 && k > all { k = all }
+            k / all
+        },
+        .Points(l) => {
+            if l.len() == 1 { return l[0][1] }
+            let k: u64 = 0
+            while k + 2 < l.len() && l[k + 1][0] <= t { k += 1 }
+            let (a, b): ([f64; 2], [f64; 2]) = (l[k], l[k + 1])
+            if a[0] == b[0] { return if t < a[0] { a[1] } else { b[1] } }
+            a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0])
+        },
+    }
+}
+
+/// A number with at most six digits behind the point.
+priv fn round_f(v: f64) -> str { let k: f64 = std.f64.round(std.f64.clamp(v, -1e12, 1e12) * 1e6) / 1e6; if k == std.f64.floor(k) { "${k.to_i64()}" } else { "$k" } }
+
+/// As browsers write it.
+priv fn ease_text(v: str) -> Option<str> {
+    let w: str = lower(v.trim())
+    let .Some(e) = read_ease(w) else { return .None }
+    .Some(match e {
+        .Bend(p) => if w.contains("(") { "cubic-bezier(${round_f(p[0])}, ${round_f(p[1])}, ${round_f(p[2])}, ${round_f(p[3])})" } else { w },
+        .Steps { n, first, last } => {
+            let how: str = if first && last { ", jump-both" } else if !first && !last { ", jump-none" } else if last { "" } else if w.contains("jump") { ", jump-start" } else { ", start" }
+            "steps(${short(n)}$how)"
+        },
+        .Points(l) => "linear(${std.text.join(["${round_f(p[1])} ${round_f(p[0] * 100.0)}%" for p in l], ", ")})",
+        .Line => w,
+    })
+}

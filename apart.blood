@@ -1,0 +1,137 @@
+/// Transforms that have nothing in common, taken apart as matrices and put together somewhere in between, by the steps of the standard.
+namespace leech
+
+/// What a row of steps comes to for a box without a size, and how much further it shifts for each pixel the box is wide and high.
+priv struct Summed { m: [f64; 16], w: [f64; 3], h: [f64; 3], flat: bool }
+
+priv fn summed_moves(list: [Move]) -> Option<Summed> {
+    let (flat, open, near): (bool, bool, bool) = (true, false, false)
+    let all: Vec<Move> = []
+    for v in list {
+        if v is .Solid(_) | .Rise { .. } | .About { .. } | .Deep(_) | .Near(_) { flat = false }
+        if v is .Slide { .. } { open = true }
+        if v is .Near(_) { near = true }
+        if v is .Solid(k) && (k[3] != 0.0 || k[7] != 0.0 || k[11] != 0.0) { near = true }
+        for z in match v { .By { x, y } => [x, y], .Rise { x, y, .. } => [x, y], _ => [ZERO, ZERO] } { match z { .Len { pct, .. } => { if pct != 0.0 { open = true } }, _ => return .None } }
+        all.push(v)
+    }
+    // How far away something is cannot be told from its shift any more.
+    if near && open { return .None }
+    let s: Style = Style { moves: move all, pivot: [ZERO, ZERO] }
+    let m: [f64; 16] = whole_move(s, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    if !open { return .Some(Summed { m, w: [0.0, 0.0, 0.0], h: [0.0, 0.0, 0.0], flat }) }
+    let (a, b): ([f64; 16], [f64; 16]) = (whole_move(s, Rect { x: 0.0, y: 0.0, w: 1000.0, h: 0.0 }), whole_move(s, Rect { x: 0.0, y: 0.0, w: 0.0, h: 1000.0 }))
+    .Some(Summed { m, w: [(a[12] - m[12]) / 1000.0, (a[13] - m[13]) / 1000.0, (a[14] - m[14]) / 1000.0], h: [(b[12] - m[12]) / 1000.0, (b[13] - m[13]) / 1000.0, (b[14] - m[14]) / 1000.0], flat })
+}
+
+/// Puts a row of steps between two others in `out`.
+priv fn tails_met(mut out: Vec<Move>, a: [Move], b: [Move], m: Mix) -> bool {
+    let .Some(p) = summed_moves(a) else { return false }
+    let .Some(q) = summed_moves(b) else { return false }
+    let v: Move = .Turn(0.0)
+    if p.flat && q.flat {
+        let (x, y): ([f64; 6], [f64; 6]) = ([p.m[0], p.m[1], p.m[4], p.m[5], p.m[12], p.m[13]], [q.m[0], q.m[1], q.m[4], q.m[5], q.m[12], q.m[13]])
+        let .Some(z) = mixed_matrix(x, y, m) else { return false }
+        v = z
+    } else {
+        if m.over != 0 { return false }
+        let .Some(z) = mixed_solid(p.m, q.m, m) else { return false }
+        v = .Solid(z)
+    }
+    let none: [f64; 3] = [0.0, 0.0, 0.0]
+    if p.w != none || p.h != none || q.w != none || q.h != none {
+        let (w, h): ([f64; 3], [f64; 3]) = (none, none)
+        for k in 0..3 { w[k] = summed_up(p.w[k], q.w[k], m); h[k] = summed_up(p.h[k], q.h[k], m) }
+        out.push(.Slide { w, h })
+    }
+    out.push(v)
+    true
+}
+
+/// A transform in space, taken apart.
+priv struct Apart { shift: [f64; 3], scale: [f64; 3], skew: [f64; 3], far: [f64; 4], turn: [f64; 4] }
+
+priv fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+priv fn length3(a: [f64; 3]) -> f64 { std.f64.sqrt(dot3(a, a)) }
+priv fn less3(a: [f64; 3], b: [f64; 3], k: f64) -> [f64; 3] { [a[0] - b[0] * k, a[1] - b[1] * k, a[2] - b[2] * k] }
+priv fn over3(a: [f64; 3], k: f64) -> [f64; 3] { if k == 0.0 { a } else { [a[0] / k, a[1] / k, a[2] / k] } }
+priv fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+priv fn solid_apart(whole: [f64; 16]) -> Option<Apart> {
+    let m: [f64; 16] = whole
+    if m[15] == 0.0 || !m[15].is_finite() { return .None }
+    for k in 0..16 { m[k] = whole[k] / whole[15] }
+    let (a, b, c): ([f64; 3], [f64; 3], [f64; 3]) = ([m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]])
+    let shift: [f64; 3] = [m[12], m[13], m[14]]
+    let size: f64 = dot3(a, cross3(b, c))
+    if size == 0.0 || !size.is_finite() { return .None }
+    let far: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 {
+        // The row that does not go through the rest of the matrix.
+        let (p, q, r): ([f64; 3], [f64; 3], [f64; 3]) = (over3(cross3(b, c), size), over3(cross3(c, a), size), over3(cross3(a, b), size))
+        for k in 0..3 { far[k] = p[k] * m[3] + q[k] * m[7] + r[k] * m[11] }
+        far[3] = 1.0 - (shift[0] * far[0] + shift[1] * far[1] + shift[2] * far[2])
+    }
+    let (scale, skew): ([f64; 3], [f64; 3]) = ([length3(a), 0.0, 0.0], [0.0, 0.0, 0.0])
+    a = over3(a, scale[0])
+    skew[0] = dot3(a, b)
+    b = less3(b, a, skew[0])
+    scale[1] = length3(b)
+    b = over3(b, scale[1])
+    skew[0] = skew[0] / scale[1]
+    skew[1] = dot3(a, c)
+    c = less3(c, a, skew[1])
+    skew[2] = dot3(b, c)
+    c = less3(c, b, skew[2])
+    scale[2] = length3(c)
+    c = over3(c, scale[2])
+    skew[1] = skew[1] / scale[2]
+    skew[2] = skew[2] / scale[2]
+    if dot3(a, cross3(b, c)) < 0.0 {
+        // Of a flat one only one side is turned over, as for flat transforms among each other.
+        let level: bool = m[2] == 0.0 && m[6] == 0.0 && m[8] == 0.0 && m[9] == 0.0 && m[10] > 0.0
+        let way: [f64; 3] = if !level { [-1.0, -1.0, -1.0] } else if m[0] < m[5] { [-1.0, 1.0, 1.0] } else { [1.0, -1.0, 1.0] }
+        for k in 0..3 { scale[k] = scale[k] * way[k]; a[k] = a[k] * way[0]; b[k] = b[k] * way[1]; c[k] = c[k] * way[2] }
+        skew = [skew[0] * way[0] * way[1], skew[1] * way[0] * way[2], skew[2] * way[1] * way[2]]
+    }
+    let half: [f64; 4] = [1.0 + a[0] - b[1] - c[2], 1.0 - a[0] + b[1] - c[2], 1.0 - a[0] - b[1] + c[2], 1.0 + a[0] + b[1] + c[2]]
+    let turn: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4 { turn[k] = 0.5 * std.f64.sqrt(if half[k] > 1e-13 { half[k] } else { 0.0 }) }
+    if c[1] > b[2] { turn[0] = -turn[0] }
+    if a[2] > c[0] { turn[1] = -turn[1] }
+    if b[0] > a[1] { turn[2] = -turn[2] }
+    for v in [scale[0], scale[1], scale[2], turn[0], turn[1], turn[2], turn[3]] { if !v.is_finite() { return .None } }
+    .Some(Apart { shift, scale, skew, far, turn })
+}
+
+priv fn mixed_solid(a: [f64; 16], b: [f64; 16], m: Mix) -> Option<[f64; 16]> {
+    let .Some(p) = solid_apart(a) else { return .None }
+    let .Some(q) = solid_apart(b) else { return .None }
+    let o: Apart = p
+    for k in 0..3 { o.shift[k] = summed_up(p.shift[k], q.shift[k], m); o.scale[k] = summed_up(p.scale[k], q.scale[k], m); o.skew[k] = summed_up(p.skew[k], q.skew[k], m) }
+    for k in 0..4 { o.far[k] = summed_up(p.far[k], q.far[k], m) }
+    // Along the shortest arc from one turn to the other.
+    let near: f64 = p.turn[0] * q.turn[0] + p.turn[1] * q.turn[1] + p.turn[2] * q.turn[2] + p.turn[3] * q.turn[3]
+    let to: [f64; 4] = q.turn
+    if near < 0.0 { near = -near; for k in 0..4 { to[k] = -to[k] } }
+    if near < 1.0 - 1e-9 {
+        let t: f64 = summed_up(0.0, 1.0, m)
+        let angle: f64 = std.f64.acos(near)
+        let w: f64 = std.f64.sin(t * angle) / std.f64.sqrt(1.0 - near * near)
+        let v: f64 = std.f64.cos(t * angle) - near * w
+        for k in 0..4 { o.turn[k] = p.turn[k] * v + to[k] * w }
+    }
+    .Some(put_together(o))
+}
+
+priv fn put_together(o: Apart) -> [f64; 16] {
+    let out: [f64; 16] = lifted_by(0.0)
+    for k in 0..4 { out[k * 4 + 3] = o.far[k] }
+    out = stacked(out, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, o.shift[0], o.shift[1], o.shift[2], 1.0])
+    let (x, y, z, w): (f64, f64, f64, f64) = (o.turn[0], o.turn[1], o.turn[2], o.turn[3])
+    out = stacked(out, [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w), 0.0, 2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w), 0.0, 2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y), 0.0, 0.0, 0.0, 0.0, 1.0])
+    for (k, at) in [(o.skew[2], 9u64), (o.skew[1], 8u64), (o.skew[0], 4u64)] { if k != 0.0 { let s: [f64; 16] = lifted_by(0.0); s[at] = k; out = stacked(out, s) } }
+    let s: [f64; 16] = lifted_by(0.0)
+    for k in 0..3 { s[k * 5] = o.scale[k] }
+    stacked(out, s)
+}
