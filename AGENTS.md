@@ -630,6 +630,6 @@ and net, providers supplied by the host, a very fast cold start.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
 - `./check.sh` runs a dozen test builds side by side. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
-- `check.sh` runs its tests in two groups and "that takes over" by itself at the end, as together they take more memory than there may be. A new sweep goes in a group that has room.
+- `check.sh` runs its tests in three groups and "that takes over" by itself at the end, as together they take more memory than there may be. A new sweep goes in a group that has room.
 - `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
 - Reports must be true: say what was measured, where, and what was not tried.
