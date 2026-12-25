@@ -1,0 +1,428 @@
+// `Intl`, small: English in full; of Dutch, German, French, Spanish, Italian and Portuguese the numbers, money, dates, lists and plurals; Greenwich time and zones as `+01:00`. Whatever else is asked
+// for is said, and comes out as in English. Right is what ICU makes of it. All but the first lines is read when a page first asks for it (`later`), so it costs other pages nothing.
+
+const Later = Function;
+let speech;
+const inWords = () => speech ??= makeSpeech();
+define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { define(G, 'Intl', { value, writable: true, configurable: true, enumerable: false }); }, configurable: true });
+{
+  const same = String.prototype.localeCompare, num = Number.prototype.valueOf, big = BigInt.prototype.valueOf, time = Date.prototype.getTime;
+  const list = { toLocaleString(l, o) { let s = ''; for (let i = 0; i < this.length; i++) s += (i ? ',' : '') + (this[i] ?? '').toLocaleString(l, o); return s; } };
+  const put = (C, had) => { for (const k of Object.keys(had)) { define(had[k], 'length', { value: k === 'localeCompare' ? 1 : 0, configurable: true }); define(C.prototype, k, { value: had[k], writable: true, configurable: true }); } };
+  put(Number, { toLocaleString(l, o) { return inWords().number(num.call(this), l, o); } }); put(BigInt, { toLocaleString(l, o) { return inWords().number(big.call(this), l, o); } });
+  put(Array, list); put(Object.getPrototypeOf(Int8Array), list);
+  put(Date, { toLocaleString(l, o) { return inWords().date(time.call(this), l, o, 3); }, toLocaleDateString(l, o) { return inWords().date(time.call(this), l, o, 1); }, toLocaleTimeString(l, o) { return inWords().date(time.call(this), l, o, 2); } });
+  put(String, { localeCompare(that, l, o) { return l === undefined && o === undefined ? same.call(this, that) : inWords().compare(String(this), String(that), l, o); } });
+}
+
+// later: n define make refuse hidden tagged
+function makeSpeech() {
+  const wrong = text => { throw new RangeError(text); }, words = s => s.split(' '), DASH = '\u2009–\u2009';
+  // In the tables `~` stands for a space where no line ends and `^` for a narrow one.
+  const spaced = s => s.replace(/~/g, '\u00a0').replace(/\^/g, '\u202f');
+
+  // `point`: before the fraction and between thousands. `money`: where sign, currency and number go, `book` the same for bookkeepers below nothing. `big`: from how many digits on a number is cut to which
+  // power of ten, and the word for it. `join`: between day, month and year in words, `brief` when the month is short. `day`: how long a short weekday is. `tiny`: the shortest date has two digits of the year.
+  const US = { point: '.,', money: '-c#', book: '(c#)', signs: 'USD$ EUR€ GBP£ JPY¥ CNYCN¥ INR₹ KRW₩ BRLR$ CADCA$ AUDA$ NZDNZ$ MXNMX$ HKDHK$ TWDNT$ ILS₪ VND₫ PHP₱ XAFFCFA XOFF^CFA XPFCFPF XCDEC$', big: '4:3:K 7:6:M 10:9:B 13:12:T', about: '~', dash: '–',
+    months: 'January February March April May June July August September October November December', days: 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday', day: 3, sep: '/', after: ', ', at: ' at ', halves: 'AM PM', half: true, tiny: true, and: 'and or' };
+  const GB = { ...US, signs: 'USDUS$ JPYJP¥', big: '4:3:k 7:6:m 10:9:bn 13:12:tn', sept: 'Sept', join: [' ', ' '], pad: true, halves: 'am pm', half: false, tiny: false };
+  const far = { point: ',.', money: '-#~c', signs: 'USD$ EUR€ GBP£', join: [' ', ' '], day: 3, sep: '/', after: ' ', halves: 'AM PM', about: '~', dash: '-' };
+  const LANGS = {
+    en: US,
+    nl: { ...far, money: 'c~-#', book: '(c~#)', signs: 'USDUS$ EUR€ GBP£', big: '4:3:K 7:6:~mln. 10:9:~mld. 13:12:~bln.', months: 'januari februari maart april mei juni juli augustus september oktober november december', short: 'jan feb mrt apr mei jun jul aug sep okt nov dec',
+      days: 'zondag maandag dinsdag woensdag donderdag vrijdag zaterdag', day: 2, sep: '-', at: ' om ', halves: 'a.m. p.m.', and: 'en of' },
+    de: { ...far, big: '7:6:~Mio. 10:9:~Mrd. 13:12:~Bio.', about: '≈', dash: '–', months: 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember', short: 'Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.',
+      days: 'Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag', day: 2, sep: '.', join: ['. ', ' '], after: ', ', at: ' um ', tiny: true, hour: ' Uhr', and: 'und oder' },
+    fr: { ...far, point: ',^', book: '(#~c)', signs: 'USD$US EUR€ GBP£GB', big: '4:3:~k 7:6:~M 10:9:~Md 13:12:~Bn', about: '≃', dash: '–', months: 'janvier février mars avril mai juin juillet août septembre octobre novembre décembre',
+      short: 'janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.', days: 'dimanche lundi mardi mercredi jeudi vendredi samedi', dot: '.', pad: true, at: ' à ', hour: ' h', and: 'et ou' },
+    es: { ...far, two: true, signs: 'USDUS$ EUR€ GBP', big: '4:3:~mil 7:6:~M 11:9:~mil~M 13:12:~B', months: 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre', sept: 'sept',
+      days: 'domingo lunes martes miércoles jueves viernes sábado', join: [' de ', ' de '], brief: [' ', ' '], after: ', ', at: ' a las ', halves: 'a.~m. p.~m.', tiny: true, and: 'y o' },
+    it: { ...far, two: true, signs: 'USD EUR€ GBP£', big: '4:3:K 7:6:~Mln 10:9:~Mld 13:12:~Bln', months: 'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre', days: 'domenica lunedì martedì mercoledì giovedì venerdì sabato', pad: true, at: ' alle ore ', tiny: true, and: 'e o' },
+    pt: { ...far, money: '-c~#', signs: 'USDUS$ EUR€ GBP£ BRLR$', big: '4:3:~mil 7:6:~mi 10:9:~bi 13:12:~tri', dash: '–', months: 'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro', days: 'domingo segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado',
+      dot: '.', dots: '.', pad: true, join: [' de ', ' de '], after: ', ', at: ' às ', and: 'e ou' },
+  };
+  const { de, fr, es, it, pt } = LANGS, english = L => L === US || L === GB, HOME = words('en-US en-GB nl-NL de-DE fr-FR es-ES it-IT pt-BR');
+  const NARROW = 'PLNzł RUB₽ TRY₺ UAH₴ SEKkr NOKkr DKKkr ISKkr CZKKč HUFFt THB฿ SGD$ ARS$ CLP$ COP$ ZARR IDRRp MYRRM NGN₦ KZT₸ GEL₾';
+  const CENTS = 'BHD3 JOD3 KWD3 LYD3 OMR3 TND3 AFN ALL BIF CLP COP DJF GNF HUF IDR IQD IRR ISK JPY KMF KPW KRW LAK LBP MGA MMK PKR PYG RWF SLL SOS SYP UGX VND VUV XAF XOF XPF YER';
+  // How a unit is written when short, narrow and long, as far as that does not follow. `!`: without a space.
+  const MEASURES = new Map(words('gigabyte:GB gram:g kilobyte:kB kilogram:kg kilometer:km megabyte:MB meter:m centimeter:cm millimeter:mm microsecond:μs millisecond:ms ounce:oz terabyte:TB yard:yd mile:mi percent:!%:%:percent/percent acre:ac bit:bit byte:byte:B celsius:!°C::degree_Celsius/degrees_Celsius day:day/days:d degree:deg:° fahrenheit:!°F:°:degree_Fahrenheit/degrees_Fahrenheit fluid-ounce:fl_oz::fluid_ounce/fluid_ounces gigabit:Gb hectare:ha kilobit:kb megabit:Mb nanosecond:ns petabyte:PB terabit:Tb stone:st::stones/stones mile-scandinavian:smi::mile-scandinavian/miles-scandinavian foot:ft:′:foot/feet gallon:gal hour:hr:h inch:in:″:inch/inches liter:L milliliter:mL minute:min:m month:mth/mths:m pound:lb:# second:sec:s week:wk/wks:w year:yr/yrs:y')
+    .map(w => { const [k, a, b, c] = w.replace(/_/g, ' ').split(':'); return [k, { short: a, narrow: '!' + (b || a.replace('!', '')), long: c ?? `${k}/${k}s` }]; }));
+
+  // ── languages and options ──
+
+  function tidy(t) {
+    if (!/^([a-z]{2,3}|[a-z]{5,8})(-[a-z]{4})?(-([a-z]{2}|\d{3}))?(-([a-z\d]{5,8}|\d[a-z\d]{3}))*(-[a-wyz\d](-[a-z\d]{2,8})+)*(-x(-[a-z\d]{1,8})+)?$/i.test(t) || /^[^-]+(-[^-]{2,})*?-([^-]{5,8})(-[^-]{2,})*-\2(-|$)/i.test(t)) wrong(`\`${t}\` is no language`);
+    let inside = false;
+    return t.toLowerCase().split('-').map((s, k) => { inside ||= s.length === 1; return !k || inside ? s : s.length === 2 ? s.toUpperCase() : /^[a-z]{4}$/.test(s) ? s[0].toUpperCase() + s.slice(1) : s; }).join('-');
+  }
+  function listOf(l) {
+    if (l === undefined) return [];
+    if (l === null) refuse('`null` is no list of languages');
+    return [...new Set((typeof l === 'string' ? [l] : Array.from(Object(l))).map(x => typeof x === 'string' || typeof x === 'object' && x ? tidy(String(x)) : refuse('a language is a text')))];
+  }
+  const pick = (o, k, list, fall) => { let v = o[k]; return v === undefined ? fall : (v = `${v}`, !list || words(list).includes(v)) ? v : wrong(`\`${v}\` is no value of \`${k}\``); };
+  const count = (v, low, high, fall) => v === undefined ? fall : (v = Number(v)) >= low && v <= high ? Math.floor(v) : wrong(`this has to be from ${low} to ${high}`);
+  const asked = o => o === undefined ? make(null) : o === null ? refuse('options are an object') : Object(o);
+  const matcher = o => { const v = o.localeMatcher; if (v !== undefined && !/^(lookup|best fit)$/.test(v)) wrong('no such `localeMatcher`'); };
+  const bare = t => t.replace(/-[a-z\d]-.*/, '');
+  const nearest = t => { t = bare(t); const s = t.split('-')[0]; return HOME.includes(t) ? t : Object.hasOwn(LANGS, s) ? s : undefined; };
+  // Settles on a language: `tag` is its name, `L` what is known of it, `ext` answers with a wish behind `-u-`.
+  function settle(l, o, only) {
+    const all = listOf(l); matcher(o);
+    for (const t of all) {
+      const tag = nearest(t), L = tag === 'en-GB' ? GB : LANGS[tag?.slice(0, 2)], known = tag && !(only && !english(L));
+      if (tag !== bare(t) || !known) n.missing(`\`Intl${only ?? ''}\` in \`${bare(t)}\`${known ? `, other than in \`${tag}\`,` : ''}`);
+      if (known) return { tag, L, ext: k => { const m = new RegExp(`-u-(?:.*-)?${k}(?:-([a-z\\d]{3,8}))?(?=-|$)`).exec(t); return m ? m[1] ?? 'true' : undefined; } };
+    }
+    return { tag: 'en-US', L: US, ext: () => {} };
+  }
+  // A calendar or a way to write digits: only the usual one is there.
+  function usualOnly(v, usual, what) { if (v !== undefined && !/^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i.test(v)) wrong(`\`${v}\` is no name for ${what}`); if (v && v.toLowerCase() !== usual) n.missing(`${what} \`${v}\``); }
+  // `[type, value]`s as scripts get them, without empty ones, and as one text.
+  const partsOf = (list, more) => { const out = []; for (const [type, value] of list) { const last = out.at(-1); if (value !== '') if (type === 'literal' && last?.type === type) last.value += value; else out.push({ type, value, ...more }); } return out; };
+  const textOf = list => { let s = ''; for (const p of list) s += p[1] ?? p.value; return s; };
+  const SHARED = { source: 'shared' }, START = { source: 'startRange' }, END = { source: 'endRange' };
+
+  // ── numbers ──
+
+  // A number is a whole one, written in `s`, times ten to the power `e`; `odd` is what has no digits.
+  const plain = (minus, a, b, e) => ({ minus, s: (a + b).replace(/^0+(?=.)/, ''), e: e - b.length });
+  function digitsOf(v) {
+    if (typeof v === 'object' && v) { const w = v.valueOf(); v = typeof w === 'object' ? String(v) : w; }
+    const m = typeof v === 'string' && /^\s*([+-]?)(?=\.?\d)(\d*)\.?(\d*)(?:e([+-]?\d{1,4}))?\s*$/i.exec(v);
+    if (m) return plain(m[1] === '-', m[2], m[3], +(m[4] ?? 0));
+    if (typeof v === 'bigint') return plain(v < 0n, String(v).replace('-', ''), '', 0);
+    v = +v;
+    if (!Number.isFinite(v)) return { minus: v < 0, odd: v === v ? '∞' : 'NaN' };
+    const [, a, b = '', e = 0] = /^-?(\d+)(?:\.(\d+))?(?:e(.+))?$/.exec(String(v));
+    return plain(v < 0 || Object.is(v, -0), a, b, +e);
+  }
+  const size = x => x.s === '0' ? 1 : x.s.length + x.e;
+  // To the nearest ten to the power `p`.
+  function cut(x, p, how) {
+    const k = p - x.e;
+    if (x.s === '0' || k <= 0) return x;
+    const s = x.s.padStart(k + 1, '0'), q = s.slice(0, -k), rest = s.slice(-k), away = x.minus ? 'loor' : 'eil';
+    const half = rest[0] === '5' && !/[1-9]/.test(rest.slice(1)), up = !/[1-9]/.test(rest) ? false : how[0] !== 'h' ? how === 'expand' || how.slice(1) === away : half ? how === 'halfExpand' || how.endsWith(away) || how === 'halfEven' && q.at(-1) % 2 : rest[0] >= '5';
+    return { minus: x.minus, s: (up ? String(BigInt(q) + 1n) : q).replace(/^0+(?=.)/, ''), e: p };
+  }
+  const DIGITS = words('minimumFractionDigits maximumFractionDigits minimumSignificantDigits maximumSignificantDigits');
+  const ROUNDING = [['roundingIncrement', 1], ['roundingPriority', 'auto'], ['trailingZeroDisplay', 'auto']];
+  function setDigits(s, o, low, high) {
+    s.minimumIntegerDigits = count(o.minimumIntegerDigits, 1, 21, 1);
+    let [a, b, c, d] = DIGITS.map(k => o[k]);
+    s.roundingMode = pick(o, 'roundingMode', 'ceil floor expand trunc halfCeil halfFloor halfExpand halfTrunc halfEven', 'halfExpand');
+    for (const [k, v] of ROUNDING) { s[k] = v; if (o[k] !== undefined && String(o[k]) !== String(v)) n.missing(`\`${k}\` (${o[k]})`); }
+    if (c !== undefined || d !== undefined) { a = b = undefined; c = count(c, 1, 21, 1); d = count(d, c, 21, 21); }
+    else if (a !== undefined || b !== undefined || s.notation !== 'compact') { a = count(a, 0, 100); b = count(b, 0, 100); a ??= Math.min(low, b ?? low); b ??= Math.max(high, a); if (a > b) wrong('fewer digits at most than at least'); }
+    else { a = b = 0; c = 1; d = 2; s.roundingPriority = 'morePrecision'; }
+    [a, b, c, d].forEach((v, k) => { if (v !== undefined) s[DIGITS[k]] = v; });
+  }
+  // Rounded as `s` asks: the digits before and after the point, and how many there are before it.
+  function rounded(s, x) {
+    const [a, b, c, d] = DIGITS.map(k => s[k]), top = size(x), sig = d !== undefined && (b === undefined || top <= d), y = cut(x, sig ? top - d : -b, s.roundingMode), least = sig ? Math.max(0, c - size(y)) : a;
+    const all = (y.e > 0 && y.s !== '0' ? y.s + '0'.repeat(y.e) : y.s).padStart(1 - y.e, '0'), at = all.length + Math.min(y.e, 0);
+    return { i: all.slice(0, at).padStart(s.minimumIntegerDigits, '0'), f: all.slice(at).replace(/0+$/, '').padEnd(least, '0'), size: y.s === '0' ? 0 : size(y) };
+  }
+  function plural(L, { i, f }, ordinal) {
+    const k = +i;
+    if (ordinal) return f ? 'other' : english(L) ? (k % 100 > 10 && k % 100 < 14 ? '' : ['', 'one', 'two', 'few'][k % 10]) || 'other' : L === fr && k === 1 ? 'one' : L === it && [8, 11, 80, 800].includes(k) ? 'many' : 'other';
+    return (L === fr || L === pt ? k < 2 : k === 1 && (L === es ? !+f : !f)) ? 'one' : [fr, es, it, pt].includes(L) && !f && k && /0{6}$/.test(i) ? 'many' : 'other';
+  }
+  const signIn = (list, code) => { const s = words(list).find(w => w.startsWith(code)); return s && spaced(s.slice(3) || code); };
+  function newNumbers(l, o) {
+    o = asked(o);
+    const { tag, L, ext } = settle(l, o); usualOnly(pick(o, 'numberingSystem') ?? ext('nu'), 'latn', 'digits of');
+    const style = pick(o, 'style', 'decimal percent currency unit', 'decimal'), s = { L, locale: tag, numberingSystem: 'latn', style, plus: '-#', less: '-#' };
+    let code = pick(o, 'currency'); const show = pick(o, 'currencyDisplay', 'code symbol narrowSymbol name', 'symbol'), book = pick(o, 'currencySign', 'standard accounting', 'standard'), unit = pick(o, 'unit'), wide = pick(o, 'unitDisplay', 'short narrow long', 'short');
+    if (code !== undefined && !/^[a-z]{3}$/i.test(code)) wrong(`\`${code}\` is no currency`);
+    if (unit !== undefined && !unit.split('-per-').every((u, k) => k < 2 && MEASURES.has(u))) wrong(`\`${unit}\` is no unit`);
+    s.notation = pick(o, 'notation', 'standard scientific engineering compact', 'standard');
+    const compact = s.notation === 'compact';
+    let low = 0, high = style === 'percent' ? 0 : 3;
+    if (style === 'currency') {
+      if (!code) refuse('which currency?');
+      code = code.toUpperCase(); Object.assign(s, { currency: code, currencyDisplay: show, currencySign: book, plus: L.money, less: book === 'accounting' && L.book || L.money });
+      if (s.notation === 'standard') { const c = signIn(CENTS, code); low = high = c ? +c || 0 : 2; }
+      s.mark = signIn(L.signs, code);
+      if (!s.mark && show !== 'code') { s.mark = signIn(US.signs, code); if (!english(L)) n.missing(`the sign of \`${code}\` in \`${tag}\``); }
+      if (show === 'narrowSymbol') s.mark = signIn(NARROW, code) ?? s.mark?.replace(/^(?!R)[A-Z]+(?=[$¥])|(?<=[$£])[A-Z]+$/, '');
+      if (show === 'code' || !s.mark) s.mark = code;
+      if (show === 'name') { n.missing(`the name of \`${code}\``); s.plus = s.less = '-#u'; s.names = [' ' + code, ' ' + code]; }
+      else if (/c#/.test(L.money) && /[^\p{S}]$/u.test(s.mark)) { s.plus = s.plus.replace('c', 'c~'); s.less = s.less.replace('c', 'c~'); }
+    }
+    if (style === 'unit') { if (!unit) refuse('which unit?'); s.unit = unit; s.unitDisplay = wide; s.plus = s.less = '-#u'; s.names = measured(L, unit, wide, tag); }
+    if (style === 'percent' || unit === 'percent' && wide !== 'long' && style === 'unit') s.plus = s.less = L === de || L === fr || L === es ? '-#~%' : '-#%';
+    setDigits(s, o, low, high);
+    const c = pick(o, 'compactDisplay', 'short long', 'short');
+    if (compact) {
+      s.compactDisplay = c;
+      const long = c === 'long' && style !== 'currency';
+      if (long && !english(L)) n.missing(`\`compactDisplay: 'long'\` in \`${tag}\``);
+      s.steps = words(long && english(L) ? '4:3:~thousand 7:6:~million 10:9:~billion 13:12:~trillion' : L.big).map(w => { const [from, p, name] = w.split(':'); return [+from, +p, long ? name.replace('~', ' ') : spaced(name)]; });
+    }
+    const g = o.useGrouping;
+    s.useGrouping = g === undefined || g === 'true' || g === 'false' ? compact ? 'min2' : 'auto' : g === true ? 'always' : g ? pick(o, 'useGrouping', 'min2 auto always') : false;
+    s.signDisplay = pick(o, 'signDisplay', 'auto never always exceptZero negative', 'auto');
+    return s;
+  }
+  // What comes after a number for one and for more of a unit.
+  function measured(L, unit, wide, tag) {
+    const [one, per] = unit.split('-per-'), named = (u, w) => MEASURES.get(u)[w].split('/'), long = wide === 'long';
+    if (!english(L) && !(wide === 'short' && /^((kilo|centi|milli)?(gram|meter)|(kilo|mega|giga)byte|percent)$/.test(unit))) n.missing(`the unit \`${unit}\` (${wide}) in \`${tag}\``);
+    const tail = !per ? '' : long ? ` per ${named(per, wide)[0]}` : '/' + (per === 'minute' ? 'min' : /^(second|hour|day|week|month|year)$/.test(per) ? per[0] : named(per, 'short')[0]);
+    const whole = long ? undefined : { 'mile-per-hour': 'mph', 'mile-per-gallon': 'mpg' }[unit], [a, b = a] = whole ? [(wide === 'narrow' ? '!' : '') + whole] : named(one, wide);
+    return [a, b].map(t => (t[0] === '!' ? t.slice(1) : (L === fr ? '\u202f' : ' ') + t) + (whole ? '' : tail));
+  }
+  // The number itself as `[type, value]`s, and what the text around it depends on.
+  function laidOut(s, x) {
+    if (x.odd) return { minus: x.minus, one: 1, core: [[x.odd === 'NaN' ? 'nan' : 'infinity', x.odd]], nan: x.odd === 'NaN', odd: true, tail: '' };
+    if (s.style === 'percent') x = { ...x, e: x.e + 2 };
+    const { L, notation } = s, usual = notation === 'standard', power = notation[0] === 's' && !usual || notation[0] === 'e', short = p => rounded(s, { ...x, e: x.e - p });
+    const find = k => power ? [k, notation[0] === 'e' ? Math.floor((k - 1) / 3) * 3 : k - 1, ''] : s.steps.findLast(w => k >= w[0]) ?? [0, 0, ''];
+    let to = usual || x.s === '0' ? [0, 0, ''] : find(size(x)), r = short(to[1]);
+    // 999,999 becomes a thousand thousands, which is a million.
+    if (!usual && r.size + to[1] > size(x)) { to = find(r.size + to[1]); r = short(to[1]); }
+    const { i, f } = r, g = s.useGrouping, first = g && i.length >= (g === 'min2' || g === 'auto' && L.two ? 5 : 4) ? i.length % 3 || 3 : i.length, core = [['integer', i.slice(0, first)]];
+    for (let k = first; k < i.length; k += 3) core.push(['group', spaced(L.point[1])], ['integer', i.slice(k, k + 3)]);
+    if (f) core.push(['decimal', L.point[0]], ['fraction', f]);
+    if (power) core.push(['exponentSeparator', 'E'], ['exponentMinusSign', to[1] < 0 ? '-' : ''], ['exponentInteger', String(Math.abs(to[1]))]);
+    if (to[2]) core.push(['literal', /^\s?/.exec(to[2])[0]], ['compact', to[2].trimStart()]);
+    return { minus: x.minus, zero: !+(i + f), one: plural(L, r) === 'one' ? 0 : 1, core, tail: to[2] };
+  }
+  // The text around a number: what comes before it and what comes after.
+  function around(s, x, about = '') {
+    const d = s.signDisplay, sign = d === 'never' || x.zero && (d === 'exceptZero' || d === 'negative') ? '' : x.minus ? '-' : d === 'always' || d === 'exceptZero' && !x.nan ? '+' : '', out = [[], []];
+    let to = out[0];
+    for (const c of x.tail && s.currency ? s.plus.replace('c~-', '-c~') : sign === '-' ? s.less : s.plus) {
+      if (c === '#') to = out[1];
+      else if (c === '-') to.push(['approximatelySign', about], [sign === '-' ? 'minusSign' : 'plusSign', sign]);
+      else if (c === 'c') to.push(['currency', s.mark]);
+      else if (c === 'u') { const w = s.names[x.one], gap = /^\s?/.exec(w)[0]; to.push(['literal', gap], [s.unit ? 'unit' : 'currency', w.slice(gap.length)]); }
+      // Letters keep away from digits only.
+      else if (c !== '~' || !x.odd || s.L.point !== '.,') to.push([c === '%' ? s.unit ? 'unit' : 'percentSign' : 'literal', spaced(c)]);
+    }
+    return out;
+  }
+  const numberParts = (s, v, about) => { const x = laidOut(s, digitsOf(v)), [a, b] = around(s, x, about); return [...a, ...x.core, ...b]; };
+  function numberRange(s, a, b) {
+    if (a === undefined || b === undefined) refuse('from where to where?');
+    const x = laidOut(s, digitsOf(a)), y = laidOut(s, digitsOf(b)), { dash, about } = s.L;
+    if (x.nan || y.nan) wrong('no range goes to `NaN`');
+    if (textOf(numberParts(s, a)) === textOf(numberParts(s, b))) return partsOf(numberParts(s, a, about), SHARED);
+    if (english(s.L) || s.L === es) y.one = 1;
+    const [p, q] = around(s, x), [r, t] = around(s, y), names = s.names ? [q, t].map(w => w.splice(0))[1] : [], A = textOf(p) + textOf(q) + x.tail;
+    // What stands around both is written once when it is more than one character.
+    const once = A.length > 1 && s.unit !== 'percent' && A === textOf(r) + textOf(t) + y.tail, line = partsOf([['literal', !once && A || /^[se][cn]/.test(s.notation) ? ` ${dash} ` : dash]], SHARED);
+    if (once && x.tail) x.core.splice(-2);
+    return once ? [...partsOf(p, SHARED), ...partsOf(x.core, START), ...line, ...partsOf(y.core, END), ...partsOf([...t, ...names], SHARED)] : [...partsOf([...p, ...x.core, ...q], START), ...line, ...partsOf([...r, ...y.core, ...t], END), ...partsOf(names, SHARED)];
+  }
+
+  // ── dates ──
+
+  const N = 'numeric', TWO = '2-digit', BOTH = TWO + ' ' + N, TEXT = 'narrow short long', STYLES = 'full long medium short';
+  const FIELDS = { weekday: TEXT, era: TEXT, year: BOTH, month: BOTH + ' ' + TEXT, day: BOTH, dayPeriod: TEXT, hour: BOTH, minute: BOTH, second: BOTH, fractionalSecondDigits: '', timeZoneName: 'short long shortOffset longOffset shortGeneric longGeneric' };
+  // `need`: 1 for dates, 2 for times, 3 for both.
+  function newDates(l, o, need) {
+    o = asked(o);
+    const { tag, L, ext } = settle(l, o), f = make(null), usual = need ?? 1; need ??= 3;
+    usualOnly(pick(o, 'calendar') ?? ext('ca'), 'gregory', 'the calendar'); usualOnly(pick(o, 'numberingSystem') ?? ext('nu'), 'latn', 'digits of');
+    const h12 = o.hour12, hc = pick(o, 'hourCycle', 'h11 h12 h23 h24', /^h(1[12]|2[34])$/.exec(ext('hc'))?.[0]), [timeZone, shift] = zoneOf(o.timeZone);
+    for (const k in FIELDS) { let v = o[k]; if (v !== undefined) f[k] = k[0] === 'f' ? count(v, 1, 3) : pick({ [k]: v }, k, FIELDS[k]); }
+    if (!/^(basic|best fit)$/.test(o.formatMatcher ?? 'basic')) wrong('no such `formatMatcher`');
+    const dateStyle = pick(o, 'dateStyle', STYLES), timeStyle = pick(o, 'timeStyle', STYLES), s = { L, locale: tag, calendar: 'gregory', numberingSystem: 'latn', timeZone, shift, f, dateStyle, timeStyle };
+    if (dateStyle || timeStyle) {
+      if (Object.keys(f).length || dateStyle && need === 2 || timeStyle && need === 1) refuse('this style does not go here');
+      if (dateStyle) {
+        const brief = dateStyle === 'short';
+        Object.assign(f, { year: N, month: dateStyle === 'medium' ? 'short' : 'long', day: N });
+        if (dateStyle === 'full') f.weekday = 'long';
+        if (brief || dateStyle === 'medium' && L === de) { f.month = N; if (L === de || L === LANGS.nl) f.month = f.day = TWO; if (brief && L.tiny) f.year = TWO; }
+      }
+      if (timeStyle) { f.hour = f.minute = N; if (timeStyle !== 'short') { f.second = N; if (timeStyle !== 'medium') f.timeZoneName = timeStyle === 'full' ? 'long' : 'short'; } }
+    } else if (!(need & 1 && (f.weekday || f.year || f.month || f.day)) && !(need & 2 && (f.dayPeriod || f.hour || f.minute || f.second || f.fractionalSecondDigits))) { if (usual & 1) f.year = f.month = f.day = N; if (usual & 2) f.hour = f.minute = f.second = N; }
+    for (const k of ['era', 'dayPeriod', 'timeZoneName']) if (f[k] && !english(L) && (f[k] !== 'short' || k !== 'timeZoneName')) n.missing(`\`${k}\` (${f[k]}) in \`${tag}\``);
+    if (f.day && f.year && !f.month || f.hour && f.second && !f.minute || f.month && f.weekday && !f.day) n.missing(`a date with only \`${Object.keys(f).join('`, `')}\``);
+    if (f.hour) s.hourCycle = h12 === undefined ? hc ?? (L.half ? 'h12' : 'h23') : h12 ? 'h12' : 'h23';
+    s.pattern = patternOf(s, f);
+    return s;
+  }
+  function zoneOf(z) {
+    if (z === undefined) return ['UTC', 0];
+    z = String(z);
+    const m = /^([+-])([01]\d|2[0-3]):?([0-5]\d)?$/.exec(z), t = m && +m[2] * 60 + +(m[3] ?? 0);
+    if (m) return [`${t ? m[1] : '+'}${m[2]}:${m[3] ?? '00'}`, m[1] === '-' ? -t : t];
+    if (!/^(utc|gmt|uct|est|mst|hst|cet|met|eet|wet|prc|roc|rok|[a-z]{3}\d[a-z]{3}|[a-z][\w+-]*(\/[a-z][\w+-]*)+)$/i.test(z)) wrong(`\`${z}\` is no time zone`);
+    if (!/^(etc\/)?(utc|gmt)$/i.test(z)) n.missing(`the time zone \`${z}\`, other than Greenwich time,`);
+    return ['UTC', 0];
+  }
+  // The pieces of a date in order: texts, and `[part, width]`s; a third says that it does not stand alone.
+  function patternOf(s, f) { const a = datePattern(s, f), b = timePattern(s, f); return a.length && b.length ? [...a, joint(s.L, f), ...b] : [...a, ...b]; }
+  const joint = (L, { weekday: w, month: m, day, year, hour, minute }) => w && !day && !m && !year ? L === US ? ' ' : hour && !minute && L !== fr ? ', ' : L.after : m === 'long' ? L === es && w ? ', ' : L.at : L === fr && (!m || m === N || m === TWO) ? ' ' : ', ';
+  function datePattern({ L }, { weekday: w, era, year: y, month: m, day: d, minute }) {
+    const D = ['day', d], M = ['month', m, d || y], Y = ['year', y], W = ['weekday', w, d || minute];
+    let out = [];
+    if (m && m !== N && m !== TWO) { const [a, b] = m !== 'long' && L.brief || L.join || []; out = L === US ? [M, ...d ? [' ', D] : [], ...y ? [d ? ', ' : ' ', Y] : []] : [...d ? [D, a] : [], M, ...y ? [b, Y] : []]; }
+    else if (m) {
+      if (L === es && !(d && y)) { M[1] = N; D[1] = d && N; }
+      if (L.pad && (y && !d || d && (w || d === m))) { M[1] = TWO; D[1] = d && TWO; }
+      out = (L === US ? [M, D, Y] : [D, M, Y]).filter(p => p[1]).flatMap((p, k) => k ? [L === de && !d ? '/' : L.sep, p] : [p]);
+      if (L === de && d && !y) out.push('.');
+    } else out = [...y ? [Y] : [], ...y && d ? [' '] : [], ...d ? [D] : [], ...d && L === de && w ? ['.'] : []];
+    if (era) out.push(...out.length ? [' '] : [], ['era', era]);
+    return !w ? out : !out.length ? [W] : d && (m || L !== US) ? [W, L === GB && !y || L === es && !m ? ' ' : L.after, ...out] : [...out, ' ', W];
+  }
+  function timePattern({ L, hourCycle, timeStyle }, { hour, minute, second, fractionalSecondDigits: frac, dayPeriod: by, timeZoneName: z, weekday: w, day }) {
+    const out = [], half = hour && hourCycle < 'h2', asIs = L === es || L === it && !minute || (half ? L.half || !timeStyle : !L.half && minute === TWO && (second ? second === TWO : !z) && (!w || day));
+    if (hour) out.push(['hour', asIs ? hour : TWO]);
+    if (minute) out.push(...hour ? [':'] : [], ['minute', hour || second ? TWO : N]);
+    if (second) out.push(...hour || minute ? [':'] : [], ['second', minute ? TWO : N], ...frac ? [L.point[0]] : []);
+    if (frac) out.push(['fractionalSecond', +frac]);
+    if (half || by && !hour) out.push(...out.length ? [' '] : [], ['dayPeriod', english(L) ? by : undefined]);
+    if (hour && !half && !minute && L.hour) out.push(L.hour);
+    if (z) out.push(...out.length ? [' '] : [], ['timeZoneName', z]);
+    return out;
+  }
+  function whenOf(s, t) {
+    t = t === undefined ? Date.now() : Number(t);
+    if (!(Math.abs(t) <= 864e13)) wrong('this is no time');
+    const d = new Date(t + s.shift * 6e4), y = d.getUTCFullYear(), hour = d.getUTCHours();
+    return { full: y, year: y > 0 ? y : 1 - y, month: d.getUTCMonth(), day: d.getUTCDate(), weekday: d.getUTCDay(), noon: hour < 12, hour, minute: d.getUTCMinutes(), second: d.getUTCSeconds(), fractionalSecond: d.getUTCMilliseconds() };
+  }
+  const two = k => String(k).padStart(2, '0');
+  function fieldText({ L, hourCycle, shift }, [k, w, amid], t) {
+    let v = t[k]; const h = t.hour;
+    if (k === 'month') { if (w === N || w === TWO) v++; else { const long = words(L.months)[v]; return w === 'long' ? long : w === 'narrow' ? long[0].toUpperCase() : L.short && (amid || L !== de) ? words(L.short)[v] : L.sept && v === 8 ? L.sept : long.slice(0, 3) + (L.dots ?? ''); } }
+    if (k === 'weekday') { const long = words(L.days)[v]; return w === 'long' ? long : w === 'narrow' ? L === es && v === 3 ? 'X' : long[0].toUpperCase() : long.slice(0, L.day) + (L === de && amid ? '.' : L.dot ?? ''); }
+    if (k === 'era') return (w === 'long' ? ['Before Christ', 'Anno Domini'] : w === 'short' ? ['BC', 'AD'] : 'BA')[t.full > 0 ? 1 : 0];
+    if (k === 'dayPeriod') return !w ? words(L.halves)[h < 12 ? 0 : 1].replace('~', ' ') : h === 12 ? w === 'narrow' ? 'n' : 'noon' : h < 12 ? 'in the morning' : h < 18 ? 'in the afternoon' : h < 21 ? 'in the evening' : 'at night';
+    if (k === 'fractionalSecond') return String(v).padStart(3, '0').slice(0, w);
+    if (k === 'timeZoneName') { const a = Math.abs(shift), h = Math.floor(a / 60), m = a % 60; return !shift && w === 'short' ? 'UTC' : !shift && w === 'long' ? 'Coordinated Universal Time' : `${L === fr ? 'UTC' : 'GMT'}${shift < 0 ? L === fr ? '−' : '-' : '+'}${w.startsWith('long') ? `${two(h)}:${two(m)}` : h + (m ? ':' + two(m) : '')}`; }
+    if (k === 'hour') v = hourCycle === 'h11' ? h % 12 : hourCycle === 'h12' ? h % 12 || 12 : hourCycle === 'h24' ? h || 24 : h;
+    return w === TWO ? two(v % (k === 'year' ? 100 : 1e6)) : String(v);
+  }
+  const dateParts = (s, pattern, t) => pattern.map(p => typeof p === 'string' ? ['literal', p] : [p[0], fieldText(s, p, t)]);
+  function dateRange(s, a, b) {
+    if (a === undefined || b === undefined) refuse('from when to when?');
+    const x = whenOf(s, a), y = whenOf(s, b), { L } = s, f = { ...s.f }, off = k => x[k] !== y[k], en = english(L), far = off('full') ? 3 : off('month') ? 2 : off('day') ? 1 : 0;
+    // A day or a time alone does not say how far apart two dates are.
+    if (far && (f.hour || f.minute || f.second || f.day)) { if (!f.day && !f.month && !f.year && !f.weekday || far === 3) f.year ??= N; if (f.year && !s.f.year || far > 1) f.month ??= N; f.day ??= N; }
+    const once = dateParts(s, patternOf(s, f), x);
+    if (textOf(once) === textOf(dateParts(s, patternOf(s, f), y))) return partsOf(once, SHARED);
+    if (!en) n.missing(`\`formatRange\` of dates as short as it can be in \`${s.locale}\``);
+    else { if (f.hour) f.hour = L === US || s.hourCycle < 'h2' ? N : TWO; else for (const k of L === US ? ['day', 'month'] : ['day']) if (f[k] === TWO) f[k] = N; }
+    const all = patternOf({ ...s, timeStyle: undefined }, f), at = k => all.findIndex(p => p[0] === k), hour = at('hour');
+    if (L === GB && f.weekday && f.day && all[1] === L.after && hour < 0) all[1] = ' ';
+    let i = 0, j = all.length;
+    // Within a day the date is written once, and in English the month and the year are too: `Mar 5 – 8, 2026`.
+    if (!far) { i = Math.max(hour, 0); if (hour > 0 && all[i - 1][0] !== 'literal' && L !== fr && L !== pt) all[i - 1] = ', '; if (en && !f.second && f.hour) j = at(off('noon') && at('dayPeriod') > 0 ? 'dayPeriod' : f.minute ? 'minute' : 'hour') + 1; }
+    else if (en && far < 3 && hour < 0 && !f.minute && !f.second && !f.dayPeriod && !f.era && f.day && f.month !== N && f.month !== TWO) { const spots = ['day', ...f.weekday ? ['weekday', 'month'] : far > 1 ? ['month'] : []].map(at).filter(k => k >= 0); i = Math.min(...spots); j = Math.max(...spots) + 1; }
+    return [...partsOf(dateParts(s, all.slice(0, i), x), SHARED), ...partsOf(dateParts(s, all.slice(i, j), x), START), { type: 'literal', value: L === GB && !far && f.hour && !f.second ? '–' : DASH, ...SHARED }, ...partsOf(dateParts(s, all.slice(i, j), y), END), ...partsOf(dateParts(s, all.slice(j), x), SHARED)];
+  }
+
+  // ── the classes ──
+
+  const Intl = {}, INSIDE = hidden('intl');
+  const show = (s, keys) => { const o = {}; for (const k of words(keys)) if (s[k] !== undefined) o[k] = s[k]; return o; };
+  const hang = (on, k, value) => define(on, k, { value, writable: true, configurable: true });
+  // Adds a class. Its methods get what `begin` made of the language and the options first; `free` ones go without `new` too.
+  function klass(name, free, begin, methods) {
+    const C = { [name]: function (l, o) { if (!new.target && !free) refuse(`\`Intl.${name}\` goes with \`new\``); return define(new.target ? this : make(C.prototype), INSIDE, { value: [C, begin(l, o)] }); } }[name];
+    const mine = x => x !== null && typeof x === 'object' && x[INSIDE]?.[0] === C ? x[INSIDE][1] : refuse(`this is not an \`Intl.${name}\``);
+    define(C, 'length', { value: 0 }); define(C, 'prototype', { writable: false });
+    for (const [k, f] of Object.entries(methods)) {
+      const length = { value: f.length - 1 };
+      // `format` and `compare` can be passed on by themselves.
+      if (k === 'format' && free || k === 'compare') define(C.prototype, k, { get: define(function () { const s = mine(this); return s.own ??= define(define((...a) => f(s, ...a), 'length', length), 'name', { value: '' }); }, 'name', { value: 'get ' + k }), configurable: true });
+      else hang(C.prototype, k, define({ [k](...a) { return f(mine(this), ...a); } }[k], 'length', length));
+    }
+    hang(C, 'supportedLocalesOf', { supportedLocalesOf(l, o) { l = listOf(l); matcher(asked(o)); return l.filter(t => name === 'RelativeTimeFormat' ? /^en\b/.test(t) : nearest(t)); } }.supportedLocalesOf);
+    tagged(C, `Intl.${name}`);
+    hang(Intl, name, C);
+  }
+  const ROUND = 'minimumIntegerDigits ' + DIGITS.join(' '), LAST = 'roundingIncrement roundingMode roundingPriority trailingZeroDisplay';
+  klass('NumberFormat', true, (l, o) => newNumbers(l, o), {
+    format: (s, v) => textOf(numberParts(s, v)), formatToParts: (s, v) => partsOf(numberParts(s, v)), formatRange: (s, a, b) => textOf(numberRange(s, a, b)), formatRangeToParts: numberRange,
+    resolvedOptions: s => show(s, `locale numberingSystem style currency currencyDisplay currencySign unit unitDisplay ${ROUND} useGrouping notation compactDisplay signDisplay ${LAST}`),
+  });
+  klass('DateTimeFormat', true, (l, o) => newDates(l, o), {
+    format: (s, t) => textOf(dateParts(s, s.pattern, whenOf(s, t))), formatToParts: (s, t) => partsOf(dateParts(s, s.pattern, whenOf(s, t))), formatRange: (s, a, b) => textOf(dateRange(s, a, b)), formatRangeToParts: dateRange,
+    resolvedOptions(s) {
+      const o = show(s, 'locale calendar numberingSystem timeZone hourCycle');
+      if (s.hourCycle) o.hour12 = s.hourCycle < 'h2';
+      if (!s.dateStyle && !s.timeStyle) for (const k in FIELDS) { const p = s.pattern.find(w => w[0] === k.replace('Digits', '')); if (p?.[1]) o[k] = p[1]; }
+      return Object.assign(o, show(s, 'dateStyle timeStyle'));
+    },
+  });
+  const kindOf = (s, v) => { const x = digitsOf(v); return x.odd ? 'other' : plural(s.L, rounded(s, x), s.type === 'ordinal'); };
+  klass('PluralRules', false, (l, o) => {
+    o = asked(o);
+    const { L, tag } = settle(l, o), s = { L, locale: tag, type: pick(o, 'type', 'cardinal ordinal', 'cardinal'), notation: pick(o, 'notation', 'standard scientific engineering compact', 'standard') };
+    setDigits(s, o, 0, 3);
+    return s;
+  }, {
+    select: kindOf,
+    selectRange(s, a, b) { if (a === undefined || b === undefined) refuse('from where to where?'); const [x, y] = [a, b].map(v => { v = Number(v); return v === v ? v : wrong('no range goes to `NaN`'); }); return x !== y && [US, GB, es].includes(s.L) ? 'other' : kindOf(s, b); },
+    resolvedOptions: s => ({ ...show(s, 'locale type notation ' + ROUND), pluralCategories: words('one two few many other').filter(k => k === 'other' || [1, 2, 3, 8, 1e6].some(i => plural(s.L, { i, f: '' }, s.type === 'ordinal') === k)), ...show(s, LAST) }),
+  });
+  const UNITS = words('year quarter month week day hour minute second'), SHORT = words('yr. qtr. mo. wk. day hr. min. sec.');
+  function relative(s, v, unit) {
+    v = Number(v); unit = `${unit}`.replace(/s$/, '');
+    const k = UNITS.indexOf(unit), { L, style } = s, minus = v < 0 || Object.is(v, -0), short = k === 1 || L === US ? SHORT[k] : SHORT[k]?.replace('.', '');
+    if (k < 0 || !Number.isFinite(v)) wrong(`\`${v}\` of \`${unit}\` is no time`);
+    const near = s.numeric === 'auto' && [-1, 0, 1].includes(v) && (k === 4 ? ['yesterday', 'today', 'tomorrow'][v + 1] : k === 7 ? v ? '' : 'now' : !v || k < 4 ? `${['last', 'this', 'next'][v + 1]} ${style === 'long' || k > 4 ? unit : short}` : '');
+    if (near) return [['literal', near]];
+    const x = laidOut(s.number, digitsOf(Math.abs(v))), few = !x.one;
+    const name = style === 'long' ? ` ${unit}${few ? '' : 's'}` : style === 'narrow' && L === US ? words('y q mo w d h m s')[k] : ' ' + (k === 4 && !few ? 'days' : k === 1 && L === GB ? 'qtr' : k === 1 && !few ? 'qtrs.' : short);
+    return [['literal', minus ? '' : 'in '], ...x.core.map(p => [...p, unit]), ['literal', name + (minus ? ' ago' : '')]];
+  }
+  klass('RelativeTimeFormat', false, (l, o) => {
+    o = asked(o);
+    const { L, tag, ext } = settle(l, o, '.RelativeTimeFormat'); usualOnly(pick(o, 'numberingSystem') ?? ext('nu'), 'latn', 'digits of');
+    return { L, locale: tag, style: pick(o, 'style', TEXT, 'long'), numeric: pick(o, 'numeric', 'always auto', 'always'), numberingSystem: 'latn', number: newNumbers(tag) };
+  }, { format: (s, v, unit) => textOf(relative(s, v, unit)), formatToParts: (s, v, unit) => relative(s, v, unit).filter(p => p[1]).map(([type, value, unit]) => unit ? { type, value, unit } : { type, value }), resolvedOptions: s => show(s, 'locale style numeric numberingSystem') });
+  function listed({ L, type, style }, list) {
+    const all = []; for (const x of list ?? (list === null ? refuse('`null` is no list') : [])) all.push(typeof x === 'string' ? x : refuse('a list has texts in it'));
+    const end = all.length - 1, unit = type === 'unit', or = type === 'disjunction';
+    let word = words(L.and)[or ? 1 : 0];
+    if (style === 'short' && !or && !unit && L === US) word = '&';
+    if (L === es) word = !or && /^h?i(?![ae])/i.test(all[end]) ? 'e' : or && /^(h?o|8|11(?!\d))/i.test(all[end]) ? 'u' : word;
+    const comma = unit && style === 'narrow' ? ' ' : ', ', last = style === 'narrow' && !or || unit && english(L) ? comma : `${L === US && end > 1 ? ',' : ''} ${word} `;
+    return all.flatMap((x, k) => [...k ? [['literal', k === end ? last : comma]] : [], ['element', x]]);
+  }
+  klass('ListFormat', false, (l, o) => {
+    if (Object(o) !== o && o !== undefined) refuse('options are an object');
+    o = asked(o);
+    const { L, tag } = settle(l, o), s = { L, locale: tag, type: pick(o, 'type', 'conjunction disjunction unit', 'conjunction'), style: pick(o, 'style', TEXT, 'long') };
+    if (!english(L) && s.type !== 'disjunction' && (s.style !== 'long' || s.type === 'unit')) n.missing(`\`Intl.ListFormat\` (${s.type}, ${s.style}) in \`${tag}\``);
+    return s;
+  }, { format: (s, list) => textOf(listed(s, list)), formatToParts: (s, list) => partsOf(listed(s, list)), resolvedOptions: s => show(s, 'locale type style') });
+  const order = String.prototype.localeCompare;
+  function compared(s, a, b) {
+    let two = [String(a), String(b)];
+    const swap = (from, to) => { two = two.map(t => t.replace(from, to)); };
+    if (s.ignorePunctuation) swap(/[\p{P}\s]/gu, '');
+    if (s.numeric) { const most = Math.max(...two.flatMap(t => t.match(/\d+/g) ?? '').map(t => t.length)); swap(/\d+/g, m => m.padStart(most, '0')); }
+    if (s.sensitivity === 'base' || s.sensitivity === 'case') { two = two.map(t => t.normalize('NFD')); swap(/\p{M}/gu, ''); }
+    if (s.sensitivity === 'base' || s.sensitivity === 'accent') two = two.map(t => t.toLowerCase());
+    return order.call(...two);
+  }
+  klass('Collator', true, (l, o) => {
+    o = asked(o);
+    const usage = pick(o, 'usage', 'sort search', 'sort'), { tag, ext } = settle(l, o), co = pick(o, 'collation') ?? ext('co'), caseFirst = pick(o, 'caseFirst', 'upper lower false', ext('kf') ?? 'false'), kn = ext('kn');
+    if (co !== undefined && co !== 'default') n.missing(`the order \`${co}\``);
+    if (caseFirst === 'upper') n.missing('`caseFirst: \'upper\'`');
+    return { locale: tag, usage, sensitivity: pick(o, 'sensitivity', 'base accent case variant', 'variant'), ignorePunctuation: !!o.ignorePunctuation, collation: 'default', numeric: o.numeric === undefined ? !!kn && kn !== 'false' : !!o.numeric, caseFirst };
+  }, { compare: compared, resolvedOptions: s => show(s, 'locale usage sensitivity ignorePunctuation collation numeric caseFirst') });
+  hang(Intl, 'getCanonicalLocales', { getCanonicalLocales(l) { return listOf(l); } }.getCanonicalLocales);
+  for (const k of words('Locale DisplayNames DurationFormat Segmenter supportedValuesOf')) define(Intl, k, { get() { n.missing(`\`Intl.${k}\``); }, set(value) { hang(Intl, k, value); }, configurable: true });
+  define(Intl, Symbol.toStringTag, { value: 'Intl', configurable: true });
+
+  // Numbers and dates without options come by the thousand, so what writes them is kept.
+  const kept = new Map();
+  function keep(kind, l, o, begin) { if (o !== undefined || l !== undefined && typeof l !== 'string') return begin(l, o, kind); const k = `${kind} ${l}`; let s = kept.get(k); if (!s) kept.set(k, s = begin(l, o, kind)); return s; }
+  return {
+    Intl, number: (v, l, o) => textOf(numberParts(keep(undefined, l, o, newNumbers), v)), compare: (a, b, l, o) => new Intl.Collator(l, o).compare(a, b),
+    date(t, l, o, need) { const s = keep(need, l, o, newDates); return t === t ? textOf(dateParts(s, s.pattern, whenOf(s, t))) : 'Invalid Date'; },
+  };
+}
