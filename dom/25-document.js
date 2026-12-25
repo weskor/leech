@@ -44,7 +44,8 @@ class Document extends Node {
   get fullscreenEnabled() { return false; }
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
-  get designMode() { return 'off'; }
+  get designMode() { return this === document && n.design() ? 'on' : 'off'; }
+  set designMode(v) { v = String(v).toLowerCase(); if (this === document && (v === 'on' || v === 'off')) { const was = n.design(); if (was !== (v === 'on')) n.design(!was); if (!was && v === 'on') selection.collapse(this, 0); } }
   get cookie() { return [...cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
   set cookie(s) { setCookie(String(s)); }
   get fonts() { return fontSet; }
@@ -88,9 +89,12 @@ class Document extends Node {
   caretPositionFromPoint(x, y) { const p = placeFrom(x, y); return p && new CaretPosition(WAIT, p); }
   getSelection() { return selection; }
   getAnimations() { return []; }
-  execCommand(name) { const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); if (k === 'selectall') { pickAll(); return true; } n.missing(`execCommand('${name}')`); return false; }
-  queryCommandSupported() { return false; }
-  queryCommandEnabled() { return false; }
+  execCommand(name, ui, value) { if (this !== document) return false; const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); return edits().command(typing(), name, value); }
+  queryCommandSupported(name) { return edits().query.supported(name); }
+  queryCommandEnabled(name) { return this === document && edits().query.enabled(typing(), name); }
+  queryCommandState(name) { return this === document && edits().query.state(name); }
+  queryCommandIndeterm() { return false; }
+  queryCommandValue(name) { return this === document ? edits().query.value(name) : ''; }
   exitFullscreen() { return Promise.resolve(); }
   startViewTransition(f) { const o = typeof f === 'function' ? f : f?.update, done = Promise.resolve(o ? out(o) : undefined); return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {} }; }
   write(...list) {

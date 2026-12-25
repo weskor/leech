@@ -283,7 +283,7 @@ class Selection {
   get focusOffset() { const r = this[NOW](); return r ? this[IN] ? r.startOffset : r.endOffset : 0; }
   // A range that is not on the page selects nothing.
   [NOW]() { return this[OF] && this[OF].startContainer.isConnected ? this[OF] : null; }
-  [STOP](r, back = false) { this[OF] = r; this[IN] = back; selected(); }
+  [STOP](r, back = false) { this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
   getRangeAt(k) { if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
   addRange(r) { if (!(r instanceof Range)) refuse('`addRange` takes a range'); if (!this[NOW]() && n.root(r.startContainer, true) === document) this[STOP](r); }
   removeRange(r) { if (!(r instanceof Range)) refuse('`removeRange` takes a range'); if (this[OF] !== r) bad('that range is not selected', 'NotFoundError'); this.removeAllRanges(); }
@@ -297,11 +297,13 @@ class Selection {
   deleteFromDocument() { this[NOW]()?.deleteContents(); }
   containsNode(x, part = false) { const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
   getComposedRanges() { const r = this[NOW](); return r ? [new StaticRange(r)] : []; }
-  modify() { n.missing('`modify` of a selection'); }
+  modify(alter, way, by) { if (this[NOW]()) edits().modify(String(alter), way, by); }
   toString() { if (focused && n.canType(focused)) return focused.value.slice(...caretOf(focused)); const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
 }
 Selection.prototype.empty = Selection.prototype.removeAllRanges; Selection.prototype.setPosition = Selection.prototype.collapse;
 listed(Selection);
 const selection = new Selection(WAIT);
+// Whoever picks something in what can be edited goes on typing there.
+function hostTakes(r) { const x = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentNode; if (!x || x.nodeType !== 1 || !n.edited(x)) return; const h = edits().hostOf(x); if (h && h !== focused && h.contains(r.endContainer) && !(focused && h.contains(focused))) focusOn(h, false); }
 let selectedSoon = false;
 function selected() { n.redraw(); if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }

@@ -122,7 +122,8 @@ enum {
        the last time, `headers` as lines of `name: value` and `body` in base64. Kinds are `file` (a sheet, font or picture),
        `script`, `module` and `fetch`; each wants a leech_live_answer. `go` does not: the page wants to go to that address,
        with `method` saying how: `get`, `replace`, `reload`, `back`, `open`, `download` or `post`. With `copy`
-       the page puts text on the clipboard, which stands in `url`. Nothing when there is none. */
+       the page puts text on the clipboard, which stands in `url`, and as HTML, when it has that too, in `body`. Nothing
+       when there is none. */
     LEECH_ASKS = 5,
     /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
     LEECH_SAID = 6,
@@ -151,6 +152,13 @@ bool leech_live_wheel(uint64_t handle, double x, double y, double dx, double dy,
 bool leech_live_key(uint64_t handle, bool down, const uint8_t *key, size_t key_len, const uint8_t *code, size_t code_len, uint32_t mods, bool again);
 /* Text that did not come from one key: pasted, or put together by an input method. */
 bool leech_live_text(uint64_t handle, const uint8_t *text, size_t len);
+
+/* Something for the next leech_live_paste: text of a `kind` such as `text/plain` or `text/html`, in UTF-8, or with a `name` a
+   file of that kind. Call it once for each. */
+bool leech_live_hand(uint64_t handle, const uint8_t *kind, size_t kind_len, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
+/* Pastes what was handed over, as control and V do; leech_live_key does not do so by itself and answers false for it. The page
+   hears of it first. True when something was done with it. */
+bool leech_live_paste(uint64_t handle);
 
 /* Runs a script as if it stood on the page. What it comes to is in LEECH_RESULT; when it goes wrong that is empty and LEECH_SAID
    has the error. */

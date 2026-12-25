@@ -1,0 +1,641 @@
+/// The places where someone can stand between the letters of a page, and the steps from one to the next: for the arrow keys in what can be
+/// edited, `Selection.modify` and all that takes out a letter, a word or a line.
+namespace leech
+
+/// One step along what can be edited: a letter as someone sees it (`from` to `to` of a text), the end of a line, something that counts as a whole,
+/// or a block without anything in it. All but letters stand in `node` as its kid number `from`; an empty block is `node` itself.
+@derive(Copy)
+struct Unit { node: u32, from: u64, to: u64, sort: Sorted, home: u32, line: u64, x: f64, w: f64, y: f64, right: bool, frame: u32, para: u32, blank: bool }
+
+@derive(Copy, Eq)
+enum Sorted { Letter, Return, Break, Whole, Empty }
+
+/// All steps in `top`, and for the nodes in it how many come before and up to their end.
+struct Hike { top: u32, seen: u64, w: f64, units: Vec<Unit>, starts: Map<u32, u64>, ends: Map<u32, u64> }
+
+/// A place: before unit `at`, or with `past` after the one before it, where the two do not follow each other in one line of text.
+@derive(Copy, Eq)
+struct Perch { at: u64, past: bool }
+
+/// Where each letter ends, for texts in units of 16 bits: accents, and what is joined to them, are not letters of their own.
+fn letter_ends(t: [u32]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < t.len {
+        let c: u32 = whole_at(t, i)
+        let flag: bool = c >= 0x1F1E6 && c <= 0x1F1FF
+        i += if c > 0xFFFF { 2 } else { 1 }
+        if c == '\r' && i < t.len && t[i] == '\n' { i += 1 }
+        while i < t.len {
+            let d: u32 = whole_at(t, i)
+            let long: u64 = if d > 0xFFFF { 2 } else { 1 }
+            if goes_along(d) { i += long; continue }
+            if d == 0x200D { i += 1; if i < t.len && !is_blank(t[i]) { i += if whole_at(t, i) > 0xFFFF { 2 } else { 1 } }; continue }
+            if flag && d >= 0x1F1E6 && d <= 0x1F1FF { i += long; flag = false; continue }
+            break
+        }
+        out.push(i)
+    }
+    out
+}
+priv fn goes_along(c: u32) -> bool { c >= 0x300 && (is_mark(kind_of(c)) || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F)) }
+/// Texts are lists of whole characters here, with those that take two places in scripts standing there twice.
+priv fn whole_at(t: [u32], i: u64) -> u32 { t[i] }
+
+fn units16(s: str) -> Vec<u32> { let out: Vec<u32> = []; for c in s.chars() { let v: u32 = c; out.push(v); if v > 0xFFFF { out.push(v) } }; out }
+
+/// What an element is for someone who edits: one thing that is stepped over, whatever is in it.
+priv fn one_thing(d: Doc, k: u32) -> bool {
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.space != HTML { return true }
+    n.tag is "img" | "input" | "select" | "textarea" | "video" | "audio" | "canvas" | "object" | "embed" | "iframe" | "hr" | "meter" | "progress"
+}
+
+/// Where what is not text stands in the lines of the page.
+@derive(Copy)
+priv struct Seat { priv home: u32, priv line: u64, priv x: f64, priv w: f64, priv y: f64, priv right: bool, priv frame: u32 }
+
+priv fn seats_of(l: Live, f: Flow) -> Map<u32, Seat> {
+    let out: Map<u32, Seat> = Map.new()
+    for i in 0..f.frames.len() {
+        let one: view Frame = f.frames[i]
+        for k in 0..one.lines.len() {
+            for q in one.lines[k].from..one.lines[k].to {
+                let c: Cell = one.cells[q]
+                if !(c.kind is .Newline | .Atom) || f.frames[c.frame.to_u64()].what == .Text { continue }
+                let n: u32 = f.frames[c.frame.to_u64()].node
+                if n == NO_NODE || n.to_u64() >= l.from.len() || l.from[n.to_u64()] == NO_NODE { continue }
+                out.insert(l.from[n.to_u64()], Seat { home: i.to_u32(), line: k, x: c.x, w: if c.kind == .Newline { 0.0 } else { c.w }, y: one.lines[k].base, right: c.level % 2 == 1, frame: c.frame })
+            }
+        }
+    }
+    out
+}
+
+priv fn stands_block(f: Flow, id: u32) -> bool { let s: view Style = f.look(id); s.out_of_flow() || !(s.display is "inline" | "contents" | "none" | "ruby") }
+priv fn Style.out_of_flow(s: Style) -> bool { s.position is "absolute" | "fixed" || s.float != "none" }
+
+/// The letters of every text.
+priv struct Stands { priv of: Map<u32, u64>, priv lists: Vec<Vec<Stand>> }
+
+/// Follows everything in `top`. What cannot be edited counts as one thing when the rest can.
+fn hike_of(l: Live, f: Flow, top: u32) -> Hike {
+    let t: Hike = Hike { top, seen: l.doc.seen, w: l.page.w, units: [], starts: Map.new(), ends: Map.new() }
+    let d: view Doc = l.doc
+    let edits: bool = is_edited(d, top)
+    let want: Map<u32, (u64, u64)> = Map.new()
+    let at: u32 = d.after(top, top, true)
+    while at != NO_NODE { if d.sort(at) == .Text { want.insert(at, (0, NOT_ASKED)) }; at = d.after(top, at, true) }
+    let stands: Stands = Stands { of: Map.new(), lists: [] }
+    if want.len() > 0 {
+        for s in spots_with(l, f, NO_NODE, NO_NODE, want, true) {
+            let n: u64 = stands.of.get(s.node) ?? stands.lists.len()
+            if n == stands.lists.len() { stands.lists.push([]); stands.of.insert(s.node, n) }
+            stands.lists[n].push(s)
+        }
+    }
+    let seats: Map<u32, Seat> = seats_of(l, f)
+    // Going in, and coming out again with where its steps began and whether it is a block.
+    let todo: Vec<(u32, u64, bool)> = [(top, 0, true)]
+    while todo.len() > 0 {
+        let (k, nth, goes) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let n: view Knot = d.knots[k.to_u64()]
+        if !goes {
+            let from: u64 = t.starts.get(k) ?? 0
+            let id: u32 = frame_for(l, k)
+            if t.units.len() == from && id != NO_NODE && (k == top || (stands_block(f, id) && f.frames[id.to_u64()].h > 0.0)) && f.look(id).text.visibility == "visible" {
+                t.units.push(Unit { node: k, from: 0, to: 0, sort: .Empty, home: id, line: 0, x: 0.0, w: 0.0, y: 0.0, right: false, frame: id, para: 0, blank: false })
+            }
+            t.ends.insert(k, t.units.len())
+            continue
+        }
+        t.starts.insert(k, t.units.len())
+        if n.sort == .Text {
+            let i: u64 = stands.of.get(k) ?? NOT_ASKED
+            if i != NOT_ASKED { push_letters(f, mut t.units, k, n.text, stands.lists[i]) }
+            t.ends.insert(k, t.units.len())
+            continue
+        }
+        if n.sort != .Element && k != top { t.ends.insert(k, t.units.len()); continue }
+        if k != top && n.tag == "br" && n.space == HTML {
+            let seat: Option<Seat> = try seats.get(k)
+            if seat is .Some(s) { t.units.push(Unit { node: n.up, from: nth, to: nth + 1, sort: .Break, home: s.home, line: s.line, x: s.x, w: 0.0, y: s.y, right: s.right, frame: s.frame, para: 0, blank: false }) }
+            t.ends.insert(k, t.units.len())
+            continue
+        }
+        if k != top && (one_thing(d, k) || (edits && !is_edited(d, k))) {
+            let id: u32 = frame_for(l, k)
+            // Editors keep empty elements for what they draw themselves: nobody stops there.
+            let hollow: bool = !one_thing(d, k) && d.kids(k).len() == 0
+            if id != NO_NODE && !hollow && f.look(id).text.visibility == "visible" {
+                let one: Unit = Unit { node: n.up, from: nth, to: nth + 1, sort: .Whole, home: id, line: 0, x: 0.0, w: f.frames[id.to_u64()].w, y: f.frames[id.to_u64()].h, right: false, frame: id, para: 0, blank: false }
+                let seat: Option<Seat> = try seats.get(k)
+                if seat is .Some(s) { one = Unit { home: s.home, line: s.line, x: s.x, w: s.w, y: s.y, right: s.right, ..one } }
+                else if !stands_block(f, id) { one = around_all(f, d, k, stands, seats, one) }
+                t.units.push(one)
+            }
+            t.ends.insert(k, t.units.len())
+            continue
+        }
+        todo.push((k, nth, false))
+        let kids: Vec<u32> = d.kids(k)
+        for i in 0..kids.len() { let j: u64 = kids.len() - 1 - i; todo.push((kids[j], j, true)) }
+    }
+    let para: u32 = 0
+    for i in 0..t.units.len() {
+        if i > 0 { let p: Unit = t.units[i - 1]; if p.home != t.units[i].home || p.sort is .Break | .Return { para += 1 } }
+        t.units[i].para = para
+    }
+    // Spaces that fall away at the end of a paragraph are nowhere to stop at, unlike those where a line was broken.
+    let (kept, moved, any): (Vec<Unit>, Vec<u64>, bool) = ([], [], false)
+    for i in 0..t.units.len() {
+        let u: Unit = t.units[i]
+        let k: u64 = i + 1
+        let off: bool = falls_away(f, u)
+        if off { while k < t.units.len() && t.units[k].para == u.para && falls_away(f, t.units[k]) { k += 1 } }
+        moved.push(kept.len())
+        if off && (k == t.units.len() || t.units[k].para != u.para || goes_on(t, k)) { any = true; continue }
+        kept.push(u)
+    }
+    moved.push(kept.len())
+    if any {
+        t.units = move kept
+        for k in t.starts.keys() { t.starts.insert(k, moved[(t.starts.get(k) ?? 0)]) }
+        for k in t.ends.keys() { t.ends.insert(k, moved[(t.ends.get(k) ?? 0)]) }
+    }
+    t
+}
+priv fn falls_away(f: Flow, u: Unit) -> bool { u.blank && u.sort == .Letter && (u.w == 0.0 || !(f.look(u.frame).text.space is "preserve" | "break-spaces" | "preserve-spaces")) }
+priv fn push_letters(f: Flow, mut out: Vec<Unit>, k: u32, text: str, list: Vec<Stand>) {
+    let ends: Vec<u64> = letter_ends(units16(text))
+    let g: u64 = 0
+    let last: u64 = 0
+    let any: bool = false
+    for s in list {
+        if f.look(s.frame).text.visibility != "visible" { continue }
+        while g < ends.len() && ends[g] <= s.from { g += 1 }
+        // Pieces of a page can bring a text back to an earlier place.
+        if g > 0 && ends[g - 1] > s.from { g = 0; while g < ends.len() && ends[g] <= s.from { g += 1 } }
+        while g < ends.len() {
+            let a: u64 = if g == 0 { 0 } else { ends[g - 1] }
+            if a >= s.to { break }
+            let (lo, hi): (u64, u64) = (std.num.max(a, s.from), std.num.min(ends[g], s.to))
+            let each: f64 = s.w / (s.to - s.from).to_f64()
+            let (w, before): (f64, f64) = (each * (hi - lo).to_f64(), each * (lo - s.from).to_f64())
+            if any && last == g { let n: u64 = out.len() - 1; if out[n].line == s.line && out[n].home == s.home { out[n].w += w; if s.right { out[n].x -= w } } }
+            else {
+                out.push(Unit { node: k, from: a, to: ends[g], sort: if s.ends { .Return } else { .Letter }, home: s.home, line: s.line, x: if s.right { s.x + s.w - before - w } else { s.x + before }, w, y: s.y, right: s.right, frame: s.frame, para: 0, blank: s.blank })
+                last = g; any = true
+            }
+            if ends[g] > s.to { break }
+            g += 1
+        }
+    }
+}
+
+/// Something in a line that cannot be edited stands where its letters do.
+priv fn around_all(f: Flow, d: Doc, k: u32, stands: Stands, seats: Map<u32, Seat>, one: Unit) -> Unit {
+    let out: Unit = one
+    let (found, lo, hi): (bool, f64, f64) = (false, 1e30, -1e30)
+    let at: u32 = d.after(k, k, true)
+    while at != NO_NODE {
+        let i: u64 = stands.of.get(at) ?? NOT_ASKED
+        if i != NOT_ASKED { for s in stands.lists[i] { if !found { found = true; out.home = s.home; out.line = s.line; out.y = s.y; out.right = s.right; out.frame = s.frame }; if s.home == out.home && s.line == out.line { lo = std.f64.min(lo, s.x); hi = std.f64.max(hi, s.x + s.w) } } }
+        let seat: Option<Seat> = try seats.get(at)
+        if seat is .Some(s) { if !found { found = true; out.home = s.home; out.line = s.line; out.y = s.y; out.right = s.right; out.frame = s.frame }; if s.home == out.home && s.line == out.line { lo = std.f64.min(lo, s.x); hi = std.f64.max(hi, s.x + s.w) } }
+        at = d.after(k, at, true)
+    }
+    if found { out.x = lo; out.w = hi - lo; return out }
+    // One without anything in it: where its box is, in the block around it.
+    let r: view Frame = f.frames[one.frame.to_u64()]
+    let up: u32 = r.up
+    while up != NO_NODE && f.frames[up.to_u64()].lines.len() == 0 { up = f.frames[up.to_u64()].up }
+    if up == NO_NODE { return out }
+    let home: view Frame = f.frames[up.to_u64()]
+    out.home = up
+    out.x = r.x - home.x
+    for i in 0..home.lines.len() { let z: LineBox = home.lines[i]; if r.y - home.y + 0.5 >= z.y { out.line = i; out.y = z.base } }
+    out
+}
+
+// ── from the tree to a place and back ───────────────────────────────────────────────────────
+
+/// The place a node and a number in it stand for: in the same block when there is one.
+fn stop_at(l: Live, f: Flow, t: Hike, node: u32, at: u64) -> Option<Perch> {
+    if t.units.len() == 0 { return .None }
+    let d: view Doc = l.doc
+    let b: u64 = 0
+    if d.sort(node) == .Text && t.starts.contains(node) {
+        b = t.starts.get(node) ?? 0
+        let to: u64 = t.ends.get(node) ?? b
+        while b < to && t.units[b].to <= at { b += 1 }
+        // In the middle of a letter counts as before it.
+    } else {
+        let (k, i): (u32, u64) = (node, at)
+        // What is not followed counts as the thing around it.
+        while k != NO_NODE && !(t.starts.contains(k) && d.sort(k) == .Element) && k != t.top { if d.up(k) == NO_NODE { return .None }; let past: bool = d.sort(k) == .Element && i > 0; i = nth_in(d, k) + if past { 1 } else { 0 }; k = d.up(k) }
+        if k == NO_NODE { return .None }
+        let kid: u32 = nth_kid(d, k, i)
+        while kid != NO_NODE && !t.starts.contains(kid) { kid = d.next(kid) }
+        b = if kid == NO_NODE { t.ends.get(k) ?? 0 } else { t.starts.get(kid) ?? 0 }
+        if t.starts.contains(k) && !(k == t.top) && (t.ends.get(k) ?? 0) == (t.starts.get(k) ?? 0) + 1 && t.units[t.starts.get(k) ?? 0].sort == .Whole { b = (t.starts.get(k) ?? 0) + if at > 0 { 1 } else { 0 } }
+    }
+    .Some(sided(l, f, t, b, node))
+}
+fn nth_in(d: Doc, k: u32) -> u64 { let n: u64 = 0; let up: u32 = d.up(k); if up == NO_NODE { return 0 }; let at: u32 = d.first(up); while at != NO_NODE && at != k { n += 1; at = d.next(at) }; n }
+
+priv fn nearest_block(l: Live, f: Flow, k: u32) -> u32 { let at: u32 = k; while at != NO_NODE { let id: u32 = frame_for(l, at); if l.doc.sort(at) == .Element && id != NO_NODE && stands_block(f, id) { return at }; at = l.doc.up(at) }; NO_NODE }
+
+/// On which side of a border between two lines of text a place is, for someone who came from `node`.
+priv fn sided(l: Live, f: Flow, t: Hike, b: u64, node: u32) -> Perch {
+    let n: u64 = t.units.len()
+    let back: bool = b > 0
+    if back && b < n && t.units[b - 1].para == t.units[b].para { return Perch { at: b, past: false } }
+    if !back { return Perch { at: 0, past: false } }
+    let block: u32 = node
+    while block != NO_NODE && block != t.top { let id: u32 = frame_for(l, block); if l.doc.sort(block) == .Element && id != NO_NODE && stands_block(f, id) { break }; block = l.doc.up(block) }
+    let mine: bool = b < n && (block == NO_NODE || (l.doc.within(t.units[b].node, block) && !(t.units[b].node == block && t.units[b].sort == .Whole && t.units[b].home == frame_for(l, node))))
+    let had: bool = block == NO_NODE || l.doc.within(t.units[b - 1].node, block)
+    if b == n || (had && !mine) { return last_stop(t, b) }
+    // Both are in the same block: a text belongs with what is in it, and else the line of the block itself goes first.
+    if had && l.doc.sort(node) == .Text { if t.units[b - 1].node == node && t.units[b].node != node { return last_stop(t, b) } }
+    else if had && block != NO_NODE && nearest_block(l, f, t.units[b - 1].node) == block && nearest_block(l, f, t.units[b].node) != block { return last_stop(t, b) }
+    Perch { at: b, past: false }
+}
+/// After unit `b - 1`, or before it when nothing can stand behind it.
+priv fn last_stop(t: Hike, b: u64) -> Perch { if t.units[b - 1].sort is .Break | .Return | .Empty { Perch { at: b - 1, past: false } } else { Perch { at: b, past: true } } }
+
+/// Whether a place is the end of the unit before it.
+priv fn follows(t: Hike, s: Perch) -> bool { s.at > 0 && (s.past || (s.at < t.units.len() && t.units[s.at - 1].para == t.units[s.at].para)) }
+
+/// The node and the number in it that a browser gives for a place: at the end of what comes before it, if that is in the same line of text.
+fn node_at_stop(t: Hike, s: Perch) -> (u32, u64) {
+    if t.units.len() == 0 { return (t.top, 0) }
+    if follows(t, s) { let u: Unit = t.units[s.at - 1]; return (u.node, u.to) }
+    let u: Unit = t.units[std.num.min(s.at, t.units.len() - 1)]
+    (u.node, u.from)
+}
+
+// ── steps ───────────────────────────────────────────────────────────────────────────────────
+
+/// Whether nobody can stand after unit `i`, as it only ends the line before the next one.
+priv fn goes_on(t: Hike, i: u64) -> bool { t.units[i].sort is .Break | .Return | .Empty }
+
+fn perch_on(t: Hike, s: Perch) -> Perch {
+    let n: u64 = t.units.len()
+    if s.past { return if s.at < n { Perch { at: s.at, past: false } } else { s } }
+    if s.at >= n { return s }
+    let next: u64 = s.at + 1
+    if next < n && t.units[next].para == t.units[s.at].para { return Perch { at: next, past: false } }
+    if goes_on(t, s.at) { return if next < n { Perch { at: next, past: false } } else { s } }
+    Perch { at: next, past: true }
+}
+fn perch_back(t: Hike, s: Perch) -> Perch {
+    if s.at == 0 { return s }
+    if s.past || t.units[s.at - 1].para == t.units[std.num.min(s.at, t.units.len() - 1)].para { return Perch { at: s.at - 1, past: false } }
+    if goes_on(t, s.at - 1) { Perch { at: s.at - 1, past: false } } else { Perch { at: s.at, past: true } }
+}
+
+/// The units on the line where a place is, from and up to. `upper` takes the end of a line that goes on below.
+priv fn line_around(t: Hike, s: Perch, upper: bool) -> (u64, u64) {
+    let k: u64 = if s.at >= t.units.len() || s.past || (upper && follows(t, s)) { s.at - 1 } else { s.at }
+    let u: Unit = t.units[k]
+    let (a, b): (u64, u64) = (k, k + 1)
+    while a > 0 && t.units[a - 1].home == u.home && t.units[a - 1].line == u.line { a -= 1 }
+    while b < t.units.len() && t.units[b].home == u.home && t.units[b].line == u.line { b += 1 }
+    (a, b)
+}
+priv fn before_unit(i: u64) -> Perch { Perch { at: i, past: false } }
+priv fn end_of_line(t: Hike, b: u64) -> (Perch, bool) {
+    let u: Unit = t.units[b - 1]
+    if goes_on(t, b - 1) { return (before_unit(b - 1), false) }
+    let on: bool = b < t.units.len() && t.units[b].para == u.para
+    // The space where the line is broken is not on it.
+    if on && u.blank && u.w == 0.0 { return (before_unit(b - 1), false) }
+    if on { (before_unit(b), true) } else { (Perch { at: b, past: true }, false) }
+}
+
+/// How far across the page a place is.
+priv fn across_at(f: Flow, t: Hike, s: Perch, upper: bool) -> f64 {
+    if follows(t, s) && (s.past || upper || t.units[s.at].line == t.units[s.at - 1].line) { let u: Unit = t.units[s.at - 1]; return f.frames[u.home.to_u64()].x + if u.right { u.x } else { u.x + u.w } }
+    let u: Unit = t.units[s.at]
+    if u.sort == .Empty { return f.frames[u.home.to_u64()].x + empty_mark(f, u.home).x }
+    f.frames[u.home.to_u64()].x + if u.right { u.x + u.w } else { u.x }
+}
+
+/// The place on the units `a` to `b` of one line that is nearest to `x`, and whether it is the end of a line that goes on below.
+priv fn nearest_unit(f: Flow, t: Hike, a: u64, b: u64, x: f64) -> (Perch, bool) {
+    let (best, got): (f64, (Perch, bool)) = (1e30, (before_unit(a), false))
+    for i in a..b {
+        let u: Unit = t.units[i]
+        if u.blank && u.w == 0.0 && b > a + 1 { continue }
+        let left: f64 = f.frames[u.home.to_u64()].x + u.x
+        let far: f64 = if x < left { left - x } else if x > left + u.w { x - left - u.w } else { 0.0 }
+        if far >= best { continue }
+        best = far
+        let second: bool = if u.w > 0.0 { (x > left + u.w / 2.0) != u.right } else { false }
+        // Nobody points at the space where a line was broken.
+        let edge: bool = u.blank && i + 1 == b && b < t.units.len() && t.units[b].para == u.para && !(f.look(u.frame).text.space is "preserve" | "break-spaces")
+        got = if !second || edge || goes_on(t, i) { (before_unit(i), false) } else if i + 1 == b { end_of_line(t, b) } else { (before_unit(i + 1), false) }
+    }
+    got
+}
+
+/// The place nearest to a point: in the box that was hit, or in the nearest one around it with something in it.
+priv fn near_hit(l: Live, f: Flow, t: Hike, hit: u32, x: f64, y: f64) -> Option<(Perch, bool)> {
+    let id: u32 = hit
+    while id != NO_NODE {
+        let one: view Frame = f.frames[id.to_u64()]
+        if one.node != NO_NODE && one.node.to_u64() < l.from.len() {
+            let k: u32 = l.from[one.node.to_u64()]
+            let from: Option<u64> = try t.starts.get(k)
+            if from is .Some(a) { if stop_near(f, t, a, t.ends.get(k) ?? a, x, y) is .Some(got) { return .Some(got) } }
+        }
+        id = one.up
+    }
+    stop_near(f, t, 0, t.units.len(), x, y)
+}
+
+/// The place nearest to a point of the page, by the line that is nearest to it.
+fn stop_near(f: Flow, t: Hike, first: u64, end: u64, x: f64, y: f64) -> Option<(Perch, bool)> {
+    if first >= end { return .None }
+    let a: u64 = first
+    // The line the point is in, or else the first one below it, or the last one of all.
+    let (side, from, to): (f64, u64, u64) = (1e30, 0, 0)
+    let (top, next): (f64, u64) = (1e30, 0)
+    let (low, last): (f64, u64) = (-1e30, a)
+    let (near, far): (f64, f64) = (1e30, 1e30)
+    while a < end {
+        let (_, b): (u64, u64) = line_around(t, before_unit(a), false)
+        let r: Rect = line_rect(f, t.units[a])
+        let off: f64 = std.f64.max(0.0, std.f64.max(r.x - x, x - r.x - r.w))
+        if y >= r.y && y < r.y + r.h { if off < side { side = off; from = a; to = b } }
+        else if r.y > y { if r.y < top || (r.y == top && off < near) { top = r.y; near = off; next = a } }
+        else if r.y + r.h > low || (r.y + r.h == low && off < far) { low = r.y + r.h; far = off; last = b }
+        a = if b > a { b } else { a + 1 }
+    }
+    if side < 1e30 { return .Some(nearest_unit(f, t, from, to, x)) }
+    // Large letters stick out of a low line.
+    for i in first..end {
+        let u: Unit = t.units[i]
+        if u.sort != .Letter { continue }
+        let one: view Frame = f.frames[u.home.to_u64()]
+        if x < one.x + u.x || x >= one.x + u.x + u.w { continue }
+        let (up, down, _) = font_reach(f, f.frames[u.frame.to_u64()].style)
+        if y >= one.y + u.y - up && y < one.y + u.y + down { let (p, q): (u64, u64) = line_around(t, before_unit(i), false); return .Some(nearest_unit(f, t, p, q, x)) }
+    }
+    if top < 1e30 { return .Some((before_unit(next), false)) }
+    .Some(end_of_line(t, last))
+}
+/// The room of the block a unit is in, as high as its line.
+priv fn line_rect(f: Flow, u: Unit) -> Rect {
+    let one: view Frame = f.frames[u.home.to_u64()]
+    if u.line < one.lines.len() { let z: LineBox = one.lines[u.line]; Rect { x: one.x, y: one.y + z.y, w: one.w, h: z.h } } else { Rect { x: one.x, y: one.y, w: one.w, h: one.h } }
+}
+
+/// Where a word that is walked over ends, in units of 16 bits: spaces first, then one word or one row of signs.
+fn word_from(t: [u32], from: u64, back: bool) -> u64 {
+    let k: u64 = std.num.min(from, t.len)
+    if back {
+        if k > 0 && t[k - 1] == '\n' { return k - 1 }
+        while k > 0 && t[k - 1] != '\n' && spaces_out(t[k - 1]) { k -= 1 }
+        if k == 0 || t[k - 1] == '\n' { return k }
+        if !in_one_word(t, k - 1) { while k > 0 && !spaces_out(t[k - 1]) && !in_one_word(t, k - 1) { k -= 1 }; return k }
+        while k > 0 && in_one_word(t, k - 1) { k -= 1 }
+        return k
+    }
+    if k < t.len && t[k] == '\n' { return k + 1 }
+    while k < t.len && t[k] != '\n' && spaces_out(t[k]) { k += 1 }
+    if k == t.len || t[k] == '\n' { return k }
+    if !in_one_word(t, k) { while k < t.len && !spaces_out(t[k]) && !in_one_word(t, k) { k += 1 }; return k }
+    while k < t.len && in_one_word(t, k) { k += 1 }
+    k
+}
+priv fn spaces_out(c: u32) -> bool { is_blank(c) || c == 0xA0 || c == 0x3000 || (c >= 0x2000 && c <= 0x200A) }
+priv fn is_wordy(c: u32) -> bool { c == '_' || c == 0x200D || (c > 32 && bidi_in(kind_of(c)) is L | R | AL | EN | AN | NSM) }
+/// An apostrophe between letters is part of a word, and so are the point and the comma in a number.
+priv fn in_one_word(t: [u32], k: u64) -> bool {
+    let c: u32 = t[k]
+    if is_wordy(c) { return true }
+    if k == 0 || k + 1 >= t.len { return false }
+    let (a, b): (u32, u32) = (t[k - 1], t[k + 1])
+    let digits: bool = a >= '0' && a <= '9' && b >= '0' && b <= '9'
+    if c is '.' | ',' | ';' { return digits }
+    if c == '\'' || c == 0x2019 || c == 0xB7 { return digits || (is_wordy(a) && is_wordy(b) && a > '9' && b > '9') }
+    false
+}
+
+/// The end of the word from a place on, in the same line of text; without anything there, the next line of text.
+priv fn word_stop(l: Live, t: Hike, s: Perch, back: bool) -> Perch {
+    let near: u64 = if back { if !follows(t, s) { return perch_back(t, s) }; s.at - 1 } else { if s.past || s.at >= t.units.len() || goes_on(t, s.at) { return perch_on(t, s) }; s.at }
+    let para: u32 = t.units[near].para
+    let (a, b): (u64, u64) = (near, near + 1)
+    while a > 0 && t.units[a - 1].para == para { a -= 1 }
+    while b < t.units.len() && t.units[b].para == para { b += 1 }
+    let (text, at, who): (Vec<u32>, Vec<u64>, u32) = ([], [], NO_NODE)
+    let had: Vec<u32> = []
+    for i in a..b {
+        let u: Unit = t.units[i]
+        if u.sort != .Letter { text.push(if u.sort == .Whole { 0xFFFC } else { '\n' }); at.push(i); continue }
+        if u.node != who { who = u.node; had = units16(l.doc.knots[who.to_u64()].text) }
+        for q in u.from..std.num.min(u.to, had.len()) { text.push(if u.blank { 32 } else { had[q] }); at.push(i) }
+    }
+    let from: u64 = 0
+    while from < at.len() && at[from] < s.at { from += 1 }
+    let to: u64 = word_from(text, from, back)
+    if to < at.len() { before_unit(at[to]) } else if b < t.units.len() && t.units[b].para == para { before_unit(b) } else if goes_on(t, b - 1) { before_unit(b - 1) } else { Perch { at: b, past: true } }
+}
+
+/// The step to the left or right of a place in a line that runs both ways: past whatever stands there.
+priv fn seen_step(f: Flow, t: Hike, s: Perch, upper: bool, left: bool) -> Option<Perch> {
+    let (a, b): (u64, u64) = line_around(t, s, upper)
+    let mixed: bool = false
+    for i in a..b { if t.units[i].right { mixed = true } }
+    let rtl: bool = f.look(t.units[a].home).text.rtl
+    if !mixed { return .Some(if left == rtl { perch_on(t, s) } else { perch_back(t, s) }) }
+    let x: f64 = across_at(f, t, s, upper) - f.frames[t.units[a].home.to_u64()].x
+    let (best, got): (f64, Option<u64>) = (1e30, .None)
+    for i in a..b {
+        let u: Unit = t.units[i]
+        if goes_on(t, i) || u.w <= 0.0 { continue }
+        let far: f64 = if left { x - u.x - u.w } else { u.x - x }
+        if far > -0.01 && far < best { best = far; got = .Some(i) }
+    }
+    let .Some(i) = got else { return .Some(if left == rtl { perch_on(t, Perch { at: b, past: b == t.units.len() || t.units[b].para != t.units[b - 1].para }) } else { perch_back(t, before_unit(a)) }) }
+    let past: bool = left == t.units[i].right
+    .Some(if !past { before_unit(i) } else if i + 1 < t.units.len() && t.units[i + 1].para == t.units[i].para { before_unit(i + 1) } else { Perch { at: i + 1, past: true } })
+}
+
+priv const GO_LEFT: u32 = 0
+priv const GO_RIGHT: u32 = 1
+priv const GO_BACK: u32 = 2
+priv const GO_ON: u32 = 3
+priv const GO_WORD_BACK: u32 = 4
+priv const GO_WORD_ON: u32 = 5
+priv const GO_UP: u32 = 6
+priv const GO_DOWN: u32 = 7
+priv const GO_LINE_START: u32 = 8
+priv const GO_LINE_END: u32 = 9
+priv const GO_PARA_START: u32 = 10
+priv const GO_PARA_END: u32 = 11
+priv const GO_TOP: u32 = 12
+priv const GO_BOTTOM: u32 = 13
+priv const GO_STAY: u32 = 14
+
+/// One step. `column` is how far across someone was who goes up and down, and `upper` as in `mark_at`; both come back as they are after it.
+fn stepped(l: Live, f: Flow, t: Hike, s: Perch, how: u32, column: Option<f64>, upper: bool) -> (Perch, f64, bool) {
+    let n: u64 = t.units.len()
+    // Chromium goes by the whole pixel the mark is in.
+    let x: f64 = column ?? across_at(f, t, s, upper).floor()
+    let last: Perch = last_stop(t, n)
+    match how {
+        GO_LEFT => (seen_step(f, t, s, upper, true) ?? s, x, false),
+        GO_RIGHT => (seen_step(f, t, s, upper, false) ?? s, x, false),
+        GO_BACK => (perch_back(t, s), x, false),
+        GO_ON => (perch_on(t, s), x, false),
+        GO_WORD_BACK => (word_stop(l, t, s, true), x, false),
+        GO_WORD_ON => (word_stop(l, t, s, false), x, false),
+        GO_UP | GO_DOWN => {
+            let (a, b): (u64, u64) = line_around(t, s, upper)
+            if how == GO_UP {
+                if a == 0 { return (before_unit(0), x, false) }
+                let (c, _): (u64, u64) = line_around(t, before_unit(a - 1), false)
+                let (to, end): (Perch, bool) = nearest_unit(f, t, c, a, x)
+                return (to, x, end)
+            }
+            if b >= n { return (last, x, false) }
+            let (_, e): (u64, u64) = line_around(t, before_unit(b), false)
+            let (to, end): (Perch, bool) = nearest_unit(f, t, b, e, x)
+            (to, x, end)
+        },
+        GO_LINE_START => (before_unit(line_around(t, s, upper).0), x, false),
+        GO_LINE_END => { let (to, end): (Perch, bool) = end_of_line(t, line_around(t, s, upper).1); (to, x, end) },
+        GO_PARA_START => { let k: u64 = if follows(t, s) { s.at - 1 } else { std.num.min(s.at, n - 1) }; while k > 0 && t.units[k - 1].para == t.units[k].para { k -= 1 }; (before_unit(k), x, false) },
+        GO_PARA_END => { let k: u64 = if follows(t, s) { s.at - 1 } else { std.num.min(s.at, n - 1) }; while k + 1 < n && t.units[k + 1].para == t.units[k].para { k += 1 }; (if goes_on(t, k) { before_unit(k) } else { Perch { at: k + 1, past: k + 1 == n || t.units[k + 1].para != t.units[k].para } }, x, false) },
+        GO_TOP => (before_unit(0), x, false),
+        GO_BOTTOM => (last, x, false),
+        _ => (s, x, upper),
+    }
+}
+
+/// Where the mark stands for a place: the line it is in, how far across, and the letters it is as high as.
+fn mark_at_stop(f: Flow, t: Hike, s: Perch, upper: bool) -> Option<Between> {
+    if t.units.len() == 0 { return .None }
+    let after: bool = follows(t, s) && (s.past || upper || t.units[s.at].line == t.units[s.at - 1].line)
+    let u: Unit = t.units[if after { s.at - 1 } else { std.num.min(s.at, t.units.len() - 1) }]
+    if u.sort == .Empty { return .Some(empty_mark(f, u.home)) }
+    let one: view Frame = f.frames[u.home.to_u64()]
+    let x: f64 = if after != u.right { u.x + u.w } else { u.x }
+    .Some(Between { home: u.home, line: u.line, x, y: if u.line < one.lines.len() { u.y } else { one.h }, text: if u.sort == .Whole { near_text(t, s, u) } else { u.frame } })
+}
+/// Beside a picture the mark is as high as the letters next to it, or those of the block.
+priv fn near_text(t: Hike, s: Perch, u: Unit) -> u32 {
+    for k in [s.at, s.at - std.num.min(s.at, 1)] { if k < t.units.len() && t.units[k].sort == .Letter && t.units[k].para == u.para { return t.units[k].frame } }
+    u.home
+}
+
+// ── for the scripts ─────────────────────────────────────────────────────────────────────────
+
+/// The outermost element around a node that can be edited, or none.
+fn edit_host(d: Doc, k: u32) -> u32 {
+    let (at, got): (u32, u32) = (k, NO_NODE)
+    while at != NO_NODE { if d.sort(at) == .Element { if is_edited(d, at) { got = at } else if got != NO_NODE { break } }; at = d.up(at) }
+    got
+}
+
+/// The trail of an element as the page is now; the last one is kept.
+fn with_trail(mut l: Live, top: u32) -> bool {
+    if l.trail is .Some(t) && t.top == top && t.seen == l.doc.seen && t.w == l.page.w && l.page.flow is .Some(_) { return true }
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { l.trail = .None; return false }
+    let t: Hike = hike_of(l, f, top)
+    l.doc.work += t.units.len()
+    l.page.flow = .Some(move f)
+    l.trail = .Some(move t)
+    true
+}
+
+/// `walk(top, node, at, how, column, upper)`: from a place in `top` to `[node, at, column, upper]`, or null when it is nowhere. See `GO_LEFT` and those after it.
+/// app: .walk
+fn app_walk(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (top, node): (u32, u32) = (node_arg(mut e, e.arg(c, 0))?, node_arg(mut e, e.arg(c, 1))?)
+    let (at, how): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 2))?, leech.js.to_number(mut e, e.arg(c, 3))?)
+    let column: Option<f64> = match e.arg(c, 4) { .Num(v) => .Some(v), _ => .None }
+    let upper: bool = e.arg(c, 5) == .Bool(true)
+    settle_page(mut e)?
+    if !with_trail(mut e.host, top) { return .Null }
+    let .Some(f) = e.host.page.flow else { return .Null }
+    let .Some(t) = e.host.trail else { return .Null }
+    let .Some(s) = stop_at(e.host, f, t, node, at.to_u64()) else { return .Null }
+    let (to, x, end): (Perch, f64, bool) = stepped(e.host, f, t, s, how.to_u32(), column, upper)
+    let (k, i): (u32, u64) = node_at_stop(t, to)
+    let v: leech.js.Val = node_value_of(mut e, k)
+    e.array([v, .Num(i.to_f64()), .Num(x), .Bool(end)])
+}
+
+/// `around(top, node, at)`: what stands on both sides of a place, as `[before, after]`: each `[sort, node, from, to, same]` or null. `same` is false over the border of
+/// two blocks. The sorts are 0 for a letter, 1 the end of a line in a text, 2 a `<br>`, 3 something whole and 4 a block without anything.
+/// app: .around
+fn app_around(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (top, node): (u32, u32) = (node_arg(mut e, e.arg(c, 0))?, node_arg(mut e, e.arg(c, 1))?)
+    let at: f64 = leech.js.to_number(mut e, e.arg(c, 2))?
+    settle_page(mut e)?
+    if !with_trail(mut e.host, top) { return .Null }
+    let two: Vec<Option<(Unit, bool)>> = []
+    {
+        let .Some(f) = e.host.page.flow else { return .Null }
+    let .Some(t) = e.host.trail else { return .Null }
+        let .Some(s) = stop_at(e.host, f, t, node, at.to_u64()) else { return .Null }
+        let joined: bool = follows(t, s)
+        two.push(if s.at > 0 { .Some((t.units[s.at - 1], joined)) } else { .None })
+        two.push(if s.at < t.units.len() { .Some((t.units[s.at], !s.past)) } else { .None })
+    }
+    let out: Vec<leech.js.Val> = []
+    for x in two {
+        let .Some((u, same)) = x else { out.push(.Null); continue }
+        let v: leech.js.Val = node_value_of(mut e, u.node)
+        out.push(e.array([.Num(match u.sort { .Letter => 0.0, .Return => 1.0, .Break => 2.0, .Whole => 3.0, .Empty => 4.0 }), v, .Num(u.from.to_f64()), .Num(u.to.to_f64()), .Bool(same)]))
+    }
+    e.array(move out)
+}
+
+/// `placeIn(top, x, y)`: the place in `top` nearest to a point of the window, as `[node, at, upper]`.
+/// app: .placeIn
+fn app_place_in(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let top: u32 = node_arg(mut e, e.arg(c, 0))?
+    let (x, y): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 2))?)
+    settle_page(mut e)?
+    if !with_trail(mut e.host, top) { return .Null }
+    let .Some(f) = move std.mem.replace(mut e.host.page.flow, .None) else { return .Null }
+    let (hit, at): (u32, [f64; 2]) = pick_place(e.host.page.dom, mut f, x, y + f.scroll)
+    if hit == NO_NODE { at = [x, y + f.scroll] }
+    let got: Option<(u32, u64, bool)> = match e.host.trail { .Some(t) => match near_hit(e.host, f, t, hit, at[0], at[1]) { .Some((s, upper)) => { let (k, i): (u32, u64) = node_at_stop(t, s); .Some((k, i, upper)) }, .None => .None }, .None => .None }
+    e.host.page.flow = .Some(move f)
+    let .Some((k, i, upper)) = got else { return .Null }
+    let v: leech.js.Val = node_value_of(mut e, k)
+    e.array([v, .Num(i.to_f64()), .Bool(upper)])
+}
+
+/// Where the mark is for a place in `top`, in the window: `[x, y, height]`.
+/// app: .markRect
+fn app_mark_rect(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (top, node): (u32, u32) = (node_arg(mut e, e.arg(c, 0))?, node_arg(mut e, e.arg(c, 1))?)
+    let at: f64 = leech.js.to_number(mut e, e.arg(c, 2))?
+    let upper: bool = e.arg(c, 3) == .Bool(true)
+    settle_page(mut e)?
+    if !with_trail(mut e.host, top) { return .Null }
+    let .Some(f) = e.host.page.flow else { return .Null }
+    let .Some(t) = e.host.trail else { return .Null }
+    let .Some(s) = stop_at(e.host, f, t, node, at.to_u64()) else { return .Null }
+    let .Some(m) = mark_at_stop(f, t, s, upper) else { return .Null }
+    let r: Rect = text_box(f, f.frames[m.home.to_u64()], m.text, m.y, m.x, m.x)
+    number_list(mut e, [r.x, r.y, r.h])
+}
+
+/// `wordFrom(text, at, back)`: where a step over a word ends.
+/// app: .wordFrom
+fn app_word_from(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let s: str = text_arg(mut e, e.arg(c, 0))?
+    let at: f64 = leech.js.to_number(mut e, e.arg(c, 1))?
+    .Num(word_from(units16(s), at.to_u64(), e.arg(c, 2) == .Bool(true)).to_f64())
+}

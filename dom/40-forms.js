@@ -139,7 +139,7 @@ function picked(at, a, b, way) {
   b = Math.min(b, len); a = Math.min(a, b);
   way = way === 'forward' || way === 'backward' ? way : 'none';
   if (way === 'none') aimless(at); else at[QUIET] = way;
-  n.setCaret(at, a, b); n.redraw(); upper = false;
+  n.setCaret(at, a, b); n.redraw(); line.upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
   later(() => fire(at, 'select', { bubbles: true }));
   pickedSoon(at);

@@ -104,7 +104,7 @@ withKeys('KeyboardEvent');
 define(kinds.KeyboardEvent.prototype, 'which', { get() { const s = this[OF]; return s.which || s.keyCode || s.charCode; }, configurable: true, enumerable: true });
 kind('InputEvent', 'UIEvent', { data: null, isComposing: false, inputType: '', dataTransfer: null, targetRanges: null });
 delete kinds.InputEvent.prototype.targetRanges;
-kinds.InputEvent.prototype.getTargetRanges = function getTargetRanges() { return [...(this[OF].targetRanges ?? [])]; };
+kinds.InputEvent.prototype.getTargetRanges = function getTargetRanges() { return this.isTrusted && !this.eventPhase ? [] : [...(this[OF].targetRanges ?? [])]; };
 kind('FocusEvent', 'UIEvent', { relatedTarget: null });
 kind('CompositionEvent', 'UIEvent', { data: '' });
 kind('TextEvent', 'UIEvent', { data: '' });
