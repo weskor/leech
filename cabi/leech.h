@@ -112,6 +112,10 @@ bool leech_live_motion(uint64_t handle, bool on);
 /* What time it is when the page is opened, in milliseconds since 1970, for `Date`. Without it that is the start of
    25 December 2025. Before leech_live_load. */
 bool leech_live_starts(uint64_t handle, double date);
+/* The time zone its clocks are in, by a name of the IANA database such as `Europe/Amsterdam`. Without it that is Greenwich,
+   so that a page is the same on every machine. False when there is no such zone. Before leech_live_load; stays that way for
+   the pages that follow. */
+bool leech_live_zone(uint64_t handle, const uint8_t *name, size_t len);
 
 /* What LEECH_KEPT gave at the last visit to the same site. Before leech_live_load. */
 bool leech_live_keep(uint64_t handle, const uint8_t *kept, size_t len);
