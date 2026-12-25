@@ -59,4 +59,14 @@ class DOMException extends Error {
   get code() { return WRONGS[this[OF][1]] || 0; }
 }
 listed(DOMException);
+class QuotaExceededError extends DOMException {
+  constructor(message = '', o = {}) {
+    super(message, 'QuotaExceededError');
+    for (const k of ['quota', 'requested']) { const v = o?.[k]; if (v !== undefined && !Number.isFinite(+v)) refuse(`\`${k}\` is no number`); if (v < 0) throw new RangeError(`\`${k}\` is below zero`); this[OF].push(v === undefined ? null : +v); }
+    if (o?.requested < o?.quota) throw new RangeError('less was asked for than there may be');
+  }
+  get quota() { return this[OF][2]; }
+  get requested() { return this[OF][3]; }
+}
+listed(QuotaExceededError);
 'INDEX_SIZE DOMSTRING_SIZE HIERARCHY_REQUEST WRONG_DOCUMENT INVALID_CHARACTER NO_DATA_ALLOWED NO_MODIFICATION_ALLOWED NOT_FOUND NOT_SUPPORTED INUSE_ATTRIBUTE INVALID_STATE SYNTAX INVALID_MODIFICATION NAMESPACE INVALID_ACCESS VALIDATION TYPE_MISMATCH SECURITY NETWORK ABORT URL_MISMATCH QUOTA_EXCEEDED TIMEOUT INVALID_NODE_TYPE DATA_CLONE'.split(' ').forEach((k, i) => { for (const o of [DOMException, DOMException.prototype]) define(o, k + '_ERR', { value: i + 1, enumerable: true }); });

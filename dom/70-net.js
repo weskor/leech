@@ -330,7 +330,7 @@ handlers(BroadcastChannel.prototype, ['message', 'messageerror']);
 
 const kindIn = x => x === null || typeof x !== 'object' ? '' : n.kindOf(x) || String(x[Symbol.toStringTag] ?? '');
 const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, ...(typeof Float16Array === 'function' ? { Float16Array } : {}) };
-function structuredClone(v, o) { return copied(v, o?.transfer)[0]; }
+function structuredClone(v, o) { return copied(v, Array.isArray(o) ? o : o?.transfer)[0]; }
 // A copy made of the classes of this window, whichever one `v` is from. `moved` has the ports that go along, and gets what they become.
 function cloned(v, moved) {
   const seen = new Map();
@@ -347,7 +347,7 @@ function cloned(v, moved) {
       case 'RegExp': return keep(new RegExp(x.source, x.flags));
       case 'Map': y = keep(new Map()); for (const [k, w] of [...x]) y.set(go(k), go(w)); return y;
       case 'Set': y = keep(new Set()); for (const w of [...x]) y.add(go(w)); return y;
-      case 'ArrayBuffer': y = keep(new ArrayBuffer(x.byteLength)); new Uint8Array(y).set(new Uint8Array(x)); return y;
+      case 'ArrayBuffer': if (x.detached) bad('the bytes of this buffer were handed on', 'DataCloneError'); y = keep(new ArrayBuffer(x.byteLength)); new Uint8Array(y).set(new Uint8Array(x)); return y;
       case 'View': { const C = VIEWS[x[Symbol.toStringTag]]; return keep(C ? new C(go(x.buffer), x.byteOffset, x.length) : new DataView(go(x.buffer), x.byteOffset, x.byteLength)); }
       case 'Error': y = keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[x.name] || Error)(x.message)); if (x[OF] && WRONGS[x.name] !== undefined) y = keep(new DOMException(x.message, x.name)); return y;
       case 'Boxed': return keep(Object(x.valueOf()));

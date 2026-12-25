@@ -324,7 +324,7 @@ priv fn stretch_gap(have: [f64; 2], want: f64) -> f64 {
 priv struct Wished { priv family: str, priv text: TextStyle }
 
 /// Goes over the text styles of a page, those of pseudo-elements too where rules give them a font of their own.
-priv fn wishes_of(d: Dom, mut css: Cascade) -> Vec<Wished> {
+priv fn wishes_of(d: Dom, mut css: Cascade, sized: bool) -> Vec<Wished> {
     let parts: Vec<str> = []
     for r in css.sheet.rules { for one in r.sels { if one.pseudo != "" && !parts.contains(one.pseudo) { for x in r.decls { if x.name.starts_with("font") && !parts.contains(one.pseudo) { parts.push(one.pseudo.clone()) } } } } }
     let done: Vec<Option<Style>> = []
@@ -334,29 +334,136 @@ priv fn wishes_of(d: Dom, mut css: Cascade) -> Vec<Wished> {
     for i in 0..d.nodes.len() {
         if d.nodes[i].tag == "" || d.nodes[i].parent == NO_NODE { done.push(.None); continue }
         let s: Style = match done[d.nodes[i].parent.to_u64()] { .Some(p) => css.style(d, i.to_u32(), "", .Some(p), .None), .None => css.style(d, i.to_u32(), "", .None, .None) }
-        note_wish(s.text, mut asked, mut out)
-        for p in parts { let inner: Style = css.style(d, i.to_u32(), p, .Some(s), .None); note_wish(inner.text, mut asked, mut out) }
+        note_wish(s.text, sized, mut asked, mut out)
+        for p in parts { let inner: Style = css.style(d, i.to_u32(), p, .Some(s), .None); note_wish(inner.text, sized, mut asked, mut out) }
         done.push(.Some(move s))
     }
     css.keeping = css.lasting
     let more: Vec<TextStyle> = css.also.clone()
-    for t in more { note_wish(t, mut asked, mut out) }
+    for t in more { note_wish(t, sized, mut asked, mut out) }
     out
 }
 
-priv fn note_wish(t: TextStyle, mut asked: Set<str>, mut out: Vec<Wished>) {
-    let rest: str = "${t.weight} ${t.slant != "normal"} ${t.stretch} ${t.size} ${t.optical} ${t.vary}"
+priv fn wish_rest(t: TextStyle, sized: bool) -> str { "${t.weight} ${t.slant != "normal"} ${t.stretch} ${if sized { t.size } else { 0.0 }} ${t.optical} ${t.vary}" }
+priv fn note_wish(t: TextStyle, sized: bool, mut asked: Set<str>, mut out: Vec<Wished>) {
+    let rest: str = wish_rest(t, sized)
     for name in t.family { let family: str = lower(name); if asked.insert("$family $rest") { out.push(Wished { family, text: t.clone() }) } }
 }
 
-/// All letters on the page, which say together what files are needed.
-priv fn letters_on(d: Dom, css: Cascade) -> Vec<u32> {
-    let letters: Set<u32> = Set.new()
+/// The letters on a page past those everybody has, and those that rules put there or a canvas shows.
+priv fn letters_there(d: Dom, mut letters: Set<u32>) -> bool {
+    let had: u64 = letters.len()
+    for node in d.nodes { for c in node.text.chars() { let one: u32 = c; if one > 0x7E { let _ = letters.insert(one) } }; for a in node.attrs { if a.name is "value" | "placeholder" | "alt" | "label" { for c in a.value.chars() { let one: u32 = c; if one > 0x7E { let _ = letters.insert(one) } } } } }
+    letters.len() != had
+}
+priv fn letters_said(css: Cascade, mut letters: Set<u32>) {
     for c in 0x20u32..0x7F { let _ = letters.insert(c) }
-    for node in d.nodes { for c in node.text.chars() { let one: u32 = c; if one > 0x7E { let _ = letters.insert(one) } }; for a in node.attrs { if a.name is "value" | "placeholder" | "alt" | "label" { for c in a.value.chars() { let one: u32 = c; let _ = letters.insert(one) } } } }
     for r in css.sheet.rules { for x in r.decls { if x.name == "content" { for c in x.value.chars() { let one: u32 = c; let _ = letters.insert(one) } } } }
-    for c in css.signs { let _ = letters.insert(c) }
-    [c for c in letters.items_view()]
+}
+
+/// What is known of the fonts of a page. It stays from one layout to the next, and is added to when a page asks for more: what nothing asks for any longer does no harm.
+struct Faced {
+    priv wishes: Vec<Wished>,
+    /// The styles of text that these came from (`text_key`), and the letters.
+    priv keys: Set<u64>,
+    priv letters: Set<u32>,
+    /// Whether a font looks different by the size of its text, and how many wishes there were at first.
+    priv sized: bool,
+    priv first: u64,
+    /// Which rules for fonts are used, and the files behind them, there or not.
+    priv used: Vec<bool> = [],
+    files: Vec<str> = [],
+    /// The fonts themselves while no layout has them, and what there was to say about them. Nothing before they are made.
+    made: bool = false,
+    fonts: Vec<Font> = [],
+    priv told: Vec<(u32, str)> = [],
+}
+
+/// With more wishes than this besides those at first it is better found out again what the page needs.
+priv const MOST_WISHES: u64 = 500
+
+/// A number for all that says which font a text gets.
+priv fn text_key(t: TextStyle, sized: bool) -> u64 {
+    let k: u64 = 7
+    for name in t.family { for i in 0..name.len() { k = stirred(k, name.byte(i).to_u64()) }; k = stirred(k, 300) }
+    for i in 0..t.vary.len() { k = stirred(k, t.vary.byte(i).to_u64()) }
+    for x in [t.weight, t.stretch, if sized { t.size / t.grown } else { 0.0 }] { let b: u64 = x.to_bits(); k = stirred(stirred(k, b >> 32), b & 0xFFFF_FFFF) }
+    stirred(k, (if t.slant != "normal" { 1 } else { 0 }) + (if t.optical { 2 } else { 0 }))
+}
+priv fn stirred(k: u64, v: u64) -> u64 { let x: u64 = (k ^ v) & 0xFFFF_FFFF; let y: u64 = k >> 32; ((x * 0x9E37_79B1 + y) & 0xFFFF_FFFF) << 32 | ((x + y * 0x85EB_CA77 + (x >> 7)) & 0xFFFF_FFFF) }
+
+/// Whether the fonts of a page depend on what is on it.
+fn has_faces(css: Cascade, fonts: Vec<Font>, own: u64) -> bool {
+    if css.sheet.faces.len() > 0 { return true }
+    for i in 0..std.num.min(own, fonts.len()) { if fonts[i].axes.len() > 0 { return true } }
+    false
+}
+priv fn has_ranges(css: Cascade) -> bool { for f in css.sheet.faces { if f.ranges.len() > 0 { return true } }; false }
+
+/// Finds out what a page asks of fonts by styling all of it.
+fn faced_of(d: Dom, mut css: Cascade, fonts: Vec<Font>, given: Vec<(str, Font)>) -> Faced {
+    let sized: bool = false
+    for f in fonts { if by_size(f) { sized = true } }
+    for (_, f) in given { if by_size(f) { sized = true } }
+    let wishes: Vec<Wished> = wishes_of(d, mut css, sized)
+    let out: Faced = Faced { first: wishes.len(), wishes: move wishes, keys: Set.new(), letters: Set.new(), sized }
+    for w in out.wishes { let _ = out.keys.insert(text_key(w.text, sized)) }
+    letters_said(css, mut out.letters)
+    for c in css.signs { let _ = out.letters.insert(c) }
+    let _ = letters_there(d, mut out.letters)
+    out.used = rules_used(css, out)
+    out.files = files_used(css, out.used)
+    out
+}
+
+/// Whether a font has other forms for other sizes of text.
+fn by_size(f: Font) -> bool { f.axis(OPTICAL) is .Some(_) }
+
+priv fn rules_used(css: Cascade, f: Faced) -> Vec<bool> {
+    let used: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
+    if used.len() == 0 { return used }
+    let letters: Vec<u32> = [c for c in f.letters.items_view()]
+    for w in f.wishes { for k in rules_for(css, w, letters) { used[k] = true } }
+    used
+}
+priv fn files_used(css: Cascade, used: Vec<bool>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..used.len() { if used[k] { if file_of_face(css.sheet.faces[k]) is .Some(name) { if !out.contains(name) { out.push(name) } } } }
+    out
+}
+
+/// Adds what is asked for besides that by the styles of a layout, by a canvas, and by letters that are new. True when that takes other fonts than were made.
+fn Faced.more(mut me: Faced, css: Cascade, styles: Vec<Style>, d: Dom) -> bool {
+    let new: Vec<TextStyle> = []
+    for s in styles { if me.keys.insert(text_key(s.text, me.sized)) { let t: TextStyle = s.text.clone(); if t.grown != 1.0 { t.regrow(1.0) }; new.push(move t) } }
+    for t in css.also { if me.keys.insert(text_key(t, me.sized)) { new.push(t.clone()) } }
+    let letters: bool = false
+    if has_ranges(css) { letters = letters_there(d, mut me.letters); for c in css.signs { if me.letters.insert(c) { letters = true } } }
+    let had: u64 = me.wishes.len()
+    if new.len() > 0 {
+        let asked: Set<str> = Set.new()
+        for w in me.wishes { let _ = asked.insert("${w.family} ${wish_rest(w.text, me.sized)}") }
+        for t in new { note_wish(t, me.sized, mut asked, mut me.wishes) }
+    }
+    if me.wishes.len() == had && !letters { return false }
+    let used: Vec<bool> = rules_used(css, me)
+    if me.wishes.len() == had && used == me.used { return false }
+    me.used = move used
+    me.files = files_used(css, me.used)
+    me.forget()
+    true
+}
+
+/// The fonts have to be made again.
+fn Faced.forget(mut me: Faced) { me.made = false; me.fonts = []; me.told = [] }
+fn Faced.is_full(me: Faced) -> bool { me.wishes.len() > me.first + MOST_WISHES }
+
+/// Puts the fonts of the page behind those of the host, and says what there is to say about them.
+fn Faced.hand_over(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(str, Font)>) {
+    if !me.made { me.make(mut css, mut fonts, given); return }
+    let own: Vec<Font> = std.mem.replace(mut me.fonts, [])
+    for f in move own { fonts.push(move f) }
+    for (line, text) in me.told { css.say(line, text) }
 }
 
 /// The rules for the letters of the page that fit a wish best.
@@ -379,35 +486,23 @@ priv fn rules_for(css: Cascade, w: Wished, letters: Vec<u32>) -> Vec<u64> {
 /// The file a rule for a font asks the host for: the first that is no font of the machine.
 fn file_of_face(f: FaceRule) -> Option<str> { for name in f.files { if !name.starts_with("local:") { return .Some(name.clone()) } }; .None }
 
-/// Which of the page's fonts its text needs.
-priv fn faces_wanted(d: Dom, mut css: Cascade) -> Vec<bool> {
-    let out: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
-    if out.len() == 0 { return out }
-    let letters: Vec<u32> = letters_on(d, css)
-    for w in wishes_of(d, mut css) { for k in rules_for(css, w, letters) { out[k] = true } }
-    out
-}
-
 /// The most instances of variable fonts a page gets, and the most bytes they take together.
 priv const MOST_INSTANCES: u64 = 100
 priv const MOST_COPIES: u64 = 60_000_000
 
-/// Adds the fonts of the page behind those of the host, each under the name and for the weights and letters its rule says, and
+/// Makes the fonts of the page and puts them behind those of the host, each under the name and for the weights and letters its rule says, and
 /// the instances of variable fonts that the page needs.
-priv fn add_faces(d: Dom, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(str, Font)>) {
+priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(str, Font)>) {
+    let from: u64 = css.heard.len()
     let own: u64 = fonts.len()
-    let varied: bool = false
-    for f in fonts { if f.axes.len() > 0 { varied = true } }
-    if css.sheet.faces.len() == 0 && !varied { return }
-    let letters: Vec<u32> = letters_on(d, css)
-    let wishes: Vec<Wished> = wishes_of(d, mut css)
+    let letters: Vec<u32> = [c for c in me.letters.items_view()]
     // The font behind each rule, read when it is needed: not yet, not there, or there.
     let read: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
     let bases: Vec<Option<Font>> = [.None for _ in 0..css.sheet.faces.len()]
     let made: Set<str> = Set.new()
     let bytes: u64 = 0
     // Variable fonts first, as their instances have to stand with the host's own.
-    for w in wishes {
+    for w in me.wishes {
         let mine: Option<u64> = .None
         let least: f64 = 1e9
         for i in 0..own { if lower(fonts[i].family) == w.family || (w.family == "monospace" && lower(fonts[i].family).contains("mono")) { let gap: f64 = font_gap(fonts[i], w.text); if gap < least { least = gap; mine = .Some(i) } } }
@@ -421,7 +516,7 @@ priv fn add_faces(d: Dom, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(st
         let one: Font = instance_for(fonts[i], w.text, fonts[i].weight.to_f64(), fonts[i].top.to_f64(), fonts[i].stretch)
         fonts.push(move one)
     }
-    for w in wishes {
+    for w in me.wishes {
         for k in rules_for(css, w, letters) {
             let rule: FaceRule = css.sheet.faces[k].clone()
             if !read[k] { read[k] = true; bases[k] = move font_behind(rule, fonts, own, given, mut css) }
@@ -439,6 +534,8 @@ priv fn add_faces(d: Dom, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(st
             }
         }
     }
+    me.made = true
+    me.told = [css.heard[k].clone() for k in from..css.heard.len()]
 }
 
 priv fn too_varied(mut css: Cascade, name: str) { css.say(0, "the variable font `$name` is asked for in too many weights and sizes, so some look like others") }

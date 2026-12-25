@@ -87,9 +87,10 @@ fn raw_from<H: Host>(mut e: Engine<H>, v: Val, kind: u8) -> u64 fails { Halt } {
 }
 
 pub fn view_set<H: Host>(mut e: Engine<H>, id: u32, j: u64, v: Val) fails { Halt } {
-    let raw: u64 = raw_from(mut e, v, view_of(e, id).3)?
-    // Asked for now, as `v` may have run something that emptied the buffer.
-    let (buffer, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
+    let kind: u8 = view_of(e, id).3
+    let raw: u64 = raw_from(mut e, v, kind)?
+    // What makes a number of `v` can hand the buffer on.
+    let (buffer, from, len, _): (u32, u64, u64, u8) = view_of(e, id)
     if j >= len { return }
     let w: u64 = width_of(kind)
     let b: u64 = e.heap.pool(buffer)
@@ -104,23 +105,11 @@ pub fn Engine.buffer<H>(mut e: Engine<H>, move data: Vec<u8>) -> u32 {
     id
 }
 
-/// Takes what is in a buffer out of it, as when it is handed over to somebody else. What looks into it finds nothing.
-pub fn empty_buffer<H>(mut e: Engine<H>, id: u32) {
-    let b: u64 = e.heap.pool(id)
-    if e.heap.bytes[b].len() == 0 { return }
-    e.heap.bytes[b] = []
-    for k in 0..e.heap.things.len() {
-        if e.heap.things[k].kind != .View { continue }
-        let m: u64 = e.heap.things[k].more.to_u64()
-        if e.heap.more[m] is .View { buffer, kind, .. } && buffer == id { e.heap.more[m] = .View { buffer, from: 0, len: 0, kind, tracks: false } }
-    }
-}
-
 pub fn bytes_of<H>(e: Engine<H>, id: u32) -> [u8] { e.heap.bytes[e.heap.pool(id)] }
 
-fn new_view<H>(mut e: Engine<H>, up: u32, buffer: u32, move from: u64, move len: u64, kind: u8) -> Val {
-    // It was emptied after somebody looked how much is in it.
-    if from + len * (if kind == DATA { 1 } else { width_of(kind) }) > bytes_of(e, buffer).len { from = 0; len = 0 }
+fn new_view<H>(mut e: Engine<H>, up: u32, buffer: u32, from: u64, len: u64, kind: u8) -> Val {
+    // The buffer can be gone since that was worked out.
+    let (from, len): (u64, u64) = if from + len * (if kind == DATA { 1 } else { width_of(kind) }) > bytes_of(e, buffer).len { (0, 0) } else { (from, len) }
     let id: u32 = e.heap.thing(.View, up)
     let more: u32 = e.heap.add_more(.View { buffer, from, len, kind, tracks: false })
     e.heap.things[id.to_u64()].more = more
@@ -171,6 +160,33 @@ fn this_buffer<H>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } { if e.kind(v)
 /// js: get ArrayBuffer.prototype.byteLength 0
 fn buffer_length<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_buffer(mut e, c.this)?; .Num(bytes_of(e, id).len.to_f64()) }
 
+fn is_gone<H>(e: Engine<H>, id: u32) -> bool { e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] is .Gone(_) }
+
+/// js: get ArrayBuffer.prototype.detached 0
+fn buffer_gone<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_buffer(mut e, c.this)?; .Bool(is_gone(e, id)) }
+/// js: get ArrayBuffer.prototype.maxByteLength 0 = 1
+/// js: get ArrayBuffer.prototype.resizable 0 = 2
+fn buffer_fixed<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_buffer(mut e, c.this)?; if c.a == .Num(2.0) { .Bool(false) } else { .Num(bytes_of(e, id).len.to_f64()) } }
+
+/// Hands the bytes on to a new buffer. This one is empty from then on, and so are all views of it.
+/// js: ArrayBuffer.prototype.transfer 0
+/// js: ArrayBuffer.prototype.transferToFixedLength 0
+fn buffer_transfer<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_buffer(mut e, c.this)?
+    let n: u64 = if e.arg(c, 0) == .Undef { bytes_of(e, id).len } else { to_index(mut e, e.arg(c, 0))? }
+    if is_gone(e, id) { fail e.type_error("the bytes of this buffer were handed on before") }
+    if n > TOO_BIG { fail e.error(.RangeError, "a buffer that is too big") }
+    spend(mut e, n / 64 + e.heap.more.len() / 16)?
+    let k: u64 = e.heap.pool(id)
+    let data: Vec<u8> = std.mem.take(mut e.heap.bytes[k])
+    data.truncate(n)
+    while data.len() < n { data.push(0) }
+    let at: u64 = e.heap.things[id.to_u64()].more.to_u64()
+    e.heap.more[at] = .Gone(k.to_u32())
+    for i in 0..e.heap.more.len() { if e.heap.more[i] is .View { buffer, kind, tracks, .. } { if buffer == id { e.heap.more[i] = .View { buffer, from: 0, len: 0, kind, tracks } } } }
+    .Obj(e.buffer(move data))
+}
+
 /// Two places in something with a length, counted from the end when below zero.
 fn span<H: Host>(mut e: Engine<H>, a: Val, b: Val, len: u64) -> (u64, u64) fails { Halt } {
     let n: f64 = len.to_f64()
@@ -184,8 +200,10 @@ fn span<H: Host>(mut e: Engine<H>, a: Val, b: Val, len: u64) -> (u64, u64) fails
 /// js: ArrayBuffer.prototype.slice 2
 fn buffer_slice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let id: u32 = this_buffer(mut e, c.this)?
+    if is_gone(e, id) { fail e.type_error("the bytes of this buffer were handed on") }
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 0), e.arg(c, 1), bytes_of(e, id).len)?
-    let data: Vec<u8> = if b <= bytes_of(e, id).len { bytes_of(e, id)[a..b].to_vec() } else { [] }
+    if b > bytes_of(e, id).len { fail e.type_error("the bytes of this buffer were handed on") }
+    let data: Vec<u8> = bytes_of(e, id)[a..b].to_vec()
     .Obj(e.buffer(move data))
 }
 
@@ -221,6 +239,7 @@ fn view_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     }
     if e.heap.things[id.to_u64()].kind == .Buffer {
         let from: u64 = to_index(mut e, e.arg(c, 1))?
+        if is_gone(e, id) { fail e.type_error("the bytes of this buffer were handed on") }
         let size: u64 = bytes_of(e, id).len
         if from % w != 0 { fail e.error(.RangeError, "a typed array has to start at a multiple of its width") }
         if from > size { fail e.error(.RangeError, "a typed array that starts past its buffer") }
@@ -329,6 +348,7 @@ fn data_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     if c.target == .Undef { fail e.type_error("`DataView` needs `new`") }
     let b: u32 = this_buffer(mut e, e.arg(c, 0))?
     let from: u64 = to_index(mut e, e.arg(c, 1))?
+    if is_gone(e, b) { fail e.type_error("the bytes of this buffer were handed on") }
     let size: u64 = bytes_of(e, b).len
     if from > size { fail e.error(.RangeError, "a view that starts past its buffer") }
     let len: u64 = if e.arg(c, 2) == .Undef { size - from } else { to_index(mut e, e.arg(c, 2))? }
@@ -344,6 +364,7 @@ fn data_facts<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let .Obj(id) = c.this else { fail e.type_error("this is no DataView") }
     if e.kind(c.this) != .View || view_of(e, id).3 != DATA { fail e.type_error("this is no DataView") }
     let (buffer, from, len, _): (u32, u64, u64, u8) = view_of(e, id)
+    if c.a != .Num(3.0) && is_gone(e, buffer) { fail e.type_error("the bytes of this DataView were handed on") }
     if c.a == .Num(1.0) { .Num(len.to_f64()) } else if c.a == .Num(2.0) { .Num(from.to_f64()) } else { .Obj(buffer) }
 }
 
@@ -375,6 +396,7 @@ fn data_place<H: Host>(mut e: Engine<H>, c: Call) -> (u32, u64, u8) fails { Halt
     let n: f64 = to_whole(mut e, e.arg(c, 0))?
     let .Obj(id) = c.this else { return (0, 0, 0) }
     let (buffer, from, len, _): (u32, u64, u64, u8) = view_of(e, id)
+    if is_gone(e, buffer) { fail e.type_error("the bytes of this DataView were handed on") }
     if n < 0.0 || n + width_of(kind).to_f64() > len.to_f64() { fail e.error(.RangeError, "outside the DataView") }
     (buffer, from + n.to_u64(), kind)
 }
@@ -396,6 +418,7 @@ fn data_set<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let from: u64 = to_index(mut e, e.arg(c, 0))?
     let raw: u64 = raw_from(mut e, e.arg(c, 1), kind)?
     let (buffer, at, len, _): (u32, u64, u64, u8) = view_of(e, id_of(c.this))
+    if is_gone(e, buffer) { fail e.type_error("the bytes of this DataView were handed on") }
     if from + width_of(kind) > len { fail e.error(.RangeError, "outside the DataView") }
     at += from
     let w: u64 = width_of(kind)

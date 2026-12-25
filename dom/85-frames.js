@@ -187,10 +187,10 @@ function message(v, to, moved, from) {
 function copied(v, moved) {
   const list = moved === undefined || moved === null ? [] : [...moved], went = new Map();
   if (new Set(list).size !== list.length) bad('something is handed over twice', 'DataCloneError');
-  for (const x of list) if (kindIn(x) === 'MessagePort' ? !x[OF] : kindIn(x) !== 'ArrayBuffer' && kindIn(x) !== 'ImageBitmap') bad('this cannot be handed over', 'DataCloneError');
+  for (const x of list) if (kindIn(x) === 'MessagePort' ? !x[OF] : x.detached || kindIn(x) !== 'ArrayBuffer' && kindIn(x) !== 'ImageBitmap') bad('this cannot be handed over', 'DataCloneError');
   for (const x of list) if (kindIn(x) === 'MessagePort') went.set(x, null);
   const data = cloned(v, went);
-  for (const x of list) if (kindIn(x) === 'ArrayBuffer') n.empty(x);
+  for (const x of list) if (kindIn(x) === 'ArrayBuffer' && !x.detached) x.transfer();
   return [data, fixed(list.filter(x => went.has(x)).map(x => went.get(x) ?? movedPort(x)))];
 }
 
