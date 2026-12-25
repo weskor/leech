@@ -146,7 +146,7 @@ function changed(came, went, set, changes) {
     else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
     else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);
     else if ((k === 'src' || k === 'srcset') && x.localName === 'img') watchFile(x);
-    else if ((k === 'href' || k === 'rel') && x.localName === 'link' && x.isConnected) watchFile(x);
+    else if ((k === 'href' || k === 'rel' || k === 'disabled') && x.localName === 'link' && x.isConnected) watchFile(x);
   }
   if (faces.length) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && ['disabled', 'form', 'id'].includes(changes[i + 6]))) { lookAtFaces(); break; }
 }

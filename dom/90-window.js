@@ -120,7 +120,7 @@ function turn() {
 let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
-function runText(x, name, src) { const was = current; current = n.root(x, false) === document ? x : null; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; busy--; checkpoint(); } }
+function runText(x, name, src) { const was = current; current = n.root(x, false) === document ? x : null; busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { busy--; checkpoint(); current = was; } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
@@ -166,6 +166,7 @@ const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
 function watchFile(x) {
   const tag = x.localName;
+  if (tag === 'link' && x.hasAttribute('disabled')) return;
   if (tag === 'link' && !/\b(stylesheet|preload|modulepreload|icon)\b/i.test(x.getAttribute('rel') ?? '')) return;
   const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
   if (!src && !(tag === 'img' && x.getAttribute('srcset'))) return;
@@ -174,7 +175,14 @@ function watchFile(x) {
   files.set(x, true);
   later(lookAtFiles);
 }
-function lookAtFiles() { for (const x of files.keys()) { const s = n.fileState(x); if (s === 0) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } atEnd(); }
+function lookAtFiles() { for (const x of files.keys()) { const s = n.fileState(x); if (s === 0) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; fire(x, x[WAIT]); } if (unstyled) unstyled(); atEnd(); }
+// A script waits for the sheets that stand before it, and one that runs at the end for all of them.
+let unstyled = null;
+function whenStyled(x, go) {
+  const holding = f => f.localName === 'link' && f.isConnected && (!x || f.compareDocumentPosition(x) & 4) && (!f.media || matchMedia(f.media).matches);
+  const look = () => { for (const f of files.keys()) if (holding(f)) return; unstyled = null; go(); };
+  unstyled = look; look();
+}
 // Files come many at a time: one look for all of them.
 let came = false;
 function filesCame() { if (!came) { came = true; later(() => { came = false; lookAtFiles(); lookAtFonts(); }); } }
@@ -192,7 +200,7 @@ function begin() {
   const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
-  const run = (l, end) => { const x = l.shift(); if (!x) return end(); start(x, () => run(l, end)); };
+  const run = (l, end) => { const x = l.shift(); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => run(l, end))); };
   run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 

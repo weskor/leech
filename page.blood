@@ -25,6 +25,11 @@ pub struct Page {
     signs: Vec<u32> = [],
     /// The names of the fonts and of all files the page asks for, there or not. Only the tree, the sheets and the window say which those are.
     needs: Option<(Vec<str>, Vec<str>)> = .None,
+    /// What the text of the page asks of fonts, and the cascade that found that out, with the styles it knows already. Both hold for as long as `needs` would.
+    priv wishes: Option<Vec<Wished>> = .None,
+    priv warm: Option<Cascade> = .None,
+    /// What the page asked of fonts when that was last looked up, and the same by name with what its layout asked for.
+    met: Option<(Vec<Wished>, Set<str>)> = .None,
 }
 
 /// A window wider or higher than this is refused.
@@ -49,7 +54,8 @@ pub fn Page.load(mut me: Page, html: str, w: f64, h: f64) -> bool {
     me.sheets.clear()
     me.faces.clear()
     me.gone = Set.new()
-    me.needs = .None
+    me.unsure()
+    me.met = .None
     me.dom = parse_html(html)
     me.w = w
     me.h = h
@@ -59,7 +65,7 @@ pub fn Page.load(mut me: Page, html: str, w: f64, h: f64) -> bool {
 /// The same page in a window of another size.
 pub fn Page.resize(mut me: Page, w: f64, h: f64) -> bool {
     if me.w == 0.0 || !is_window(w, h) { return false }
-    if w != me.w || h != me.h { me.changed(); me.needs = .None; me.w = w; me.h = h }
+    if w != me.w || h != me.h { me.changed(); me.unsure(); me.w = w; me.h = h }
     true
 }
 
@@ -82,7 +88,7 @@ priv fn Page.find_needs(mut me: Page) {
     if me.w == 0.0 || me.needs is .Some(_) { return }
     let css: Cascade = me.cascade()
     let all: Vec<str> = css.sheet.wants.clone()
-    let used: Vec<bool> = faces_wanted(me.dom, mut css)
+    let used: Vec<bool> = faces_wanted(me.dom, mut css, mut me.wishes)
     let fonts: Vec<str> = []
     for k in 0..used.len() { if used[k] { if file_of_face(css.sheet.faces[k]) is .Some(name) { if !is_data(name) && !fonts.contains(name) { fonts.push(name.clone()) } } } }
     for x in fonts { all.push(x.clone()) }
@@ -91,6 +97,7 @@ priv fn Page.find_needs(mut me: Page) {
     let out: Vec<str> = []
     for name in all { if !is_data(name) && seen.insert(name.clone()) { out.push(name.clone()) } }
     me.needs = .Some((move fonts, move out))
+    if me.flow is .None { me.warm = .Some(move css) }
 }
 
 /// The style sheets, fonts and pictures the page asks for and does not have yet, by the names to give them back under.
@@ -138,7 +145,7 @@ pub fn Page.add_file(mut me: Page, name: str, move data: Vec<u8>) -> bool {
         let got: Option<str> = try std.text.from_utf8(data)
         let .Some(text) = move got else { return false }
         me.changed()
-        me.needs = .None
+        me.unsure()
         for i in 0..me.sheets.len() { if me.sheets[i].name == name { me.sheets[i].text = move text; return true } }
         me.sheets.push(Given { name: name.clone(), text })
         return true
@@ -191,7 +198,7 @@ pub fn Page.inspect(mut me: Page) -> str {
 }
 
 /// The computed style of every element, as JSON.
-pub fn Page.styles(me: Page) -> str { if me.w == 0.0 { "" } else { let css: Cascade = me.cascade(); let fonts: Vec<Font> = me.fonts.clone(); fonts.truncate(me.own); add_faces(me.dom, mut css, mut fonts, me.faces); css.meet_fonts(fonts); styles_json(me.dom, mut css) } }
+pub fn Page.styles(me: Page) -> str { if me.w == 0.0 { "" } else { let css: Cascade = me.cascade(); let fonts: Vec<Font> = me.fonts.clone(); fonts.truncate(me.own); let known: Option<Vec<Wished>> = .None; add_faces(me.dom, mut css, mut fonts, me.faces, mut known); css.meet_fonts(fonts); styles_json(me.dom, mut css) } }
 
 /// How far down the page goes, and no less than the window.
 pub fn Page.height(mut me: Page) -> f64 {
@@ -263,13 +270,31 @@ fn Page.take_flow(mut me: Page) -> Option<Flow> {
     let fonts: Vec<Font> = std.mem.replace(mut me.fonts, [])
     let pictures: Vec<Picture> = std.mem.replace(mut me.pictures, [])
     me.given = pictures.len()
-    let css: Cascade = me.cascade()
-    add_faces(me.dom, mut css, mut fonts, me.faces)
-    .Some(lay_out(me.dom, move css, move fonts, move pictures, me.w, me.h))
+    let css: Cascade = std.mem.take(mut me.warm) ?? me.cascade()
+    // Most changes of a page ask for no other text than there was. To look that up takes as long as the layout, so it is taken for granted and checked afterwards.
+    let guess: bool = me.wishes is .None && me.met is .Some(_)
+    if guess { if me.met is .Some((had, _)) { me.wishes = .Some(had.clone()) } }
+    add_faces(me.dom, mut css, mut fonts, me.faces, mut me.wishes)
+    let f: Flow = lay_out(me.dom, move css, move fonts, move pictures, me.w, me.h)
+    if guess {
+        let more: bool = match me.met { .Some((_, met)) => wishes_more(f, met), .None => false }
+        if !more { return .Some(move f) }
+        me.flow = .Some(move f)
+        me.changed()
+        me.met = .None
+        me.wishes = .None
+        return me.take_flow()
+    }
+    if me.wishes is .Some(all) { me.met = .Some((all.clone(), wishes_met(f, all))) }
+    .Some(move f)
 }
+
+/// Forgets what the page asks for: something of it changed.
+fn Page.unsure(mut me: Page) { me.needs = .None; me.wishes = .None; me.warm = .None }
 
 /// Drops the layout and keeps what the host gave.
 fn Page.changed(mut me: Page) {
+    me.warm = .None
     me.faults = .None
     let had: Option<Flow> = std.mem.replace(mut me.flow, .None)
     let .Some(f) = move had else { return }

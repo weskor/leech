@@ -415,7 +415,44 @@ function makeSpeech() {
     return { locale: tag, usage, sensitivity: pick(o, 'sensitivity', 'base accent case variant', 'variant'), ignorePunctuation: !!o.ignorePunctuation, collation: 'default', numeric: o.numeric === undefined ? !!kn && kn !== 'false' : !!o.numeric, caseFirst };
   }, { compare: compared, resolvedOptions: s => show(s, 'locale usage sensitivity ignorePunctuation collation numeric caseFirst') });
   hang(Intl, 'getCanonicalLocales', { getCanonicalLocales(l) { return listOf(l); } }.getCanonicalLocales);
-  for (const k of words('Locale DisplayNames DurationFormat Segmenter supportedValuesOf')) define(Intl, k, { get() { n.missing(`\`Intl.${k}\``); }, set(value) { hang(Intl, k, value); }, configurable: true });
+  // What a language is written in and where, for the common ones.
+  const LIKELY = { en: 'Latn-US', nl: 'Latn-NL', de: 'Latn-DE', fr: 'Latn-FR', es: 'Latn-ES', it: 'Latn-IT', pt: 'Latn-BR', pl: 'Latn-PL', sv: 'Latn-SE', da: 'Latn-DK', nb: 'Latn-NO', no: 'Latn-NO', fi: 'Latn-FI', cs: 'Latn-CZ', sk: 'Latn-SK', hu: 'Latn-HU', ro: 'Latn-RO', tr: 'Latn-TR', id: 'Latn-ID', vi: 'Latn-VN', ca: 'Latn-ES', hr: 'Latn-HR', sl: 'Latn-SI', ru: 'Cyrl-RU', uk: 'Cyrl-UA', bg: 'Cyrl-BG', sr: 'Cyrl-RS', el: 'Grek-GR', he: 'Hebr-IL', ar: 'Arab-EG', fa: 'Arab-IR', ur: 'Arab-PK', hi: 'Deva-IN', bn: 'Beng-BD', th: 'Thai-TH', ja: 'Jpan-JP', ko: 'Kore-KR', zh: 'Hans-CN' };
+  const EXTRAS = { calendar: 'ca', collation: 'co', firstDayOfWeek: 'fw', hourCycle: 'hc', caseFirst: 'kf', numeric: 'kn', numberingSystem: 'nu' };
+  class Locale {
+    constructor(tag, o) {
+      if (typeof tag !== 'string' && (typeof tag !== 'object' || !tag)) refuse('a language is a text');
+      const t = tag instanceof Locale ? tag.toString() : tidy(String(tag)), m = /^([a-z]{2,8})(?:-([A-Z][a-z]{3}))?(?:-([A-Z]{2}|\d{3}))?((?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*)/.exec(t);
+      if (!m) wrong(`\`${tag}\` is no language`);
+      const s = { language: m[1], script: m[2], region: m[3], variants: m[4] ?? '', more: {} }, u = /-u((?:-[a-z\d]{2,8})+)/.exec(t);
+      if (u) { let k = ''; for (const w of u[1].slice(1).split('-')) if (w.length === 2) { k = w; s.more[k] = ''; } else if (k) s.more[k] += (s.more[k] && '-') + w; }
+      if (o !== undefined) for (const k of ['language', 'script', 'region']) if (Object(o)[k] !== undefined) s[k] = tidy(k === 'language' ? String(o[k]) : 'und-' + o[k]).replace(/^und-/, '');
+      if (o !== undefined) for (const [k, x] of Object.entries(EXTRAS)) if (o[k] !== undefined) s.more[x] = x === 'kn' ? (o[k] ? '' : 'false') : String(o[k]);
+      define(this, INSIDE, { value: [Locale, s] });
+    }
+    get language() { return this[INSIDE][1].language; } get script() { return this[INSIDE][1].script; } get region() { return this[INSIDE][1].region; }
+    get baseName() { const s = this[INSIDE][1]; return [s.language, s.script, s.region].filter(Boolean).join('-') + s.variants; }
+    get numeric() { const v = this[INSIDE][1].more.kn; return v !== undefined && v !== 'false'; }
+    toString() { const more = Object.entries(this[INSIDE][1].more).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([k, v]) => v ? `${k}-${v}` : k); return this.baseName + (more.length ? '-u-' + more.join('-') : ''); }
+    maximize() { const [script, region] = (LIKELY[this.language] ?? '').split('-'); if (!script) n.missing(`where \`${this.language}\` is spoken`); return new Locale(this, script ? { script: this.script ?? (this.language === 'zh' && /^(TW|HK|MO)$/.test(this.region) ? 'Hant' : script), region: this.region ?? (this.script === 'Hant' ? 'TW' : region) } : undefined); }
+    minimize() { const full = this.maximize(); for (const t of [this.language, `${this.language}-${full.region}`, `${this.language}-${full.script}`]) if (new Locale(t).maximize().baseName === full.baseName) return new Locale(t); return this; }
+    getTextInfo() { return { direction: /^(Arab|Hebr|Thaa|Syrc|Nkoo|Adlm)$/.test(this.maximize().script) ? 'rtl' : 'ltr' }; }
+  }
+  for (const [k, x] of Object.entries(EXTRAS)) if (k !== 'numeric') define(Locale.prototype, k, { get() { return this[INSIDE][1].more[x]; }, configurable: true });
+  tagged(Locale, 'Intl.Locale'); hang(Intl, 'Locale', Locale);
+  // Letters with what belongs to them; words are letters and digits in a row. Languages without spaces would need a dictionary.
+  const LETTER = '\\r\\n|\\p{RI}\\p{RI}|[^\\r\\n][\\p{M}\\u200c\\p{EMod}]*(?:\\u200d\\p{ExtPict}[\\p{M}\\p{EMod}]*)*|[^]';
+  const CUTS = { grapheme: LETTER, word: `[\\p{L}\\p{N}_][\\p{L}\\p{N}\\p{M}_]*(?:['’.:·][\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}_]*)*|[ ]+|${LETTER}`, sentence: '(?:[^.!?\\n]|\\.(?=[\\s"\'’”)]*[\\p{Ll}\\p{N}])|\\.(?=\\p{L}))*(?:[.!?]+["\'’”)]*[^\\S\\n]*\\n?|\\n|$)' };
+  function pieces(s, text) {
+    const out = [], word = s.granularity === 'word';
+    for (const m of text.matchAll(new RegExp(CUTS[s.granularity], 'gu'))) if (m[0]) { const x = { segment: m[0], index: m.index, input: text }; if (word) x.isWordLike = /^[\p{L}\p{N}]/u.test(m[0]); out.push(x); }
+    return out;
+  }
+  klass('Segmenter', false, (l, o) => {
+    o = asked(o); const all = listOf(l), s = { locale: all[0] ?? 'en-US', granularity: pick(o, 'granularity', 'grapheme word sentence', 'grapheme') };
+    if (s.granularity !== 'grapheme' && /^(ja|zh|th|lo|km|my)\b/.test(s.locale)) n.missing(`\`Intl.Segmenter\` for words in \`${s.locale}\``);
+    return s;
+  }, { segment(s, text) { text = String(text); const all = pieces(s, text); return { containing(at = 0) { return all.findLast(x => x.index <= at && at < text.length); }, [Symbol.iterator]: () => all.values() }; }, resolvedOptions: s => show(s, 'locale granularity') });
+  for (const k of words('DisplayNames DurationFormat supportedValuesOf')) define(Intl, k, { get() { n.missing(`\`Intl.${k}\``); }, set(value) { hang(Intl, k, value); }, configurable: true });
   define(Intl, Symbol.toStringTag, { value: 'Intl', configurable: true });
 
   // Numbers and dates without options come by the thousand, so what writes them is kept.
