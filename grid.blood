@@ -15,10 +15,7 @@ priv const MAX_ROWS: u64 = 10_000
 
 priv fn is_grid(display: str) -> bool { display is "grid" | "inline-grid" }
 
-/// The tracks written out, with `repeat(auto-fill, …)` repeated as often as it fits.
-priv fn written_tracks(t: Tracks, room: Option<f64>, gap: f64) -> Vec<Track> { repeat_tracks(t, room, gap, 0.0, HUGE) }
-
-/// The same for a grid with limits on its width, which count as long as there is no width to fill.
+/// The tracks written out, with `repeat(auto-fill, …)` repeated as often as it fits. Limits count as long as there is no room to fill.
 @inline(never)
 priv fn repeat_tracks(t: Tracks, room: Option<f64>, gap: f64, least: f64, most: f64) -> Vec<Track> {
     if !(t.auto is "auto-fill" | "auto-fit") { return t.list.clone() }
@@ -223,15 +220,20 @@ priv fn size_tracks(tracks: Vec<Track>, wants: Vec<Want>, room: Option<f64>, gap
             let fresh: Vec<bool> = [x < 0.0 for x in limit]
             let was: Vec<f64> = [std.f64.max(limit[i], base[i]) for i in 0..n]
             for i in 0..n { if px_of(list[i].cap, room) is .Some(v) { was[i] = std.f64.min(was[i], std.f64.max(v, base[i])) } }
+            // First for what they need on their shortest lines, then, but for `min-content`, on one line.
+            for round in 0..2 {
+            if round == 1 { for i in 0..n { was[i] = std.f64.max(limit[i], base[i]) } }
+            let takes: Vec<bool> = [open[i] && (round == 0 || list[i].max != .MinContent) for i in 0..n]
             for z in at..end {
                 let w: Want = wants[order[z]]
                 let reach: f64 = gap * (w.to - w.from - 1).to_f64()
                 let ends: f64 = 0.0
                 let first: bool = false
-                for i in w.from..w.to { if open[i] && fresh[i] { first = true } }
-                for i in w.from..w.to { reach += was[i]; if open[i] && fresh[i] == first { ends += 1.0 } }
-                let more: f64 = std.f64.max(0.0, (if w.to - w.from == 1 && list[w.from].max == .MinContent { w.lo } else { w.hi }) - reach)
-                for i in w.from..w.to { if open[i] { limit[i] = std.f64.max(limit[i], was[i] + (if fresh[i] == first { more / ends } else { 0.0 })) } }
+                for i in w.from..w.to { if takes[i] && fresh[i] { first = true } }
+                for i in w.from..w.to { reach += was[i]; if takes[i] && fresh[i] == first { ends += 1.0 } }
+                let more: f64 = std.f64.max(0.0, (if round == 0 { w.lo } else { w.hi }) - reach)
+                for i in w.from..w.to { if takes[i] { limit[i] = std.f64.max(limit[i], was[i] + (if fresh[i] == first { more / ends } else { 0.0 })) } }
+            }
             }
             // `fit-content()` says how far a track grows with what is in it.
             for i in 0..n { if px_of(list[i].cap, room) is .Some(v) { limit[i] = std.f64.min(limit[i], std.f64.max(v, base[i])) } }
@@ -299,39 +301,65 @@ priv fn grid_kids(f: Flow, id: u32) -> (Vec<u32>, Vec<u32>) {
 }
 
 /// The columns of a grid and how its rows are counted. `left` and `up` tracks lie before the first one written, `count` columns
-/// are written, and `place` tells where each line went when empty tracks were taken out.
-priv struct Columns { priv cols: Vec<Track>, priv deep: u64, priv left: u64, priv up: u64, priv count: u64, priv place: Vec<u64> = [] }
+/// are written, and `place` tells where each line went when empty tracks were taken out. `rows`, `down` and `sunk` say the same of the rows.
+priv struct Columns { priv cols: Vec<Track>, priv left: u64, priv up: u64, priv count: u64, priv place: Vec<u64> = [], priv rows: Vec<Track> = [], priv down: u64 = 0, priv sunk: Vec<u64> = [] }
 
-/// Column tracks and where everything goes, for a content box `room` wide.
+/// Column tracks and where everything goes, for a content box `room` wide and `high`.
 @inline(never)
-priv fn plan_columns(f: Flow, id: u32, ids: Vec<u32>, room: Option<f64>, gap: f64, mut placed: Vec<Placed>) -> Columns {
+priv fn plan_columns(f: Flow, id: u32, ids: Vec<u32>, room: Option<f64>, gap: f64, high: Option<f64>, mut placed: Vec<Placed>) -> Columns {
     let s: view Style = f.look(id)
     let e: Edges = edges(s, 0.0)
     let sides: f64 = if s.sizing == "border-box" { e.l + e.r } else { 0.0 }
     let least: f64 = px_or(s.min_width, 0.0, 0.0) - sides
     let most: f64 = match px_of(s.max_width, .None) { .Some(v) => std.f64.max(v - sides, least), .None => HUGE }
+    // Limits on the height count for the width of a box with a ratio.
+    if room is .None && s.columns.auto is "auto-fill" | "auto-fit" && keeps_shape(f, id) { let (_, lo, hi) = shaped_width(f, id, 0.0, base_high(f, id)); least = std.f64.max(least, lo - e.l - e.r); if hi < HUGE { most = std.f64.max(least, std.f64.min(most, hi - e.l - e.r)) } }
     let cols: Vec<Track> = if f.frames[id.to_u64()].given_cols.len() > 0 { [Track { min: px(v), max: px(v) } for v in f.frames[id.to_u64()].given_cols] } else { repeat_tracks(s.columns, room, gap, least, most) }
     let first: u64 = cols.len()
     cycle_tracks(mut cols, s.auto_columns, s.areas.cols, first)
     let given: u64 = f.frames[id.to_u64()].given_rows.len()
-    let rows: u64 = if given > 0 { given } else { std.num.max(f.look(id).rows.list.len(), f.look(id).areas.rows) }
+    let down: Vec<Track> = if given > 0 { [] } else { repeated_rows(f, id, high) }
+    let rows: u64 = if given > 0 { given } else { std.num.max(down.len(), f.look(id).areas.rows) }
     let written: u64 = cols.len()
     let (wide, deep, left, up) = place_items(f, id, ids, written, rows, mut placed)
     cols = tracks_before(f.look(id).auto_columns, left, cols)
     cycle_tracks(mut cols, f.look(id).auto_columns, wide, written + left)
+    // Repeated tracks nothing landed in fold away.
+    let across: Vec<bool> = folds_away(s.columns, left, first, cols.len())
+    for p in placed.view_of() { for i in p.c0..p.c1 { across[i] = false } }
+    let (cols, place) = without(cols, across)
+    if given > 0 { down = [Track { min: .Auto, max: .Auto } for _ in 0..deep]; for i in 0..placed.len() { let p: Placed = placed[i]; placed[i] = Placed { c0: place[p.c0], c1: place[p.c1], ..p } }; return Columns { cols, left, up, count: written, place, rows: move down, down: rows } }
+    let own: u64 = down.len()
+    down = tracks_before(s.auto_rows, up, down)
+    cycle_tracks(mut down, s.auto_rows, deep, own + up)
+    let along: Vec<bool> = folds_away(s.rows, up, own, down.len())
+    for p in placed.view_of() { for i in p.r0..p.r1 { along[i] = false } }
+    let (down, sunk) = without(down, along)
+    for i in 0..placed.len() { let p: Placed = placed[i]; placed[i] = Placed { id: p.id, c0: place[p.c0], c1: place[p.c1], r0: sunk[p.r0], r1: sunk[p.r1] } }
+    Columns { cols, left, up, count: written, place, rows: down, down: rows, sunk }
+}
+
+/// The rows as they are written, with `repeat(auto-fill, …)` for the height there is.
+priv fn repeated_rows(f: Flow, id: u32, high: Option<f64>) -> Vec<Track> {
+    let s: view Style = f.look(id)
+    if !(s.rows.auto is "auto-fill" | "auto-fit") { return s.rows.list.clone() }
+    let e: Edges = edges(s, 0.0)
+    let sides: f64 = if s.sizing == "border-box" { e.t + e.b } else { 0.0 }
+    let least: f64 = px_or(s.min_height, 0.0, 0.0) - sides
+    let most: f64 = match px_of(s.max_height, .None) { .Some(v) => std.f64.max(v - sides, least), .None => HUGE }
+    repeat_tracks(s.rows, high, gap_in(f, id, 0, high ?? 0.0), least, most)
+}
+
+/// Which of `n` tracks come from `auto-fit`, where `before` lie before the first one written and `own` are written.
+priv fn folds_away(t: Tracks, before: u64, own: u64, n: u64) -> Vec<bool> { [t.auto == "auto-fit" && i >= before + t.from && i + t.list.len() - t.to < before + own for i in 0..n] }
+
+/// The tracks that stay, and where each line went.
+priv fn without(tracks: Vec<Track>, gone: Vec<bool>) -> (Vec<Track>, Vec<u64>) {
     let place: Vec<u64> = []
     let kept: Vec<Track> = []
-    for i in 0..cols.len() {
-        place.push(kept.len())
-        // Repeated tracks nothing landed in fold away.
-        let t: view Tracks = f.look(id).columns
-        let used: bool = t.auto != "auto-fit" || i < left + t.from || i >= left + written - (t.list.len() - t.to)
-        if !used { for p in placed.view_of() { if p.c0 <= i && i < p.c1 { used = true } } }
-        if used { kept.push(cols[i]) }
-    }
+    for i in 0..tracks.len() { place.push(kept.len()); if !gone[i] { kept.push(tracks[i]) } }
     place.push(kept.len())
-    for i in 0..placed.len() { let p: Placed = placed[i]; placed[i] = Placed { c0: place[p.c0], c1: place[p.c1], ..p } }
-    Columns { cols: move kept, deep, left, up, count: written, place: move place }
+    (move kept, move place)
 }
 
 /// Tracks before those that are written, taken from the end of the list for tracks that are made as needed.
@@ -344,18 +372,20 @@ priv fn tracks_before(more: Tracks, n: u64, list: Vec<Track>) -> Vec<Track> {
 }
 
 @inline(never)
-priv fn column_wants(d: Dom, mut f: Flow, placed: Vec<Placed>, tracks: Vec<Track>, gap: f64) -> Vec<Want> {
+priv fn column_wants(d: Dom, mut f: Flow, id: u32, placed: Vec<Placed>, tracks: Vec<Track>, gap: f64) -> Vec<Want> {
     let out: Vec<Want> = []
     for n in 0..placed.len() {
-        if is_subcolumns(f, placed[n].id) { column_asks(d, mut f, placed[n], gap, mut out); continue }
+        if is_subcolumns(f, placed[n].id) { let own: Vec<Track> = [tracks[i] for i in placed[n].c0..placed[n].c1]; column_asks(d, mut f, id, placed[n], own, gap, mut out); continue }
+        // A row that says itself how high it is does not have to be waited for.
+        if in_rows(f, placed[n].id) is .Some(h) && f.frames[placed[n].id.to_u64()].tall < 0.0 && goes_by_row(d, f, id, placed[n].id) { let e: Edges = edges(f.look(placed[n].id), 0.0); f.frames[placed[n].id.to_u64()].tall = std.f64.max(0.0, h - e.mt - e.mb) }
         let both: (f64, f64) = outer_spans(d, mut f, placed[n].id)
-        out.push(column_want(d, mut f, placed[n], tracks, both))
+        out.push(column_want(d, mut f, placed[n], tracks, gap, both))
     }
     out
 }
 
 @inline(never)
-priv fn column_want(d: Dom, mut f: Flow, at: Placed, tracks: Vec<Track>, both: (f64, f64)) -> Want {
+priv fn column_want(d: Dom, mut f: Flow, at: Placed, tracks: Vec<Track>, gap: f64, both: (f64, f64)) -> Want {
     let (lo, hi): (f64, f64) = both
     let s: view Style = f.look(at.id)
     let scrolls: bool = !(s.overflow[0] is "visible" | "clip") && s.min_width == .Auto && s.width == .Auto
@@ -363,25 +393,59 @@ priv fn column_want(d: Dom, mut f: Flow, at: Placed, tracks: Vec<Track>, both: (
     let least: f64 = lo
     // A percentage has nothing to refer to yet.
     let open: bool = asks_part(s.width) || s.width is .Auto | .FitContent
+    // Nor does it need more than the most its tracks may have.
+    if (s.width == .Auto || asks_part(s.width) && !f.frames[at.id.to_u64()].replaced) && s.min_width == .Auto && !scrolls { if most_of(tracks, at.c0, at.c1, gap) is .Some(v) { let e: Edges = edges(s, 0.0); least = std.f64.min(least, std.f64.max(v, e.l + e.r + e.ml + e.mr)) } }
     if open && !alone(s) && !f.frames[at.id.to_u64()].replaced {
         let bends: bool = false
         for i in at.c0..at.c1 { if tracks[i].max is .Fr(_) { bends = true } }
         let e: Edges = edges(s, 0.0)
-        if s.min_width == .FitContent { least = content_limit(d, mut f, at.id, .MinContent, .None) + e.ml + e.mr }
+        if s.min_width == .FitContent { least = content_limit(d, mut f, at.id, .MinContent, .None, in_rows(f, at.id)) + e.ml + e.mr }
         else if s.min_width != .Auto && by_content(s.min_width) {}
         else if s.min_width != .Auto { least = outer(s, px_or(s.min_width, 0.0, 0.0), e.l + e.r) + e.ml + e.mr }
         else if scrolls || bends && at.c1 - at.c0 > 1 { least = e.l + e.r + e.ml + e.mr }
     }
     // A row that stretches a box with a ratio makes it wider too.
     let tall: f64 = f.frames[at.id.to_u64()].tall
-    if tall >= 0.0 { let e: Edges = edges(f.look(at.id), 0.0); lo = wide_of(f, at.id, 0.0, tall) + e.ml + e.mr; hi = lo; least = lo }
+    if tall >= 0.0 { let e: Edges = edges(f.look(at.id), 0.0); lo = (if f.frames[at.id.to_u64()].replaced { open_width(d, f, at.id, 0.0, .None, .Some(tall), 0.0) } else { wide_of(f, at.id, 0.0, tall) }) + e.ml + e.mr; hi = lo; least = lo }
     Want { from: at.c0, to: at.c1, lo, hi, least }
+}
+
+/// The most that tracks can be together, gaps included, when all of them say so in pixels.
+priv fn most_of(tracks: Vec<Track>, from: u64, to: u64, gap: f64) -> Option<f64> {
+    let sum: f64 = gap * (to - from - 1).to_f64()
+    for i in from..to { if i >= tracks.len() { return .None }; match px_of(tracks[i].max, .None) { .Some(v) => { sum += v }, .None => { return .None } } }
+    .Some(sum)
+}
+
+/// How high the rows of a grid are that an item lies in, when that is known before anything is laid out.
+priv fn in_rows(f: Flow, k: u32) -> Option<f64> { let v: f64 = f.frames[k.to_u64()].in_rows; if v >= 0.0 { .Some(v) } else { .None } }
+
+/// Tells the items how high their rows are where those say so themselves: a ratio can make a width of it.
+@inline(never)
+priv fn tell_rows(mut f: Flow, id: u32, placed: Vec<Placed>, rows: Vec<Track>, high: Option<f64>) {
+    let gap: f64 = gap_in(f, id, 0, high ?? 0.0)
+    for p in placed.view_of() {
+        let at: Placed = p
+        let sum: f64 = gap * (at.r1 - at.r0 - 1).to_f64()
+        for i in at.r0..at.r1 { if i >= rows.len() { sum = -HUGE; break }; match (px_of(rows[i].min, high), px_of(rows[i].max, high)) { (.Some(a), .Some(b)) if b <= a => { sum += a }, _ => { sum = -HUGE } } }
+        let now: f64 = std.f64.max(sum, -1.0)
+        if f.frames[at.id.to_u64()].in_rows == now { continue }
+        f.frames[at.id.to_u64()].in_rows = now
+        forget_spans(mut f, at.id)
+    }
+}
+
+/// Forgets how wide a box wants to be, and what in it goes by its height.
+priv fn forget_spans(mut f: Flow, id: u32) {
+    f.frames[id.to_u64()].min_w = -1.0
+    let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
+    for k in kids { if f.frames[k.to_u64()].min_w >= 0.0 && asks_part(f.look(k).height) { forget_spans(mut f, k) } }
 }
 
 @inline(never)
 priv fn grid_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let q: Rows = open_columns(mut f, id)
-    let wants: Vec<Want> = column_wants(d, mut f, q.placed, q.tracks, q.col_gap)
+    let wants: Vec<Want> = column_wants(d, mut f, id, q.placed, q.tracks, q.col_gap)
     sum_columns(q, wants)
 }
 
@@ -391,9 +455,24 @@ priv fn open_columns(mut f: Flow, id: u32) -> Rows {
     let (ids, _) = grid_kids(f, id)
     let gap: f64 = gap_in(f, id, 1, 0.0)
     let placed: Vec<Placed> = []
-    let plan: Columns = plan_columns(f, id, ids, .None, gap, mut placed)
+    let plan: Columns = plan_columns(f, id, ids, .None, gap, height_inside(f, id), mut placed)
     give_names(mut f, id, placed, plan)
+    if f.frames[id.to_u64()].given_rows.len() == 0 { tell_rows(mut f, id, placed, plan.rows, height_inside(f, id)) }
     Rows { placed: move placed, cols: [], col_gap: gap, row_gap: 0.0, tracks: plan.cols.clone() }
+}
+
+/// How wide and high a grid is without anything in it.
+priv fn empty_grid(f: Flow, id: u32) -> [f64; 2] {
+    let gaps: [f64; 2] = [gap_in(f, id, 1, 0.0), gap_in(f, id, 0, 0.0)]
+    let none: Vec<Placed> = []
+    let plan: Columns = plan_columns(f, id, [], .None, gaps[0], .None, mut none)
+    let out: [f64; 2] = [0.0, 0.0]
+    for k in 0u64..2 {
+        let sizes: Vec<f64> = size_tracks(if k == 0 { plan.cols.clone() } else { plan.rows.clone() }, [], .None, gaps[k], false, false)
+        for s in sizes { out[k] += s }
+        if sizes.len() > 0 { out[k] += gaps[k] * (sizes.len() - 1).to_f64() }
+    }
+    out
 }
 
 @inline(never)
@@ -413,14 +492,22 @@ priv fn justify_of(f: Flow, id: u32, k: u32) -> str {
 @inline(never)
 priv fn item_width(d: Dom, mut f: Flow, id: u32, k: u32, room: f64) -> f64 {
     let m: Edges = edges_in(f, id, k, room)
-    let (lo, hi) = limits_of(d, mut f, k, room, .None)
+    let (lo, hi) = limits_of(d, mut f, k, room, in_rows(f, k))
     let open: f64 = room - m.ml - m.mr
     let fills: bool = justify_of(f, id, k) == "stretch" && f.look(k).margin[1] != .Auto && f.look(k).margin[3] != .Auto
-    // Unlike a picture, a control stretches.
-    if fills && f.frames[k.to_u64()].control is "text" | "area" | "select" | "push" && f.frames[k.to_u64()].replaced && f.look(k).width == .Auto { return within(open, lo, hi) }
-    if f.frames[k.to_u64()].replaced { return picture_width(d, f, k, room, .None, open) }
+    if f.frames[k.to_u64()].replaced {
+        // Unlike a picture, a control stretches without being told to.
+        let told: str = if f.look(k).justify_self == "auto" { f.look(id).justify_items.clone() } else { f.look(k).justify_self.clone() }
+        if fills && f.look(k).width == .Auto && (f.frames[k.to_u64()].control != "" || told == "stretch") { return within(open, lo, hi) }
+        let tall: f64 = f.frames[k.to_u64()].tall
+        if tall >= 0.0 { return within(open_width(d, f, k, room, .None, .Some(tall), open), lo, hi) }
+        return picture_width(d, f, k, room, in_rows(f, k), open)
+    }
     if is_subcolumns(f, k) { return open }
-    let asked: Option<f64> = asked_width(d, mut f, k, room, .None)
+    // Told to fill its columns, a box with a ratio does.
+    let told: str = if f.look(k).justify_self == "auto" { f.look(id).justify_items.clone() } else { f.look(k).justify_self.clone() }
+    if told == "stretch" && fills && f.look(k).width == .Auto && !is_table(f, k) { return within(open, lo, hi) }
+    let asked: Option<f64> = asked_width(d, mut f, k, room, in_rows(f, k))
     let shaped: bool = stands_up(f, id, k) && (if f.look(k).justify_self == "auto" { f.look(id).justify_items != "stretch" } else { f.look(k).justify_self != "stretch" })
     let w: f64 = within(box_sum(f, k, 0, asked ?? (if shaped { wide_of(f, k, room, f.frames[k.to_u64()].tall) } else if fills { open } else { fit(d, mut f, k, open, room) }), room), lo, hi)
     // No table gets narrower than what is in it.
@@ -431,11 +518,14 @@ priv fn item_width(d: Dom, mut f: Flow, id: u32, k: u32, room: f64) -> f64 {
 /// The gap between rows (0) or columns (1) of a grid whose content is `base` in that direction.
 priv fn gap_in(f: Flow, id: u32, way: u64, base: f64) -> f64 { let g: Size = f.look(id).gap[way]; if g == .Auto { f.frames[id.to_u64()].outer_gap[way] } else { px_or(g, base, 0.0) } }
 
-priv fn is_subcolumns(f: Flow, k: u32) -> bool { is_grid(f.look(k).display) && f.look(k).columns.auto == "subgrid" }
+priv fn is_subcolumns(f: Flow, k: u32) -> bool { is_grid(f.look(k).display) && f.look(k).columns.auto == "subgrid" && shares_tracks(f.look(k)) }
+
+/// Whether the tracks of the grid around a box can be its own: not with `contain: layout` or `paint`, or as a container.
+priv fn shares_tracks(s: Style) -> bool { (s.holds & 12) == 0 && s.container == "normal" && s.reveal == "visible" }
 
 /// What the items of a subgrid want from the columns of the grid around it.
 @inline(never)
-priv fn column_asks(d: Dom, mut f: Flow, at: Placed, gap: f64, mut out: Vec<Want>) {
+priv fn column_asks(d: Dom, mut f: Flow, id: u32, at: Placed, tracks: Vec<Track>, gap: f64, mut out: Vec<Want>) {
     let i: u64 = at.id.to_u64()
     let e: Edges = edges(f.look(at.id), 0.0)
     f.frames[i].outer_gap[1] = gap
@@ -444,17 +534,22 @@ priv fn column_asks(d: Dom, mut f: Flow, at: Placed, gap: f64, mut out: Vec<Want
     f.frames[i].given_cols = [0.0 for _ in at.c0..at.c1]
     let (ids, _) = grid_kids(f, at.id)
     let inner: Vec<Placed> = []
-    let plan: Columns = plan_columns(f, at.id, ids, .None, own, mut inner)
+    let plan: Columns = plan_columns(f, at.id, ids, .None, own, height_inside(f, at.id), mut inner)
     give_names(mut f, at.id, inner, plan)
-    let asks: Vec<Want> = column_wants(d, mut f, inner, plan.cols, own)
+    // One that runs the other way counts its tracks from the other end.
+    let turned: bool = starts_right(f, id) != starts_right(f, at.id)
+    let seen: Vec<Track> = tracks.clone()
+    if turned { seen.reverse() }
+    let asks: Vec<Want> = column_wants(d, mut f, at.id, inner, seen, own)
     f.frames[i].given_cols = move kept
     let n: u64 = at.c1 - at.c0
     let half: f64 = (own - gap) / 2.0
-    let sides: (f64, f64) = (e.l + e.ml, e.r + e.mr)
+    let sides: (f64, f64) = if starts_right(f, id) { (e.r + e.mr, e.l + e.ml) } else { (e.l + e.ml, e.r + e.mr) }
     for a in asks.view_of() {
         let q: Want = a
         let from: u64 = std.num.min(q.from, n - 1)
         let to: u64 = std.num.clamp(q.to, from + 1, n)
+        if turned { let was: u64 = from; from = n - to; to = n - was }
         let more: f64 = (if from == 0 { sides.0 } else { half }) + (if to == n { sides.1 } else { half })
         out.push(Want { from: at.c0 + from, to: at.c0 + to, lo: q.lo + more, hi: q.hi + more, least: q.least + more })
     }
@@ -476,13 +571,11 @@ priv fn give_names(mut f: Flow, id: u32, placed: Vec<Placed>, plan: Columns) {
     for at in placed.view_of() { if is_subcolumns(f, at.id) { across = true }; if is_subgrid(f, at.id) { down = true } }
     if across { for (k, x) in named_lines(f, id, plan.count, false).lines { cols.push((plan.place[std.num.min(k + plan.left, plan.place.len() - 1)], x.clone())) } }
     if down {
-        let n: u64 = f.frames[id.to_u64()].given_rows.len()
-        if n == 0 { n = std.num.max(f.look(id).rows.list.len(), f.look(id).areas.rows) }
-        for (k, x) in named_lines(f, id, n, true).lines { rows.push((k + plan.up, x.clone())) }
+        for (k, x) in named_lines(f, id, plan.down, true).lines { rows.push((if plan.sunk.len() > 0 { plan.sunk[std.num.min(k + plan.up, plan.sunk.len() - 1)] } else { k + plan.up }, x.clone())) }
     }
     for p in placed.view_of() {
         let at: Placed = p
-        if across && is_subcolumns(f, at.id) { f.frames[at.id.to_u64()].col_names = [(k - at.c0, x.clone()) for (k, x) in cols if k >= at.c0 && k <= at.c1] }
+        if across && is_subcolumns(f, at.id) { let turned: bool = starts_right(f, id) != starts_right(f, at.id); f.frames[at.id.to_u64()].col_names = [(if turned { at.c1 - k } else { k - at.c0 }, x.clone()) for (k, x) in cols if k >= at.c0 && k <= at.c1] }
         if down && is_subgrid(f, at.id) { f.frames[at.id.to_u64()].row_names = [(k - at.r0, x.clone()) for (k, x) in rows if k >= at.r0 && k <= at.r1] }
         // How many rows there are counts before their heights are known.
         if is_subgrid(f, at.id) && f.frames[at.id.to_u64()].given_rows.len() == 0 { f.frames[at.id.to_u64()].given_rows = [0.0 for _ in at.r0..at.r1]; f.frames[at.id.to_u64()].seen_for[0] = -1.0 }
@@ -501,7 +594,10 @@ priv fn give_columns(mut f: Flow, id: u32, placed: Vec<Placed>, cols: Vec<f64>, 
         let own: f64 = gap_in(f, at.id, 1, 0.0)
         let half: f64 = (own - gap) / 2.0
         let inner: Vec<f64> = []
-        for c in at.c0..at.c1 { inner.push(std.f64.max(0.0, cols[c] - (if c == at.c0 { m.l + m.ml } else { half }) - (if c + 1 == at.c1 { m.r + m.mr } else { half }))) }
+        // Borders and padding are given left and right, margins as this grid sees them.
+        let sides: (f64, f64) = if starts_right(f, id) { (m.r + m.ml, m.l + m.mr) } else { (m.l + m.ml, m.r + m.mr) }
+        for c in at.c0..at.c1 { inner.push(cols[c] - (if c == at.c0 { sides.0 } else { half }) - (if c + 1 == at.c1 { sides.1 } else { half })) }
+        if starts_right(f, id) != starts_right(f, at.id) { inner.reverse() }
         if inner == f.frames[i].given_cols { continue }
         f.frames[i].given_cols = move inner
         f.frames[i].asked_w = -1.0
@@ -509,9 +605,10 @@ priv fn give_columns(mut f: Flow, id: u32, placed: Vec<Placed>, cols: Vec<f64>, 
     }
 }
 
-priv fn is_subgrid(f: Flow, k: u32) -> bool { is_grid(f.look(k).display) && f.look(k).rows.auto == "subgrid" }
+priv fn is_subgrid(f: Flow, k: u32) -> bool { is_grid(f.look(k).display) && f.look(k).rows.auto == "subgrid" && shares_tracks(f.look(k)) }
 
-priv fn sum_of(list: Vec<f64>, from: u64, to: u64, gap: f64) -> f64 { let s: f64 = gap * (to - from - 1).to_f64(); for i in from..to { s += list[i] }; s }
+/// How large tracks are together. In a subgrid with wide gaps a track can be less than nothing, but what lies in it cannot.
+priv fn sum_of(list: Vec<f64>, from: u64, to: u64, gap: f64) -> f64 { let s: f64 = gap * (to - from - 1).to_f64(); for i in from..to { s += list[i] }; std.f64.max(0.0, s) }
 
 /// Whether an item lies over several rows of which one is `fr`.
 priv fn crosses_fr(tracks: Vec<Track>, at: Placed) -> bool {
@@ -540,10 +637,10 @@ priv fn subgrid_wants(d: Dom, mut f: Flow, at: Placed, w: f64, room: f64, row_ga
     let (ids, _) = grid_kids(f, at.id)
     let inner: Vec<Placed> = []
     let cw: f64 = w - e.l - e.r
-    let plan: Columns = plan_columns(f, at.id, ids, .Some(cw), gap, mut inner)
+    let plan: Columns = plan_columns(f, at.id, ids, .Some(cw), gap, .None, mut inner)
     give_names(mut f, at.id, inner, plan)
     let tracks: Vec<Track> = plan.cols.clone()
-    let sizes: Vec<f64> = size_tracks(tracks, column_wants(d, mut f, inner, tracks, gap), .Some(cw), gap, true, false)
+    let sizes: Vec<f64> = size_tracks(tracks, column_wants(d, mut f, at.id, inner, tracks, gap), .Some(cw), gap, true, false)
     // What shares these columns has to know how wide they are before its text is asked how high it is.
     give_columns(mut f, at.id, inner, sizes, plan, gap)
     let asks: Vec<Want> = []
@@ -598,7 +695,8 @@ priv fn row_want(mut f: Flow, id: u32, g: Rows, n: u64, lo: f64, told: Flowed, m
     let whole: f64 = told.h + m.mt + m.mb
     let s: view Style = f.look(at.id)
     // It needs no more than its `min-height` where it has one, and only its edges where it scrolls.
-    let least: f64 = if s.height != .Auto || f.frames[at.id.to_u64()].replaced { whole } else if s.min_height != .Auto { std.f64.min(whole, std.f64.max(lo, m.t + m.b) + m.mt + m.mb) } else if !(s.overflow[1] is "visible" | "clip") || crosses_fr(g.tracks, at) { m.t + m.b + m.mt + m.mb } else { whole }
+    let replaced: bool = f.frames[at.id.to_u64()].replaced
+    let least: f64 = if s.height != .Auto && !(asks_part(s.height) && !replaced && s.min_height == .Auto) { whole } else if s.min_height == .Auto && (replaced || s.overflow[1] is "visible" | "clip" && !crosses_fr(g.tracks, at)) { std.f64.min(whole, std.f64.max(most_of(g.tracks, at.r0, at.r1, g.row_gap) ?? HUGE, m.t + m.b + m.mt + m.mb)) } else if replaced { whole } else if s.min_height != .Auto { std.f64.min(whole, std.f64.max(lo, m.t + m.b) + m.mt + m.mb) } else if !(s.overflow[1] is "visible" | "clip") || crosses_fr(g.tracks, at) { m.t + m.b + m.mt + m.mb } else { whole }
     out.push(Want { from: at.r0, to: at.r1, lo: whole, hi: whole, least, up: if by_baseline(f, id, at.id) { m.mt + (if told.first > NO_BASE { told.first } else { told.h }) } else { NO_BASE }, down: if by_last(f, id, at.id) { told.h - (if told.last > NO_BASE { told.last } else { told.h }) + m.mb } else { NO_BASE } })
 }
 
@@ -632,7 +730,7 @@ priv fn column_slack(cols: Vec<f64>, gap: f64, cw: f64, how: str) -> f64 {
 priv struct GridWork {
     priv e: Edges, priv cw: f64, priv ch: Option<f64>,
     /// Items by their tracks, how those are given out, and what is written about them.
-    priv q: Rows, priv outs: Vec<u32>, priv plan: Columns, priv col_tracks: Vec<Track>, priv across: str, priv along: str, priv rows_named: u64,
+    priv q: Rows, priv outs: Vec<u32>, priv plan: Columns, priv col_tracks: Vec<Track>, priv across: str, priv along: str,
     priv own_gap: f64, priv rows: Vec<f64> = [], priv own_rows: bool = true, priv whole: Option<f64> = .None,
     /// Where the tracks start, and what `justify-content` and `align-content` put between them.
     priv high: f64 = 0.0, priv xs: Vec<f64> = [], priv ys: Vec<f64> = [], priv dx: f64 = 0.0, priv dy: f64 = 0.0,
@@ -665,19 +763,15 @@ priv fn grid_columns(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option
     let row_gap: f64 = gap_in(f, id, 0, ch ?? 0.0)
     let (ids, outs) = grid_kids(f, id)
     let placed: Vec<Placed> = []
-    let plan: Columns = plan_columns(f, id, ids, .Some(cw), col_gap, mut placed)
+    let plan: Columns = plan_columns(f, id, ids, .Some(cw), col_gap, ch, mut placed)
     give_names(mut f, id, placed, plan)
+    if f.frames[id.to_u64()].given_rows.len() == 0 { tell_rows(mut f, id, placed, plan.rows, ch) }
     let col_tracks: Vec<Track> = plan.cols.clone()
-    let deep: u64 = plan.deep
     // The tracks of a subgrid lie where they are.
     let across: str = if f.frames[id.to_u64()].given_cols.len() > 0 { "start" } else { justified(f, id) }
     let along: str = if f.frames[id.to_u64()].given_rows.len() > 0 { "start" } else { f.look(id).align_content.clone() }
-    let row_tracks: Vec<Track> = written_tracks(f.look(id).rows, ch, row_gap)
-    let rows_written: u64 = row_tracks.len()
-    row_tracks = tracks_before(f.look(id).auto_rows, plan.up, row_tracks)
-    cycle_tracks(mut row_tracks, f.look(id).auto_rows, deep, rows_written + plan.up)
-    let rows_named: u64 = std.num.max(rows_written, f.look(id).areas.rows)
-    let g: Vec<GridWork> = [GridWork { e, cw, ch, q: Rows { placed: move placed, cols: [], col_gap, row_gap, tracks: move row_tracks }, outs: move outs, plan: move plan, col_tracks: move col_tracks, across: move across, along: move along, rows_named, own_gap: col_gap, ups: Map.new(), downs: Map.new(), first: (0, 0) }]
+    let row_tracks: Vec<Track> = plan.rows.clone()
+    let g: Vec<GridWork> = [GridWork { e, cw, ch, q: Rows { placed: move placed, cols: [], col_gap, row_gap, tracks: move row_tracks }, outs: move outs, plan: move plan, col_tracks: move col_tracks, across: move across, along: move along, own_gap: col_gap, ups: Map.new(), downs: Map.new(), first: (0, 0) }]
     size_columns(d, mut f, id, mut g[0])
     for p in g[0].q.placed { f.frames[p.id.to_u64()].tall = -1.0 }
     move g
@@ -686,7 +780,8 @@ priv fn grid_columns(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option
 /// `Rows.col_gap` is for what lies over several columns: with the room that `justify-content` puts between them.
 @inline(never)
 priv fn size_columns(d: Dom, mut f: Flow, id: u32, mut g: GridWork) {
-    g.q.cols = size_tracks(g.col_tracks, column_wants(d, mut f, g.q.placed, g.col_tracks, g.own_gap), .Some(g.cw), g.own_gap, g.across is "normal" | "stretch", false)
+    g.q.cols = size_tracks(g.col_tracks, column_wants(d, mut f, id, g.q.placed, g.col_tracks, g.own_gap), .Some(g.cw), g.own_gap, g.across is "normal" | "stretch", false)
+    if f.frames[id.to_u64()].given_cols.len() > 0 { g.q.cols = f.frames[id.to_u64()].given_cols.clone(); while g.q.cols.len() < g.col_tracks.len() { g.q.cols.push(0.0) } }
     g.q.col_gap = g.own_gap + column_slack(g.q.cols, g.own_gap, g.cw, g.across)
     give_columns(mut f, id, g.q.placed, g.q.cols, g.plan, g.q.col_gap)
 }
@@ -699,8 +794,8 @@ priv fn size_rows(mut g: GridWork, wants: Vec<Want>) { g.rows = size_tracks(g.q.
 priv fn grid_rows(d: Dom, mut f: Flow, id: u32, mut g: GridWork, wants: Vec<Want>) -> bool {
     let given: Vec<f64> = f.frames[id.to_u64()].given_rows.clone()
     g.own_rows = given.len() == 0
-    if g.own_rows { size_rows(mut g, wants) } else { while given.len() < g.plan.deep { given.push(0.0) }; g.rows = move given }
-    if !g.own_rows || !stretch_shapes(mut f, id, g.q.placed, g.rows, g.q.row_gap) { return false }
+    if g.own_rows { size_rows(mut g, wants) } else { while given.len() < g.plan.rows.len() { given.push(0.0) }; g.rows = move given }
+    if !g.own_rows || !stretch_shapes(d, mut f, id, g.q.placed, g.rows, g.q.row_gap) { return false }
     size_columns(d, mut f, id, mut g)
     true
 }
@@ -709,7 +804,7 @@ priv fn grid_rows(d: Dom, mut f: Flow, id: u32, mut g: GridWork, wants: Vec<Want
 @inline(never)
 priv fn grid_places(mut f: Flow, id: u32, mut g: GridWork, move wants: Vec<Want>) {
     // Percentages of a height that follows from the rows are worked out once that is known.
-    if g.own_rows && g.ch is .None && g.rows.len() > 0 && (asks_part(f.look(id).gap[0]) || ask_parts(g.q.tracks)) {
+    if g.own_rows && g.ch is .None && g.rows.len() > 0 && (asks_part(f.look(id).gap[0]) || ask_parts(g.q.tracks) || part_only(g.q.tracks)) {
         let h: f64 = sum_of(g.rows, 0, g.rows.len(), g.q.row_gap)
         g.whole = .Some(h)
         g.q.row_gap = gap_in(f, id, 0, h)
@@ -751,14 +846,15 @@ priv fn grid_ask(d: Dom, mut f: Flow, id: u32, mut g: GridWork, n: u64) -> ToLay
         let gap: f64 = gap_in(f, at.id, 0, 0.0)
         let half: f64 = (gap - g.q.row_gap - g.dy) / 2.0
         let inner: Vec<f64> = []
-        for r in at.r0..at.r1 { inner.push(std.f64.max(0.0, g.rows[r] - (if r == at.r0 { m.t + m.mt } else { half }) - (if r + 1 == at.r1 { m.b + m.mb } else { half }))) }
+        for r in at.r0..at.r1 { inner.push(g.rows[r] - (if r == at.r0 { m.t + m.mt } else { half }) - (if r + 1 == at.r1 { m.b + m.mb } else { half })) }
         f.frames[i].given_rows = move inner
         f.frames[i].asked_w = -1.0
         f.frames[i].seen_for[0] = -1.0
     }
     let h: Option<f64> = if want is .None && align_of(f, id, at.id) == "stretch" && !own && !(f.look(at.id).height is .FitContent | .MinContent | .MaxContent) { .Some(within(ah - m.mt - m.mb, limits.lo, limits.hi)) } else { want }
     if want is .None { limits.grows = false }
-    if stands_up(f, id, at.id) { h = .Some(within(ah - m.mt - m.mb, limits.lo, limits.hi)) }
+    let told: str = if f.look(at.id).align_self == "auto" { f.look(id).align_items.clone() } else { f.look(at.id).align_self.clone() }
+    if stands_up(f, id, at.id) || told == "stretch" && !own && f.look(at.id).height == .Auto { h = .Some(within(ah - m.mt - m.mb, limits.lo, limits.hi)) }
     ToLay { id: at.id, w, h, room: limits }
 }
 
@@ -802,23 +898,45 @@ priv fn grid_ends(d: Dom, mut f: Flow, id: u32, mut g: GridWork) {
     }
     g.out.last = g.out.first
     if has_rules(f.look(id)) { rule_grid(d, mut f, id, g.q.placed, [e.l, e.t], g.xs, g.q.cols, g.ys, g.rows) }
+    if f.outs > 0 && holds_out(f.look(id)) {
+        let lines: GridLines = GridLines { e, cw: g.cw, high: g.high, left: g.plan.left, count: g.plan.count, place: g.plan.place.clone(), up: g.plan.up, down: g.plan.down, sunk: g.plan.sunk.clone(), xs: g.xs.clone(), cols: g.q.cols.clone(), ys: g.ys.clone(), rows: g.rows.clone() }
+        let at: u64 = f.grid_at.get(id) ?? u64.MAX
+        if at != u64.MAX { f.grids[at] = move lines } else { f.grid_at.insert(id, f.grids.len()); f.grids.push(move lines) }
+    }
     for k in g.outs {
         let pin: [f64; 2] = [share_at(justify_of(f, id, k)), share_at(align_of(f, id, k))]
-        // By its grid lines, for a grid that holds it. The other edges are those of the grid inside its border.
+        // By its grid lines, for a grid that holds it.
         let area: [f64; 4] = [e.l, e.t, g.cw, g.high]
-        if holds_out(f.look(id)) {
-            let s: view Style = f.look(id)
-            let (near, far) = if starts_right(f, id) { (s.border[1], s.border[3]) } else { (s.border[3], s.border[1]) }
-            let (x0, x1) = area_side(f, k, named_lines(f, id, g.plan.count, false), false, g.plan.left, g.plan.place, g.xs, g.q.cols, near - e.l, g.cw + e.r - far)
-            let (y0, y1) = area_side(f, k, named_lines(f, id, g.rows_named, true), true, g.plan.up, [], g.ys, g.rows, s.border[0] - e.t, g.high + e.b - s.border[2])
-            area = [e.l + x0, e.t + y0, std.f64.max(0.0, x1 - x0), std.f64.max(0.0, y1 - y0)]
-            f.frames[k.to_u64()].area = .Some([area[0] - near, area[1] - s.border[0], area[2], area[3]])
-        } else { f.frames[k.to_u64()].area = .None }
+        if if f.look(k).position == "fixed" { holds_fixed(f.look(id)) } else { holds_out(f.look(id)) } {
+            let a: [f64; 4] = area_in(f, id, k) ?? area
+            area = [a[0] + (if starts_right(f, id) { f.look(id).border[1] } else { f.look(id).border[3] }), a[1] + f.look(id).border[0], a[2], a[3]]
+        }
         f.frames[k.to_u64()].pin = pin
         f.frames[k.to_u64()].x = area[0] + pin[0] * area[2]
         f.frames[k.to_u64()].y = area[1] + pin[1] * area[3]
     }
 }
+
+/// Where the tracks of a grid lie, for boxes out of the flow that go by it: these need not be its own kids.
+priv struct GridLines { priv e: Edges, priv cw: f64, priv high: f64, priv left: u64, priv count: u64, priv place: Vec<u64>, priv up: u64, priv down: u64, priv sunk: Vec<u64>, priv xs: Vec<f64>, priv cols: Vec<f64>, priv ys: Vec<f64>, priv rows: Vec<f64> }
+
+/// The part of grid `id` that `k` goes by, as seen from inside its border: start, top, width and height. The other edges are those of the grid.
+@inline(never)
+priv fn area_in(f: Flow, id: u32, k: u32) -> Option<[f64; 4]> {
+    if !is_grid(f.look(id).display) { return .None }
+    let at: u64 = f.grid_at.get(id) ?? u64.MAX
+    if at == u64.MAX { return .None }
+    let g: view GridLines = f.grids[at]
+    let s: view Style = f.look(id)
+    let e: Edges = g.e
+    let (near, far) = if starts_right(f, id) { (s.border[1], s.border[3]) } else { (s.border[3], s.border[1]) }
+    let (x0, x1) = area_side(f, k, named_lines(f, id, g.count, false), false, g.left, g.place, g.xs, g.cols, near - e.l, g.cw + e.r - far)
+    let (y0, y1) = area_side(f, k, named_lines(f, id, g.down, true), true, g.up, g.sunk, g.ys, g.rows, s.border[0] - e.t, g.high + e.b - s.border[2])
+    .Some([e.l + x0 - near, e.t + y0 - s.border[0], std.f64.max(0.0, x1 - x0), std.f64.max(0.0, y1 - y0)])
+}
+
+/// Whether the `fr` of tracks add up to less than one, so that they share only a part of the height they make.
+priv fn part_only(tracks: Vec<Track>) -> bool { let sum: f64 = 0.0; for t in tracks { if t.max is .Fr(x) { sum += x } }; sum > 0.0 && sum < 1.0 }
 
 priv fn asks_part(s: Size) -> bool { is_length(s) && px_of(s, .None) is .None }
 priv fn ask_parts(tracks: Vec<Track>) -> bool { for t in tracks { if asks_part(t.min) || asks_part(t.max) { return true } }; false }
@@ -826,20 +944,36 @@ priv fn ask_parts(tracks: Vec<Track>) -> bool { for t in tracks { if asks_part(t
 /// Whether a box with a ratio is as high as its row and gets its width from that, not the other way around.
 @inline(never)
 priv fn stands_up(f: Flow, id: u32, k: u32) -> bool {
-    if f.frames[k.to_u64()].tall < 0.0 { return false }
+    if f.frames[k.to_u64()].tall < 0.0 || f.frames[k.to_u64()].replaced { return false }
     let asks: str = if f.look(k).align_self == "auto" { f.look(id).align_items.clone() } else { f.look(k).align_self.clone() }
     asks == "stretch" || justify_of(f, id, k) != "stretch" || f.look(k).margin[1] == .Auto || f.look(k).margin[3] == .Auto
 }
 
+/// Whether a picture is told to be as high as its row, and gets its width from that.
+@inline(never)
+priv fn by_row(d: Dom, f: Flow, id: u32, k: u32) -> bool {
+    if f.frames[k.to_u64()].control != "" { return false }
+    let s: view Style = f.look(k)
+    if (if s.justify_self == "auto" { f.look(id).justify_items.clone() } else { s.justify_self.clone() }) == "stretch" && s.margin[1] != .Auto && s.margin[3] != .Auto { return false }
+    let (_, _, ratio): (f64, f64, f64) = natural(d, f, k)
+    ratio > 0.0 || s.ratio > 0.0
+}
+
+/// Whether a box is stretched by its row and has a ratio that makes a width of that.
+@inline(never)
+priv fn goes_by_row(d: Dom, f: Flow, id: u32, k: u32) -> bool {
+    let s: view Style = f.look(k)
+    s.width == .Auto && s.height == .Auto && (if f.frames[k.to_u64()].replaced { by_row(d, f, id, k) } else { s.ratio > 0.0 }) && align_of(f, id, k) == "stretch" && s.margin[0] != .Auto && s.margin[2] != .Auto
+}
+
 /// Boxes with a ratio that a row stretches get their width from it. Answers whether there are any.
 @inline(never)
-priv fn stretch_shapes(mut f: Flow, id: u32, placed: Vec<Placed>, rows: Vec<f64>, gap: f64) -> bool {
+priv fn stretch_shapes(d: Dom, mut f: Flow, id: u32, placed: Vec<Placed>, rows: Vec<f64>, gap: f64) -> bool {
     let any: bool = false
     for p in placed.view_of() {
         let at: Placed = p
-        let s: view Style = f.look(at.id)
-        if s.ratio <= 0.0 || s.width != .Auto || s.height != .Auto || f.frames[at.id.to_u64()].replaced || align_of(f, id, at.id) != "stretch" || s.margin[0] == .Auto || s.margin[2] == .Auto { continue }
-        let e: Edges = edges(s, 0.0)
+        if !goes_by_row(d, f, id, at.id) { continue }
+        let e: Edges = edges(f.look(at.id), 0.0)
         let tall: f64 = std.f64.max(0.0, sum_of(rows, at.r0, at.r1, gap) - e.mt - e.mb)
         f.frames[at.id.to_u64()].tall = tall
         any = true
@@ -855,9 +989,9 @@ priv fn area_side(f: Flow, k: u32, l: Named, down: bool, before: u64, place: Vec
     // Two times the same line is one track from there on, as in Chromium.
     if a is .Some(x) && b is .Some(y) { if x == y { b = .Some(y + 1) } else if x > y { a = .Some(y); b = .Some(x) } }
     let line: [Option<u64>; 2] = [.None, .None]
-    for k in 0..2 { if (if k == 0 { a } else { b }) is .Some(x) { let i: i64 = x + before.to_i64(); if i >= 0 && i <= n && sizes.len() > 0 { line[k] = .Some(if place.len() > 0 { place[i.to_u64()] } else { i.to_u64() }) } } }
-    let start: f64 = match line[0] { .Some(i) => if i < sizes.len() { at[i] } else { at[i - 1] + sizes[i - 1] }, .None => near }
-    let end: f64 = match line[1] { .Some(i) => if i > 0 { at[i - 1] + sizes[i - 1] } else { at[0] }, .None => far }
+    for k in 0..2 { if (if k == 0 { a } else { b }) is .Some(x) { let i: i64 = x + before.to_i64(); if i >= 0 && i <= n { line[k] = .Some(if place.len() > 0 { place[i.to_u64()] } else { i.to_u64() }) } } }
+    let start: f64 = match line[0] { .Some(i) => if sizes.len() == 0 { 0.0 } else if i < sizes.len() { at[i] } else { at[i - 1] + sizes[i - 1] }, .None => near }
+    let end: f64 = match line[1] { .Some(i) => if sizes.len() == 0 { 0.0 } else if i > 0 { at[i - 1] + sizes[i - 1] } else { at[0] }, .None => far }
     (start, end)
 }
 
