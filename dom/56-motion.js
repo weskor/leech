@@ -253,7 +253,7 @@ function makeMotion() {
     }
     get id() { return this[S].id; } set id(v) { this[S].id = String(v); }
     get effect() { return this[S].effect; }
-    set effect(v) { const s = this[S]; if (v === s.effect) return; if (v !== null && !(v instanceof AnimationEffect)) refuse('that is no effect'); if (s.effect) { drop(s); s.effect[S].by = null; } if (v && v[S].by) v[S].by.effect = null; s.effect = v; if (v) v[S].by = this; ends(s, false, false); wake(s); put(s); }
+    set effect(v) { const s = this[S]; if (v === s.effect) return; if (v !== null && !(v instanceof AnimationEffect)) refuse('that is no effect'); if (s.effect) { if (s.css?.kind === 't' && s.css.at) off(s); drop(s); s.effect[S].by = null; } if (v && v[S].by) v[S].by.effect = null; s.effect = v; if (v) v[S].by = this; ends(s, false, false); wake(s); put(s); }
     get timeline() { return this[S].clock; }
     set timeline(v) { const s = this[S]; if (v === s.clock) return; if (v !== null && !(v instanceof AnimationTimeline)) refuse('that is no timeline'); calm(); s.clock = v; if (s.start !== null) s.hold = null; if (v && s.wait) starting.push(s); ends(s, false, false); wake(s); put(s); }
     get startTime() { return fresh(this).start; }
@@ -335,6 +335,7 @@ function makeMotion() {
 
   // The events of CSS: what happened since the last time it was looked at.
   function tell(s, gone) {
+    if (!s.effect) return;
     const e = s.effect[S], c = s.css, at = nowOf(s), f = gone ? { phase: 'idle', long: lasts(e.t) } : computed(e.t, at, speed(s) < 0), was = s.was, t = e.t, long = f.long;
     let now = f.phase; if (c.kind === 't' && s.wait && (was === 'idle' || was === 'before') && now === 'active' && at <= Math.max(0, t.delay)) now = 'before';
     const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: x / 1000, pseudoElement: PSEUDO[e.code], animation: s.me }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => fire(e.at, type, o, kinds[C])]); };
