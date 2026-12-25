@@ -263,6 +263,14 @@ function rectsIn(o) {
   look(top);
   return l;
 }
+// The letter at a point of the window, or none outside of it.
+const placeFrom = (x, y) => (x = +x, y = +y, x >= 0 && y >= 0 && x <= G.innerWidth && y <= G.innerHeight) ? n.placeAt(x, y) : null;
+class CaretPosition {
+  constructor(key, p) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = p; }
+  get offsetNode() { return this[OF][0]; } get offset() { return this[OF][1]; }
+  getClientRect() { const [x, i] = this[OF], a = n.letterRects(x, i, i + 1), b = i ? n.letterRects(x, i - 1, i) : a; return a.length ? new DOMRect(a[0], a[1], 0, a[3]) : b.length ? new DOMRect(b[0] + b[2], b[1], 0, b[3]) : null; }
+}
+listed(CaretPosition);
 class Selection {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = null; this[IN] = false; }
   get rangeCount() { return this[NOW]() ? 1 : 0; }
@@ -296,4 +304,4 @@ Selection.prototype.empty = Selection.prototype.removeAllRanges; Selection.proto
 listed(Selection);
 const selection = new Selection(WAIT);
 let selectedSoon = false;
-function selected() { if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
+function selected() { n.redraw(); if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
