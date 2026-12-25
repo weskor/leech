@@ -1,22 +1,37 @@
 namespace leech.wasm
 
-// The things modules make while they run, such as exceptions. A reference to one is its number, with `THING` above it, and stays the same while the
+// The things modules make while they run: objects, arrays and exceptions. A reference to one is its number, with `THING` above it, and stays the same while the
 // thing itself is moved: they stand in a row in `Pool.cells`, and what nobody holds is taken out from between them, so that new ones only go at the end.
 // Whoever holds a thing is found from the tables, globals and elements, whose kinds are known, and from the stack, where any number that looks like a
 // reference counts as one. Those the host has in hand are marked by it.
 
 /// What stands above the number of a thing in a reference.
 pub const THING: u64 = 0x700000000
-/// The sort of an exception; its first cell is the tag.
+/// And above the 31 bits of a small whole number.
+pub const TINY: u64 = 0x600000000
+/// The sort of an exception; its first cell is the tag. That of an object or array is the number of its type.
 const THROWN: u32 = 0xFFFFFFFE
 const FREE: u32 = 0xFFFFFFFF
 
-/// Where a thing is, and what sort. `shown`: the host has something that stands for it.
+/// Where a thing is, and what sort. `len`: how many things are in an array. `shown`: the host has something that stands for it.
 @derive(Copy)
 struct Spot { at: u32 = 0, sort: u32 = FREE, len: u32 = 0, mark: bool = false, shown: bool = false }
 
-/// A thing takes one cell with its number and how many cells there are after that, and then those.
-pub struct Pool { cells: Vec<u64> = [], used: u64 = 0, spots: Vec<Spot> = [], free: Vec<u32> = [], todo: Vec<u32> = [] }
+/// What has to be known of a type while things run. Of an object: how many cells it has and which are references; of an array: how many bytes each thing takes, and whether they are references.
+struct Shape { cells: u32 = 0, size: u64 = 0, refs: Vec<u32> = [], holds: bool = false }
+
+/// A thing takes one cell with its number and how many cells there are after that, and then those, at least one.
+pub struct Pool {
+    cells: Vec<u64> = [], used: u64 = 0, spots: Vec<Spot> = [], free: Vec<u32> = [], todo: Vec<u32> = [],
+    /// So many cells may be used before somebody looks what can go. `often`: that is done for every new thing, for tests.
+    room: u64 = 0, often: bool = false,
+    /// What was reached while marking of the things the host has something for.
+    seen: Vec<u32> = [],
+    /// The globals of all modules are here too, as the loop over the steps is slower for every one thing more it has in hand.
+    pub globals: Vec<Global> = [],
+    /// Of every type of the store: its shape, what it is a kind of, and its form.
+    shapes: Vec<Shape> = [], up: Vec<u32> = [], form: Vec<u8> = [],
+}
 
 /// Whether a value refers to a thing that is there.
 fn Pool.has(p: Pool, v: u64) -> bool { v & 0xFFFFFFFF00000000 == THING && v & 0xFFFFFFFF < p.spots.len() && p.spots[v & 0xFFFFFFFF].sort != FREE }
@@ -26,11 +41,11 @@ fn Pool.at(p: Pool, v: u64) -> u64 { p.spots[v & 0xFFFFFFFF].at.to_u64() }
 
 /// Whether `n` cells more fit without anything being done.
 @inline
-fn Pool.fits(p: Pool, n: u64) -> bool { p.used + n + 1 <= p.cells.len() }
+fn Pool.fits(p: Pool, n: u64) -> bool { p.used + n + 2 <= p.room }
 
 /// A new thing with `n` cells, for which there is room. What is in the cells has to be written.
 fn Pool.make(mut p: Pool, sort: u32, n: u64, len: u32) -> u64 {
-    let last: u64 = p.free.len()
+    let (last, n): (u64, u64) = (p.free.len(), if n == 0 { 1 } else { n })
     let k: u64 = p.spots.len()
     if last > 0 { k = p.free[last - 1].to_u64(); p.free.truncate(last - 1) } else { p.spots.push(Spot {}) }
     p.cells[p.used] = k | (n << 32)
@@ -39,7 +54,7 @@ fn Pool.make(mut p: Pool, sort: u32, n: u64, len: u32) -> u64 {
     THING | k
 }
 
-fn Pool.touch(mut p: Pool, v: u64) { if p.has(v) { let k: u64 = v & 0xFFFFFFFF; if !p.spots[k].mark { p.spots[k].mark = true; p.todo.push(k.to_u32()) } } }
+fn Pool.touch(mut p: Pool, v: u64) { if p.has(v) { let k: u64 = v & 0xFFFFFFFF; if !p.spots[k].mark { p.spots[k].mark = true; p.todo.push(k.to_u32()); if p.spots[k].shown { p.seen.push(k.to_u32()) } } } }
 
 /// Takes out what has no mark, and the marks off the rest.
 fn Pool.sweep(mut p: Pool) {
@@ -55,6 +70,7 @@ fn Pool.sweep(mut p: Pool) {
         from += n
     }
     p.used = to
+    p.seen.clear()
 }
 
 /// Which of the cells of a thing are references, one after another.
@@ -65,20 +81,26 @@ fn Store.each_cell(mut s: Store, k: u64, mut out: Vec<u64>) {
         let sig: u64 = s.tags[s.pool.cells[at]].to_u64()
         let c: u64 = at + 1
         for j in 0..s.sigs[sig].takes.len() { let kind: u32 = s.sigs[sig].takes[j]; if kind & REF != 0 { let v: u64 = s.pool.cells[c]; s.reach_one(kind, v, mut out) }; c += cells_of(kind).to_u64() }
+        return
     }
+    let t: u64 = one.sort.to_u64()
+    if s.pool.shapes[t].holds { for j in at..at + one.len.to_u64() { s.reach_cell(j, mut out) } }
+    for j in 0..s.pool.shapes[t].refs.len() { let c: u64 = s.pool.shapes[t].refs[j].to_u64(); s.reach_cell(at + c, mut out) }
 }
+@inline
+fn Store.reach_cell(mut s: Store, k: u64, mut out: Vec<u64>) { let v: u64 = s.pool.cells[k]; if v & 0xFFFFFFFF00000000 == THING { s.pool.touch(v) } else if v >> 32 != 0 && v >> 32 != 6 && v != NULL { out.push(v) } }
 
 /// A reference that somebody holds: things are marked, and those of the host go in `out`.
-fn Store.reach_one(mut s: Store, kind: u32, v: u64, mut out: Vec<u64>) { if v == NULL || of_func(kind) { return }; if v & 0xFFFFFFFF00000000 == THING { s.pool.touch(v) } else { out.push(v) } }
+fn Store.reach_one(mut s: Store, kind: u32, v: u64, mut out: Vec<u64>) { if v == NULL || s.of_func(kind) { return }; if v & 0xFFFFFFFF00000000 == THING { s.pool.touch(v) } else { out.push(v) } }
 /// Whether a reference is the number of a function.
-fn of_func(kind: u32) -> bool { kind & 0x3FFFFFFF == A_FUNC }
+pub fn Store.of_func(s: Store, kind: u32) -> bool { let k: u32 = kind & HEAP; k is A_FUNC | NO_FUNC_AT_ALL || (k >= TYPED && s.pool.form[(k - TYPED).to_u64()] == A_SIG) }
 
 /// Marks all that modules hold, and gives what of that is the host's: what is on the stack only when `these` has it, as it may be a number that looks so.
 pub fn Store.reach_all(mut s: Store, these: Set<u64>, mut out: Vec<u64>) { let top: u64 = s.top; s.reach(top, these, mut out) }
 fn Store.reach(mut s: Store, top: u64, these: Set<u64>, mut out: Vec<u64>) {
-    for t in 0..s.tables.len() { let kind: u32 = s.tables[t].kind; if of_func(kind) { continue }; for k in 0..s.tables[t].items.len() { let v: u64 = s.tables[t].items[k]; s.reach_one(kind, v, mut out) } }
-    for g in 0..s.globals.len() { let (kind, v): (u32, u64) = (s.globals[g].kind, s.globals[g].v); if kind & REF != 0 { s.reach_one(kind, v, mut out) } }
-    for i in 0..s.insts.len() { for j in 0..s.insts[i].elements.len() { let kind: u32 = s.insts[i].kinds[j]; if of_func(kind) { continue }; for k in 0..s.insts[i].elements[j].len() { let v: u64 = s.insts[i].elements[j][k]; s.reach_one(kind, v, mut out) } } }
+    for t in 0..s.tables.len() { let kind: u32 = s.tables[t].kind; if s.of_func(kind) { continue }; for k in 0..s.tables[t].items.len() { let v: u64 = s.tables[t].items[k]; s.reach_one(kind, v, mut out) } }
+    for g in 0..s.pool.globals.len() { let (kind, v): (u32, u64) = (s.pool.globals[g].kind, s.pool.globals[g].v); if kind & REF != 0 { s.reach_one(kind, v, mut out) } }
+    for i in 0..s.insts.len() { for j in 0..s.insts[i].elements.len() { let kind: u32 = s.insts[i].kinds[j]; if s.of_func(kind) { continue }; for k in 0..s.insts[i].elements[j].len() { let v: u64 = s.insts[i].elements[j][k]; s.reach_one(kind, v, mut out) } } }
     for k in 0..std.num.min(top, s.stack.len()) { let v: u64 = s.stack[k]; if v & 0xFFFFFFFF00000000 == THING { s.pool.touch(v) } else if these.contains(v) { out.push(v) } }
     s.follow(mut out)
 }
@@ -86,6 +108,12 @@ fn Store.follow(mut s: Store, mut out: Vec<u64>) { loop { let next: Option<u32> 
 
 /// The host holds this one. False when that was known.
 pub fn Store.reach_thing(mut s: Store, v: u64, mut out: Vec<u64>) -> bool { if s.is_reached(v) { return false }; s.pool.touch(v); s.follow(mut out); true }
+/// What was reached since this was asked last of the things the host has something for.
+pub fn Store.reached(mut s: Store) -> Vec<u32> { std.mem.take(mut s.pool.seen) }
+/// How much there is to go over when things are marked.
+pub fn Store.weight(s: Store) -> u64 { s.pool.used + s.top }
+/// How many bytes an object or array takes, and nothing for what is none.
+pub fn Store.object(s: Store, v: u64) -> Option<u64> { if s.pool.has(v) && s.pool.spots[v & M].sort != THROWN { .Some(8 * (s.pool.cells[s.pool.at(v) - 1] >> 32)) } else { .None } }
 pub fn Store.is_reached(s: Store, v: u64) -> bool { s.pool.has(v) && s.pool.spots[v & 0xFFFFFFFF].mark }
 /// After everything was marked: the rest goes.
 pub fn Store.sweep(mut s: Store) { s.pool.sweep() }
@@ -95,7 +123,8 @@ pub fn Store.show(mut s: Store, v: u64, shown: bool) { if s.pool.has(v) { s.pool
 /// Makes room for `n` cells more: first by taking out what nobody holds, then by getting more. `top` is where the stack ends.
 fn Store.space(mut s: Store, n: u64, top: u64) -> bool {
     if s.pool.fits(n) { return true }
-    if s.pool.used > 0 {
+    // While a module comes to life not everybody can be asked what they hold.
+    if s.pool.used > 0 && !s.starts {
         s.charge((s.pool.used + std.num.min(top, s.stack.len())) / 8)
         for t in s.tables { s.fuel -= std.num.min(s.fuel, t.items.len()) }
         for k in 0..s.pool.spots.len() { if s.pool.spots[k].shown { s.pool.touch(THING | k) } }
@@ -104,12 +133,266 @@ fn Store.space(mut s: Store, n: u64, top: u64) -> bool {
         s.pool.sweep()
     }
     // It has to become emptier by a good part, or it would be done again too soon.
-    let (cap, want): (u64, u64) = (s.pool.cells.len(), s.pool.used + n + 1)
+    let (cap, want): (u64, u64) = (s.pool.cells.len(), s.pool.used + n + 2)
+    s.pool.room = if s.pool.often { std.num.min(want, cap) } else { cap }
     if want <= cap / 2 { return true }
     let more: u64 = std.num.max(4096u64, std.num.max(2 * cap, 2 * want))
-    if more > 0xFFFFFFF0 || !s.room((more - cap) * 8) { return want <= cap }
+    // Beside the cells there is where each thing is, and none has less than two cells.
+    if more > 0xFFFFFFF0 || !s.room((more - cap) * 18) { return want <= cap }
     let new: Vec<u64> = Vec.filled<u64>(more, 0)
     new.items.copy_from_slice(0, s.pool.cells, 0, s.pool.used)
     s.pool.cells = move new
+    s.pool.room = if s.pool.often { want } else { more }
     true
+}
+
+
+/// Whether a value that is no `null` is of a kind, with the numbers types have in the store.
+@inline(never)
+fn of_kind(p: Pool, funcs: [Func], v: u64, kind: u32) -> bool {
+    if v == NULL { return kind & NULLS != 0 }
+    let k: u32 = kind & HEAP
+    match k {
+        AN_ANY | A_FUNC | AN_EXTERN | AN_EXN => return true,
+        NONE | NO_FUNC_AT_ALL | NO_EXTERN | NO_EXN => return false,
+        AN_I31 => return v >> 32 == 6,
+        AN_EQ => return v >> 32 == 6 || (p.has(v) && p.spots[v & 0xFFFFFFFF].sort < p.form.len().to_u32()),
+        _ => {},
+    }
+    if k >= TYPED && p.form[(k - TYPED).to_u64()] == A_SIG { return v < funcs.len && is_kind_of(funcs[v].sig, k - TYPED, p.up) }
+    if !p.has(v) { return false }
+    let sort: u32 = p.spots[v & 0xFFFFFFFF].sort
+    if sort.to_u64() >= p.form.len() { return false }
+    match k { A_STRUCT => p.form[sort.to_u64()] == A_RECORD, AN_ARRAY => p.form[sort.to_u64()] == A_LIST, _ => is_kind_of(sort, k - TYPED, p.up) }
+}
+pub fn Store.is_a(s: Store, v: u64, kind: u32) -> bool { of_kind(s.pool, s.funcs, v, kind) }
+/// Whether every value of kind `a` is one of kind `b`, with the numbers types have in the store.
+pub fn Store.below(s: Store, a: u32, b: u32) -> bool { kind_below(a, b, s.pool.up, s.pool.form) }
+
+/// How many bytes something takes in an array.
+fn size_in(kind: u32) -> u64 { match kind { I8 => 1, I16 => 2, I32 | F32 => 4, V128 => 16, _ => 8 } }
+fn cells_for(n: u64, size: u64) -> u64 { (n * size + 7) / 8 }
+
+/// What is at place `k` of an array of numbers of up to 8 bytes, whose cells start at `at`.
+@overflow(wrap)
+@inline(always)
+fn Pool.item(p: Pool, at: u64, k: u64, size: u64) -> u64 {
+    match size {
+        8 => p.cells[at + k],
+        4 => (p.cells[at + (k >> 1)] >> (32 * (k & 1))) & M,
+        2 => (p.cells[at + (k >> 2)] >> (16 * (k & 3))) & 0xFFFF,
+        _ => (p.cells[at + (k >> 3)] >> (8 * (k & 7))) & 255,
+    }
+}
+@overflow(wrap)
+@inline(always)
+fn Pool.put_item(mut p: Pool, at: u64, k: u64, size: u64, v: u64) {
+    if size == 8 { p.cells[at + k] = v; return }
+    let (i, by, m): (u64, u64, u64) = match size { 4 => (at + (k >> 1), 32 * (k & 1), M), 2 => (at + (k >> 2), 16 * (k & 3), 0xFFFF), _ => (at + (k >> 3), 8 * (k & 7), 255) }
+    p.cells[i] = (p.cells[i] & ~(m << by)) | ((v & m) << by)
+}
+
+/// A step with an object: what went wrong, or 0. `MORE` when there has to be more room first, and `SLOW` for what takes longer than a step should.
+@overflow(wrap)
+@inline(never)
+fn thing_step(mut s: Vec<u64>, mut p: Pool, inst: Inst, funcs: [Func], x: Ins, next: Ins, base: u64) -> u32 {
+    let (a, b, c): (u64, u64, u64) = (base + x.a.to_u64(), x.b.to_u64(), x.c.to_u64())
+    match x.how.to_u32() {
+        GET => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = p.cells[p.at(v) + c] },
+        GET_S8 => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = (((p.cells[p.at(v) + c] & 255) ^ 0x80) - 0x80) & M },
+        GET_S16 => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = (((p.cells[p.at(v) + c] & 0xFFFF) ^ 0x8000) - 0x8000) & M },
+        // A field of 1 or 2 bytes has a cell as well, in which more may stand than belongs to it.
+        GET_U8 => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = p.cells[p.at(v) + c] & 255 },
+        GET_U16 => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = p.cells[p.at(v) + c] & 0xFFFF },
+        GET_WIDE => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; let k: u64 = p.at(v) + c; let (q, r): (u64, u64) = (p.cells[k], p.cells[k + 1]); put_two(mut s, a, q, r) },
+        SET => { let v: u64 = s[a]; if v == NULL { return NO_REF }; let k: u64 = p.at(v) + c; p.cells[k] = s[base + b] },
+        SET_WIDE => { let v: u64 = s[a]; if v == NULL { return NO_REF }; let k: u64 = p.at(v) + c; p.cells[k] = s[base + b]; p.cells[k + 1] = s[base + b + 1] },
+        LEN => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = p.spots[v & M].len.to_u64() },
+        // Of an array: the size and whether it has a sign is in the step after it.
+        ITEM => {
+            let (v, k): (u64, u64) = (s[base + b], s[base + c])
+            if v == NULL { return NO_REF }
+            let one: Spot = p.spots[v & M]
+            if k >= one.len.to_u64() { return PAST_ARRAY }
+            let (at, size): (u64, u64) = (one.at.to_u64(), next.a.to_u64())
+            if size == 16 { let (q, r): (u64, u64) = (p.cells[at + 2 * k], p.cells[at + 2 * k + 1]); put_two(mut s, a, q, r); return 0 }
+            let y: u64 = p.item(at, k, size)
+            s[a] = if next.b == 0 { y } else if size == 1 { ((y ^ 0x80) - 0x80) & M } else { ((y ^ 0x8000) - 0x8000) & M }
+        },
+        PUT_ITEM => {
+            let (v, k): (u64, u64) = (s[a], s[base + b])
+            if v == NULL { return NO_REF }
+            let one: Spot = p.spots[v & M]
+            if k >= one.len.to_u64() { return PAST_ARRAY }
+            let (at, size): (u64, u64) = (one.at.to_u64(), next.a.to_u64())
+            if size == 16 { p.cells[at + 2 * k] = s[base + c]; p.cells[at + 2 * k + 1] = s[base + c + 1]; return 0 }
+            let y: u64 = s[base + c]
+            p.put_item(at, k, size, y)
+        },
+        // `c` is how many cells it takes, whose values stand from `a` on.
+        RECORD => {
+            if c > 32 { return SLOW }
+            if !p.fits(c) { return MORE }
+            let v: u64 = p.make(inst.sigs[b], c, 0)
+            let k: u64 = p.at(v)
+            for j in 0..c { p.cells[k + j] = s[a + j] }
+            s[a] = v
+        },
+        BLANK => {
+            if c > 32 { return SLOW }
+            if !p.fits(c) { return MORE }
+            let t: u32 = inst.sigs[b]
+            let v: u64 = p.make(t, c, 0)
+            let k: u64 = p.at(v)
+            for j in 0..c { p.cells[k + j] = 0 }
+            for j in 0..p.shapes[t.to_u64()].refs.len() { let i: u64 = p.shapes[t.to_u64()].refs[j].to_u64(); p.cells[k + i] = NULL }
+            s[a] = v
+        },
+        TEST => { let (v, kind): (u64, u32) = (s[base + b], inst.kind(x.c)); s[a] = yes(of_kind(p, funcs, v, kind)) },
+        CAST => { let (v, kind): (u64, u32) = (s[base + b], inst.kind(x.c)); if !of_kind(p, funcs, v, kind) { return if v == NULL { NO_REF } else { NO_CAST } }; s[a] = v },
+        TO_SMALL => s[a] = TINY | (s[base + b] & 0x7FFFFFFF),
+        SMALL_U => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = v & 0x7FFFFFFF },
+        SMALL_S => { let v: u64 = s[base + b]; if v == NULL { return NO_REF }; s[a] = (((v & 0x7FFFFFFF) ^ 0x40000000) - 0x40000000) & M },
+        _ => return SLOW,
+    }
+    0
+}
+/// What `Ins.how` says of a step with an object.
+const GET: u32 = 1
+const GET_S8: u32 = 2
+const GET_S16: u32 = 3
+const GET_WIDE: u32 = 4
+const SET: u32 = 5
+const GET_U8: u32 = 6
+const GET_U16: u32 = 7
+const SET_WIDE: u32 = 8
+const LEN: u32 = 9
+const ITEM: u32 = 10
+const PUT_ITEM: u32 = 11
+const RECORD: u32 = 12
+const BLANK: u32 = 13
+const TEST: u32 = 14
+const CAST: u32 = 15
+const TO_SMALL: u32 = 16
+const SMALL_U: u32 = 17
+const SMALL_S: u32 = 18
+/// From here on in `Store.slow_thing`: an array of so many the same or the usual, of what stands on the stack, from data or elements; and of what is there already many at once.
+const FILLED: u32 = 19
+const ZEROS: u32 = 20
+const LISTED: u32 = 21
+const OF_DATA: u32 = 22
+const OF_ELEMENTS: u32 = 23
+const FILL: u32 = 24
+const MOVE: u32 = 25
+const FROM_DATA: u32 = 26
+const FROM_ELEMENTS: u32 = 27
+
+/// A kind as a module says it, with the number its type has in the store.
+@inline(always)
+fn Inst.kind(i: Inst, kind: u32) -> u32 { let k: u32 = kind & HEAP; if kind & REF == 0 || k < TYPED { kind } else { (kind & 0xC0000000) | (TYPED + i.sigs[(k - TYPED).to_u64()]) } }
+
+/// The steps with objects that go over many cells. `top` is where the stack ends.
+fn Store.slow_thing(mut s: Store, x: Ins, top: u64) -> str {
+    let (i, a, b, c): (u64, u64, u64, u64) = (s.inst.to_u64(), s.base + x.a.to_u64(), x.b.to_u64(), x.c.to_u64())
+    let how: u32 = x.how.to_u32()
+    if how is RECORD | BLANK {
+        s.charge(c / 8)
+        if !s.space(c, top) { return NO_ROOM }
+        let t: u32 = s.insts[i].sigs[b]
+        let v: u64 = s.pool.make(t, c, 0)
+        let k: u64 = s.pool.at(v)
+        for j in 0..c { let y: u64 = if how == RECORD { s.stack[a + j] } else { 0 }; s.pool.cells[k + j] = y }
+        if how == BLANK { s.blank(t, k) }
+        s.stack[a] = v
+        return ""
+    }
+    if how is FILLED | ZEROS | LISTED | OF_DATA | OF_ELEMENTS {
+        let t: u32 = s.insts[i].sigs[b]
+        let kind: u32 = s.sigs[t.to_u64()].takes[0]
+        let (size, w): (u64, u64) = (size_in(kind), cells_of(kind).to_u64())
+        // From data and elements: where they begin, and how many.
+        let (from, n): (u64, u64) = match how { FILLED => (0, s.stack[a + w]), ZEROS => (0, s.stack[a]), LISTED => (0, c), _ => (s.stack[a], s.stack[a + 1]) }
+        if how == OF_DATA && past(from, n * size, s.insts[i].data[c].len()) { return WHYS[1] }
+        if how == OF_ELEMENTS && past(from, n, s.insts[i].elements[c].len()) { return WHYS[5] }
+        if n > MOST_ITEMS { return NO_ROOM }
+        let many: u64 = cells_for(n, size)
+        s.charge(many / 8 + if how == LISTED { n / 8 } else { 0 })
+        if !s.space(many, top) { return NO_ROOM }
+        let v: u64 = s.pool.make(t, many, n.to_u32())
+        let k: u64 = s.pool.at(v)
+        match how {
+            FILLED => { let (p, q): (u64, u64) = (s.stack[a], s.stack[a + w - 1]); s.pool.fill(k, 0, n, size, p, q) },
+            ZEROS => { let y: u64 = if kind & REF != 0 { NULL } else { 0 }; s.pool.fill(k, 0, n, size, y, 0) },
+            LISTED => { for j in 0..n { if w == 2 { let (p, q): (u64, u64) = (s.stack[a + 2 * j], s.stack[a + 2 * j + 1]); s.pool.cells[k + 2 * j] = p; s.pool.cells[k + 2 * j + 1] = q } else { let y: u64 = s.stack[a + j]; s.pool.put_item(k, j, size, y) } } },
+            OF_DATA => { if many > 0 { s.pool.cells[k + many - 1] = 0 }; s.pool.take(k, 0, n * size, s.insts[i].data[c], from) },
+            _ => { for j in 0..n { let y: u64 = s.insts[i].elements[c][from + j]; s.pool.cells[k + j] = y } },
+        }
+        s.stack[a] = v
+        return ""
+    }
+    // The array, a place in it, and then what is written there.
+    let (v, to): (u64, u64) = (s.stack[a], s.stack[a + 1])
+    if v == NULL { return WHYS[(NO_REF - 10).to_u64()] }
+    let one: Spot = s.pool.spots[v & M]
+    let (len, k): (u64, u64) = (one.len.to_u64(), one.at.to_u64())
+    let kind: u32 = s.sigs[one.sort.to_u64()].takes[0]
+    let (size, w): (u64, u64) = (size_in(kind), cells_of(kind).to_u64())
+    match how {
+        FILL => {
+            let n: u64 = s.stack[a + 2 + w]
+            if past(to, n, len) { return WHYS[(PAST_ARRAY - 10).to_u64()] }
+            s.charge(cells_for(n, size) / 8)
+            let (p, q): (u64, u64) = (s.stack[a + 2], s.stack[a + 1 + w])
+            s.pool.fill(k, to, n, size, p, q)
+        },
+        MOVE => {
+            let (u, from, n): (u64, u64, u64) = (s.stack[a + 2], s.stack[a + 3], s.stack[a + 4])
+            if u == NULL { return WHYS[(NO_REF - 10).to_u64()] }
+            let other: Spot = s.pool.spots[u & M]
+            if past(to, n, len) || past(from, n, other.len.to_u64()) { return WHYS[(PAST_ARRAY - 10).to_u64()] }
+            s.charge(cells_for(n, size) / 8)
+            s.pool.move_items(k, to, other.at.to_u64(), from, n, size)
+        },
+        _ => {
+            let (from, n): (u64, u64) = (s.stack[a + 2], s.stack[a + 3])
+            if past(to, n, len) { return WHYS[(PAST_ARRAY - 10).to_u64()] }
+            if how == FROM_DATA {
+                if past(from, n * size, s.insts[i].data[c].len()) { return WHYS[1] }
+                s.charge(cells_for(n, size) / 8)
+                s.pool.take(k, to * size, n * size, s.insts[i].data[c], from)
+            } else {
+                if past(from, n, s.insts[i].elements[c].len()) { return WHYS[5] }
+                s.charge(n / 8)
+                for j in 0..n { let y: u64 = s.insts[i].elements[c][from + j]; s.pool.cells[k + to + j] = y }
+            }
+        },
+    }
+    ""
+}
+const NO_ROOM: str = "no room for an object of that size"
+/// So many things can be in an array at most.
+const MOST_ITEMS: u64 = 0x7FFFFFF
+
+/// The usual values of what are references.
+fn Store.blank(mut s: Store, t: u32, k: u64) { for j in 0..s.pool.shapes[t.to_u64()].refs.len() { let i: u64 = s.pool.shapes[t.to_u64()].refs[j].to_u64(); s.pool.cells[k + i] = NULL } }
+
+/// The same value, of which `q` is the upper half when it has 16 bytes, in `n` places from `to` on.
+@overflow(wrap)
+fn Pool.fill(mut p: Pool, k: u64, to: u64, n: u64, size: u64, v: u64, q: u64) {
+    if size == 16 { for j in to..to + n { p.cells[k + 2 * j] = v; p.cells[k + 2 * j + 1] = q }; return }
+    let (j, end): (u64, u64) = (to, to + n)
+    let each: u64 = 8 / size
+    let all: u64 = match size { 8 => v, 4 => (v & M) * 0x0000000100000001, 2 => (v & 0xFFFF) * 0x0001000100010001, _ => (v & 255) * 0x0101010101010101 }
+    while j < end && j % each != 0 { p.put_item(k, j, size, v); j += 1 }
+    while j + each <= end { p.cells[k + j / each] = all; j += each }
+    while j < end { p.put_item(k, j, size, v); j += 1 }
+}
+/// Bytes of data to byte `to` and on.
+@overflow(wrap)
+fn Pool.take(mut p: Pool, k: u64, to: u64, n: u64, data: [u8], from: u64) {
+    for j in 0..n { let (i, by): (u64, u64) = (k + ((to + j) >> 3), 8 * ((to + j) & 7)); p.cells[i] = (p.cells[i] & ~(255 << by)) | (data[from + j].to_u64() << by) }
+}
+fn Pool.move_items(mut p: Pool, k: u64, to: u64, o: u64, from: u64, n: u64, size: u64) {
+    if size >= 8 { let w: u64 = size / 8; p.cells.copy_within(k + w * to, o + w * from, w * n); return }
+    if k == o && to > from { let j: u64 = n; while j > 0 { j -= 1; let v: u64 = p.item(o, from + j, size); p.put_item(k, to + j, size, v) } } else { for j in 0..n { let v: u64 = p.item(o, from + j, size); p.put_item(k, to + j, size, v) } }
 }

@@ -14,6 +14,11 @@ const FAR_LAST: u32 = 4
 const BACK: u32 = 5
 const SLOW: u32 = 6
 /// From here on it went wrong: one of `WHYS`.
+/// There has to be room for so many cells more.
+const MORE: u32 = 7
+/// A call where the type has to be looked at more closely.
+const BELOW: u32 = 8
+const BELOW_LAST: u32 = 9
 const NOT_REACHED: u32 = 10
 const OUTSIDE: u32 = 11
 const BY_ZERO: u32 = 12
@@ -21,6 +26,9 @@ const TOO_LARGE: u32 = 13
 const NO_WHOLE: u32 = 14
 const NO_ENTRY: u32 = 15
 const NO_FUNC: u32 = 16
+const NO_REF: u32 = 18
+const NO_CAST: u32 = 19
+const PAST_ARRAY: u32 = 20
 
 const M: u64 = 0xFFFFFFFF
 /// Turns numbers with a sign into ones without that lie the same way.
@@ -93,7 +101,7 @@ fn turned_or(how: u64, x: u64) -> u64 {
 
 @overflow(wrap)
 @inline(never)
-fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames: Vec<Frame>, all: [Ins], jumps: [u32], funcs: [Func], tables: Vec<Table>, inst: Inst, from: Left) -> Left {
+fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut frames: Vec<Frame>, mut pool: Pool, all: [Ins], jumps: [u32], funcs: [Func], tables: Vec<Table>, inst: Inst, from: Left) -> Left {
     let (at, base, fuel, v): (u64, u64, u64, u64) = (from.at, from.base, from.fuel, 0)
     let why: u32 = 0
     let mine: u32 = inst.id
@@ -132,24 +140,25 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
                 at = f.at.to_u64()
                 base = f.base.to_u64()
             },
-            .Call | .CallAt | .TailCall | .TailCallAt => {
+            .Call | .CallAt | .TailCall | .TailCallAt | .CallRef | .TailCallRef => {
                 let f: u64 = 0
-                if does is .Call | .TailCall { f = inst.funcs[b].to_u64() } else {
+                if does is .Call | .TailCall { f = inst.funcs[b].to_u64() } else if does is .CallRef | .TailCallRef { f = s[base + b]; if f == NULL { why = NO_REF; break } } else {
                     let t: view Table = tables[inst.tables[b].to_u64()]
                     let k: u64 = s[base + c]
                     if k >= t.items.len() { why = NO_ENTRY; break }
                     f = t.items[k]
-                    if f == NULL || funcs[f].sig != inst.sigs[all[at].a.to_u64()] { why = NO_FUNC; break }
+                    if f == NULL { why = NO_FUNC; break }
+                    if funcs[f].sig != inst.sigs[all[at].a.to_u64()] { at += 1; v = f | (a << 32); why = if does == .CallAt { BELOW } else { BELOW_LAST }; break }
                     at += 1
                 }
                 let one: Func = funcs[f]
-                let last: bool = does is .TailCall | .TailCallAt
+                let last: bool = does is .TailCall | .TailCallAt | .TailCallRef
                 let cost: u64 = 8 + one.code.places.to_u64()
-                if fuel < cost { at -= if does is .Call | .TailCall { 1 } else { 2 }; why = SPENT; break }
+                if fuel < cost { at -= if does is .CallAt | .TailCallAt { 2 } else { 1 }; why = SPENT; break }
                 fuel -= cost
                 if one.host != NOTHING || one.inst != mine { v = f | (a << 32); why = if last { FAR_LAST } else { FAR }; break }
                 let to: u64 = if last { base } else { base + a }
-                if to + one.code.places.to_u64() + 64 > s.len() || frames.len() >= DEEPEST { v = to + one.code.places.to_u64(); at -= if does is .Call | .TailCall { 1 } else { 2 }; why = ROOM; break }
+                if to + one.code.places.to_u64() + 64 > s.len() || frames.len() >= DEEPEST { v = to + one.code.places.to_u64(); at -= if does is .CallAt | .TailCallAt { 2 } else { 1 }; why = ROOM; break }
                 if last { for k in 0..one.code.takes.to_u64() { s[base + k] = s[base + a + k] } } else { frames.push(Frame { at: at.to_u32(), base: base.to_u32(), inst: mine }) }
                 base = to
                 for k in one.code.takes.to_u64()..one.code.locals.to_u64() { s[base + k] = 0 }
@@ -159,8 +168,8 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
             .Copy => s[base + a] = s[base + b],
             .Const => s[base + a] = b | (c << 32),
             .Select => { s[base + a] = if s[base + all[at].a.to_u64()] & M != 0 { s[base + b] } else { s[base + c] }; at += 1 },
-            .GlobalGet => s[base + a] = globals[inst.globals[b].to_u64()].v,
-            .GlobalSet => globals[inst.globals[b].to_u64()].v = s[base + a],
+            .GlobalGet => s[base + a] = pool.globals[inst.globals[b].to_u64()].v,
+            .GlobalSet => pool.globals[inst.globals[b].to_u64()].v = s[base + a],
             .FuncAt => s[base + a] = inst.funcs[b].to_u64(),
             .MemorySize => s[base + a] = mem.len() >> 16,
             .Reach => { let x: u64 = s[base + b]; if x > mem.len() || c > mem.len() - x { why = OUTSIDE; break }; s[base + a] = x + c },
@@ -294,9 +303,10 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
             .ConstV => { put_two(mut s, base + a, b | (c << 32), all[at].a.to_u64() | (all[at].b.to_u64() << 32)); at += 1 },
             .LoadV => { let k: u64 = (s[base + b] & M) + c; if k + 16 > mem.len() { why = OUTSIDE; break }; let (x, y): (u64, u64) = (std.bytes.load_u64_le(mem, k), std.bytes.load_u64_le(mem, k + 8)); put_two(mut s, base + a, x, y) },
             .StoreV => { let k: u64 = (s[base + a] & M) + c; if k + 16 > mem.len() { why = OUTSIDE; break }; let (x, y): (u64, u64) = (s[base + b], s[base + b + 1]); mem.put_u64_le(k, x); mem.put_u64_le(k + 8, y) },
-            .GlobalGetV => { let g: u64 = inst.globals[b].to_u64(); s[base + a] = globals[g].v; s[base + a + 1] = globals[g].more },
-            .GlobalSetV => { let g: u64 = inst.globals[b].to_u64(); globals[g].v = s[base + a]; globals[g].more = s[base + a + 1] },
+            .GlobalGetV => { let g: u64 = inst.globals[b].to_u64(); s[base + a] = pool.globals[g].v; s[base + a + 1] = pool.globals[g].more },
+            .GlobalSetV => { let g: u64 = inst.globals[b].to_u64(); pool.globals[g].v = s[base + a]; pool.globals[g].more = s[base + a + 1] },
             .OneV | .TwoV | .ThreeV | .ShiftV | .SumV | .ShuffleV | .FillV | .LaneOut | .LaneIn | .LoadHow | .LoadLane | .StoreLane => { let to: u64 = side(mut s, mut mem, all, base, at - 1); if to == 0 { why = OUTSIDE; break }; at = to },
+            .Thing => { let r: u32 = thing_step(mut s, mut pool, inst, funcs, all[at - 1], all[at], base); if r != 0 { at -= 1; v = c; why = r; break } },
             _ => { at -= 1; why = SLOW; break },
         }
     }

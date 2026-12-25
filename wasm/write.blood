@@ -17,6 +17,8 @@ pub enum Do {
     Return,
     /// `a`: the first of what it takes, which is also where its answers go; `b`: which function, or for `CallAt` which table and `c` where the number in it is; the step after that has the type in `a`.
     Call, CallAt, TailCall, TailCallAt,
+    /// The same, with where the function is in `b`.
+    CallRef, TailCallRef,
     Stop,
     Copy,
     /// The constant is in `b` and `c`.
@@ -64,6 +66,8 @@ pub enum Do {
     LaneOut, LaneIn,
     /// As `Load` with `how`; to and from one lane with a step after them that says which value and which lane.
     LoadHow, LoadLane, StoreLane,
+    /// What has to do with objects; `how` says what, see `thing_step`.
+    Thing,
 }
 
 @derive(Copy)
@@ -86,6 +90,8 @@ struct Open {
     no: u64 = 0,
     /// For a `try`: the ways it catches, the number it has among them all, and whether one of them takes everything.
     clauses: Vec<Catch> = [], tried: u64 = 0, all: bool = false,
+    /// How many variables had got their first value before it.
+    sets: u64 = 0,
 }
 
 struct Writer {
@@ -95,6 +101,8 @@ struct Writer {
     landed: u64 = 0,
     /// How many variables are on the stack without having been moved. All values below `low` are in their own places.
     loose: u64 = 0, low: u64 = 0,
+    /// Which variables cannot be read yet, as nobody gave them a value and there is no usual one; and those that got theirs, to be taken back when the block ends.
+    unset: Vec<bool> = [], sets: Vec<u32> = [],
 }
 
 fn Writer.here(w: Writer) -> u32 { w.all.len().to_u32() }
@@ -164,7 +172,7 @@ fn block_type(m: Module, mut r: Bytes, b: [u8]) -> (Vec<u32>, Vec<u32>) {
     if r.at < r.end && b[r.at] == 0x40 { r.at += 1; return ([], []) }
     if r.at < r.end && b[r.at] >= 0x40 && b[r.at] < 0x80 { return ([], [r.kind(b)]) }
     let t: u64 = r.signed(b, 33)
-    if t >= m.sigs.len() { r.wrong("a type with a number that is not there"); return ([], []) }
+    if t >= m.sigs.len() || m.sigs[t].form != A_SIG { r.wrong("a type with a number that is not there"); return ([], []) }
     (m.sigs[t].takes.clone(), m.sigs[t].gives.clone())
 }
 
@@ -255,6 +263,9 @@ fn Writer.jump_if(mut w: Writer, k: u64, b: u32, no: bool) {
 
 fn Writer.land(mut w: Writer) { w.landed = w.all.len() }
 
+/// At the end of a block, or of a part of one: variables that got their first value in it have none after it.
+fn Writer.forget(mut w: Writer) { let to: u64 = w.open[w.open.len() - 1].sets; while w.sets.len() > to { let k: u64 = w.sets[w.sets.len() - 1].to_u64(); w.unset[k] = true; w.sets.truncate(w.sets.len() - 1) } }
+
 /// The end of a block: what it gives is on the stack, in its own places.
 fn Writer.close(mut w: Writer, mut r: Bytes) {
     let k: u64 = w.open.len() - 1
@@ -267,6 +278,7 @@ fn Writer.close(mut w: Writer, mut r: Bytes) {
 }
 /// Takes everything of the block off the stack, what is hidden there too.
 fn Writer.clear(mut w: Writer) {
+    w.forget()
     let k: u64 = w.open.len() - 1
     let to: u64 = if w.open[k].how == 6 { w.open[k].height - 1 } else { w.open[k].height }
     while w.stack.len() > to { if w.stack[w.stack.len() - 1].held == LOCAL { w.loose -= 1 }; w.stack.truncate(w.stack.len() - 1) }
@@ -299,7 +311,7 @@ fn Writer.shut(mut w: Writer, past: u32) {
 }
 
 fn write_code(mut m: Module, mut r: Bytes, b: [u8], which: u32) {
-    let sig: Sig = Sig { takes: m.sigs[m.funcs[which.to_u64()].to_u64()].takes.clone(), gives: m.sigs[m.funcs[which.to_u64()].to_u64()].gives.clone() }
+    let sig: Sig = m.sigs[m.funcs[which.to_u64()].to_u64()].twin()
     let locals: Vec<u32> = sig.takes.clone()
     let many: u64 = locals.len()
     for _ in 0..r.count(b) {
@@ -311,9 +323,12 @@ fn write_code(mut m: Module, mut r: Bytes, b: [u8], which: u32) {
     }
     if r.why != "" { return }
     let (homes, wide): (Vec<u32>, u32) = (Vec.with_capacity<u32>(locals.len()), 0)
-    for k in locals { homes.push(wide); wide += cells_of(k) }
-    let w: Writer = Writer { places: wide.to_u64(), wide, locals: move locals, homes: move homes }
+    let unset: Vec<bool> = []
+    for k in locals { homes.push(wide); wide += cells_of(k); unset.push(unset.len() >= sig.takes.len() && !has_usual(k)) }
+    let w: Writer = Writer { places: wide.to_u64(), wide, locals: move locals, homes: move homes, unset: move unset }
     w.open.push(Open { how: 0, takes: [], gives: sig.gives.clone(), height: 0, place: wide })
+    // What is not there yet is 0 for numbers, but `null` is another one.
+    for k in sig.takes.len()..w.locals.len() { if w.locals[k] & REF != 0 && w.locals[k] & NULLS != 0 { let at: u32 = w.homes[k]; w.fixed(at, NULL) } }
     while w.open.len() > 0 && r.why == "" { write_one(mut m, mut w, mut r, b, sig) }
     if r.why == "" && r.at != r.end { r.wrong("steps behind the end of a function") }
     if r.why != "" { return }
@@ -478,21 +493,31 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
             let f: u32 = r.num(b)
             if f.to_u64() >= m.funcs.len() { r.wrong("a function with a number that is not there"); return }
             let t: u64 = m.funcs[f.to_u64()].to_u64()
-            if x == 0x12 && m.sigs[t].gives != sig.gives { r.wrong("a last call that gives something else"); return }
+            if x == 0x12 && !r.all_fit(m.sigs[t].gives, sig.gives) { r.wrong("a last call that gives something else"); return }
             w.call(mut r, m.sigs[t].takes, m.sigs[t].gives, if x == 0x10 { .Call } else { .TailCall }, f, 0, 0)
             if x == 0x12 { w.after_last(m.sigs[t].gives.len()) }
         },
         0x11 | 0x13 => {
-            let (t, table): (u32, u32) = (r.num(b), r.num(b))
-            if t.to_u64() >= m.sigs.len() { r.wrong("a type with a number that is not there"); return }
+            let (t, table): (u32, u32) = (r.type_at(b, A_SIG), r.num(b))
+            if r.why != "" { return }
             if !r.fits(m.table_there(mut r, table), FUNC) { r.wrong("a call by way of a table without functions") }
-            if x == 0x13 && m.sigs[t.to_u64()].gives != sig.gives { r.wrong("a last call that gives something else") }
+            if x == 0x13 && !r.all_fit(m.sigs[t.to_u64()].gives, sig.gives) { r.wrong("a last call that gives something else") }
             let e: Ent = w.pop(mut r, m.table_address(table))
             if r.why != "" { return }
             // Its place can be read by the call before what is there is written over.
             let c: u32 = w.reads(e)
             w.call(mut r, m.sigs[t.to_u64()].takes, m.sigs[t.to_u64()].gives, if x == 0x11 { .CallAt } else { .TailCallAt }, table, c, t)
             if x == 0x13 { w.after_last(m.sigs[t.to_u64()].gives.len()) }
+        },
+        0x14 | 0x15 => {
+            let t: u32 = r.type_at(b, A_SIG)
+            if r.why != "" { return }
+            if x == 0x15 && !r.all_fit(m.sigs[t.to_u64()].gives, sig.gives) { r.wrong("a last call that gives something else") }
+            let e: Ent = w.pop(mut r, REF | NULLS | (TYPED + t))
+            if r.why != "" { return }
+            let c: u32 = w.reads(e)
+            w.call(mut r, m.sigs[t.to_u64()].takes, m.sigs[t.to_u64()].gives, if x == 0x14 { .CallRef } else { .TailCallRef }, c, 0, 0)
+            if x == 0x15 { w.after_last(m.sigs[t.to_u64()].gives.len()) }
         },
         0x1A => { let _ = w.pop(mut r, ANY) },
         0x1B | 0x1C => {
@@ -555,8 +580,7 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
         0x44 => { let v: u64 = r.raw(b, 8); let _ = w.push(F64); w.keep_fixed(v) },
         0xD0 => { let kind: u32 = r.target(b); let _ = w.push(kind); w.keep_fixed(NULL) },
         0xD1 => {
-            let e: Ent = w.pop(mut r, ANY)
-            if e.kind & REF == 0 && e.kind != ANY { r.wrong("a value of the wrong type") }
+            let e: Ent = w.pop_ref(mut r)
             let i: u32 = w.reads(e)
             let to: u32 = w.push(I32)
             w.need(to + 2)
@@ -567,14 +591,17 @@ fn write_one(mut m: Module, mut w: Writer, mut r: Bytes, b: [u8], sig: Sig) {
             let f: u32 = r.num(b)
             if f.to_u64() >= m.funcs.len() { r.wrong("a function with a number that is not there"); return }
             if !(f.to_u64() < m.pointed.len() && m.pointed[f.to_u64()]) { r.wrong("a function is pointed at without that being said") }
-            let to: u32 = w.push(FUNC)
+            let to: u32 = w.push(REF | (TYPED + m.funcs[f.to_u64()]))
             w.put(.FuncAt, to, f, 0)
         },
         0xFC => write_more(m, mut w, mut r, b),
         0xFD => write_wide(m, mut w, mut r, b),
         0xFE => r.lacks("steps for memory that is shared"),
         0x07 | 0x08 | 0x09 | 0x0A | 0x18 | 0x19 | 0x1F => write_throws(m, mut w, mut r, b, x),
-        0x14 | 0x15 | 0xD3 | 0xD4 | 0xD5 | 0xD6 | 0xFB => r.lacks("references of other kinds"),
+        0xD3 => w.two(mut r, REF | NULLS | AN_EQ, I32, .SameL, false),
+        0xD4 => { let e: Ent = w.pop_ref(mut r); w.with_ref(e, e.kind & ~NULLS, CAST, REF | AN_ANY) },
+        0xD5 | 0xD6 => write_if_null(mut w, mut r, b, x == 0xD6),
+        0xFB => write_things(m, mut w, mut r, b),
         _ => if x >= 0x45 && x <= 0xC4 { write_number(mut w, mut r, x) } else { r.wrong("a step with the unknown number $x") },
     }
 }
@@ -612,6 +639,7 @@ fn write_block(m: Module, mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
     }
     one.from = w.here()
     if x is 3 | 6 { w.land() }
+    one.sets = w.sets.len()
     w.open.push(move one)
 }
 
@@ -688,7 +716,7 @@ fn write_throws(m: Module, mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
             if r.why != "" || !w.under(mut r, takes) { return }
             if w.dead() { w.settled() } else { w.settle_all() }
             w.land()
-            w.open.push(Open { how: 7, height: w.stack.len() - takes.len(), place: w.stack_place(takes.len()), dead: w.dead(), from: w.here(), takes: move takes, gives: move gives, clauses: move clauses, tried: NULL })
+            w.open.push(Open { how: 7, height: w.stack.len() - takes.len(), place: w.stack_place(takes.len()), dead: w.dead(), from: w.here(), takes: move takes, gives: move gives, clauses: move clauses, tried: NULL, sets: w.sets.len() })
         },
     }
 }
@@ -696,7 +724,7 @@ fn Module.tag_there(m: Module, mut r: Bytes, b: [u8]) -> u32 { let t: u32 = r.nu
 
 fn write_end(mut w: Writer, mut r: Bytes, sig: Sig) {
     let k: u64 = w.open.len() - 1
-    if w.open[k].how == 3 && w.open[k].takes != w.open[k].gives { r.wrong("an `if` without an `else` that gives something else than it takes"); return }
+    if w.open[k].how == 3 && (w.open[k].takes.len() != w.open[k].gives.len() || !r.all_fit(w.open[k].takes, w.open[k].gives)) { r.wrong("an `if` without an `else` that gives something else than it takes"); return }
     w.close(mut r)
     if r.why != "" { return }
     // What comes after the block can be reached when the block was, whatever happened in it: the types count on, and steps nobody comes to do no harm.
@@ -769,6 +797,7 @@ fn write_local(mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
     if r.why != "" || at >= w.locals.len() { r.wrong("a variable with a number that is not there"); return }
     let kind: u32 = w.locals[at]
     let dead: bool = w.dead()
+    if w.unset[at] { if x == 0x20 { r.wrong("a variable that has no value yet"); return }; w.unset[at] = false; w.sets.push(at.to_u32()) }
     if x == 0x20 { let _ = w.push(kind); if !dead { let k: u64 = w.stack.len() - 1; w.stack[k].held = LOCAL; w.stack[k].v = at; w.loose += 1; w.few() }; return }
     let e: Ent = w.pop(mut r, kind)
     if r.why != "" { return }
@@ -786,7 +815,190 @@ fn write_local(mut w: Writer, mut r: Bytes, b: [u8], x: u8) {
 }
 
 /// Whether a step puts its answer in `a` and reads nothing there after that.
-fn makes(d: Do) -> bool { !(goes(d) || d is .Nothing | .Table | .Return | .Call | .CallAt | .TailCall | .TailCallAt | .Stop | .GlobalSet | .Store8 | .Store16 | .Store32 | .Store64 | .MemoryInit | .DataDrop | .MemoryCopy | .MemoryFill | .TableInit | .ElementDrop | .TableCopy | .TableFill | .TableSet | .TableGrow | .Throw | .ThrowRef | .GlobalSetV | .StoreV | .StoreLane) }
+fn makes(d: Do) -> bool { !(goes(d) || d is .Nothing | .Table | .Return | .Call | .CallAt | .TailCall | .TailCallAt | .Stop | .GlobalSet | .Store8 | .Store16 | .Store32 | .Store64 | .MemoryInit | .DataDrop | .MemoryCopy | .MemoryFill | .TableInit | .ElementDrop | .TableCopy | .TableFill | .TableSet | .TableGrow | .Throw | .ThrowRef | .GlobalSetV | .StoreV | .StoreLane | .CallRef | .TailCallRef | .Thing) }
+
+/// Whether each value of one list can stand where the other asks for one.
+fn Bytes.all_fit(r: Bytes, a: [u32], b: [u32]) -> bool { if a.len != b.len { return false }; for k in 0..a.len { if !r.fits(a[k], b[k]) { return false } }; true }
+
+/// A reference of any kind.
+fn Writer.pop_ref(mut w: Writer, mut r: Bytes) -> Ent {
+    let e: Ent = w.pop(mut r, ANY)
+    if e.kind == ANY { e.kind = REF | BOTTOM } else if e.kind & REF == 0 { r.wrong("a value of the wrong type") }
+    e
+}
+/// A step with a reference, that gives one thing.
+fn Writer.with_ref(mut w: Writer, e: Ent, gives: u32, how: u32, c: u32) { let i: u32 = w.reads(e); let to: u32 = w.push(gives); w.put_how(.Thing, how, to, i, c) }
+/// Puts a value back that was taken off, as one of another kind.
+fn Writer.back(mut w: Writer, e: Ent, kind: u32) { if e.held == LOCAL { w.loose += 1 }; let at: u32 = w.top(); w.stack.push(Ent { kind, held: e.held, at, v: e.v }) }
+
+/// A jump that depends on what kind of reference is on top. With `keep` it comes along with the jump as one of that kind, and `rest` is what it is when the jump is not taken, when it stays.
+fn Writer.jump_kind(mut w: Writer, mut r: Bytes, k: u64, no: bool, kind: u32, keep: bool, comes: u32, rest: u32) {
+    let e: Ent = w.pop_ref(mut r)
+    if r.why != "" { return }
+    let c: u32 = w.reads(e)
+    if e.held == FIXED { e.held = PLACE }
+    if keep { w.back(e, comes) }
+    let l: Vec<u32> = w.wants(k)
+    if !w.under(mut r, l) { return }
+    if !w.dead() {
+        // Above the reference itself, which is still wanted.
+        let is: u32 = w.top() + if keep { 0 } else { 1 }
+        w.need(is + 1)
+        w.put_how(.Thing, TEST, is, c, kind)
+        if l.len() == 0 || w.stands(k, l.len()) { w.jump(if no { .IfNot } else { .If }, k, is) } else {
+            let past: u64 = w.all.len()
+            w.put(if no { .If } else { .IfNot }, 0, is, 0)
+            w.leave_for(k, l.len())
+            w.all[past].a = w.here()
+            w.land()
+        }
+    }
+    if keep { let x: Ent = w.pop(mut r, ANY); if rest != 0 { w.back(x, rest) } } else if rest != 0 { w.back(e, rest) }
+}
+
+fn write_if_null(mut w: Writer, mut r: Bytes, b: [u8], there: bool) {
+    let k: u64 = w.depth(mut r, b)
+    if r.why != "" { return }
+    // What is on top is looked at first, as it goes on without `null`.
+    let e: Ent = w.pop_ref(mut r)
+    if r.why != "" { return }
+    w.back(e, e.kind)
+    let sure: u32 = e.kind & ~NULLS
+    if there && w.wants(k).len() == 0 { r.wrong("a jump that brings something the block does not want"); return }
+    w.jump_kind(mut r, k, !there, REF | AN_ANY, there, sure, if there { 0 } else { sure })
+}
+
+/// The steps behind 0xFB: objects, arrays, and references that become others.
+fn write_things(m: Module, mut w: Writer, mut r: Bytes, b: [u8]) {
+    let x: u32 = r.num(b)
+    match x {
+        0 | 1 => {
+            let t: u32 = r.type_at(b, A_RECORD)
+            if r.why != "" { return }
+            let kinds: Vec<u32> = m.sigs[t.to_u64()].takes.clone()
+            if x == 0 { let list: Vec<u32> = [full(k) for k in kinds]; w.three(mut r, list, .Thing, t, cells(kinds)) } else { for k in kinds { if !has_usual(k) { r.wrong("an object with a field that needs a value"); return } }; w.put(.Thing, w.top(), t, cells(kinds)) }
+            w.last_how(if x == 0 { RECORD } else { BLANK })
+            let _ = w.push(REF | (TYPED + t))
+        },
+        2 | 3 | 4 | 5 => {
+            let t: u32 = r.type_at(b, A_RECORD)
+            let f: u64 = r.num(b).to_u64()
+            if r.why != "" { return }
+            let s: view Sig = m.sigs[t.to_u64()]
+            if f >= s.takes.len() { r.wrong("a field that is not there"); return }
+            let kind: u32 = s.takes[f]
+            let c: u32 = cells(s.takes[0..f])
+            if x == 5 {
+                if !s.changes[f] { r.wrong("a field that does not change is given a value") }
+                let y: Ent = w.pop(mut r, full(kind))
+                let e: Ent = w.pop(mut r, REF | NULLS | (TYPED + t))
+                let (i, j): (u32, u32) = (w.reads(e), w.reads(y))
+                w.put_how(.Thing, if kind == V128 { SET_WIDE } else { SET }, i, j, c)
+                return
+            }
+            if (x == 2) == (kind is I8 | I16) { r.wrong("a field that is taken out as something else") }
+            let e: Ent = w.pop(mut r, REF | NULLS | (TYPED + t))
+            w.with_ref(e, full(kind), if x == 3 { if kind == I8 { GET_S8 } else { GET_S16 } } else { match kind { I8 => GET_U8, I16 => GET_U16, V128 => GET_WIDE, _ => GET } }, c)
+        },
+        6 | 7 | 8 | 9 | 10 => {
+            let t: u32 = r.type_at(b, A_LIST)
+            if r.why != "" { return }
+            let kind: u32 = m.sigs[t.to_u64()].takes[0]
+            let c: u32 = if x >= 8 { r.num(b) } else { 0 }
+            match x {
+                6 => w.three(mut r, [full(kind), I32], .Thing, t, 0),
+                7 => { if !has_usual(kind) { r.wrong("an array of things that need a value") }; w.three(mut r, [I32], .Thing, t, 0) },
+                8 => { if c > 10000 { r.wrong("an array of more than 10000 values from the stack"); return }; w.three(mut r, Vec.filled<u32>(c.to_u64(), full(kind)), .Thing, t, c) },
+                _ => { m.piece(mut r, x == 9, c, kind); w.three(mut r, [I32, I32], .Thing, t, c) },
+            }
+            w.last_how(match x { 6 => FILLED, 7 => ZEROS, 8 => LISTED, 9 => OF_DATA, _ => OF_ELEMENTS })
+            let _ = w.push(REF | (TYPED + t))
+        },
+        11 | 12 | 13 | 14 => {
+            let t: u32 = r.type_at(b, A_LIST)
+            if r.why != "" { return }
+            let kind: u32 = m.sigs[t.to_u64()].takes[0]
+            if x == 14 {
+                if !m.sigs[t.to_u64()].changes[0] { r.wrong("an array that does not change is given a value") }
+                let y: Ent = w.pop(mut r, full(kind))
+                let k: Ent = w.pop(mut r, I32)
+                let e: Ent = w.pop(mut r, REF | NULLS | (TYPED + t))
+                let (i, j, v): (u32, u32, u32) = (w.reads(e), w.reads(k), w.reads(y))
+                w.put_how(.Thing, PUT_ITEM, i, j, v)
+            } else {
+                if (x == 11) == (kind is I8 | I16) { r.wrong("a value that is taken out as something else") }
+                let k: Ent = w.pop(mut r, I32)
+                let e: Ent = w.pop(mut r, REF | NULLS | (TYPED + t))
+                let (i, j): (u32, u32) = (w.reads(e), w.reads(k))
+                let to: u32 = w.push(full(kind))
+                w.put_how(.Thing, ITEM, to, i, j)
+            }
+            w.put(.Nothing, size_in(kind).to_u32(), if x == 12 { 1 } else { 0 }, 0)
+        },
+        15 => { let e: Ent = w.pop(mut r, REF | NULLS | AN_ARRAY); w.with_ref(e, I32, LEN, 0) },
+        16 | 17 | 18 | 19 => {
+            let t: u32 = r.type_at(b, A_LIST)
+            if r.why != "" { return }
+            if !m.sigs[t.to_u64()].changes[0] { r.wrong("an array that does not change is given a value") }
+            let (kind, me, c): (u32, u32, u32) = (m.sigs[t.to_u64()].takes[0], REF | NULLS | (TYPED + t), 0)
+            match x {
+                16 => w.three(mut r, [me, I32, full(kind), I32], .Thing, 0, 0),
+                17 => {
+                    let u: u32 = r.type_at(b, A_LIST)
+                    if r.why != "" { return }
+                    if !r.fits(m.sigs[u.to_u64()].takes[0], kind) { r.wrong("things that cannot be in that array") }
+                    w.three(mut r, [me, I32, REF | NULLS | (TYPED + u), I32, I32], .Thing, 0, 0)
+                },
+                _ => { c = r.num(b); m.piece(mut r, x == 18, c, kind); w.three(mut r, [me, I32, I32, I32], .Thing, 0, c) },
+            }
+            w.last_how(match x { 16 => FILL, 17 => MOVE, 18 => FROM_DATA, _ => FROM_ELEMENTS })
+        },
+        20 | 21 | 22 | 23 => {
+            let kind: u32 = REF | (if x & 1 == 1 { NULLS } else { 0 }) | r.heap(b)
+            let e: Ent = w.pop(mut r, r.top_of(kind))
+            w.with_ref(e, if x < 22 { I32 } else { kind }, if x < 22 { TEST } else { CAST }, kind)
+        },
+        24 | 25 => {
+            let flags: u8 = r.byte(b)
+            if flags > 3 { r.wrong("a jump of an unknown kind") }
+            let k: u64 = w.depth(mut r, b)
+            let from: u32 = REF | (if flags & 1 != 0 { NULLS } else { 0 }) | r.heap(b)
+            let to: u32 = REF | (if flags & 2 != 0 { NULLS } else { 0 }) | r.heap(b)
+            if r.why != "" { return }
+            if !r.fits(to, from) { r.wrong("a cast to what it cannot be") }
+            if w.wants(k).len() == 0 { r.wrong("a jump that brings something the block does not want"); return }
+            let e: Ent = w.pop(mut r, from)
+            if r.why != "" { return }
+            w.back(e, from)
+            // When it is not what is asked for, it is no `null` if that would have been.
+            let other: u32 = if to & NULLS != 0 { from & ~NULLS } else { from }
+            w.jump_kind(mut r, k, x == 25, to, true, if x == 24 { to } else { other }, if x == 24 { other } else { to })
+        },
+        26 | 27 => {
+            let (from, to): (u32, u32) = if x == 26 { (AN_EXTERN, AN_ANY) } else { (AN_ANY, AN_EXTERN) }
+            let e: Ent = w.pop_ref(mut r)
+            if !r.fits(e.kind, REF | NULLS | from) { r.wrong("a value of the wrong type") }
+            // Nothing has to be done for it.
+            w.back(e, REF | (e.kind & NULLS) | to)
+        },
+        28 => { let e: Ent = w.pop(mut r, I32); w.with_ref(e, REF | AN_I31, TO_SMALL, 0) },
+        29 | 30 => { let e: Ent = w.pop(mut r, REF | NULLS | AN_I31); w.with_ref(e, I32, if x == 29 { SMALL_S } else { SMALL_U }, 0) },
+        _ => r.wrong("a step with the unknown number 251 $x"),
+    }
+}
+fn Writer.last_how(mut w: Writer, how: u32) { if !w.dead() && w.all.len() > 0 { let k: u64 = w.all.len() - 1; w.all[k].how = how.to_u16() } }
+/// Data or elements that go in an array of things of a kind.
+fn Module.piece(m: Module, mut r: Bytes, data: bool, c: u32, kind: u32) {
+    if data {
+        if m.counted == NOTHING { r.wrong("data is asked for without a number of them") } else if c >= m.counted { r.wrong("data that is not there") }
+        if kind & REF != 0 { r.wrong("references do not come from data") }
+    } else if c.to_u64() >= m.elements.len() { r.wrong("elements that are not there") } else if !r.fits(m.elements[c.to_u64()].kind, kind) { r.wrong("elements that the array cannot hold") }
+}
+/// The widest kind that has a kind in it.
+fn Bytes.top_of(r: Bytes, kind: u32) -> u32 {
+    let k: u32 = kind & HEAP
+    REF | NULLS | if k is A_FUNC | NO_FUNC_AT_ALL || (k >= TYPED && r.form[(k - TYPED).to_u64()] == A_SIG) { A_FUNC } else if k is AN_EXTERN | NO_EXTERN { AN_EXTERN } else if k is AN_EXN | NO_EXN { AN_EXN } else { AN_ANY }
+}
 
 /// The steps behind 0xFC.
 fn write_more(m: Module, mut w: Writer, mut r: Bytes, b: [u8]) {

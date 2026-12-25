@@ -72,13 +72,13 @@ function makeWasm() {
       else if (isOne(v, Global)) out.push(idOf(v, Global));
       else {
         if (changes) throw new LinkError(`${where} has to be a WebAssembly.Global`);
-        if (kind === 126 ? typeof v !== 'bigint' : kind >= 124 && kind < 128 ? typeof v !== 'number' : kind === FUNC && v !== null && !isOurs(v)) throw new LinkError(`${where} is of the wrong type`);
+        if (kind === 126 ? typeof v !== 'bigint' : kind >= 124 && kind < 128 ? typeof v !== 'number' : !goes(kind, v)) throw new LinkError(`${where} is of the wrong type`);
         out.push(n.wasmGlobal(kind, false, v));
       }
     }
     return [id, out];
   };
-  const isOurs = f => { try { n.wasmGlobal(FUNC, false, f); return true; } catch { return false; } };
+  const goes = (kind, v) => { try { n.wasmGlobal(kind, false, v); return true; } catch { return false; } };
   const begin = (x, m, imports) => {
     const [id, given] = taken(m, imports), i = n.wasmLink(id, given);
     if (typeof i === 'string') throw i.startsWith('link') ? new LinkError(i.slice(5)) : new RuntimeError(i.slice(4));
@@ -99,8 +99,8 @@ function makeWasm() {
     grow(by) { const id = idOf(this, Memory); if (!arguments.length) refuse('by how much?'); const far = n.wasmFar(id, 1), old = n.wasmGrow(id, count(by, 'the number of pages', far)); if (old === null) throw new RangeError('the memory cannot grow so much'); return back(old, far); }
     get buffer() { return n.wasmBuffer(idOf(this, Memory)); }
   }
-  // What a place gets when nothing is said: null for a function, and undefined for anything else.
-  const first = (kind, args, at) => args.length > at && args[at] !== undefined ? args[at] : kind === FUNC ? null : undefined;
+  // What a place gets when nothing is said: undefined where anything can be, and null elsewhere.
+  const first = (kind, args, at) => args.length > at && args[at] !== undefined ? args[at] : (kind & 0x3FFFFFFF) === 0x6F ? undefined : null;
   class Table {
     constructor(d, v) {
       if (d === null || (typeof d !== 'object' && typeof d !== 'function')) refuse('a description was expected');
