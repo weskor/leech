@@ -1,0 +1,136 @@
+namespace leech.js
+
+// `Proxy`: every question about an object goes to a function of the page first. The rules that a
+// proxy may not lie about what is fixed in its target are not checked.
+
+fn proxy_parts<H>(mut e: Engine<H>, id: u32) -> (Val, Val) fails { Halt } {
+    let (target, handler): (Val, Val) = match e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] { .Proxy { target, handler, .. } => (target, handler), _ => (.Undef, .Undef) }
+    if handler == .Null { fail e.type_error("a proxy that was revoked") }
+    (target, handler)
+}
+
+/// The function a proxy has for something, if any.
+fn trap<H: Host>(mut e: Engine<H>, id: u32, name: str) -> (Val, Val, Val) fails { Halt } {
+    let (target, handler): (Val, Val) = proxy_parts(mut e, id)?
+    let f: Val = get_str(mut e, handler, name)?
+    (target, handler, if is_missing(f) { .Undef } else { f })
+}
+
+fn id_of(v: Val) -> u32 { if v is .Obj(id) { id } else { NOTHING } }
+
+fn proxy_get<H: Host>(mut e: Engine<H>, id: u32, key: u32, this: Val) -> Val fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "get")?
+    if f == .Undef { return get(mut e, id_of(t), key, this)? }
+    let k: Val = e.heap.key_value(key)
+    call(mut e, f, h, [t, k, this])?
+}
+
+fn proxy_set<H: Host>(mut e: Engine<H>, id: u32, key: u32, v: Val, this: Val) -> bool fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "set")?
+    if f == .Undef { return set(mut e, id_of(t), key, v, this)? }
+    let k: Val = e.heap.key_value(key)
+    let got: Val = call(mut e, f, h, [t, k, v, this])?
+    truthy(e.heap, got)
+}
+
+/// `this` of a `set` is a proxy: the value goes in by its own rules.
+fn proxy_define<H: Host>(mut e: Engine<H>, id: u32, key: u32, v: Val) -> bool fails { Halt } {
+    let old: Option<Prop> = proxy_own(mut e, id, key)?
+    let flags: u8 = if old is .Some(p) { if p.flags & PAIR != 0 || p.flags & WRITE == 0 { return false }; p.flags } else { ALL }
+    proxy_define_prop(mut e, id, key, Prop { flags, a: v })?
+}
+
+fn proxy_define_prop<H: Host>(mut e: Engine<H>, id: u32, key: u32, p: Prop) -> bool fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "defineProperty")?
+    if f == .Undef { return define_one(mut e, id_of(t), key, p)? }
+    let k: Val = e.heap.key_value(key)
+    let d: Val = e.describe(p)
+    let got: Val = call(mut e, f, h, [t, k, d])?
+    truthy(e.heap, got)
+}
+
+fn proxy_has<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> bool fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "has")?
+    if f == .Undef { return has(mut e, id_of(t), key)? }
+    let k: Val = e.heap.key_value(key)
+    let got: Val = call(mut e, f, h, [t, k])?
+    truthy(e.heap, got)
+}
+
+fn proxy_remove<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> bool fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "deleteProperty")?
+    if f == .Undef { return remove(mut e, id_of(t), key)? }
+    let k: Val = e.heap.key_value(key)
+    let got: Val = call(mut e, f, h, [t, k])?
+    truthy(e.heap, got)
+}
+
+fn proxy_keys<H: Host>(mut e: Engine<H>, id: u32) -> Vec<u32> fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "ownKeys")?
+    if f == .Undef { return keys_of(mut e, id_of(t))? }
+    let got: Val = call(mut e, f, h, [t])?
+    e.stack.push(got)
+    let out: Vec<u32> = []
+    for v in array_like(mut e, got)? { out.push(to_key(mut e, v)?) }
+    let _ = top(mut e)
+    out
+}
+
+fn proxy_own<H: Host>(mut e: Engine<H>, id: u32, key: u32) -> Option<Prop> fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "getOwnPropertyDescriptor")?
+    if f == .Undef { return own_any(mut e, id_of(t), key)? }
+    let k: Val = e.heap.key_value(key)
+    let got: Val = call(mut e, f, h, [t, k])?
+    if got == .Undef { return .None }
+    let d: Desc = read_desc(mut e, got)?
+    .Some(d.whole(.None))
+}
+
+fn proxy_proto<H: Host>(mut e: Engine<H>, id: u32) -> u32 fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, "getPrototypeOf")?
+    if f == .Undef { return proto_from(mut e, id_of(t))? }
+    let got: Val = call(mut e, f, h, [t])?
+    id_of(got)
+}
+
+fn proxy_call<H: Host>(mut e: Engine<H>, id: u32, floor: u64, n: u64, target: Val, makes: bool) -> Val fails { Halt } {
+    let (t, h, f): (Val, Val, Val) = trap(mut e, id, if makes { "construct" } else { "apply" })?
+    if !e.is_callable(t) { fail no_function(mut e, floor, makes) }
+    let args: Vec<Val> = e.stack[floor + 2..floor + 2 + n].to_vec()
+    let this: Val = e.stack[floor + 1]
+    let aim: Val = if target == .Undef { .Obj(id) } else { target }
+    if f == .Undef { return if makes { make(mut e, t, args, if aim == .Obj(id) { .Undef } else { aim })? } else { call(mut e, t, this, args)? } }
+    let list: Val = e.array(move args)
+    e.stack.push(list)
+    if !makes { return call(mut e, f, h, [t, this, list])? }
+    let out: Val = call(mut e, f, h, [t, list, aim])?
+    if !(out is .Obj(_)) { fail e.type_error("`construct` of a proxy gave no object") }
+    out
+}
+
+/// js: Proxy 2 maker
+fn proxy_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (t, h): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    if !(t is .Obj(_)) || !(h is .Obj(_)) { fail e.type_error("`Proxy` needs two objects") }
+    let id: u32 = e.heap.thing(.Proxy, NOTHING)
+    let calls: bool = e.is_callable(t)
+    let more: u32 = e.heap.add_more(.Proxy { target: t, handler: h, calls })
+    e.heap.things[id.to_u64()].more = more
+    .Obj(id)
+}
+
+/// js: Proxy.revocable 2
+fn proxy_loose<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let p: Val = held(mut e, proxy_new(mut e, c)?)
+    let f: Val = held(mut e, .Obj(e.native("", 0, N_REVOKE, p, .Undef, false)))
+    let o: u32 = e.plain()
+    e.put_str(o, "proxy", p)
+    e.put_str(o, "revoke", f)
+    .Obj(o)
+}
+
+/// js: %revoke 0
+fn proxy_revoke<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if c.a is .Obj(id) { let k: u64 = e.heap.things[id.to_u64()].more.to_u64(); if e.heap.more[k] is .Proxy { target, calls, .. } { e.heap.more[k] = .Proxy { target, handler: .Null, calls } } }
+    .Undef
+}

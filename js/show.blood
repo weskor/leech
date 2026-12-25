@@ -1,0 +1,92 @@
+namespace leech.js
+
+// How a value looks in a console.
+
+/// A text as itself, the rest as it would be written, near enough to how Node.js does it on one line.
+pub fn shown<H: Host>(mut e: Engine<H>, v: Val, depth: u32) -> str fails { Halt } {
+    if v is .Str(t) { return if depth == 0 { e.heap.str_of(t) } else { quoted(e.heap.str_of(t)) } }
+    if v is .Num(n) && n == 0.0 && 1.0 / n < 0.0 { return "-0" }
+    if v is .Big(_) { let s: str = to_str(mut e, v)?; return "${s}n" }
+    let .Obj(id) = v else { return e.show(v) }
+    let i: u64 = id.to_u64()
+    if e.heap.things[i].green { e.ripen(id) }
+    match e.heap.things[i].kind {
+        .Closure | .Func => { let name: str = e.plain_name(id); let made: bool = is_class(e, id); return if made { if name == "" { "[class (anonymous)]" } else { "[class $name]" } } else if name == "" { "[Function (anonymous)]" } else { "[Function: $name]" } },
+        .Error => { let s: str = error_text(mut e, v); return if depth == 0 { s } else { "[$s]" } },
+        .Regex => return to_str(mut e, v)?,
+        .Date => { let f: Val = get_str(mut e, v, "toJSON")?; let s: Val = call(mut e, f, v, [])?; return to_str(mut e, s)? },
+        .Boxed => { let p: Val = this_plain(e, v); let s: str = shown(mut e, p, 1)?; let n: str = match p { .Str(_) => "String", .Num(_) => "Number", .Bool(_) => "Boolean", .Sym(_) => "Symbol", _ => "BigInt" }; return "[$n: $s]" },
+        .Promise => { let (state, w): (u8, Val) = e.promise_state(v); let s: str = if state == 0 { "<pending>" } else { shown(mut e, w, depth + 1)? }; return if state == 2 { "Promise { <rejected> $s }" } else { "Promise { $s }" } },
+        _ => {},
+    }
+    if depth > 3 { return if is_array(e, v) { "[Array]" } else { "[Object]" } }
+    if has_num(e.joining, id) { return "[Circular *1]" }
+    e.joining.push(id)
+    let out: str = inside(mut e, id, v, depth) catch { Halt.Thrown(w) => { let _ = e.joining.truncate(e.joining.len() - 1); fail Halt.Thrown(w) }, Halt.Stopped => fail Halt.Stopped }
+    e.joining.truncate(e.joining.len() - 1)
+    out
+}
+
+fn is_class<H>(e: Engine<H>, id: u32) -> bool { let i: u64 = id.to_u64(); e.heap.things[i].kind == .Closure && e.program.codes[e.heap.things[i].len.to_u64()].flag & MAKER != 0 }
+
+fn Engine.plain_name<H>(mut e: Engine<H>, id: u32) -> str { if e.found(id, e.k.name) is .Str(t) { e.heap.str_of(t) } else { "" } }
+
+fn quoted(s: str) -> str {
+    let mark: str = if !s.contains("'") { "'" } else if !s.contains("\"") { "\"" } else if !s.contains("`") { "`" } else { "'" }
+    let t: str = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    if mark == "'" { t = t.replace("'", "\\'") }
+    "$mark$t$mark"
+}
+
+fn inside<H: Host>(mut e: Engine<H>, id: u32, v: Val, depth: u32) -> str fails { Halt } {
+    let i: u64 = id.to_u64()
+    let kind: Kind = e.heap.things[i].kind
+    let parts: Vec<str> = []
+    let list: bool = is_array(e, v) || kind is .View | .Arguments
+    let (name, plain): (str, bool) = kind_name(mut e, id)?
+    let gaps: u64 = 0
+    if list {
+        let (o, n): (u32, u64) = listed(mut e, v)?
+        for k in 0..std.num.min(n, 100u64) {
+            if own_any(mut e, o, k.to_u32())? is .None { gaps += 1; continue }
+            if gaps > 0 { parts.push("<$gaps empty item${if gaps > 1 { "s" } else { "" }}>"); gaps = 0 }
+            let w: Val = item(mut e, o, k)?
+            parts.push(shown(mut e, w, depth + 1)?)
+        }
+        if gaps > 0 { parts.push("<$gaps empty item${if gaps > 1 { "s" } else { "" }}>") }
+        if n > 100 { parts.push("... ${n - 100} more item${if n > 101 { "s" } else { "" }}") }
+        name = if name is "Array" | "" && plain { "" } else { "$name($n) " }
+    } else if kind is .Map | .Set {
+        let from: u64 = 0
+        let n: u64 = e.heap.tables[e.heap.pool(id)].count
+        loop { let got: Option<(u64, Val, Val)> = e.entry_from(id, from); let .Some((at, a, b)) = got else { break }; from = at + 1; let s: str = shown(mut e, a, depth + 1)?; if kind == .Map { let t: str = shown(mut e, b, depth + 1)?; parts.push("$s => $t") } else { parts.push(s) } }
+        name = "$name($n) "
+    } else { name = if plain { "" } else { "$name " } }
+    for k in keys_of(mut e, id)? {
+        if list && is_index(k) { continue }
+        let p: Option<Prop> = own_any(mut e, id, k)?
+        let .Some(q) = p else { continue }
+        if q.flags & LIST == 0 { continue }
+        let s: str = if q.flags & PAIR != 0 { if q.b == .Undef { "[Getter]" } else if q.a == .Undef { "[Setter]" } else { "[Getter/Setter]" } } else { shown(mut e, q.a, depth + 1)? }
+        let t: str = e.key_text(k)
+        if is_symbol(k) { parts.push("[$t]: $s") } else { let bare: bool = is_name(t); parts.push(if bare { "$t: $s" } else { "${quoted(t)}: $s" }) }
+    }
+    let all: str = std.text.join(parts, ", ")
+    if list { return if parts.len() == 0 { "$name[]" } else { "$name[ $all ]" } }
+    if parts.len() == 0 { "$name{}" } else { "$name{ $all }" }
+}
+
+fn is_name(t: str) -> bool { if t == "" { return false }; for k in 0..t.len() { let b: u8 = t.byte(k); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' || (k > 0 && is_digit(b))) { return false } }; true }
+
+/// The name of the class of an object, and whether it is what one expects.
+fn kind_name<H: Host>(mut e: Engine<H>, id: u32) -> (str, bool) fails { Halt } {
+    let up: u32 = proto_from(mut e, id)?
+    let hops: u32 = 0
+    while up != NOTHING && hops < 100 {
+        if e.found(up, e.k.constructor) is .Obj(c) && e.is_callable(.Obj(c)) { if e.heap.things[c.to_u64()].green { e.ripen(c) }; let n: str = e.plain_name(c); let same: bool = n is "Object" | "Array"; return (n, same) }
+        up = proto_from(mut e, up)?
+        hops += 1
+    }
+    let array: bool = is_array(e, .Obj(id))
+    (if array { "[Array(1): null prototype]" } else { "[Object: null prototype]" }, false)
+}

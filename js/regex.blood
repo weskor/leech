@@ -1,0 +1,656 @@
+namespace leech.js
+
+// Regular expressions: read into steps, and run by trying one way after another.
+
+@derive(Copy, Eq)
+enum Re {
+    /// a: the character.
+    Char, Any, Every, Set, NotSet,
+    /// Go on at a, and at b when that does not work.
+    Split, Jump,
+    /// a: which place to write down.
+    Mark,
+    /// Forget the groups from a up to b.
+    Forget,
+    Start, End, StartLine, EndLine, Edge, NotEdge,
+    /// a: which group, or for a name a list of them.
+    Back, BackNamed,
+    /// a: where it goes on, b: 1 when it may not be so. `Behind`: read backwards.
+    Look,
+    Found,
+    /// a: which counter, b: what it becomes.
+    Count, Loop,
+    /// a: counter with the place where a round began: an empty round ends the loop.
+    Here, Moved,
+}
+
+@derive(Copy)
+struct Rin { op: Re, a: u32 = 0, b: u32 = 0, c: u32 = 0, back: bool = false }
+
+/// Characters from .. to, in order.
+struct Chars { list: Vec<(u32, u32)> = [], strings: bool = false }
+
+pub struct Pattern {
+    code: Vec<Rin> = [],
+    sets: Vec<Vec<(u32, u32)>> = [],
+    /// How many groups, the whole of it being the first.
+    pub groups: u32 = 1,
+    counters: u32 = 0,
+    pub names: Vec<(str, u32)> = [],
+    lists: Vec<Vec<u32>> = [],
+    /// Least, most and whether it takes as few as it can, of each repetition.
+    limits: Vec<(u32, u32, bool)> = [],
+    /// Flags change halfway.
+    mixed: bool = false,
+    fold: bool = false, many: bool = false, dot: bool = false, whole: bool = false,
+    /// What every match starts with, when it is one plain character.
+    first: u32 = NOTHING,
+}
+
+struct Reader {
+    u: Vec<u32>, at: u64 = 0, out: Pattern = Pattern {}, why: str = "", back: bool = false, depth: u32 = 0,
+    /// All names there are, and how many groups, found before anything else.
+    names: Vec<(str, u32)> = [], total: u32 = 0, sets_mode: bool = false,
+}
+
+fn Reader.peek(r: Reader) -> u32 { if r.at < r.u.len() { r.u[r.at] } else { NOTHING } }
+fn Reader.look(r: Reader, k: u64) -> u32 { if r.at + k < r.u.len() { r.u[r.at + k] } else { NOTHING } }
+fn Reader.eat(mut r: Reader, c: u32) -> bool { if r.peek() == c { r.at += 1; true } else { false } }
+fn Reader.wrong(mut r: Reader, why: str) { if r.why == "" { r.why = why.clone() } }
+fn Reader.put(mut r: Reader, op: Re, a: u32, b: u32) -> u64 { let back: bool = r.back; r.out.code.push(Rin { op, a, b, back }); r.out.code.len() - 1 }
+
+/// Reads a pattern with its flags. `why` says what is wrong.
+fn read_pattern(source: [u16], flags: str, mut why: str) -> Pattern {
+    let r: Reader = Reader { u: [] }
+    let seen: str = ""
+    for k in 0..flags.len() {
+        let f: str = flags[k..k + 1].clone()
+        if seen.contains(f) || !"dgimsuvy".contains(f) { why = "flags `$flags` that a pattern does not have"; return Pattern {} }
+        seen.push(f)
+    }
+    r.out.fold = flags.contains("i")
+    r.out.many = flags.contains("m")
+    r.out.dot = flags.contains("s")
+    r.out.whole = flags.contains("u") || flags.contains("v")
+    r.sets_mode = flags.contains("v")
+    if flags.contains("u") && flags.contains("v") { why = "the flags `u` and `v` together"; return Pattern {} }
+    let k: u64 = 0
+    while k < source.len { if r.out.whole { let (c, n): (u32, u64) = point_at(source, k); r.u.push(c); k += n } else { r.u.push(source[k].to_u32()); k += 1 } }
+    r.count_groups()
+    let _ = r.put(.Mark, 0, 0)
+    r.either()
+    if r.why == "" && r.at < r.u.len() { r.wrong(if r.peek() == 41 { "a `)` that closes nothing" } else { "something that cannot stand here" }) }
+    let _ = r.put(.Mark, 1, 0)
+    let _ = r.put(.Found, 0, 0)
+    if r.why != "" { why = r.why.clone(); return Pattern {} }
+    r.out.groups = r.total + 1
+    r.out.names = std.mem.take(mut r.names)
+    if !r.out.fold && !r.out.mixed && r.out.code.len() > 1 && r.out.code[1].op == .Char { r.out.first = r.out.code[1].a }
+    std.mem.replace(mut r.out, Pattern {})
+}
+
+/// Goes over the pattern once to know its groups.
+fn Reader.count_groups(mut r: Reader) {
+    let inside: bool = false
+    let k: u64 = 0
+    let n: u32 = 0
+    while k < r.u.len() {
+        let c: u32 = r.u[k]
+        if c == 92 { k += 2; continue }
+        if c == 91 { inside = true }
+        if c == 93 { inside = false }
+        if c == 40 && !inside {
+            let named: bool = k + 3 < r.u.len() && r.u[k + 1] == 63 && r.u[k + 2] == 60 && r.u[k + 3] != 61 && r.u[k + 3] != 33
+            if named || !(k + 1 < r.u.len() && r.u[k + 1] == 63) {
+                n += 1
+                if named { let old: u64 = r.at; r.at = k + 3; let name: str = r.group_name(); r.at = old; r.names.push((name, n)) }
+            }
+        }
+        k += 1
+    }
+    r.total = n
+}
+
+fn Reader.group_name(mut r: Reader) -> str {
+    let s: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let c: u32 = r.peek()
+        if c == NOTHING { r.wrong("a name without an end"); return "" }
+        r.at += 1
+        if c == 62 { break }
+        if c == 92 { if r.eat(117) { let .Some(d) = r.unicode(true) else { r.wrong("a name that cannot be read"); return "" }; push_utf8(mut s, d); continue }; r.wrong("a name that cannot be read"); return "" }
+        if c >= 0xD800 && c < 0xDC00 && r.peek() >= 0xDC00 && r.peek() < 0xE000 { c = 0x10000 + ((c - 0xD800) << 10) + (r.peek() - 0xDC00); r.at += 1 }
+        push_utf8(mut s, c)
+    }
+    let out: str = s.to_str() catch { std.Malformed { .. } => "" }
+    if out == "" || is_digit(out.byte(0)) { r.wrong("a group with a name that is none") }
+    out
+}
+
+fn Reader.either(mut r: Reader) {
+    r.depth += 1
+    if r.depth > 200 { r.wrong("more than 200 groups in each other"); return }
+    let from: u64 = r.out.code.len()
+    let ends: Vec<u64> = []
+    r.row()
+    while r.why == "" && r.eat(124) {
+        // What was read becomes the first way, with a split before it.
+        r.shift(from, 1)
+        let _ = try r.out.code.insert(from, Rin { op: .Split, a: from.to_u32() + 1 })
+        ends.push(r.put(.Jump, 0, 0))
+        r.out.code[from].b = r.out.code.len().to_u32()
+        from = r.out.code.len()
+        r.row()
+    }
+    for k in ends { r.out.code[k].a = r.out.code.len().to_u32() }
+    r.depth -= 1
+}
+
+/// Makes room before `from`: whatever goes to a place from there on goes further by `by`.
+fn Reader.shift(mut r: Reader, from: u64, by: u32) {
+    for k in from..r.out.code.len() {
+        let x: Rin = r.out.code[k]
+        if x.op is .Split | .Jump | .Look | .Loop | .Moved { if x.a.to_u64() >= from && x.op != .Loop && x.op != .Moved { x.a += by }; if x.op == .Split && x.b.to_u64() >= from { x.b += by }; if x.op is .Loop | .Moved && x.c.to_u64() >= from { x.c += by } }
+        r.out.code[k] = x
+    }
+}
+
+fn Reader.row(mut r: Reader) {
+    let from: u64 = r.out.code.len()
+    let terms: Vec<Vec<Rin>> = []
+    while r.why == "" && r.peek() != NOTHING && r.peek() != 124 && r.peek() != 41 {
+        let start: u64 = r.out.code.len()
+        r.term()
+        if !r.back { continue }
+        // Read backwards, the last term comes first.
+        let n: u64 = r.out.code.len() - start
+        if n == 0 { continue }
+        let part: Vec<Rin> = r.out.code[start..].to_vec()
+        for k in 0..part.len() { move_by(mut part[k], start, 0) }
+        r.out.code.truncate(start)
+        terms.push(move part)
+        if r.why != "" { return }
+    }
+    if !r.back { return }
+    terms.reverse()
+    let _ = from
+    for part in terms { let base: u32 = r.out.code.len().to_u32(); for x in part { let y: Rin = x; move_by(mut y, 0, base); r.out.code.push(y) } }
+}
+
+/// Makes places in a step count from `from`, and then from `base`.
+fn move_by(mut x: Rin, from: u64, base: u32) {
+    if x.op is .Split | .Jump | .Look { x.a = x.a - from.to_u32() + base }
+    if x.op == .Split { x.b = x.b - from.to_u32() + base }
+    if x.op is .Loop | .Moved { x.c = x.c - from.to_u32() + base }
+}
+
+fn Reader.term(mut r: Reader) {
+    let from: u64 = r.out.code.len()
+    let c: u32 = r.peek()
+    let groups: u32 = r.out.groups
+    r.at += 1
+    let may: bool = true
+    match c {
+        94 => { let _ = r.put(if r.out.many { .StartLine } else { .Start }, 0, 0); may = false },
+        36 => { let _ = r.put(if r.out.many { .EndLine } else { .End }, 0, 0); may = false },
+        46 => { let _ = r.put(if r.out.dot { .Every } else { .Any }, 0, 0) },
+        40 => may = r.group(),
+        91 => r.class(),
+        92 => may = r.escape(),
+        42 | 43 | 63 => r.wrong("nothing to repeat"),
+        123 => { if r.out.whole || r.is_count() { r.wrong("nothing to repeat") } else { r.char(c) } },
+        125 | 93 => { if r.out.whole { r.wrong("a bracket that closes nothing") } else { r.char(c) } },
+        _ => r.char(c),
+    }
+    if r.why != "" { return }
+    let (low, high): (u32, u32) = (1, 1)
+    match r.peek() {
+        42 => { low = 0; high = NOTHING; r.at += 1 },
+        43 => { high = NOTHING; r.at += 1 },
+        63 => { low = 0; r.at += 1 },
+        123 => {
+            if !r.is_count_here() { if r.out.whole { r.wrong("a `{` that opens nothing") }; return }
+            r.at += 1
+            low = r.number()
+            high = low
+            if r.eat(44) { high = if r.peek() == 125 { NOTHING } else { r.number() } }
+            r.at += 1
+            if high < low { r.wrong("a count that goes down"); return }
+        },
+        _ => return,
+    }
+    if !may { r.wrong("nothing to repeat"); return }
+    r.repeat(from, low, high, r.eat(63), groups)
+}
+
+fn Reader.is_count(mut r: Reader) -> bool { r.at -= 1; let out: bool = r.is_count_here(); r.at += 1; out }
+
+/// Whether `{2,3}` stands here.
+fn Reader.is_count_here(r: Reader) -> bool {
+    let k: u64 = 1
+    if !(r.look(k) >= 48 && r.look(k) <= 57) { return false }
+    while r.look(k) >= 48 && r.look(k) <= 57 { k += 1 }
+    if r.look(k) == 44 { k += 1; while r.look(k) >= 48 && r.look(k) <= 57 { k += 1 } }
+    r.look(k) == 125
+}
+
+fn Reader.number(mut r: Reader) -> u32 { let n: u64 = 0; while r.peek() >= 48 && r.peek() <= 57 { n = std.num.min(n * 10 + (r.peek() - 48).to_u64(), 0xFFFFFFF0u64); r.at += 1 }; n.to_u32() }
+
+/// Repeats what was read from `from` on.
+fn Reader.repeat(mut r: Reader, from: u64, low: u32, high: u32, lazy: bool, groups: u32) {
+    if high == 0 { r.out.code.truncate(from); return }
+    if low == 1 && high == 1 { return }
+    let n: u64 = r.out.code.len()
+    let single: bool = n - from == 1 && r.out.code[from].op is .Char | .Any | .Every | .Set | .NotSet
+    let has_groups: bool = r.out.groups > groups
+    let back: bool = r.back
+    if low == 0 && high == 1 {
+        r.shift(from, 1)
+        let _ = try r.out.code.insert(from, Rin { op: .Split, a: from.to_u32() + 1, back })
+        // Under `?` an empty round counts as none.
+        r.out.code[from].b = r.out.code.len().to_u32()
+        if lazy { let x: Rin = r.out.code[from]; r.out.code[from].a = x.b; r.out.code[from].b = x.a }
+        return
+    }
+    let simple: bool = single && high == NOTHING && low <= 1
+    if simple {
+        if low == 1 { let x: Rin = r.out.code[from]; r.out.code.push(x) }
+        // L: split -> x, out; x; jump L
+        let at: u64 = r.out.code.len() - 1
+        let x: Rin = r.out.code[at]
+        r.out.code[at] = Rin { op: .Split, a: at.to_u32() + 1, b: at.to_u32() + 3, back }
+        if lazy { r.out.code[at].a = at.to_u32() + 3; r.out.code[at].b = at.to_u32() + 1 }
+        r.out.code.push(x)
+        let _ = r.put(.Jump, at.to_u32(), 0)
+        return
+    }
+    // count = 0; L: loop(count, low, high) -> body or out; here; forget groups; body; moved; jump L
+    let counter: u32 = r.out.counters
+    r.out.counters += 2
+    let many: u32 = if has_groups { 4 } else { 3 }
+    r.shift(from, many)
+    if has_groups { let _ = try r.out.code.insert(from, Rin { op: .Forget, a: groups, b: r.out.groups, back }) }
+    let _ = try r.out.code.insert(from, Rin { op: .Here, a: counter + 1, back })
+    r.out.limits.push((low, high, lazy))
+    let _ = try r.out.code.insert(from, Rin { op: .Loop, a: counter, b: (r.out.limits.len() - 1).to_u32(), back })
+    let _ = try r.out.code.insert(from, Rin { op: .Count, a: counter, back })
+    let _ = r.put(.Moved, counter, 0)
+    r.out.code[r.out.code.len() - 1].c = from.to_u32() + 1
+    let end: u32 = r.out.code.len().to_u32()
+    r.out.code[from + 1].c = end
+}
+
+/// A group, after its bracket. False when it cannot be repeated.
+fn Reader.group(mut r: Reader) -> bool {
+    if r.eat(63) {
+        if r.eat(58) { r.either(); r.close(); return true }
+        if r.eat(61) { r.around(false, false); return !r.out.whole }
+        if r.eat(33) { r.around(true, false); return !r.out.whole }
+        if r.eat(60) {
+            if r.eat(61) { r.around(false, true); return false }
+            if r.eat(33) { r.around(true, true); return false }
+            let _ = r.group_name()
+            r.capture()
+            return true
+        }
+        // `(?i:..)`: flags for a part.
+        let (fold, many, dot, on): (bool, bool, bool, bool) = (r.out.fold, r.out.many, r.out.dot, true)
+        loop {
+            let c: u32 = r.peek()
+            r.at += 1
+            match c { 105 => { let _ = r.fold_change(on) }, 109 => r.out.many = on, 115 => r.out.dot = on, 45 => { if !on { r.wrong("flags that cannot be read"); return true }; on = false }, 58 => break, _ => { r.wrong("a group that is not known"); return true } }
+        }
+        r.either()
+        r.close()
+        r.out.fold = fold
+        r.out.many = many
+        r.out.dot = dot
+        return true
+    }
+    r.capture()
+    true
+}
+
+fn Reader.fold_change(mut r: Reader, on: bool) -> bool { r.out.fold = on; r.out.mixed = true; on }
+
+fn Reader.close(mut r: Reader) { if r.why == "" && !r.eat(41) { r.wrong("a group without an end") } }
+
+fn Reader.capture(mut r: Reader) {
+    let n: u32 = r.out.groups
+    r.out.groups += 1
+    let back: bool = r.back
+    let _ = r.put(.Mark, 2 * n + if back { 1 } else { 0 }, 0)
+    r.either()
+    r.close()
+    let _ = r.put(.Mark, 2 * n + if back { 0 } else { 1 }, 0)
+}
+
+/// `(?=..)` and the like. Inside `(?<=..)` everything is read backwards.
+fn Reader.around(mut r: Reader, not: bool, behind: bool) {
+    let old: bool = r.back
+    let at: u64 = r.put(.Look, 0, if not { 1 } else { 0 })
+    r.back = behind
+    r.either()
+    r.close()
+    let _ = r.put(.Found, 0, 0)
+    r.back = old
+    r.out.code[at].a = r.out.code.len().to_u32()
+}
+
+fn Reader.char(mut r: Reader, c: u32) { if r.out.fold { let l: Vec<(u32, u32)> = [(c, c)]; r.put_set(move l, false) } else { let _ = r.put(.Char, c, 0) } }
+
+fn Reader.put_set(mut r: Reader, move list: Vec<(u32, u32)>, not: bool) {
+    let l: Vec<(u32, u32)> = neat(move list)
+    if r.out.fold { l = with_cases(l, r.out.whole) }
+    if !not && l.len() == 1 && l[0].0 == l[0].1 { let _ = r.put(.Char, l[0].0, 0); return }
+    r.out.sets.push(move l)
+    let _ = r.put(if not { .NotSet } else { .Set }, (r.out.sets.len() - 1).to_u32(), 0)
+}
+
+/// In order and without overlaps.
+fn neat(move list: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    list.sort_by { (a: (u32, u32), b: (u32, u32)) -> std.Ordering => a.0.cmp(b.0) }
+    let out: Vec<(u32, u32)> = []
+    for x in list { let n: u64 = out.len(); if n > 0 && x.0 <= out[n - 1].1 + 1 { if x.1 > out[n - 1].1 { out[n - 1].1 = x.1 } } else { out.push(x) } }
+    out
+}
+
+fn turned(list: [(u32, u32)]) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let at: u32 = 0
+    for x in list { if x.0 > at { out.push((at, x.0 - 1)) }; at = x.1 + 1 }
+    if at <= 0x10FFFF { out.push((at, 0x10FFFF)) }
+    out
+}
+
+fn is_in(list: [(u32, u32)], c: u32) -> bool {
+    let (a, b): (u64, u64) = (0, list.len)
+    while a < b { let m: u64 = (a + b) / 2; if c < list[m].0 { b = m } else if c > list[m].1 { a = m + 1 } else { return true } }
+    false
+}
+
+const DIGITS: [(u32, u32); 1] = [(48, 57)]
+const WORDS: [(u32, u32); 4] = [(48, 57), (65, 90), (95, 95), (97, 122)]
+const BLANKS: [(u32, u32); 10] = [(9, 13), (32, 32), (160, 160), (0x1680, 0x1680), (0x2000, 0x200A), (0x2028, 0x2029), (0x202F, 0x202F), (0x205F, 0x205F), (0x3000, 0x3000), (0xFEFF, 0xFEFF)]
+
+/// `\d`, `\W` and the like, and `\p{..}`.
+fn Reader.shorthand(mut r: Reader, c: u32) -> Option<Vec<(u32, u32)>> {
+    match c {
+        100 => .Some(DIGITS.to_vec()), 68 => .Some(turned(DIGITS)),
+        119 => .Some(if r.out.fold && r.out.whole { with_cases(WORDS, true) } else { WORDS.to_vec() }), 87 => .Some(turned(if r.out.fold && r.out.whole { with_cases(WORDS, true) } else { WORDS.to_vec() })),
+        115 => .Some(BLANKS.to_vec()), 83 => .Some(turned(BLANKS)),
+        112 | 80 if r.out.whole => {
+            if !r.eat(123) { r.wrong("a `\\p` without a name"); return .None }
+            let s: str = ""
+            while r.peek() != 125 { let k: u32 = r.peek(); if k == NOTHING || k > 126 { r.wrong("a `\\p` that has no end"); return .None }; push_ascii(mut s, k.to_u8()); r.at += 1 }
+            r.at += 1
+            let got: Option<Vec<(u32, u32)>> = letters_of(s)
+            let .Some(l) = move got else { r.wrong("the kind of character `$s`, which is not known"); return .None }
+            .Some(if c == 80 { turned(l) } else { move l })
+        },
+        _ => .None,
+    }
+}
+
+/// After a backslash. False when it cannot be repeated.
+fn Reader.escape(mut r: Reader) -> bool {
+    let c: u32 = r.peek()
+    if c == NOTHING { r.wrong("a backslash at the end"); return true }
+    if c == 98 { r.at += 1; let _ = r.put(.Edge, 0, 0); return false }
+    if c == 66 { r.at += 1; let _ = r.put(.NotEdge, 0, 0); return false }
+    if c >= 49 && c <= 57 {
+        let from: u64 = r.at
+        let n: u32 = r.number()
+        if n <= r.total { let _ = r.put(.Back, n, 0); return true }
+        if r.out.whole { r.wrong("a group that is not there"); return true }
+        r.at = from
+    }
+    if c == 107 && (r.out.whole || r.names.len() > 0) {
+        r.at += 1
+        if !r.eat(60) { r.wrong("a `\\k` without a name"); return true }
+        let name: str = r.group_name()
+        let list: Vec<u32> = [x.1 for x in r.names if x.0 == name]
+        if list.len() == 0 { r.wrong("a group `$name` that is not there"); return true }
+        r.out.lists.push(move list)
+        let _ = r.put(.BackNamed, (r.out.lists.len() - 1).to_u32(), 0)
+        return true
+    }
+    r.at += 1
+    let set: Option<Vec<(u32, u32)>> = r.shorthand(c)
+    if move set is .Some(l) { if c is 112 | 80 { r.put_set(move l, false) } else { r.out.sets.push(move l); let _ = r.put(.Set, (r.out.sets.len() - 1).to_u32(), 0) }; return true }
+    r.at -= 1
+    let p: u32 = r.one_char(false)
+    if r.why == "" { r.char(p) }
+    true
+}
+
+/// The character an escape stands for; at the sign after the backslash.
+fn Reader.one_char(mut r: Reader, in_class: bool) -> u32 {
+    let c: u32 = r.peek()
+    r.at += 1
+    match c {
+        116 => 9, 110 => 10, 118 => 11, 102 => 12, 114 => 13,
+        48 if !(r.peek() >= 48 && r.peek() <= 57) => 0,
+        99 => { let l: u32 = r.peek(); if (l >= 65 && l <= 90) || (l >= 97 && l <= 122) || (in_class && !r.out.whole && (l == 95 || (l >= 48 && l <= 57))) { r.at += 1; return l % 32 }; if r.out.whole { r.wrong("a `\\c` without a letter") }; r.at -= 1; 92 },
+        120 => { let (a, b): (Option<u32>, Option<u32>) = (r.hex_at(0), r.hex_at(1)); if a is .Some(x) && b is .Some(y) { r.at += 2; return x * 16 + y }; if r.out.whole { r.wrong("an `\\x` without its digits") }; 120 },
+        117 => { let got: Option<u32> = r.unicode(r.out.whole); if got is .Some(x) { return x }; if r.out.whole { r.wrong("a `\\u` without its digits") }; 117 },
+        48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 => {
+            if r.out.whole { r.wrong("a number after a backslash"); return 0 }
+            // From before there were groups: a character by its number in eights.
+            let n: u32 = c - 48
+            let k: u32 = 0
+            while k < 2 && r.peek() >= 48 && r.peek() <= 55 && n * 8 + r.peek() - 48 < 256 { n = n * 8 + r.peek() - 48; r.at += 1; k += 1 }
+            n
+        },
+        NOTHING => { r.wrong("a backslash at the end"); 0 },
+        _ => {
+            if r.out.whole && !(c is 94 | 36 | 92 | 46 | 42 | 43 | 63 | 40 | 41 | 91 | 93 | 123 | 125 | 124 | 47 || (in_class && c == 45) || (r.sets_mode && in_class && c is 38 | 45 | 33 | 35 | 37 | 44 | 58 | 59 | 60 | 61 | 62 | 64 | 96 | 126)) { r.wrong("an escape that is not known") }
+            if c == 107 && r.names.len() > 0 { r.wrong("a `\\k` without a name") }
+            c
+        },
+    }
+}
+
+fn Reader.hex_at(r: Reader, k: u64) -> Option<u32> { let c: u32 = r.look(k); if c < 128 { hex_of(c.to_u8()) } else { .None } }
+
+/// After `\u`.
+fn Reader.unicode(mut r: Reader, whole: bool) -> Option<u32> {
+    if whole && r.peek() == 123 {
+        let (v, k): (u32, u64) = (0, 1)
+        loop { let c: u32 = r.look(k); if c == 125 && k > 1 { r.at += k + 1; return .Some(v) }; let .Some(d) = r.hex_at(k) else { return .None }; v = v * 16 + d; if v > 0x10FFFF { return .None }; k += 1 }
+    }
+    let v: u32 = 0
+    for k in 0..4u64 { let .Some(d) = r.hex_at(k) else { return .None }; v = v * 16 + d }
+    r.at += 4
+    if whole && v >= 0xD800 && v < 0xDC00 && r.peek() == 92 && r.look(1) == 117 {
+        let w: u32 = 0
+        for k in 2..6u64 { let .Some(d) = r.hex_at(k) else { return .Some(v) }; w = w * 16 + d }
+        if w >= 0xDC00 && w < 0xE000 { r.at += 6; return .Some(0x10000 + ((v - 0xD800) << 10) + (w - 0xDC00)) }
+    }
+    .Some(v)
+}
+
+/// `[..]`, after its bracket.
+fn Reader.class(mut r: Reader) { let not: bool = r.eat(94); let l: Vec<(u32, u32)> = r.class_in(); r.put_set(move l, not) }
+
+fn Reader.class_in(mut r: Reader) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    r.depth += 1
+    if r.depth > 200 { r.wrong("too many brackets in each other"); return out }
+    let first: bool = true
+    loop {
+        let c: u32 = r.peek()
+        if c == NOTHING || r.why != "" { r.wrong("a `[` without an end"); return out }
+        if c == 93 { r.at += 1; break }
+        if r.sets_mode && !first && ((c == 38 && r.look(1) == 38) || (c == 45 && r.look(1) == 45)) {
+            // `[A&&B]` and `[A--B]`
+            r.at += 2
+            let other: Vec<(u32, u32)> = r.class_part()
+            let kept: Vec<(u32, u32)> = if c == 38 { neat(move other) } else { turned(neat(move other)) }
+            out = both_of(neat(move out), kept)
+            continue
+        }
+        first = false
+        for x in r.class_part() { out.push(x) }
+    }
+    r.depth -= 1
+    neat(move out)
+}
+
+/// One thing in brackets: a character, from one to another, or a set by itself.
+fn Reader.class_part(mut r: Reader) -> Vec<(u32, u32)> {
+    if r.sets_mode && r.peek() == 91 { r.at += 1; let not: bool = r.eat(94); let l: Vec<(u32, u32)> = r.class_in(); return if not { turned(l) } else { l } }
+    let (a, set): (u32, Option<Vec<(u32, u32)>>) = r.class_one()
+    let single: bool = set is .None
+    let out: Vec<(u32, u32)> = set ?? [(a, a)]
+    if r.peek() != 45 || r.look(1) == 93 || r.look(1) == NOTHING || (r.sets_mode && r.look(1) == 45) { return out }
+    r.at += 1
+    let (b, more): (u32, Option<Vec<(u32, u32)>>) = r.class_one()
+    if !single || more is .Some(_) { if r.out.whole { r.wrong("from a set to a character") }; for x in more ?? [(b, b)] { out.push(x) }; out.push((45, 45)); return out }
+    if b < a { r.wrong("brackets that go down"); return out }
+    [(a, b)]
+}
+
+fn Reader.class_one(mut r: Reader) -> (u32, Option<Vec<(u32, u32)>>) {
+    let c: u32 = r.peek()
+    r.at += 1
+    if c != 92 { return (c, .None) }
+    let k: u32 = r.peek()
+    if k == 98 { r.at += 1; return (8, .None) }
+    if k == NOTHING { r.wrong("a `[` without an end"); return (0, .None) }
+    if r.sets_mode && k == 113 { r.wrong("texts in brackets (`\\q`), which are not supported"); return (0, .None) }
+    r.at += 1
+    let set: Option<Vec<(u32, u32)>> = r.shorthand(k)
+    if set is .Some(_) { return (0, set) }
+    r.at -= 1
+    (r.one_char(true), .None)
+}
+
+fn both_of(a: [(u32, u32)], b: [(u32, u32)]) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let (i, j): (u64, u64) = (0, 0)
+    while i < a.len && j < b.len { let (x, y): (u32, u32) = (std.num.max(a[i].0, b[j].0), std.num.min(a[i].1, b[j].1)); if x <= y { out.push((x, y)) }; if a[i].1 < b[j].1 { i += 1 } else { j += 1 } }
+    out
+}
+
+// ── running ────────────────────────────────────────────────────────────────────────────────
+
+/// Something to go back to: another way, or a place or counter as it was.
+@derive(Copy)
+struct Try { at: u32, pos: u32, kind: u32 }
+
+struct Run { marks: Vec<u32>, counts: Vec<u32>, back: Vec<Try> = [] }
+
+@inline
+fn next_char(p: Pattern, u: [u16], pos: u64, back: bool, mut c: u32) -> u64 {
+    if back {
+        if pos == 0 { return 0 }
+        c = u[pos - 1].to_u32()
+        if p.whole && c >= 0xDC00 && c < 0xE000 && pos > 1 && u[pos - 2] >= 0xD800 && u[pos - 2] < 0xDC00 { c = 0x10000 + ((u[pos - 2].to_u32() - 0xD800) << 10) + (c - 0xDC00); return 2 }
+        return 1
+    }
+    if pos >= u.len { return 0 }
+    c = u[pos].to_u32()
+    if p.whole && c >= 0xD800 && c < 0xDC00 { let (d, n): (u32, u64) = point_at(u, pos); c = d; return n }
+    1
+}
+
+fn is_word(u: [u16], k: u64) -> bool { if k >= u.len { return false }; let c: u16 = u[k]; (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122) }
+
+/// Tries the pattern at one place. The marks say where each group is; `fuel` runs out on patterns that try too much.
+fn try_at(p: Pattern, u: [u16], start: u64, code: u64, mut r: Run, mut fuel: u64) -> bool {
+    let floor: u64 = r.back.len()
+    let (at, pos): (u64, u64) = (code, start)
+    loop {
+        let x: Rin = p.code[at]
+        let ok: bool = true
+        at += 1
+        if fuel == 0 { r.back.truncate(floor); return false }
+        fuel -= 1
+        match x.op {
+            .Char | .Any | .Every | .Set | .NotSet => {
+                let c: u32 = 0
+                let n: u64 = next_char(p, u, pos, x.back, mut c)
+                ok = n > 0 && match x.op { .Char => c == x.a, .Any => !is_break(c), .Every => true, .Set => is_in(p.sets[x.a.to_u64()], c), _ => !is_in(p.sets[x.a.to_u64()], c) }
+                if ok { pos = if x.back { pos - n } else { pos + n } }
+            },
+            .Split => {
+                // A run of one kind of character is gone through at once, when what follows is another way out of it.
+                r.back.push(Try { at: x.b, pos: pos.to_u32(), kind: 0 })
+                at = x.a.to_u64()
+            },
+            .Jump => at = x.a.to_u64(),
+            .Mark => { r.back.push(Try { at: r.marks[x.a.to_u64()], pos: x.a, kind: 1 }); r.marks[x.a.to_u64()] = pos.to_u32() },
+            .Forget => { for k in 2 * x.a..2 * x.b { if r.marks[k.to_u64()] != NOTHING { r.back.push(Try { at: r.marks[k.to_u64()], pos: k, kind: 1 }); r.marks[k.to_u64()] = NOTHING } } },
+            .Start => ok = pos == 0,
+            .End => ok = pos == u.len,
+            .StartLine => ok = pos == 0 || is_break(u[pos - 1].to_u32()),
+            .EndLine => ok = pos == u.len || is_break(u[pos].to_u32()),
+            .Edge | .NotEdge => { let (a, b): (bool, bool) = (pos > 0 && word_like(p, u, pos - 1), word_like(p, u, pos)); ok = (a != b) == (x.op == .Edge) },
+            .Back | .BackNamed => {
+                let which: u32 = x.a
+                if x.op == .BackNamed { which = p.lists[x.a.to_u64()][0]; for k in p.lists[x.a.to_u64()] { if r.marks[2 * k.to_u64() + 1] != NOTHING && r.marks[2 * k.to_u64()] != NOTHING { which = k } } }
+                let (a, b): (u32, u32) = (r.marks[2 * which.to_u64()], r.marks[2 * which.to_u64() + 1])
+                if a != NOTHING && b != NOTHING {
+                    let n: u64 = (b - a).to_u64()
+                    if x.back { ok = pos >= n && same_part(p, u, a.to_u64(), pos - n, n); if ok { pos -= n } } else { ok = pos + n <= u.len && same_part(p, u, a.to_u64(), pos, n); if ok { pos += n } }
+                }
+            },
+            .Look => {
+                let marks: Vec<u32> = r.marks.clone()
+                let counts: Vec<u32> = r.counts.clone()
+                let yes: bool = try_at(p, u, pos, at, mut r, mut fuel)
+                r.counts = move counts
+                if yes && x.b == 0 { for k in 0..marks.len() { if marks[k] != r.marks[k] { r.back.push(Try { at: marks[k], pos: k.to_u32(), kind: 1 }) } } } else { r.marks = move marks }
+                ok = yes == (x.b == 0)
+                at = x.a.to_u64()
+            },
+            .Found => { r.back.truncate(floor); return true },
+            .Count => { let k: u64 = x.a.to_u64(); r.back.push(Try { at: r.counts[k], pos: x.a, kind: 2 }); r.counts[k] = 0 },
+            .Loop => {
+                let (low, high, lazy): (u32, u32, bool) = p.limits[x.b.to_u64()]
+                let n: u32 = r.counts[x.a.to_u64()]
+                if n >= low {
+                    if n >= high { at = x.c.to_u64() } else if lazy { r.back.push(Try { at: at.to_u32(), pos: pos.to_u32(), kind: 0 }); at = x.c.to_u64() } else { r.back.push(Try { at: x.c, pos: pos.to_u32(), kind: 0 }) }
+                }
+            },
+            .Here => { let k: u64 = x.a.to_u64(); r.back.push(Try { at: r.counts[k], pos: x.a, kind: 2 }); r.counts[k] = pos.to_u32() },
+            .Moved => {
+                let k: u64 = x.a.to_u64()
+                let (low, _, _): (u32, u32, bool) = p.limits[p.code[x.c.to_u64()].b.to_u64()]
+                // A round without a step ends it, unless it still had to be done.
+                if r.counts[k + 1] == pos.to_u32() && r.counts[k] >= low { ok = false } else { r.back.push(Try { at: r.counts[k], pos: x.a, kind: 2 }); r.counts[k] += 1; at = x.c.to_u64() }
+            },
+        }
+        if ok { continue }
+        loop {
+            let n: u64 = r.back.len()
+            if n == floor { return false }
+            let t: Try = r.back[n - 1]
+            r.back.truncate(n - 1)
+            if t.kind == 1 { r.marks[t.pos.to_u64()] = t.at } else if t.kind == 2 { r.counts[t.pos.to_u64()] = t.at } else { at = t.at.to_u64(); pos = t.pos.to_u64(); break }
+        }
+    }
+}
+
+fn word_like(p: Pattern, u: [u16], k: u64) -> bool { is_word(u, k) || (p.fold && p.whole && k < u.len && u[k] is 0x17F | 0x212A) }
+
+fn same_part(p: Pattern, u: [u16], a: u64, b: u64, n: u64) -> bool {
+    for k in 0..n { if u[a + k] != u[b + k] && !(p.fold && folded(u[a + k].to_u32(), p.whole) == folded(u[b + k].to_u32(), p.whole)) { return false } }
+    true
+}
+
+/// Looks for the pattern from a place on. The marks of a match, or none.
+fn find_pattern(p: Pattern, u: [u16], from: u64, stuck: bool, mut fuel: u64) -> Vec<u32> {
+    let r: Run = Run { marks: Vec.filled<u32>(2 * p.groups.to_u64(), NOTHING), counts: Vec.filled<u32>(p.counters.to_u64(), 0) }
+    let k: u64 = from
+    while k <= u.len {
+        if p.first < 0xD800 && !stuck { while k < u.len && u[k].to_u32() != p.first { k += 1 }; if k >= u.len { return [] } }
+        if try_at(p, u, k, 0, mut r, mut fuel) { return r.marks }
+        if stuck || fuel == 0 { return [] }
+        for j in 0..r.marks.len() { r.marks[j] = NOTHING }
+        let c: u32 = 0
+        k += std.num.max(1u64, next_char(p, u, k, false, mut c))
+    }
+    []
+}

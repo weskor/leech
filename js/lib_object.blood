@@ -1,0 +1,533 @@
+namespace leech.js
+
+// `Object`, `Reflect`, `Function`, `Error`, `Symbol` and `Boolean`.
+
+/// What `defineProperty` is given: only some of it may be there.
+@derive(Copy)
+pub struct Desc { pub a: Option<Val> = .None, pub get: Option<Val> = .None, pub set: Option<Val> = .None, pub write: Option<bool> = .None, pub list: Option<bool> = .None, pub change: Option<bool> = .None }
+
+/// Fills in what is not said: from what was there before, or with no.
+fn Desc.whole(d: Desc, old: Option<Prop>) -> Prop {
+    let was: Prop = old ?? Prop { flags: 0, a: .Undef }
+    let pair: bool = d.get is .Some(_) || d.set is .Some(_)
+    let plain: bool = d.a is .Some(_) || d.write is .Some(_)
+    let stays: bool = !pair && !plain
+    let out: Prop = Prop { flags: 0, a: .Undef }
+    if d.list ?? (was.flags & LIST != 0) { out.flags |= LIST }
+    if d.change ?? (was.flags & CHANGE != 0) { out.flags |= CHANGE }
+    if pair || (stays && was.flags & PAIR != 0) {
+        out.flags |= PAIR
+        if was.flags & PAIR != 0 { out.a = was.a; out.b = was.b }
+        if d.get is .Some(g) { out.a = g }
+        if d.set is .Some(s) { out.b = s }
+        return out
+    }
+    if was.flags & PAIR == 0 { out.a = was.a; if d.write ?? (was.flags & WRITE != 0) { out.flags |= WRITE } } else if d.write ?? false { out.flags |= WRITE }
+    if d.a is .Some(v) { out.a = v }
+    out
+}
+
+fn read_desc<H: Host>(mut e: Engine<H>, v: Val) -> Desc fails { Halt } {
+    let .Obj(o) = v else { let s: str = e.show(v); fail e.type_error("a property is described by an object, not by $s") }
+    let out: Desc = Desc {}
+    let _ = held(mut e, v)
+    if has(mut e, o, e.k.enumerable)? { let w: Val = get(mut e, o, e.k.enumerable, v)?; out.list = .Some(truthy(e.heap, w)) }
+    if has(mut e, o, e.k.configurable)? { let w: Val = get(mut e, o, e.k.configurable, v)?; out.change = .Some(truthy(e.heap, w)) }
+    if has(mut e, o, e.k.value)? { out.a = .Some(get(mut e, o, e.k.value, v)?) }
+    if has(mut e, o, e.k.writable)? { let w: Val = get(mut e, o, e.k.writable, v)?; out.write = .Some(truthy(e.heap, w)) }
+    if has(mut e, o, e.k.get)? { let f: Val = get(mut e, o, e.k.get, v)?; if f != .Undef && !e.is_callable(f) { fail e.type_error("`get` has to be a function") }; out.get = .Some(f) }
+    if has(mut e, o, e.k.set)? { let f: Val = get(mut e, o, e.k.set, v)?; if f != .Undef && !e.is_callable(f) { fail e.type_error("`set` has to be a function") }; out.set = .Some(f) }
+    if (out.get is .Some(_) || out.set is .Some(_)) && (out.a is .Some(_) || out.write is .Some(_)) { fail e.type_error("a property has either a value or `get` and `set`") }
+    out
+}
+
+/// A property as an object that describes it.
+pub fn Engine.describe<H>(mut e: Engine<H>, p: Prop) -> Val {
+    let o: u32 = e.plain()
+    if p.flags & PAIR != 0 { e.heap.put_new(o, e.k.get, ALL, p.a, .Undef); e.heap.put_new(o, e.k.set, ALL, p.b, .Undef) } else { e.heap.put_new(o, e.k.value, ALL, p.a, .Undef); e.heap.put_new(o, e.k.writable, ALL, .Bool(p.flags & WRITE != 0), .Undef) }
+    e.heap.put_new(o, e.k.enumerable, ALL, .Bool(p.flags & LIST != 0), .Undef)
+    e.heap.put_new(o, e.k.configurable, ALL, .Bool(p.flags & CHANGE != 0), .Undef)
+    held(mut e, .Obj(o))
+}
+
+/// Something with a `length`, as a list.
+pub fn array_like<H: Host>(mut e: Engine<H>, v: Val) -> Vec<Val> fails { Halt } {
+    if is_missing(v) { return [] }
+    if e.kind(v) == .View && v is .Obj(id) { return [view_item(mut e, id, k) for k in 0..view_len(e, id)] }
+    if v is .Str(t) { return [e.heap.part(t, k, k + 1) for k in 0..e.heap.text_len(t)] }
+    let .Obj(o) = v else { return [] }
+    let l: Val = get(mut e, o, e.k.length, v)?
+    let n: u64 = to_length(mut e, l)?
+    if n > 100_000_000 { fail e.error(.RangeError, "a list that is too long") }
+    let out: Vec<Val> = []
+    for k in 0..n { let i: u64 = o.to_u64(); let w: Val = if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() { e.heap.things[i].items[k] } else { .Hole }; out.push(if w == .Hole { get(mut e, o, k.to_u32(), v)? } else { w }) }
+    out
+}
+
+/// js: Object 1 maker
+fn object_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let v: Val = e.arg(c, 0)
+    if c.target != .Undef && c.target != .Obj(c.me) { let up: u32 = proto_for(mut e, c.target, .Object)?; return .Obj(e.heap.object(up)) }
+    if is_missing(v) { .Obj(e.plain()) } else { .Obj(to_object(mut e, v)?) }
+}
+
+/// js: Object.keys 1 = 0
+/// js: Object.values 1 = 1
+/// js: Object.entries 1 = 2
+fn object_keys<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = to_object(mut e, e.arg(c, 0))?
+    let _ = held(mut e, .Obj(o))
+    let how: Val = c.a
+    let out: Vec<Val> = []
+    for key in keys_of(mut e, o)? {
+        if is_symbol(key) { continue }
+        let p: Option<Prop> = own_any(mut e, o, key)?
+        let .Some(q) = p else { continue }
+        if q.flags & LIST == 0 { continue }
+        let name: Val = if how == .Num(1.0) { .Undef } else { held(mut e, e.heap.key_value(key)) }
+        if how == .Num(0.0) { out.push(name); continue }
+        let v: Val = if q.flags & PAIR == 0 { held(mut e, q.a) } else { get(mut e, o, key, .Obj(o))? }
+        out.push(if how == .Num(1.0) { v } else { held(mut e, e.array([name, v])) })
+    }
+    e.array(move out)
+}
+
+/// js: Object.getOwnPropertyNames 1 = 0
+/// js: Object.getOwnPropertySymbols 1 = 1
+/// js: Reflect.ownKeys 1 = 2
+fn object_names<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = if c.a == .Num(2.0) { need_object(mut e, e.arg(c, 0))? } else { to_object(mut e, e.arg(c, 0))? }
+    let out: Vec<Val> = []
+    for key in keys_of(mut e, o)? { if c.a == .Num(2.0) || is_symbol(key) == (c.a == .Num(1.0)) { out.push(held(mut e, e.heap.key_value(key))) } }
+    e.array(move out)
+}
+
+fn need_object<H>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } { if v is .Obj(id) { return id }; let s: str = e.show(v); fail e.type_error("$s is no object") }
+
+/// js: Object.assign 2
+fn object_assign<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = to_object(mut e, e.arg(c, 0))?
+    for k in 1..std.num.max(1u64, c.n) {
+        let v: Val = e.arg(c, k)
+        if is_missing(v) { continue }
+        let from: u32 = to_object(mut e, v)?
+        for key in keys_of(mut e, from)? {
+            let p: Option<Prop> = own_any(mut e, from, key)?
+            let .Some(q) = p else { continue }
+            if q.flags & LIST == 0 { continue }
+            let w: Val = if q.flags & PAIR == 0 { q.a } else { get(mut e, from, key, .Obj(from))? }
+            if !set(mut e, o, key, w, .Obj(o))? { let s: str = e.key_text(key); fail e.type_error("`$s` cannot be changed") }
+        }
+    }
+    .Obj(o)
+}
+
+/// js: Object.create 2
+fn object_create<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let up: u32 = match e.arg(c, 0) { .Obj(p) => p, .Null => NOTHING, _ => fail e.type_error("a prototype is an object or `null`") }
+    let o: u32 = e.heap.object(up)
+    let _ = held(mut e, .Obj(o))
+    if e.arg(c, 1) != .Undef { define_all(mut e, o, e.arg(c, 1))? }
+    .Obj(o)
+}
+
+fn define_all<H: Host>(mut e: Engine<H>, o: u32, v: Val) fails { Halt } {
+    let from: u32 = to_object(mut e, v)?
+    for key in keys_of(mut e, from)? {
+        let p: Option<Prop> = own_any(mut e, from, key)?
+        if p is .Some(q) && q.flags & LIST != 0 { let d: Val = get(mut e, from, key, .Obj(from))?; if !define_from(mut e, o, key, d)? { let s: str = e.key_text(key); fail e.type_error("`$s` cannot be defined again") } }
+    }
+}
+
+fn define_from<H: Host>(mut e: Engine<H>, o: u32, key: u32, v: Val) -> bool fails { Halt } {
+    let d: Desc = read_desc(mut e, v)?
+    let old: Option<Prop> = own_any(mut e, o, key)?
+    let p: Prop = d.whole(old)
+    if old is .Some(q) && q.flags & CHANGE == 0 && d.change is .None { p.flags &= 15 - CHANGE }
+    define_one(mut e, o, key, p)?
+}
+
+/// js: Object.defineProperty 3 = 0
+/// js: Reflect.defineProperty 3 = 1
+fn object_define<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = need_object(mut e, e.arg(c, 0))?
+    let key: u32 = to_key(mut e, e.arg(c, 1))?
+    let done: bool = define_from(mut e, o, key, e.arg(c, 2))?
+    if c.a == .Num(1.0) { return .Bool(done) }
+    if !done { let s: str = e.key_text(key); fail e.type_error("`$s` cannot be defined again") }
+    .Obj(o)
+}
+
+/// js: Object.defineProperties 2
+fn object_define_all<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = need_object(mut e, e.arg(c, 0))?; define_all(mut e, o, e.arg(c, 1))?; .Obj(o) }
+
+/// js: Object.getOwnPropertyDescriptor 2 = 0
+/// js: Reflect.getOwnPropertyDescriptor 2 = 1
+fn object_describe<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = if c.a == .Num(1.0) { need_object(mut e, e.arg(c, 0))? } else { to_object(mut e, e.arg(c, 0))? }
+    let key: u32 = to_key(mut e, e.arg(c, 1))?
+    let p: Option<Prop> = own_any(mut e, o, key)?
+    if p is .Some(q) { e.describe(q) } else { .Undef }
+}
+
+/// js: Object.getOwnPropertyDescriptors 1
+fn object_describe_all<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = to_object(mut e, e.arg(c, 0))?
+    let out: u32 = e.plain()
+    let _ = held(mut e, .Obj(out))
+    for key in keys_of(mut e, o)? { let p: Option<Prop> = own_any(mut e, o, key)?; if p is .Some(q) { let d: Val = e.describe(q); e.put(out, key, d) } }
+    .Obj(out)
+}
+
+/// js: Object.getPrototypeOf 1 = 0
+/// js: Reflect.getPrototypeOf 1 = 1
+/// js: get Object.prototype.__proto__ 0 = 2
+fn object_proto<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = if c.a == .Num(1.0) { need_object(mut e, e.arg(c, 0))? } else { to_object(mut e, if c.a == .Num(2.0) { c.this } else { e.arg(c, 0) })? }
+    let up: u32 = proto_from(mut e, o)?
+    if up == NOTHING { .Null } else { .Obj(up) }
+}
+
+/// js: Object.setPrototypeOf 2 = 0
+/// js: Reflect.setPrototypeOf 2 = 1
+/// js: set Object.prototype.__proto__ 1 = 2
+fn object_set_proto<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (v, p): (Val, Val) = if c.a == .Num(2.0) { (c.this, e.arg(c, 0)) } else { (e.arg(c, 0), e.arg(c, 1)) }
+    let up: u32 = match p { .Obj(x) => x, .Null => NOTHING, _ => { if c.a == .Num(2.0) { return .Undef }; fail e.type_error("a prototype is an object or `null`") } }
+    let .Obj(o) = v else { return if c.a == .Num(2.0) { .Undef } else { v } }
+    let done: bool = change_proto(mut e, o, up)?
+    if c.a == .Num(1.0) { return .Bool(done) }
+    if !done { fail e.type_error("the prototype cannot be changed") }
+    if c.a == .Num(2.0) { .Undef } else { v }
+}
+
+fn change_proto<H: Host>(mut e: Engine<H>, o: u32, up: u32) -> bool fails { Halt } {
+    if e.heap.things[o.to_u64()].kind == .Proxy {
+        let (t, h, f): (Val, Val, Val) = trap(mut e, o, "setPrototypeOf")?
+        if f == .Undef { return change_proto(mut e, id_of(t), up)? }
+        let got: Val = call(mut e, f, h, [t, if up == NOTHING { .Null } else { .Obj(up) }])?
+        return truthy(e.heap, got)
+    }
+    if e.heap.things[o.to_u64()].proto == up { return true }
+    if e.heap.things[o.to_u64()].shut || o == e.core_id(.Object) { return false }
+    let at: u32 = up
+    while at != NOTHING { if at == o { return false }; if e.heap.things[at.to_u64()].kind == .Proxy { break }; at = e.heap.things[at.to_u64()].proto }
+    e.heap.set_proto(o, up)
+    true
+}
+
+/// js: Object.freeze 1 = 0
+/// js: Object.seal 1 = 1
+/// js: Object.preventExtensions 1 = 2
+/// js: Reflect.preventExtensions 1 = 3
+fn object_close<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let v: Val = e.arg(c, 0)
+    if c.a == .Num(3.0) { let _ = need_object(mut e, v)? }
+    let .Obj(o) = v else { return v }
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind == .Proxy {
+        let (t, h, f): (Val, Val, Val) = trap(mut e, o, "preventExtensions")?
+        if f == .Undef { let _ = object_close(mut e, Call { this: c.this, at: hold(mut e, t), n: 1, a: .Num(2.0) })? } else { let got: Val = call(mut e, f, h, [t])?; if !truthy(e.heap, got) { if c.a == .Num(3.0) { return .Bool(false) }; fail e.type_error("a proxy that does not let itself be closed") } }
+    } else {
+        if e.heap.things[i].green { e.ripen(o) }
+        e.heap.things[i].shut = true
+    }
+    if c.a == .Num(0.0) || c.a == .Num(1.0) {
+        let full: bool = c.a == .Num(0.0)
+        if e.heap.things[i].kind == .View && full && view_len(e, o) > 0 { fail e.type_error("a typed array with items cannot be frozen") }
+        if !(e.heap.things[i].kind is .View | .Proxy) { e.heap.things[i].sealed = true; if full { e.heap.things[i].frozen = true; e.heap.things[i].fixed = true } }
+        for key in keys_of(mut e, o)? {
+            if is_index(key) && e.heap.things[i].kind != .Closure && key.to_u64() < e.heap.things[i].items.len() && e.heap.things[i].items[key.to_u64()] != .Hole { continue }
+            if e.heap.things[i].kind == .Array && key == e.k.length { continue }
+            let p: Option<Prop> = own_any(mut e, o, key)?
+            if p is .Some(q) && q.flags & (CHANGE | (if full && q.flags & PAIR == 0 { WRITE } else { 0 })) != 0 { q.flags &= 15 - CHANGE; if full && q.flags & PAIR == 0 { q.flags &= 15 - WRITE }; if e.heap.things[i].kind == .Proxy { let _ = proxy_define_prop(mut e, o, key, q)? } else { e.heap.put_over(o, key, q.flags, q.a, q.b) } }
+        }
+    }
+    if c.a == .Num(3.0) { .Bool(true) } else { v }
+}
+
+/// Puts a value on the stack for a function in Blood that calls another as if it were called.
+fn hold<H>(mut e: Engine<H>, v: Val) -> u64 { e.stack.push(v); e.stack.len() - 1 }
+
+/// js: Object.isFrozen 1 = 0
+/// js: Object.isSealed 1 = 1
+/// js: Object.isExtensible 1 = 2
+/// js: Reflect.isExtensible 1 = 3
+fn object_closed<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let v: Val = e.arg(c, 0)
+    if c.a == .Num(3.0) { let _ = need_object(mut e, v)? }
+    let .Obj(o) = v else { return .Bool(c.a != .Num(2.0)) }
+    let at: u32 = o
+    while e.heap.things[at.to_u64()].kind == .Proxy {
+        let (t, h, f): (Val, Val, Val) = trap(mut e, at, "isExtensible")?
+        if f != .Undef { let got: Val = call(mut e, f, h, [t])?; return .Bool(truthy(e.heap, got)) }
+        at = id_of(t)
+    }
+    let open: bool = !e.heap.things[at.to_u64()].shut
+    if c.a == .Num(2.0) || c.a == .Num(3.0) { return .Bool(open) }
+    if open { return .Bool(false) }
+    for key in keys_of(mut e, o)? { let p: Option<Prop> = own_any(mut e, o, key)?; if p is .Some(q) && (q.flags & CHANGE != 0 || (c.a == .Num(0.0) && q.flags & WRITE != 0)) { return .Bool(false) } }
+    .Bool(true)
+}
+
+/// js: Object.is 2
+fn object_is<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let (a, b): (Val, Val) = (e.arg(c, 0), e.arg(c, 1)); .Bool(same_value(mut e, a, b)) }
+
+/// js: Object.fromEntries 1
+fn object_from<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = e.plain()
+    let _ = held(mut e, .Obj(o))
+    if is_missing(e.arg(c, 0)) { fail e.type_error("nothing to go over") }
+    for v in list_from(mut e, e.arg(c, 0))? { let one: u32 = need_object(mut e, v)?; let k: Val = get(mut e, one, 0, v)?; let w: Val = get(mut e, one, 1, v)?; let key: u32 = to_key(mut e, k)?; e.put(o, key, w) }
+    .Obj(o)
+}
+
+/// js: Object.groupBy 2 = 0
+/// js: Map.groupBy 2 = 1
+fn object_group<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let f: Val = e.arg(c, 1)
+    let (names, groups): (Vec<Val>, Vec<Vec<Val>>) = ([], [])
+    let at: Map<u64, Vec<u32>> = Map.new()
+    let n: f64 = 0.0
+    for v in list_from(mut e, e.arg(c, 0))? {
+        let k: Val = call(mut e, f, .Undef, [v, .Num(n)])?
+        n += 1.0
+        if c.a == .Num(0.0) { let key: u32 = to_key(mut e, k)?; k = held(mut e, e.heap.key_value(key)) }
+        let hash: u64 = e.heap.hash_of(k)
+        let there: Vec<u32> = at.get(hash) ?? []
+        let found: u64 = NOTHING.to_u64()
+        for x in there { if e.heap.same_key(names[x.to_u64()], k) { found = x.to_u64() } }
+        if found == NOTHING.to_u64() { there.push(names.len().to_u32()); at.insert(hash, move there); names.push(k); groups.push([v]) } else { groups[found].push(v) }
+    }
+    if c.a == .Num(0.0) {
+        let o: u32 = e.heap.object(NOTHING)
+        let _ = held(mut e, .Obj(o))
+        for k in 0..names.len() { let a: Val = e.array(groups[k].clone()); let key: u32 = to_key(mut e, names[k])?; e.put(o, key, a) }
+        return .Obj(o)
+    }
+    let up: u32 = e.core_id(.Map)
+    let t: Table = Table {}
+    for k in 0..names.len() { let a: Val = held(mut e, e.array(groups[k].clone())); let hash: u64 = e.heap.hash_of(names[k]); t.put(names[k], hash, a) }
+    new_table(mut e, .Map, up, move t)
+}
+
+/// js: Object.prototype.hasOwnProperty 1 = 0
+/// js: Object.hasOwn 2 = 1
+fn object_has_own<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (v, k): (Val, Val) = if c.a == .Num(0.0) { (c.this, e.arg(c, 0)) } else { (e.arg(c, 0), e.arg(c, 1)) }
+    let key: u32 = to_key(mut e, k)?
+    let o: u32 = to_object(mut e, v)?
+    .Bool(own_any(mut e, o, key)? is .Some(_))
+}
+
+/// js: Object.prototype.isPrototypeOf 1
+fn object_is_above<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let .Obj(at) = e.arg(c, 0) else { return .Bool(false) }
+    let me: u32 = to_object(mut e, c.this)?
+    loop { at = proto_from(mut e, at)?; if at == NOTHING { return .Bool(false) }; if at == me { return .Bool(true) } }
+}
+
+/// js: Object.prototype.propertyIsEnumerable 1
+fn object_lists<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let key: u32 = to_key(mut e, e.arg(c, 0))?; let o: u32 = to_object(mut e, c.this)?; let p: Option<Prop> = own_any(mut e, o, key)?; .Bool(if p is .Some(q) { q.flags & LIST != 0 } else { false }) }
+
+/// js: Object.prototype.toString 0
+fn object_show<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if c.this == .Undef { return e.heap.text("[object Undefined]") }
+    if c.this == .Null { return e.heap.text("[object Null]") }
+    let o: u32 = to_object(mut e, c.this)?
+    let tag: Val = get(mut e, o, e.k.tag, .Obj(o))?
+    let s: str = if tag is .Str(t) { e.heap.str_of(t) } else if is_array(e, .Obj(o)) { "Array" } else { match e.heap.things[o.to_u64()].kind { .Closure | .Func => "Function", .Error => "Error", .Date => "Date", .Regex => "RegExp", .Arguments => "Arguments", .Proxy => if e.is_callable(.Obj(o)) { "Function" } else { "Object" }, .Boxed => match this_plain(e, .Obj(o)) { .Bool(_) => "Boolean", .Num(_) => "Number", .Str(_) => "String", _ => "Object" }, _ => "Object" } }
+    e.heap.text("[object $s]")
+}
+
+/// js: Object.prototype.toLocaleString 0
+fn object_show_local<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let f: Val = get_of(mut e, c.this, e.k.text)?; call(mut e, f, c.this, [])? }
+
+/// js: Object.prototype.valueOf 0
+fn object_value<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { .Obj(to_object(mut e, c.this)?) }
+
+/// js: Object.prototype.__defineGetter__ 2 = 0
+/// js: Object.prototype.__defineSetter__ 2 = 1
+fn object_define_old<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = to_object(mut e, c.this)?
+    let key: u32 = to_key(mut e, e.arg(c, 0))?
+    let old: Option<Prop> = own_any(mut e, o, key)?
+    let d: Desc = Desc { list: .Some(true), change: .Some(true) }
+    if c.a == .Num(0.0) { d.get = .Some(e.arg(c, 1)) } else { d.set = .Some(e.arg(c, 1)) }
+    let _ = define_one(mut e, o, key, d.whole(old))?
+    .Undef
+}
+
+/// js: Object.prototype.__lookupGetter__ 1 = 0
+/// js: Object.prototype.__lookupSetter__ 1 = 1
+fn object_look_old<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = to_object(mut e, c.this)?
+    let key: u32 = to_key(mut e, e.arg(c, 0))?
+    while o != NOTHING { let p: Option<Prop> = own_any(mut e, o, key)?; if p is .Some(q) { return if q.flags & PAIR == 0 { .Undef } else if c.a == .Num(0.0) { q.a } else { q.b } }; o = proto_from(mut e, o)? }
+    .Undef
+}
+
+/// Code that is only known now. It sees what is global, never the variables around the call.
+/// js: eval 1
+fn eval_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let .Str(t) = e.arg(c, 0) else { return e.arg(c, 0) }; let s: str = e.heap.str_of(t); run_script(mut e, "eval", s)? }
+
+/// js: Reflect.apply 3
+fn reflect_apply<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let list: Vec<Val> = array_like(mut e, e.arg(c, 2))?; call(mut e, e.arg(c, 0), e.arg(c, 1), list)? }
+/// js: Reflect.construct 2
+fn reflect_construct<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if !is_maker(e, e.arg(c, 0)) || (c.n > 2 && !is_maker(e, e.arg(c, 2))) { fail e.type_error("`Reflect.construct` needs a class") }; let list: Vec<Val> = array_like(mut e, e.arg(c, 1))?; make(mut e, e.arg(c, 0), list, e.arg(c, 2))? }
+/// js: Reflect.get 2
+fn reflect_get<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = need_object(mut e, e.arg(c, 0))?; let key: u32 = to_key(mut e, e.arg(c, 1))?; get(mut e, o, key, if c.n > 2 { e.arg(c, 2) } else { .Obj(o) })? }
+/// js: Reflect.set 3
+fn reflect_set<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = need_object(mut e, e.arg(c, 0))?; let key: u32 = to_key(mut e, e.arg(c, 1))?; .Bool(set(mut e, o, key, e.arg(c, 2), if c.n > 3 { e.arg(c, 3) } else { .Obj(o) })?) }
+/// js: Reflect.has 2
+fn reflect_has<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = need_object(mut e, e.arg(c, 0))?; let key: u32 = to_key(mut e, e.arg(c, 1))?; .Bool(has(mut e, o, key)?) }
+/// js: Reflect.deleteProperty 2
+fn reflect_remove<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = need_object(mut e, e.arg(c, 0))?; let key: u32 = to_key(mut e, e.arg(c, 1))?; .Bool(remove(mut e, o, key)?) }
+
+// ── functions ──────────────────────────────────────────────────────────────────────────────
+
+/// js: Function 1 maker
+fn function_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (names, body): (str, str) = ("", "")
+    for k in 0..c.n { let s: str = to_str(mut e, e.arg(c, k))?; if k + 1 == c.n { body = s } else { if k > 0 { names.push(",") }; names.push(s) } }
+    let links: Links = Links {}
+    let code: u32 = compile(mut e, "new Function", "(function anonymous($names\n) {\n$body\n})", false, mut links)?
+    let f: Val = bare(mut e, code, [])
+    call(mut e, f, .Undef, [])?
+}
+
+/// js: %Function.prototype 0
+fn function_none<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let _ = e.nested + c.n.to_u32(); .Undef }
+
+/// js: Function.prototype.call 1
+fn function_call<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let args: Vec<Val> = [e.arg(c, k) for k in 1..std.num.max(1u64, c.n)]; call(mut e, c.this, e.arg(c, 0), args)? }
+
+/// js: Function.prototype.apply 2
+fn function_apply<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let list: Vec<Val> = array_like(mut e, e.arg(c, 1))?; call(mut e, c.this, e.arg(c, 0), list)? }
+
+/// js: Function.prototype.bind 1
+fn function_bind<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if !e.is_callable(c.this) { fail e.type_error("`bind` works on functions") }
+    let .Obj(to) = c.this else { return .Undef }
+    let up: u32 = proto_from(mut e, to)?
+    let f: u32 = e.heap.thing(.Func, up)
+    let args: Vec<Val> = [e.arg(c, k) for k in 1..std.num.max(1u64, c.n)]
+    let given: f64 = args.len().to_f64()
+    let more: u32 = e.heap.add_more(.Bound { to, this: e.arg(c, 0), args: move args })
+    e.heap.things[f.to_u64()].more = more
+    let _ = held(mut e, .Obj(f))
+    let length: Val = get(mut e, to, e.k.length, c.this)?
+    let n: f64 = if length is .Num(l) { std.f64.max(0.0, std.f64.trunc(l) - given) } else { 0.0 }
+    e.heap.put_new(f, e.k.length, CHANGE, .Num(n), .Undef)
+    let name: Val = get(mut e, to, e.k.name, c.this)?
+    let s: str = if name is .Str(t) { e.heap.str_of(t) } else { "" }
+    let v: Val = e.heap.text("bound $s")
+    e.heap.put_new(f, e.k.name, CHANGE, v, .Undef)
+    .Obj(f)
+}
+
+/// js: Function.prototype.toString 0
+fn function_show<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let .Obj(id) = c.this else { fail e.type_error("this is no function") }
+    if e.heap.things[id.to_u64()].kind == .Closure {
+        let code: u64 = e.heap.things[id.to_u64()].len.to_u64()
+        let (s, a, b): (u64, u64, u64) = (e.program.codes[code].source.to_u64(), e.program.codes[code].text_from.to_u64(), e.program.codes[code].text_to.to_u64())
+        let part: str = if b > a && b <= e.program.sources[s].text.len() { e.program.sources[s].text[a..b].clone() } else { "function () {}" }
+        return e.heap.text(part)
+    }
+    if !e.is_callable(c.this) { fail e.type_error("this is no function") }
+    let name: Val = get(mut e, id, e.k.name, c.this)?
+    let s: str = if name is .Str(t) { e.heap.str_of(t) } else { "" }
+    e.heap.text("function $s() { [native code] }")
+}
+
+/// js: Function.prototype.@@hasInstance 1
+fn function_has<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if !e.is_callable(c.this) { return .Bool(false) }; .Bool(plain_instance(mut e, e.arg(c, 0), id_of(c.this))?) }
+
+// ── errors ─────────────────────────────────────────────────────────────────────────────────
+
+/// js: Error 1 maker = 8
+/// js: TypeError 1 maker = 9
+/// js: RangeError 1 maker = 10
+/// js: SyntaxError 1 maker = 11
+/// js: ReferenceError 1 maker = 12
+/// js: EvalError 1 maker = 13
+/// js: URIError 1 maker = 14
+/// js: AggregateError 2 maker = 15
+fn error_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let k: u64 = if c.a is .Num(n) { n.to_u64() } else { 8 }
+    let up: u32 = e.core[k]
+    if c.target != .Undef && get_of(mut e, c.target, e.k.prototype)? is .Obj(p) { up = p }
+    let id: u32 = e.heap.thing(.Error, up)
+    let _ = held(mut e, .Obj(id))
+    let at: u64 = if k == 15 { 1 } else { 0 }
+    e.trace(id)
+    if e.arg(c, at) != .Undef { let s: u32 = to_text(mut e, e.arg(c, at))?; e.heap.put_new(id, e.k.message, WRITE | CHANGE, .Str(s), .Undef) }
+    if e.arg(c, at + 1) is .Obj(o) && has(mut e, o, e.k.cause)? { let v: Val = get(mut e, o, e.k.cause, .Obj(o))?; e.heap.put_new(id, e.k.cause, WRITE | CHANGE, v, .Undef) }
+    if k == 15 { let list: Vec<Val> = list_from(mut e, e.arg(c, 0))?; let v: Val = e.array(move list); e.heap.put_new(id, e.k.errors, WRITE | CHANGE, v, .Undef) }
+    // The first line of `stack` says what it is, as V8 has it.
+    let head: str = to_str(mut e, .Obj(id))?
+    if e.heap.find(id, e.k.stack) is .Some((slot, _)) && e.heap.things[id.to_u64()].slots[slot.to_u64()] is .Str(t) { let rest: str = e.heap.str_of(t); let v: Val = e.heap.text("$head$rest"); e.heap.put_over(id, e.k.stack, WRITE | CHANGE, v, .Undef) }
+    .Obj(id)
+}
+
+/// js: Error.captureStackTrace 1
+fn error_capture<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let .Obj(id) = e.arg(c, 0) else { return .Undef }
+    let bare: u32 = e.heap.thing(.Error, NOTHING)
+    e.trace(bare)
+    let v: Val = get(mut e, bare, e.k.stack, .Obj(bare))?
+    let _ = define_one(mut e, id, e.k.stack, Prop { flags: WRITE | CHANGE, a: v })?
+    .Undef
+}
+
+/// js: Error.prototype.toString 0
+fn error_show<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = need_object(mut e, c.this)?
+    let (a, b): (Val, Val) = (get(mut e, o, e.k.name, c.this)?, get(mut e, o, e.k.message, c.this)?)
+    let name: str = if a == .Undef { "Error" } else { to_str(mut e, a)? }
+    let why: str = if b == .Undef { "" } else { to_str(mut e, b)? }
+    e.heap.text(if why == "" { name } else if name == "" { why } else { "$name: $why" })
+}
+
+// ── symbols and booleans ───────────────────────────────────────────────────────────────────
+
+/// js: Symbol 0
+fn symbol_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let text: Val = if e.arg(c, 0) == .Undef { .Undef } else { .Str(to_text(mut e, e.arg(c, 0))?) }; .Sym(e.heap.symbol(text, false)) }
+
+/// js: Symbol.for 1
+fn symbol_for<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let t: u32 = to_text(mut e, e.arg(c, 0))?
+    for k in 0..e.heap.symbols.len() { if e.heap.symbols[k].known && e.heap.symbols[k].text is .Str(s) && e.heap.same_text(s, t) { return .Sym(k.to_u32()) } }
+    .Sym(e.heap.symbol(.Str(t), true))
+}
+
+/// js: Symbol.keyFor 1
+fn symbol_key<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let .Sym(s) = e.arg(c, 0) else { fail e.type_error("this is no symbol") }; if e.heap.symbols[s.to_u64()].known { e.heap.symbols[s.to_u64()].text } else { .Undef } }
+
+fn this_symbol<H>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } { if this_plain(e, v) is .Sym(s) { return s }; fail e.type_error("this is no symbol") }
+
+/// js: Symbol.prototype.toString 0
+fn symbol_show<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let s: u32 = this_symbol(mut e, c.this)?; let t: str = e.key_text(SYMBOL | s); e.heap.text(t) }
+/// js: Symbol.prototype.valueOf 0
+/// js: Symbol.prototype.@@toPrimitive 1
+fn symbol_value<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { .Sym(this_symbol(mut e, c.this)?) }
+/// js: get Symbol.prototype.description 0
+fn symbol_text<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let s: u32 = this_symbol(mut e, c.this)?; e.heap.symbols[s.to_u64()].text }
+
+/// An object around a plain value, for `new Number(1)` and the like.
+fn boxed<H: Host>(mut e: Engine<H>, c: Call, v: Val, usual: Core) -> Val fails { Halt } {
+    if c.target == .Undef { return v }
+    let _ = held(mut e, v)
+    let up: u32 = proto_for(mut e, c.target, usual)?
+    let id: u32 = to_object(mut e, v)?
+    e.heap.set_proto(id, up)
+    .Obj(id)
+}
+
+/// js: Boolean 1 maker
+fn bool_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let v: Val = .Bool(truthy(e.heap, e.arg(c, 0))); boxed(mut e, c, v, .Bool)? }
+/// js: Boolean.prototype.toString 0
+fn bool_show<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let .Bool(b) = this_plain(e, c.this) else { fail e.type_error("this is no boolean") }; e.heap.text(if b { "true" } else { "false" }) }
+/// js: Boolean.prototype.valueOf 0
+fn bool_value<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let v: Val = this_plain(e, c.this); if !(v is .Bool(_)) { fail e.type_error("this is no boolean") }; v }

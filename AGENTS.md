@@ -9,9 +9,9 @@ Written against Blood 0.0.20 (`sh install.sh --version 0.0.20`); newer versions 
 untried. Run `blood guide` for syntax, `blood guide list` for topics.
 `./check.sh` must pass before any change lands.
 
-The renderer is the first part. Later it should grow into a full engine, JavaScript included: a small,
-focused one for today's web, not one that carries years of compatibility. Don't build for that yet, but
-where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
+The renderer is the first part. It is to grow into a full engine, JavaScript included: a small,
+focused one for today's web, not one that carries years of compatibility. The JavaScript engine is there (`js/`), but
+no page runs scripts yet: binding it to the tree comes next. Where a choice costs the same, take the one that lets the tree change and be styled and laid out again.
 
 ## What it has to be
 
@@ -195,6 +195,11 @@ Done:
 - `cabi/`: the C interface over `Page`, a package of its own with `caps: []`. `leech.h` is written by hand and `check.sh`
   holds it against the generated one. Handles are checked numbers from `std.hot`; a trap answers 0 and costs the
   handle, not the host. `host.c` is the example and the test, `host.mjs` the same for WebAssembly.
+- `js/`: a JavaScript engine by itself, a package that knows nothing of pages. `lex` and `parse` give leaves, `code` finds what belongs to which scope, `emit` writes steps for a machine with a stack, `run` runs them, `flow` has what
+  stops half way (generators, `await`, promises), `module` scripts and modules, `heap` all values with their hidden shapes and the cleaning up. Values are numbers of places in the heap (`Val`), so whatever is in the hands of
+  Blood code while a script can run has to be on the stack or `held`. The library is in `lib_*`, `regex`, `letters`, `big`, `view` and `proxy`: a comment `/// js: PATH LENGTH` right above a function declares it, and
+  `perl bench/natives.pl > js/natives.blood` has to be run after that. The host is a trait (`Host`); work is counted in `Engine.fuel`. `js/run`: `leech-js run FILE`, `leech-js module FILE`.
+  Left out on purpose: `with`, octal numbers of old, `<!--`, and `eval` that sees the variables around it. Not there: `Intl`, `Temporal`, time zones (all is Greenwich), `\q{}` in patterns.
 - `main.blood`: `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
@@ -344,6 +349,9 @@ Of fonts: 17 variable ones from Google (Inter, Roboto Flex, Fraunces, Source Cod
 of Chromium's. 60,000 damaged fonts and as many damaged Brotli streams: no failures. The fonts for the tests are made by `bench/testfont.py`.
 Of CFF and CFF2: 9,000 letters of Source Serif 4, Source Sans 3 and Source Han Sans (plain and variable) at seven places on their axes against the outlines fontTools gives, both drawn here: 2 differ, by a tenth of the
 scale. Chromium levels the strokes of two of these fonts to whole pixels even with hinting off, and this does not. After that 60,000 more damaged fonts: no failures.
+
+Of JavaScript: of every twelfth test of test262 (`tc39/test262`, not kept here), 3,172 pass, 228 fail and 688 are left out: `Intl`, what is still being drafted and what is named above. Of what fails a good part is
+`with` and `eval`, the rest corners such as the order in which mistakes are noticed. The parser gave the same verdict as Node 26 on 4,648 of 4,651 files. 40,000 damaged scripts: no failures. Calls take about as long as in Node without its compiler, loops over numbers four times as long.
 
 Of the C interface, on this desktop: the shared library is 4.6 MB and needs only libc and libm. A page drawn from C came out
 byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (5.2 MB, 1.9 MB

@@ -1,0 +1,123 @@
+namespace leech.js.run
+
+priv fn say(line: str) needs { std.sys.Stdio } { try { let _ = std.sys.Stdio.write_out_or_broken_pipe("$line\n")? } catch { std.sys.IoError { .. } => {} } }
+
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(data) = move got else { return .None }
+    let text: Option<str> = try data.into_str()
+    text
+}
+
+/// The least a script needs of what is around it: a console, files next to each other, a clock that stands still unless asked, timers without waiting.
+pub struct Shell { turns: u64 = 88172645463325252, out: Vec<str> = [], timers: Vec<(f64, u32, leech.js.Val, Vec<leech.js.Val>)> = [], now: f64 = 0.0, count: u32 = 0 }
+
+impl leech.js.Host for Shell {
+    fn host_call(mut e: leech.js.Engine<Self>, id: u32, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+        match id - leech.js.HOST {
+            0 => { let line: str = ""; for k in 0..c.n { if k > 0 { line.push(" ") }; line.push(leech.js.shown(mut e, e.arg(c, k), 0)?) }; e.host.out.push(line) },
+            1 | 2 => {
+                let wait: f64 = leech.js.to_number(mut e, e.arg(c, 1))?
+                if !(wait > 0.0) { wait = 0.0 }
+                e.host.count += 1
+                let more: Vec<leech.js.Val> = [e.arg(c, k) for k in 2..std.num.max(2u64, c.n)]
+                let at: f64 = e.host.now + wait
+                e.host.timers.push((at, e.host.count, e.arg(c, 0), more))
+                return .Num(e.host.count.to_f64())
+            },
+            3 => { if e.arg(c, 0) is .Num(n) { e.host.timers = [t.clone() for t in e.host.timers if t.1.to_f64() != n] } },
+            _ => leech.js.clean(mut e),
+        }
+        .Undef
+    }
+    fn host_get(mut e: leech.js.Engine<Self>, id: u32, key: u32) -> Option<leech.js.Val> fails { leech.js.Halt } { let _ = (e.fuel, id, key); .None }
+    fn host_set(mut e: leech.js.Engine<Self>, id: u32, key: u32, v: leech.js.Val) -> bool fails { leech.js.Halt } { let _ = (e.fuel, id, key, v); false }
+    fn host_keys(mut e: leech.js.Engine<Self>, id: u32) -> Vec<u32> { let _ = (e.fuel, id); [] }
+    fn host_marks(mut e: leech.js.Engine<Self>, mut m: leech.js.Marker) { let list: Vec<leech.js.Val> = []; for t in e.host.timers { list.push(t.2); for v in t.3 { list.push(v) } }; e.heap.mark_all(mut m, list) }
+    fn host_says(mut e: leech.js.Engine<Self>, kind: str, text: str) { e.host.out.push("$kind: $text") }
+    fn host_file(mut e: leech.js.Engine<Self>, name: str, from: str) -> str {
+        let _ = e.fuel
+        if !name.starts_with(".") { return name.clone() }
+        let parts: Vec<str> = from.split("/")
+        let _ = try parts.pop()
+        for p in name.split("/") { if p == ".." { let _ = try parts.pop() } else if p != "." { parts.push(p.clone()) } }
+        std.text.join(parts, "/")
+    }
+    fn host_now(mut e: leech.js.Engine<Self>) -> f64 { 1766620800000.0 + e.host.now }
+    fn host_random(mut e: leech.js.Engine<Self>) -> f64 { let x: u64 = e.host.turns; x ^= x << 13; x ^= x >> 7; x ^= x << 17; e.host.turns = x; (x >> 11).to_f64() / 9007199254740992.0 }
+}
+
+/// What has been said goes out.
+priv fn tell(mut e: leech.js.Engine<Shell>) needs { std.sys.Stdio } { for line in std.mem.take(mut e.host.out) { say(line) } }
+
+/// Runs a script or module with all its timers, one after the other in the order they are due.
+priv fn run_file(paths: [str], module: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let e: leech.js.Engine<Shell> = leech.js.Engine.new(Shell {})
+    let g: u32 = e.global
+    let console: u32 = e.plain()
+    for name in ["log", "info", "warn", "error", "debug"] { let f: u32 = e.native(name, 0, leech.js.HOST, .Undef, .Undef, false); e.put_str(console, name, .Obj(f)) }
+    e.put_str(g, "console", .Obj(console))
+    for (name, id) in [("print", 0u32), ("setTimeout", 1), ("setInterval", 2), ("clearTimeout", 3), ("clearInterval", 3), ("gc", 4)] { let f: u32 = e.native(name, 1, leech.js.HOST + id, .Undef, .Undef, false); e.put_str(g, name, .Obj(f)) }
+    let ok: bool = go(mut e, paths, module) catch {
+        leech.js.Halt.Thrown(v) => { leech.js.report(mut e, v, "Uncaught "); false },
+        leech.js.Halt.Stopped => { say("stopped"); false },
+    }
+    tell(mut e)
+    if ok { 0 } else { 1 }
+}
+
+priv fn go(mut e: leech.js.Engine<Shell>, paths: [str], module: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { leech.js.Halt } {
+    // Those before the last are scripts that go first.
+    for k in 0..paths.len - 1 { let .Some(first) = text_of(paths[k]) else { say("${paths[k]}: cannot be read"); return false }; let _ = leech.js.run_script(mut e, paths[k], first)? }
+    let path: str = paths[paths.len - 1].clone()
+    let .Some(src) = text_of(path) else { say("$path: cannot be read"); return false }
+    if module || path.ends_with(".mjs") {
+        leech.js.add_module(mut e, path, src)?
+        fetch(mut e)?
+        let _ = leech.js.run_module(mut e, path)?
+    } else { let _ = leech.js.run_script(mut e, path, src)? }
+    loop {
+        leech.js.run_jobs(mut e)?
+        tell(mut e)
+        fetch(mut e)?
+        if leech.js.answer_imports(mut e)? { continue }
+        let first: u64 = 0
+        for k in 1..std.num.max(1u64, e.host.timers.len()) { let (a, b) = (e.host.timers[k].0, e.host.timers[first].0); if a < b { first = k } }
+        if e.host.timers.len() == 0 { return true }
+        let (at, _, f, args): (f64, u32, leech.js.Val, Vec<leech.js.Val>) = e.host.timers[first].clone()
+        let _ = try e.host.timers.remove(first)
+        e.host.now = at
+        let _ = leech.js.call(mut e, f, .Undef, args)?
+    }
+}
+
+/// Hands over the modules that are asked for, until nothing is left.
+priv fn fetch(mut e: leech.js.Engine<Shell>) needs { std.sys.Fs } fails { leech.js.Halt } {
+    loop {
+        let names: Vec<str> = leech.js.wanted_modules(e)
+        if names.len() == 0 { return }
+        for n in names { let got: Option<str> = text_of(n); if got is .Some(t) { leech.js.add_module(mut e, n, t)? } else { leech.js.miss_module(mut e, n) } }
+    }
+}
+
+/// Reads every file and says which are not JavaScript as this knows it. A name that ends in `.mjs` is a module.
+priv fn parse_all(paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let bad: u64 = 0
+    for path in paths {
+        let .Some(src) = text_of(path) else { say("$path: cannot be read"); bad += 1; continue }
+        let p: leech.js.Parser = leech.js.Parser.new()
+        let _ = leech.js.parse(mut p, src, path.ends_with(".mjs"))
+        if p.why != "" { say("$path:${p.why_line}: ${p.why}"); bad += 1 } else { say("$path: ok ${p.leaves.len()}") }
+    }
+    if bad > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let a: Vec<str> = std.os.args()
+        if a.len() >= 2 && a[0] == "parse" { return parse_all(a[1..]) }
+        if a.len() >= 2 && a[0] is "run" | "module" { return run_file(a[1..], a[0] == "module") }
+        std.sys.Stdio.eprintln("usage: leech-js parse FILE.. | run FIRST.. FILE")
+        2
+    }
+}

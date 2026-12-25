@@ -1,0 +1,870 @@
+namespace leech.js
+
+/// A value. Texts, symbols, big numbers and objects are numbers of places in the `Heap`.
+/// `Cell` is only found among the variables of a function: one that others hold on to as well.
+/// `Hole` is what a place holds that has no value yet: a variable before its `let`, a gap in an array.
+@derive(Copy, Eq)
+pub enum Val { Undef, Null, Hole, Bool(bool), Num(f64), Str(u32), Sym(u32), Big(u32), Obj(u32), Cell(u32) }
+
+/// The name of a property: a number up to 2^31, or with the first bit set a text (`ATOM`) or a symbol (`SYMBOL`).
+pub const ATOM: u32 = 0x80000000
+pub const SYMBOL: u32 = 0xC0000000
+pub const NO_KEY: u32 = 0xFFFFFFFF
+pub const NOTHING: u32 = 0xFFFFFFFF
+
+pub fn is_index(key: u32) -> bool { key < ATOM }
+pub fn is_symbol(key: u32) -> bool { key >= SYMBOL }
+
+/// What may be done with a property.
+pub const WRITE: u8 = 1
+pub const LIST: u8 = 2
+pub const CHANGE: u8 = 4
+pub const ALL: u8 = 7
+/// It is a pair of functions, in its place and the one after it.
+pub const PAIR: u8 = 8
+
+/// A text: one byte or two for each unit, or two texts that were put together and not written out yet.
+pub struct Text {
+    pub narrow: Vec<u8> = [],
+    pub wide: Vec<u16> = [],
+    pub left: u32 = NOTHING,
+    pub right: u32 = NOTHING,
+    pub len: u32 = 0,
+    pub key: u32 = NO_KEY,
+    pub mark: bool = false,
+    pub used: bool = false,
+}
+
+/// How the properties of many objects are laid out: the one before it, and one property more.
+pub struct Shape {
+    pub parent: u32 = NOTHING,
+    pub key: u32 = NO_KEY,
+    pub flags: u8 = 0,
+    pub slot: u32 = 0,
+    /// How many places and how many properties there are.
+    pub slots: u32 = 0,
+    pub count: u32 = 0,
+    pub next: Vec<(u32, u8, u32)> = [],
+    /// Where each property is, once someone asked for one of many.
+    pub table: Map<u32, u32> = Map.new(),
+}
+
+/// The properties of an object that has a layout of its own: many of them, or some taken away.
+pub struct Dict {
+    pub at: Map<u32, u32> = Map.new(),
+    pub keys: Vec<u32> = [],
+    pub flags: Vec<u8> = [],
+    pub slots: Vec<u32> = [],
+    pub gone: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Free, Plain, Array, Closure, Func, Error, Boxed, Date, Regex, Map, Set, WeakMap, WeakSet, WeakRef, Promise, Generator, Iterator, Arguments, Buffer, View, Proxy, Host }
+
+pub struct Thing {
+    pub kind: Kind = .Free,
+    pub mark: bool = false,
+    /// No properties may be added.
+    pub shut: bool = false,
+    /// The items may not be changed, or not taken away.
+    pub frozen: bool = false,
+    pub sealed: bool = false,
+    /// The `length` of an array cannot change.
+    pub fixed: bool = false,
+    /// A function whose `name`, `length` and `prototype` are not there yet: they are made when someone looks.
+    pub green: bool = false,
+    /// The host has properties for it that are not among these: it is asked every time.
+    pub hooked: bool = false,
+    pub shape: u32 = 0,
+    pub dict: u32 = NOTHING,
+    pub proto: u32 = NOTHING,
+    pub slots: Vec<Val> = [],
+    /// What is under 0, 1, 2 and so on, with gaps as `Hole`. For a function in JavaScript: the cells it holds on to.
+    pub items: Vec<Val> = [],
+    /// Others have it as their prototype, so a change of its layout counts in `Heap.turns`.
+    pub above: bool = false,
+    /// The length of an array, which can be more than there are items; the code of a function.
+    pub len: u32 = 0,
+    /// The place of what else belongs to it, in `Heap.more`.
+    pub more: u32 = NOTHING,
+}
+
+/// What belongs to an object of a special kind.
+pub enum More {
+    None,
+    /// What only some functions have: the object `super` starts from, and the fields of a class: name, function and kind in turn.
+    Closure { home: u32, fields: Vec<Val> },
+    /// A function in Blood, by number, with a value or two it was made with.
+    Native { id: u32, a: Val, b: Val, maker: bool },
+    Bound { to: u32, this: Val, args: Vec<Val> },
+    Value(Val),
+    Number(f64),
+    /// The place in `Heap.tables`.
+    Table(u32),
+    Regex { source: u32, flags: u32, code: u32 },
+    Promise { state: u8, value: Val, then: Vec<Reaction>, seen: bool },
+    /// The place in `Heap.paused`.
+    Generator(u32),
+    /// A place in something that is gone over: kind of answer, how far, and what.
+    Iterator { over: Val, at: f64, how: u8 },
+    /// The place in `Heap.bytes`.
+    Bytes(u32),
+    View { buffer: u32, from: u64, len: u64, kind: u8, tracks: bool },
+    Proxy { target: Val, handler: Val, calls: bool },
+    Host { a: u32, b: u32 },
+}
+
+/// What waits for a promise: what to call, and whose promise the answer goes to.
+@derive(Copy)
+pub struct Reaction { pub done: Val, pub failed: Val, pub to: Val, pub kind: u8 }
+
+/// A function that stopped half way, with all it had.
+pub struct Paused {
+    /// 0 not started, 1 waiting at a `yield`, 2 running, 3 done.
+    pub state: u8 = 0,
+    pub func: u32 = NOTHING,
+    /// Its parameters have been read. What goes wrong before that is for whoever called.
+    pub begun: bool = false,
+    /// It waits in a `yield*`, which hears of a `throw` itself.
+    pub passes: bool = false,
+    pub at: u64 = 0,
+    pub values: Vec<Val> = [],
+    pub this: Val = .Undef,
+    pub target: Val = .Undef,
+    pub tries: Vec<(u64, u64)> = [],
+    pub args: Vec<Val> = [],
+    /// The promise of an async function, and what waits for an async generator.
+    pub promise: Val = .Undef,
+    pub queue: Vec<(u8, Val, Val)> = [],
+}
+
+/// The entries of a `Map` or `Set` in the order they came, and where each is.
+pub struct Table {
+    pub keys: Vec<Val> = [],
+    pub values: Vec<Val> = [],
+    pub hashes: Vec<u64> = [],
+    /// The first entry of each bucket, and for each entry the next one in its bucket.
+    pub first: Vec<u32> = [],
+    pub after: Vec<u32> = [],
+    /// The number of each entry since the start, once gaps have been closed: whoever goes over the table remembers a number.
+    pub serials: Vec<u64> = [],
+    pub packed: bool = false,
+    pub next: u64 = 0,
+    pub count: u64 = 0,
+}
+
+/// `known`: from `Symbol.for`. `inner`: a `#x` of a class, which nobody gets to see.
+pub struct SymbolText { pub text: Val = .Undef, pub known: bool = false, pub inner: bool = false }
+
+pub struct Heap {
+    pub texts: Vec<Text> = [],
+    pub things: Vec<Thing> = [],
+    pub shapes: Vec<Shape> = [],
+    pub dicts: Vec<Dict> = [],
+    pub more: Vec<More> = [],
+    pub tables: Vec<Table> = [],
+    pub bytes: Vec<Vec<u8>> = [],
+    pub paused: Vec<Paused> = [],
+    pub cells: Vec<Val> = [],
+    pub bigs: Vec<std.bigint.BigInt> = [],
+    pub symbols: Vec<SymbolText> = [],
+    /// The texts that name properties, and a table by their hash.
+    pub names: Vec<u32> = [],
+    buckets: Vec<u32> = [],
+    /// Texts of one unit, made once.
+    ones: Vec<u32> = [],
+    free_texts: Vec<u32> = [],
+    free_things: Vec<u32> = [],
+    free_dicts: Vec<u32> = [],
+    free_more: Vec<u32> = [],
+    free_tables: Vec<u32> = [],
+    free_bytes: Vec<u32> = [],
+    free_paused: Vec<u32> = [],
+    free_cells: Vec<u32> = [],
+    free_bigs: Vec<u32> = [],
+    cell_marks: Vec<bool> = [],
+    big_marks: Vec<bool> = [],
+    /// What has been made since the last time everything was gone over, in bytes about, and how much there may be.
+    /// The units of the text that was searched last, so that going on in a long one does not write it out again.
+    pub lent: u32 = NOTHING,
+    pub lent_units: Vec<u16> = [],
+    pub fresh: u64 = 0,
+    pub limit: u64 = 16_000_000,
+    /// Cleans up whenever it can, to find what is not held on to.
+    pub often: bool = false,
+    /// What was made by a function in Blood that is still at work, which nothing else may point at yet.
+    pub born: Vec<Val> = [],
+    pub watched: bool = false,
+    /// Goes up when the layout of a prototype changes, and with it all that is remembered about where things are found.
+    pub turns: u32 = 1,
+    /// The empty shape for each prototype, so that a shape says which one it is.
+    pub roots: Map<u32, u32> = Map.new(),
+}
+
+
+pub fn Heap.new() -> Heap {
+    let h: Heap = Heap {}
+    h.shapes.push(Shape {})
+    h.buckets = Vec.filled<u32>(1024, NOTHING)
+    for c in 0..256u32 { let id: u32 = h.text_in(Text { narrow: [c.to_u8()], len: 1 }); h.ones.push(id) }
+    h
+}
+
+// ── texts ──────────────────────────────────────────────────────────────────────────────────
+
+pub fn Heap.text_in(mut h: Heap, move t: Text) -> u32 {
+    h.fresh += 80 + t.narrow.len() + 2 * t.wide.len()
+    t.used = true
+    let id: u32 = NOTHING
+    let old: Option<u32> = try h.free_texts.pop()
+    if old is .Some(k) { id = k; h.texts[k.to_u64()] = move t } else { h.texts.push(move t); id = (h.texts.len() - 1).to_u32() }
+    if h.watched { h.born.push(.Str(id)) }
+    id
+}
+
+/// A text from Blood, which is UTF-8.
+pub fn Heap.text(mut h: Heap, s: str) -> Val {
+    let plain: bool = true
+    let b: [u8] = s
+    for x in b { if x >= 0x80 { plain = false } }
+    if !plain { return h.text_of(name_units(s)) }
+    if b.len == 1 { return .Str(h.ones[b[0].to_u64()]) }
+    .Str(h.text_in(Text { len: b.len.to_u32(), narrow: b.to_vec() }))
+}
+
+/// A text of units, kept in bytes when they all fit.
+pub fn Heap.text_of(mut h: Heap, u: [u16]) -> Val {
+    let small: bool = true
+    for x in u { if x > 255 { small = false; break } }
+    if !small { return .Str(h.text_in(Text { len: u.len.to_u32(), wide: u.to_vec() })) }
+    if u.len == 1 { return .Str(h.ones[u[0].to_u64()]) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(u.len)
+    for x in u { out.push(x.to_u8()) }
+    .Str(h.text_in(Text { len: u.len.to_u32(), narrow: move out }))
+}
+
+pub fn Heap.text_len(h: Heap, id: u32) -> u64 { h.texts[id.to_u64()].len.to_u64() }
+
+/// Two texts after each other. Long ones are only written out when someone looks at them.
+pub fn Heap.join(mut h: Heap, a: u32, b: u32) -> Option<u32> {
+    let (m, n): (u64, u64) = (h.text_len(a), h.text_len(b))
+    if m == 0 { return .Some(b) }
+    if n == 0 { return .Some(a) }
+    if m + n > 0x1FFFFFFF { return .None }
+    if m + n > 40 { return .Some(h.text_in(Text { left: a, right: b, len: (m + n).to_u32() })) }
+    let out: Vec<u16> = Vec.with_capacity<u16>(m + n)
+    h.units_into(a, mut out)
+    h.units_into(b, mut out)
+    let .Str(id) = h.text_of(out) else { return .None }
+    .Some(id)
+}
+
+/// Writes out a text that is made of parts.
+pub fn Heap.settle(mut h: Heap, id: u32) {
+    if h.texts[id.to_u64()].left == NOTHING { return }
+    let len: u64 = h.text_len(id)
+    let narrow: bool = true
+    let parts: Vec<u32> = []
+    let todo: Vec<u32> = [id]
+    loop {
+        let next: Option<u32> = try todo.pop()
+        let .Some(k) = next else { break }
+        let t: view Text = h.texts[k.to_u64()]
+        if t.left != NOTHING { todo.push(t.right); todo.push(t.left); continue }
+        if t.wide.len() > 0 { narrow = false }
+        parts.push(k)
+    }
+    let (thin, wide): (Vec<u8>, Vec<u16>) = ([], [])
+    if narrow { thin.reserve(len) } else { wide.reserve(len) }
+    for k in parts {
+        let t: view Text = h.texts[k.to_u64()]
+        if narrow { for x in t.narrow { thin.push(x) } } else if t.wide.len() > 0 { for x in t.wide { wide.push(x) } } else { for x in t.narrow { wide.push(x.to_u16()) } }
+    }
+    h.fresh += len
+    let t: Text = Text { narrow: move thin, wide: move wide, len: len.to_u32(), used: true, key: h.texts[id.to_u64()].key }
+    h.texts[id.to_u64()] = move t
+}
+
+/// The unit at `i` of a text that has been settled.
+@inline
+pub fn Heap.unit(h: Heap, id: u32, i: u64) -> u16 { let t: view Text = h.texts[id.to_u64()]; if t.wide.len() > 0 { t.wide[i] } else { t.narrow[i].to_u16() } }
+
+pub fn Heap.units_into(mut h: Heap, id: u32, mut out: Vec<u16>) {
+    h.settle(id)
+    let t: view Text = h.texts[id.to_u64()]
+    if t.wide.len() > 0 { for x in t.wide { out.push(x) } } else { for x in t.narrow { out.push(x.to_u16()) } }
+}
+
+pub fn Heap.units(mut h: Heap, id: u32) -> Vec<u16> { let out: Vec<u16> = Vec.with_capacity<u16>(h.text_len(id)); h.units_into(id, mut out); out }
+
+/// The units of a text, to be brought back with `give_back`.
+pub fn Heap.lend(mut h: Heap, id: u32) -> Vec<u16> {
+    if h.lent != id { return h.units(id) }
+    h.lent = NOTHING
+    std.mem.take(mut h.lent_units)
+}
+
+pub fn Heap.give_back(mut h: Heap, id: u32, move u: Vec<u16>) { if u.len() > 64 { h.lent = id; h.lent_units = move u } }
+
+/// A part of a text, from one unit up to another.
+pub fn Heap.part(mut h: Heap, id: u32, from: u64, to: u64) -> Val {
+    if from == 0 && to == h.text_len(id) { return .Str(id) }
+    h.settle(id)
+    if to <= from { return h.text("") }
+    if h.texts[id.to_u64()].wide.len() == 0 {
+        if to == from + 1 { return .Str(h.ones[h.texts[id.to_u64()].narrow[from].to_u64()]) }
+        let bit: Vec<u8> = h.texts[id.to_u64()].narrow[from..to].to_vec()
+        return .Str(h.text_in(Text { len: (to - from).to_u32(), narrow: move bit }))
+    }
+    let bit: Vec<u16> = h.texts[id.to_u64()].wide[from..to].to_vec()
+    h.text_of(bit)
+}
+
+/// A text as Blood has it. Half a pair becomes the sign for what cannot be read.
+pub fn Heap.str_of(mut h: Heap, id: u32) -> str {
+    h.settle(id)
+    let t: view Text = h.texts[id.to_u64()]
+    if t.wide.len() > 0 { return units_text(t.wide) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for x in t.narrow { push_utf8(mut out, x.to_u32()) }
+    out.into_str_lossy()
+}
+
+/// Which of two texts comes first, by their units: below, at or above zero.
+pub fn Heap.order(mut h: Heap, a: u32, b: u32) -> i32 {
+    if a == b { return 0 }
+    h.settle(a)
+    h.settle(b)
+    let (m, n): (u64, u64) = (h.text_len(a), h.text_len(b))
+    for i in 0..std.num.min(m, n) { let (x, y): (u16, u16) = (h.unit(a, i), h.unit(b, i)); if x != y { return if x < y { -1 } else { 1 } } }
+    if m == n { 0 } else if m < n { -1 } else { 1 }
+}
+
+pub fn Heap.same_text(mut h: Heap, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    if h.texts[a.to_u64()].len != h.texts[b.to_u64()].len { return false }
+    let (x, y): (u32, u32) = (h.texts[a.to_u64()].key, h.texts[b.to_u64()].key)
+    if x != NO_KEY && y != NO_KEY { return x == y }
+    h.order(a, b) == 0
+}
+
+@overflow(wrap)
+fn hash_text(t: Text) -> u32 {
+    let x: u32 = 2166136261
+    for c in t.narrow { x = (x ^ c.to_u32()) * 16777619 }
+    for c in t.wide { x = (x ^ c.to_u32()) * 16777619 }
+    x ^ (x >> 15)
+}
+
+// ── names of properties ────────────────────────────────────────────────────────────────────
+
+/// The number a text stands for as the name of a property: `"12"` but not `"012"`.
+pub fn index_in(t: Text) -> Option<u32> {
+    let n: u64 = t.narrow.len()
+    if n == 0 || n > 10 || (n > 1 && t.narrow[0] == '0') { return .None }
+    let out: u64 = 0
+    for b in t.narrow { if !is_digit(b) { return .None }; out = out * 10 + (b - '0').to_u64() }
+    if out < 0x80000000 { .Some(out.to_u32()) } else { .None }
+}
+
+pub fn Heap.key_of_text(mut h: Heap, id: u32) -> u32 {
+    let known: u32 = h.texts[id.to_u64()].key
+    if known != NO_KEY { return known }
+    h.settle(id)
+    if index_in(h.texts[id.to_u64()]) is .Some(i) { h.texts[id.to_u64()].key = i; return i }
+    let hash: u32 = hash_text(h.texts[id.to_u64()])
+    let mask: u64 = h.buckets.len() - 1
+    let at: u64 = hash.to_u64() & mask
+    loop {
+        let one: u32 = h.buckets[at]
+        if one == NOTHING { break }
+        let other: u32 = h.names[one.to_u64()]
+        if h.texts[other.to_u64()].len == h.texts[id.to_u64()].len && h.order(other, id) == 0 { h.texts[id.to_u64()].key = ATOM | one; return ATOM | one }
+        at = (at + 1) & mask
+    }
+    let made: u32 = h.names.len().to_u32()
+    h.names.push(id)
+    h.buckets[at] = made
+    h.texts[id.to_u64()].key = ATOM | made
+    if h.names.len() * 2 > h.buckets.len() {
+        let all: Vec<u32> = Vec.filled<u32>(h.buckets.len() * 2, NOTHING)
+        for k in 0..h.names.len() {
+            let i: u64 = hash_text(h.texts[h.names[k].to_u64()]).to_u64() & (all.len() - 1)
+            while all[i] != NOTHING { i = (i + 1) & (all.len() - 1) }
+            all[i] = k.to_u32()
+        }
+        h.buckets = move all
+    }
+    ATOM | made
+}
+
+pub fn Heap.key(mut h: Heap, s: str) -> u32 { let .Str(id) = h.text(s) else { return NO_KEY }; h.key_of_text(id) }
+
+/// A name as a value: a text or a symbol.
+pub fn Heap.key_value(mut h: Heap, key: u32) -> Val {
+    if is_symbol(key) { return .Sym(key & 0x3FFFFFFF) }
+    if key >= ATOM { return .Str(h.names[(key & 0x3FFFFFFF).to_u64()]) }
+    h.text("$key")
+}
+
+pub fn Heap.symbol(mut h: Heap, text: Val, known: bool) -> u32 { h.symbols.push(SymbolText { text, known, inner: false }); (h.symbols.len() - 1).to_u32() }
+
+// ── objects ────────────────────────────────────────────────────────────────────────────────
+
+pub fn Heap.add(mut h: Heap, move t: Thing) -> u32 {
+    h.fresh += 160 + 16 * (t.slots.len() + t.items.len())
+    let id: u32 = NOTHING
+    let old: Option<u32> = try h.free_things.pop()
+    if old is .Some(k) { id = k; h.things[k.to_u64()] = move t } else { h.things.push(move t); id = (h.things.len() - 1).to_u32() }
+    if h.watched { h.born.push(.Obj(id)) }
+    id
+}
+
+pub fn Heap.add_more(mut h: Heap, move m: More) -> u32 {
+    h.fresh += 100
+    let old: Option<u32> = try h.free_more.pop()
+    if old is .Some(k) { h.more[k.to_u64()] = move m; return k }
+    h.more.push(move m)
+    (h.more.len() - 1).to_u32()
+}
+
+pub fn Heap.add_table(mut h: Heap, move t: Table) -> u32 {
+    let old: Option<u32> = try h.free_tables.pop()
+    let k: u32 = old ?? h.tables.len().to_u32()
+    if old is .Some(_) { h.tables[k.to_u64()] = move t } else { h.tables.push(move t) }
+    h.add_more(.Table(k))
+}
+
+pub fn Heap.add_bytes(mut h: Heap, move b: Vec<u8>) -> u32 {
+    h.fresh += b.len()
+    let old: Option<u32> = try h.free_bytes.pop()
+    let k: u32 = old ?? h.bytes.len().to_u32()
+    if old is .Some(_) { h.bytes[k.to_u64()] = move b } else { h.bytes.push(move b) }
+    h.add_more(.Bytes(k))
+}
+
+pub fn Heap.add_paused(mut h: Heap, move p: Paused) -> u32 {
+    let old: Option<u32> = try h.free_paused.pop()
+    let k: u32 = old ?? h.paused.len().to_u32()
+    if old is .Some(_) { h.paused[k.to_u64()] = move p } else { h.paused.push(move p) }
+    h.add_more(.Generator(k))
+}
+
+/// Where the table, the bytes or the paused function of an object are.
+@inline
+pub fn Heap.pool(h: Heap, id: u32) -> u64 { match h.more[h.things[id.to_u64()].more.to_u64()] { .Table(k) | .Bytes(k) | .Generator(k) => k.to_u64(), _ => NOTHING.to_u64() } }
+
+pub fn Heap.cell(mut h: Heap, v: Val) -> u32 {
+    h.fresh += 17
+    let old: Option<u32> = try h.free_cells.pop()
+    if old is .Some(k) { h.cells[k.to_u64()] = v; return k }
+    h.cells.push(v)
+    (h.cells.len() - 1).to_u32()
+}
+
+pub fn Heap.big(mut h: Heap, move b: std.bigint.BigInt) -> Val {
+    h.fresh += 48 + std.bigint.BigInt.bit_len(b) / 8
+    let id: u32 = NOTHING
+    let old: Option<u32> = try h.free_bigs.pop()
+    if old is .Some(k) { id = k; h.bigs[k.to_u64()] = move b } else { h.bigs.push(move b); id = (h.bigs.len() - 1).to_u32() }
+    if h.watched { h.born.push(.Big(id)) }
+    .Big(id)
+}
+
+/// Where the property `key` is in a shape: its place among the values and what may be done with it.
+pub fn Heap.find_in_shape(mut h: Heap, shape: u32, key: u32) -> Option<(u32, u8)> {
+    let s: view Shape = h.shapes[shape.to_u64()]
+    if s.count <= 8 || s.table.len() == 0 {
+        let at: u32 = shape
+        let steps: u32 = 0
+        loop {
+            let one: view Shape = h.shapes[at.to_u64()]
+            if one.count == 0 { return .None }
+            if one.key == key { return .Some((one.slot, one.flags)) }
+            at = one.parent
+            steps += 1
+            if steps > 8 { break }
+        }
+        // There are many, so from now on there is a table.
+        let table: Map<u32, u32> = Map.new()
+        let k: u32 = shape
+        while h.shapes[k.to_u64()].count > 0 { table.insert(h.shapes[k.to_u64()].key, k); k = h.shapes[k.to_u64()].parent }
+        h.shapes[shape.to_u64()].table = move table
+    }
+    let k: u32 = h.shapes[shape.to_u64()].table.get(key) ?? NOTHING
+    if k == NOTHING { .None } else { .Some((h.shapes[k.to_u64()].slot, h.shapes[k.to_u64()].flags)) }
+}
+
+/// An empty object with a prototype.
+pub fn Heap.object(mut h: Heap, proto: u32) -> u32 { h.thing(.Plain, proto) }
+
+pub fn Heap.thing(mut h: Heap, kind: Kind, proto: u32) -> u32 {
+    let shape: u32 = h.root_of(proto)
+    h.add(Thing { kind, proto, shape })
+}
+
+pub fn Heap.root_of(mut h: Heap, proto: u32) -> u32 {
+    let known: u32 = h.roots.get(proto) ?? NOTHING
+    if known != NOTHING { return known }
+    h.shapes.push(Shape {})
+    let made: u32 = (h.shapes.len() - 1).to_u32()
+    h.roots.insert(proto, made)
+    if proto != NOTHING { h.things[proto.to_u64()].above = true }
+    made
+}
+
+/// Gives an object another prototype.
+pub fn Heap.set_proto(mut h: Heap, id: u32, proto: u32) {
+    if h.things[id.to_u64()].shape != 0 && h.shapes[h.things[id.to_u64()].shape.to_u64()].count == 0 { h.things[id.to_u64()].shape = h.root_of(proto) } else { let _ = h.loosen(id) }
+    h.things[id.to_u64()].proto = proto
+    if proto != NOTHING { h.things[proto.to_u64()].above = true }
+    if h.things[id.to_u64()].above { h.turns += 1 }
+}
+
+/// The shape that has one property more.
+pub fn Heap.shape_with(mut h: Heap, shape: u32, key: u32, flags: u8) -> u32 {
+    for one in h.shapes[shape.to_u64()].next { if one.0 == key && one.1 == flags { return one.2 } }
+    let (slots, count): (u32, u32) = (h.shapes[shape.to_u64()].slots, h.shapes[shape.to_u64()].count)
+    h.shapes.push(Shape { parent: shape, key, flags, slot: slots, slots: slots + (if flags & PAIR != 0 { 2 } else { 1 }), count: count + 1 })
+    let made: u32 = (h.shapes.len() - 1).to_u32()
+    h.shapes[shape.to_u64()].next.push((key, flags, made))
+    made
+}
+
+/// Where an object itself has `key`, which is not one of its items.
+@inline
+pub fn Heap.find(mut h: Heap, id: u32, key: u32) -> Option<(u32, u8)> {
+    let dict: u32 = h.things[id.to_u64()].dict
+    if dict == NOTHING { let shape: u32 = h.things[id.to_u64()].shape; if shape == 0 { return .None }; return h.find_in_shape(shape, key) }
+    let d: view Dict = h.dicts[dict.to_u64()]
+    let k: u32 = d.at.get(key) ?? NOTHING
+    if k == NOTHING { .None } else { .Some((d.slots[k.to_u64()], d.flags[k.to_u64()])) }
+}
+
+/// Gives an object a layout of its own.
+pub fn Heap.loosen(mut h: Heap, id: u32) -> u64 {
+    let old: u32 = h.things[id.to_u64()].dict
+    if old != NOTHING { return old.to_u64() }
+    let out: Dict = Dict {}
+    let list: Vec<u32> = []
+    let k: u32 = h.things[id.to_u64()].shape
+    while h.shapes[k.to_u64()].count > 0 { list.push(k); k = h.shapes[k.to_u64()].parent }
+    list.reverse()
+    for k in list { let s: view Shape = h.shapes[k.to_u64()]; out.at.insert(s.key, out.keys.len().to_u32()); out.keys.push(s.key); out.flags.push(s.flags); out.slots.push(s.slot) }
+    h.fresh += 100 + 24 * out.keys.len()
+    let made: u32 = NOTHING
+    let free: Option<u32> = try h.free_dicts.pop()
+    if free is .Some(k) { made = k; h.dicts[k.to_u64()] = move out } else { h.dicts.push(move out); made = (h.dicts.len() - 1).to_u32() }
+    h.things[id.to_u64()].dict = made
+    h.things[id.to_u64()].shape = 0
+    made.to_u64()
+}
+
+/// Adds a property that is not there yet. For a pair `b` is the second function.
+pub fn Heap.put_new(mut h: Heap, id: u32, key: u32, flags: u8, a: Val, b: Val) {
+    h.fresh += 16
+    let i: u64 = id.to_u64()
+    if h.things[i].above { h.turns += 1 }
+    if h.things[i].dict == NOTHING && h.shapes[h.things[i].shape.to_u64()].count >= 128 { let _ = h.loosen(id) }
+    if h.things[i].dict == NOTHING {
+        let shape: u32 = h.things[i].shape
+        h.things[i].shape = h.shape_with(shape, key, flags)
+    } else {
+        let slot: u32 = h.things[i].slots.len().to_u32()
+        let d: u64 = h.things[i].dict.to_u64()
+        let k: u32 = h.dicts[d].keys.len().to_u32()
+        h.dicts[d].at.insert(key, k)
+        h.dicts[d].keys.push(key)
+        h.dicts[d].flags.push(flags)
+        h.dicts[d].slots.push(slot)
+    }
+    h.things[i].slots.push(a)
+    if flags & PAIR != 0 { h.things[i].slots.push(b) }
+}
+
+/// Changes what may be done with a property that is there, and what it holds.
+pub fn Heap.put_over(mut h: Heap, id: u32, key: u32, flags: u8, a: Val, b: Val) {
+    let .Some((slot, old)) = h.find(id, key) else { h.put_new(id, key, flags, a, b); return }
+    let i: u64 = id.to_u64()
+    if old != flags {
+        if h.things[i].above { h.turns += 1 }
+        let d: u64 = h.loosen(id)
+        let k: u32 = h.dicts[d].at.get(key) ?? NOTHING
+        if k == NOTHING { return }
+        h.dicts[d].flags[k.to_u64()] = flags
+        if flags & PAIR != 0 && old & PAIR == 0 {
+            // It needs two places now.
+            slot = h.things[i].slots.len().to_u32()
+            h.dicts[d].slots[k.to_u64()] = slot
+            h.things[i].slots.push(.Undef)
+            h.things[i].slots.push(.Undef)
+        }
+    }
+    h.things[i].slots[slot.to_u64()] = a
+    if flags & PAIR != 0 { h.things[i].slots[slot.to_u64() + 1] = b }
+}
+
+pub fn Heap.take_away(mut h: Heap, id: u32, key: u32) {
+    let .Some((slot, _)) = h.find(id, key) else { return }
+    if h.things[id.to_u64()].above { h.turns += 1 }
+    let d: u64 = h.loosen(id)
+    h.things[id.to_u64()].slots[slot.to_u64()] = .Undef
+    let k: u32 = h.dicts[d].at.get(key) ?? NOTHING
+    if k == NOTHING { return }
+    let _ = h.dicts[d].at.remove(key)
+    h.dicts[d].keys[k.to_u64()] = NO_KEY
+    h.dicts[d].gone += 1
+    if h.dicts[d].gone < 32 || h.dicts[d].gone * 2 < h.dicts[d].keys.len() { return }
+    // More than half of it is gaps: put it together again.
+    let old: Vec<Val> = std.mem.take(mut h.things[id.to_u64()].slots)
+    let (out, slots): (Dict, Vec<Val>) = (Dict {}, [])
+    for k in 0..h.dicts[d].keys.len() {
+        let one: u32 = h.dicts[d].keys[k]
+        if one == NO_KEY { continue }
+        out.at.insert(one, out.keys.len().to_u32())
+        out.keys.push(one)
+        out.flags.push(h.dicts[d].flags[k])
+        out.slots.push(slots.len().to_u32())
+        let from: u64 = h.dicts[d].slots[k].to_u64()
+        slots.push(old[from])
+        if h.dicts[d].flags[k] & PAIR != 0 { slots.push(old[from + 1]) }
+    }
+    h.dicts[d] = move out
+    h.things[id.to_u64()].slots = move slots
+}
+
+/// The names of an object's own properties as the language orders them: numbers, texts, symbols. Its items come with them.
+pub fn Heap.own_keys(mut h: Heap, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let one: view Thing = h.things[id.to_u64()]
+    if one.kind != .Closure { for k in 0..one.items.len() { if one.items[k] != .Hole { out.push(k.to_u32()) } } }
+    let all: Vec<u32> = []
+    if one.dict != NOTHING { for k in h.dicts[one.dict.to_u64()].keys { if k != NO_KEY { all.push(k) } } } else {
+        let k: u32 = one.shape
+        while h.shapes[k.to_u64()].count > 0 { all.push(h.shapes[k.to_u64()].key); k = h.shapes[k.to_u64()].parent }
+        all.reverse()
+    }
+    let numbers: Vec<u32> = []
+    for k in all { if is_index(k) { numbers.push(k) } }
+    if numbers.len() > 0 { for k in numbers { out.push(k) }; out.sort() }
+    for k in all { if !is_index(k) && !is_symbol(k) { out.push(k) } }
+    for k in all { if is_symbol(k) && !h.symbols[(k & 0x3FFFFFFF).to_u64()].inner { out.push(k) } }
+    out
+}
+
+// ── what is still in use ───────────────────────────────────────────────────────────────────
+
+/// Marks go from what is in use to all it holds; `todo` are objects whose turn is still to come.
+pub struct Marker { pub todo: Vec<u32> = [], pub cells: Vec<u32> = [] }
+
+pub fn Heap.mark(mut h: Heap, mut m: Marker, v: Val) {
+    match v {
+        .Obj(id) => { if id != NOTHING && !h.things[id.to_u64()].mark { h.things[id.to_u64()].mark = true; m.todo.push(id) } },
+        .Str(id) => h.mark_text(id),
+        .Big(id) => h.big_marks[id.to_u64()] = true,
+        .Cell(id) => h.mark_cell(mut m, id),
+        _ => {},
+    }
+}
+
+fn Heap.mark_text(mut h: Heap, id: u32) {
+    if h.texts[id.to_u64()].mark { return }
+    h.texts[id.to_u64()].mark = true
+    if h.texts[id.to_u64()].left == NOTHING { return }
+    let todo: Vec<u32> = [id]
+    loop {
+        let next: Option<u32> = try todo.pop()
+        let .Some(k) = next else { return }
+        for x in [h.texts[k.to_u64()].left, h.texts[k.to_u64()].right] { if x != NOTHING && !h.texts[x.to_u64()].mark { h.texts[x.to_u64()].mark = true; if h.texts[x.to_u64()].left != NOTHING { todo.push(x) } } }
+    }
+}
+
+pub fn Heap.mark_cell(mut h: Heap, mut m: Marker, id: u32) { if !h.cell_marks[id.to_u64()] { h.cell_marks[id.to_u64()] = true; m.cells.push(id) } }
+
+/// Before the first mark.
+/// Marks a piece of the stack.
+pub fn Heap.mark_all(mut h: Heap, mut m: Marker, list: [Val]) { for v in list { h.mark(mut m, v) } }
+
+pub fn Heap.start_marks(mut h: Heap, mut m: Marker) {
+    h.cell_marks = Vec.filled<bool>(h.cells.len(), false)
+    h.big_marks = Vec.filled<bool>(h.bigs.len(), false)
+    for k in 0..h.names.len() { let id: u32 = h.names[k]; h.mark_text(id) }
+    for k in 0..h.ones.len() { let id: u32 = h.ones[k]; h.mark_text(id) }
+    for k in 0..h.symbols.len() { let v: Val = h.symbols[k].text; h.mark(mut m, v) }
+    for k in 0..h.born.len() { let v: Val = h.born[k]; h.mark(mut m, v) }
+}
+
+/// Follows everything until nothing new is found. What a weak map holds counts only when its key is in use.
+pub fn Heap.follow(mut h: Heap, mut m: Marker) {
+    let weak: Vec<u32> = []
+    loop {
+        loop {
+            let cell: Option<u32> = try m.cells.pop()
+            if cell is .Some(c) { let v: Val = h.cells[c.to_u64()]; h.mark(mut m, v); continue }
+            let next: Option<u32> = try m.todo.pop()
+            let .Some(id) = next else { break }
+            let proto: u32 = h.things[id.to_u64()].proto
+            h.mark(mut m, .Obj(proto))
+            for k in 0..h.things[id.to_u64()].slots.len() { let v: Val = h.things[id.to_u64()].slots[k]; h.mark(mut m, v) }
+            for k in 0..h.things[id.to_u64()].items.len() { let v: Val = h.things[id.to_u64()].items[k]; h.mark(mut m, v) }
+            if h.things[id.to_u64()].kind is .WeakMap { weak.push(id) }
+            let more: u32 = h.things[id.to_u64()].more
+            if more != NOTHING && !(h.things[id.to_u64()].kind is .WeakMap | .WeakSet | .WeakRef) {
+                // Taken out for a moment, so that the heap can be written to.
+                let one: More = std.mem.replace(mut h.more[more.to_u64()], .None)
+                h.mark_more(mut m, one)
+                h.more[more.to_u64()] = move one
+            }
+        }
+        let found: bool = false
+        for id in weak {
+            let more: u64 = h.things[id.to_u64()].more.to_u64()
+            let one: More = std.mem.replace(mut h.more[more], .None)
+            if one is .Table(p) {
+                let t: u64 = p.to_u64()
+                for k in 0..h.tables[t].keys.len() {
+                    let live: bool = match h.tables[t].keys[k] { .Obj(o) => h.things[o.to_u64()].mark, _ => false }
+                    if live { let v: Val = h.tables[t].values[k]; if v is .Obj(x) && !h.things[x.to_u64()].mark { found = true }; h.mark(mut m, v) }
+                }
+            }
+            h.more[more] = move one
+        }
+        if !found { return }
+    }
+}
+
+fn Heap.mark_more(mut h: Heap, mut m: Marker, one: More) {
+    match one {
+        .Closure { home, fields } => { h.mark(mut m, .Obj(home)); for v in fields { h.mark(mut m, v) } },
+        .Native { a, b, .. } => { h.mark(mut m, a); h.mark(mut m, b) },
+        .Bound { to, this, args } => { h.mark(mut m, .Obj(to)); h.mark(mut m, this); for v in args { h.mark(mut m, v) } },
+        .Value(v) => h.mark(mut m, v),
+        .Table(p) => { let t: u64 = p.to_u64(); for k in 0..h.tables[t].keys.len() { let (a, b): (Val, Val) = (h.tables[t].keys[k], h.tables[t].values[k]); h.mark(mut m, a); h.mark(mut m, b) } },
+        .Regex { source, flags, .. } => { h.mark_text(source); h.mark_text(flags) },
+        .Promise { value, then, .. } => { h.mark(mut m, value); for r in then { h.mark(mut m, r.done); h.mark(mut m, r.failed); h.mark(mut m, r.to) } },
+        .Generator(at) => {
+            let p: Paused = std.mem.replace(mut h.paused[at.to_u64()], Paused {})
+            h.mark(mut m, .Obj(p.func))
+            for v in [p.this, p.target, p.promise] { h.mark(mut m, v) }
+            for v in p.values { h.mark(mut m, v) }
+            for v in p.args { h.mark(mut m, v) }
+            for q in p.queue { h.mark(mut m, q.1); h.mark(mut m, q.2) }
+            h.paused[at.to_u64()] = move p
+        },
+        .Iterator { over, .. } => h.mark(mut m, over),
+        .View { buffer, .. } => h.mark(mut m, .Obj(buffer)),
+        .Proxy { target, handler, .. } => { h.mark(mut m, target); h.mark(mut m, handler) },
+        .None | .Number(_) | .Bytes(_) | .Host { .. } => {},
+    }
+}
+
+/// Gives back what has no mark, and takes the marks off the rest.
+pub fn Heap.sweep(mut h: Heap) {
+    let kept: u64 = 0
+    // What weak ones point at goes before the objects themselves do.
+    for k in 0..h.things.len() {
+        if !h.things[k].mark || !(h.things[k].kind is .WeakMap | .WeakSet | .WeakRef) { continue }
+        let more: u64 = h.things[k].more.to_u64()
+        let one: More = std.mem.replace(mut h.more[more], .None)
+        if one is .Value(v) && v is .Obj(o) && !h.things[o.to_u64()].mark { one = .Value(.Undef) }
+        if one is .Table(p) {
+            let t: Table = std.mem.replace(mut h.tables[p.to_u64()], Table {})
+            let out: Table = Table {}
+            for i in 0..t.keys.len() { if t.keys[i] is .Obj(o) && h.things[o.to_u64()].mark { out.put(t.keys[i], t.hashes[i], t.values[i]) } }
+            h.tables[p.to_u64()] = move out
+        }
+        h.more[more] = move one
+    }
+    for k in 0..h.things.len() {
+        if h.things[k].mark { h.things[k].mark = false; kept += 160 + 16 * (h.things[k].slots.len() + h.things[k].items.len()); continue }
+        if h.things[k].kind == .Free { continue }
+        let (dict, more): (u32, u32) = (h.things[k].dict, h.things[k].more)
+        if dict != NOTHING { h.dicts[dict.to_u64()] = Dict {}; h.free_dicts.push(dict) }
+        if more != NOTHING {
+            let old: More = std.mem.replace(mut h.more[more.to_u64()], .None)
+            match old { .Table(p) => { h.tables[p.to_u64()] = Table {}; h.free_tables.push(p) }, .Bytes(p) => { h.bytes[p.to_u64()] = []; h.free_bytes.push(p) }, .Generator(p) => { h.paused[p.to_u64()] = Paused {}; h.free_paused.push(p) }, _ => {} }
+            h.free_more.push(more)
+        }
+        h.things[k] = Thing {}
+        h.free_things.push(k.to_u32())
+    }
+    for k in 0..h.texts.len() {
+        if h.texts[k].mark { h.texts[k].mark = false; kept += 80 + h.texts[k].len.to_u64(); continue }
+        if !h.texts[k].used { continue }
+        h.texts[k] = Text {}
+        h.free_texts.push(k.to_u32())
+    }
+    h.free_cells.clear()
+    for k in 0..h.cells.len() { if !h.cell_marks[k] { h.cells[k] = .Undef; h.free_cells.push(k.to_u32()) } }
+    h.free_bigs.clear()
+    for k in 0..h.bigs.len() { if !h.big_marks[k] { h.bigs[k] = std.bigint.BigInt.zero(); h.free_bigs.push(k.to_u32()) } }
+    h.fresh = 0
+    h.limit = if h.often { 0 } else { std.num.max(16_000_000u64, kept) }
+}
+
+// ── the entries of a `Map` or `Set` ────────────────────────────────────────────────────────
+
+/// What a key of a `Map` is looked up by. Texts go by what is in them, 0 and -0 are one.
+pub fn Heap.hash_of(mut h: Heap, v: Val) -> u64 {
+    match v {
+        .Undef => 1, .Null => 2, .Hole => 3, .Bool(b) => if b { 5 } else { 4 },
+        .Num(n) => if n == 0.0 { 6 } else if n != n { 7 } else { std.f64.to_bits(n) },
+        .Str(id) => { h.settle(id); hash_text(h.texts[id.to_u64()]).to_u64() | 1 << 40 },
+        .Sym(id) => id.to_u64() | 1 << 41,
+        .Big(id) => std.bigint.BigInt.to_u64_wrapping(h.bigs[id.to_u64()]) | 1 << 42,
+        .Obj(id) | .Cell(id) => id.to_u64() | 1 << 43,
+    }
+}
+
+/// As `===`, but NaN is itself.
+pub fn Heap.same_key(mut h: Heap, a: Val, b: Val) -> bool {
+    if a is .Num(x) && b is .Num(y) { return x == y || (x != x && y != y) }
+    if a is .Str(x) && b is .Str(y) { return h.same_text(x, y) }
+    if a is .Big(x) && b is .Big(y) { return h.bigs[x.to_u64()] == h.bigs[y.to_u64()] }
+    a == b
+}
+
+/// Spreads the bits of a hash over the buckets.
+@inline
+fn bucket_of(hash: u64, n: u64) -> u64 { ((hash ^ hash >> 32).wrapping_mul(0x9E3779B97F4A7C15) >> 32) & (n - 1) }
+
+pub fn Table.put(mut t: Table, key: Val, hash: u64, v: Val) {
+    let k: u64 = t.keys.len()
+    if k >= t.first.len() { if k > 32 && k > 2 * t.count { t.pack() } else { t.spread(std.num.max(8u64, 2 * t.first.len())) }; k = t.keys.len() }
+    let b: u64 = bucket_of(hash, t.first.len())
+    t.keys.push(key)
+    t.values.push(v)
+    t.hashes.push(hash)
+    t.after.push(t.first[b])
+    t.first[b] = k.to_u32()
+    if t.packed { t.serials.push(t.next) }
+    t.next += 1
+    t.count += 1
+}
+
+fn Table.spread(mut t: Table, n: u64) {
+    t.first = Vec.filled<u32>(n, NOTHING)
+    t.after.clear()
+    for k in 0..t.keys.len() { let b: u64 = bucket_of(t.hashes[k], n); t.after.push(t.first[b]); t.first[b] = k.to_u32() }
+}
+
+/// Closes the gaps that were left by what was taken away.
+fn Table.pack(mut t: Table) {
+    let to: u64 = 0
+    if !t.packed { t.serials = [k for k in 0..t.keys.len()]; t.packed = true }
+    for k in 0..t.keys.len() { if t.keys[k] != .Hole { t.keys[to] = t.keys[k]; t.values[to] = t.values[k]; t.hashes[to] = t.hashes[k]; t.serials[to] = t.serials[k]; to += 1 } }
+    t.keys.truncate(to)
+    t.values.truncate(to)
+    t.hashes.truncate(to)
+    t.serials.truncate(to)
+    let n: u64 = t.first.len()
+    t.spread(n)
+}
+
+/// The first entry with number `serial` or a later one, and its own number.
+pub fn Table.entry_from(t: Table, serial: u64) -> Option<(u64, u64)> {
+    let k: u64 = serial
+    if t.packed { let (a, b): (u64, u64) = (0, t.serials.len()); while a < b { let m: u64 = (a + b) / 2; if t.serials[m] < serial { a = m + 1 } else { b = m } }; k = a }
+    while k < t.keys.len() { if t.keys[k] != .Hole { return .Some((k, if t.packed { t.serials[k] } else { k })) }; k += 1 }
+    .None
+}

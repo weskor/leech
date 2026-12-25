@@ -1,0 +1,907 @@
+namespace leech.js
+
+// `Array`, the methods typed arrays share with it, iterators, `Map`, `Set` and the weak ones.
+
+pub fn is_array<H>(e: Engine<H>, v: Val) -> bool {
+    match e.kind(v) { .Array => true, .Proxy => match e.heap.more[e.heap.things[id_of(v).to_u64()].more.to_u64()] { .Proxy { target, .. } => is_array(e, target), _ => false }, _ => false }
+}
+
+/// js: Array 1 maker
+fn array_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let up: u32 = if c.target == .Undef { e.core_id(.Array) } else { proto_for(mut e, c.target, .Array)? }
+    let out: Val = e.array([])
+    let .Obj(o) = out else { return .Undef }
+    if up != e.core_id(.Array) { e.heap.set_proto(o, up) }
+    if c.n == 1 && e.arg(c, 0) is .Num(n) {
+        if n != to_uint32(n).to_f64() { fail e.error(.RangeError, "an array cannot have that length") }
+        // A short one gets its gaps now, so that filling it is quick.
+        if n <= 100000.0 { e.heap.things[o.to_u64()].items = Vec.filled<Val>(n.to_u64(), .Hole); e.heap.fresh += 16 * n.to_u64() }
+        e.heap.things[o.to_u64()].len = n.to_u32()
+        return out
+    }
+    for k in 0..c.n { let v: Val = e.arg(c, k); e.heap.things[o.to_u64()].items.push(v) }
+    e.heap.things[o.to_u64()].len = c.n.to_u32()
+    out
+}
+
+/// js: Array.isArray 1
+fn array_is<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let _ = e.nested; .Bool(is_array(e, e.arg(c, 0))) }
+
+/// js: Array.of 0
+fn array_of<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if is_maker(e, c.this) && c.this != .Obj(e.core_id(.ArrayMaker)) {
+        let out: Val = make(mut e, c.this, [.Num(c.n.to_f64())], .Undef)?
+        for k in 0..c.n { let v: Val = e.arg(c, k); let _ = define_one(mut e, id_of(out), k.to_u32(), Prop { flags: ALL, a: v })? }
+        put_length(mut e, out, c.n)?
+        return out
+    }
+    e.array([e.arg(c, k) for k in 0..c.n])
+}
+
+fn put_length<H: Host>(mut e: Engine<H>, v: Val, n: u64) fails { Halt } { if !set(mut e, id_of(v), e.k.length, .Num(n.to_f64()), v)? { fail e.type_error("the length cannot be changed") } }
+
+/// js: Array.from 1
+fn array_from<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (v, f): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    if is_missing(v) { let s: str = e.show(v); fail e.type_error("$s cannot be made into an array") }
+    if f != .Undef && !e.is_callable(f) { fail e.type_error("the second part of `Array.from` is no function") }
+    let g: Val = get_of(mut e, v, e.k.iterator)?
+    let list: Vec<Val> = if is_missing(g) { array_like(mut e, v)? } else { list_from(mut e, v)? }
+    let out: Vec<Val> = []
+    for k in 0..list.len() { out.push(if f == .Undef { list[k] } else { call(mut e, f, e.arg(c, 2), [list[k], .Num(k.to_f64())])? }) }
+    if is_maker(e, c.this) && c.this != .Obj(e.core_id(.ArrayMaker)) {
+        let a: Val = make(mut e, c.this, [], .Undef)?
+        for k in 0..out.len() { let _ = define_one(mut e, id_of(a), k.to_u32(), Prop { flags: ALL, a: out[k] })? }
+        put_length(mut e, a, out.len())?
+        return a
+    }
+    e.array(move out)
+}
+
+/// js: Array.fromAsync 1
+fn array_from_async<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let src: str = "(async function (from, f, self) { const out = []; let k = 0; if (from[Symbol.asyncIterator] || from[Symbol.iterator]) { for await (const v of from) { out.push(f ? await f.call(self, v, k) : v); k++ } } else { for (; k < from.length; k++) { const v = await from[k]; out.push(f ? await f.call(self, v, k) : v) } } return out })"
+    let links: Links = Links {}
+    let code: u32 = compile(mut e, "Array.fromAsync", src, false, mut links)?
+    let g: Val = call(mut e, bare(mut e, code, []), .Undef, [])?
+    call(mut e, g, .Undef, [e.arg(c, 0), e.arg(c, 1), e.arg(c, 2)])?
+}
+
+/// What a method of lists works on: the object and its length.
+fn listed<H: Host>(mut e: Engine<H>, v: Val) -> (u32, u64) fails { Halt } {
+    let o: u32 = to_object(mut e, v)?
+    let _ = held(mut e, .Obj(o))
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind == .Array { return (o, e.heap.things[i].len.to_u64()) }
+    if e.heap.things[i].kind == .View { return (o, view_len(e, o)) }
+    let l: Val = get(mut e, o, e.k.length, .Obj(o))?
+    (o, to_length(mut e, l)?)
+}
+
+fn key_at<H: Host>(mut e: Engine<H>, k: u64) -> u32 fails { Halt } { if k < 0x80000000 { k.to_u32() } else { to_key(mut e, .Num(k.to_f64()))? } }
+
+@inline
+fn item<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> Val fails { Halt } {
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() { let v: Val = e.heap.things[i].items[k]; if v != .Hole { return v } }
+    if e.heap.things[i].kind == .View { return view_item(mut e, o, k) }
+    let key: u32 = key_at(mut e, k)?
+    get(mut e, o, key, .Obj(o))?
+}
+
+fn there<H: Host>(mut e: Engine<H>, o: u32, k: u64) -> bool fails { Halt } {
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind != .Closure && k < e.heap.things[i].items.len() && e.heap.things[i].items[k] != .Hole { return true }
+    let key: u32 = key_at(mut e, k)?
+    has(mut e, o, key)?
+}
+
+fn put_item<H: Host>(mut e: Engine<H>, o: u32, k: u64, v: Val) fails { Halt } {
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind == .Array && !e.heap.things[i].frozen && k < e.heap.things[i].items.len() && e.heap.things[i].items[k] != .Hole { e.heap.things[i].items[k] = v; return }
+    let key: u32 = key_at(mut e, k)?
+    if !set(mut e, o, key, v, .Obj(o))? { fail e.type_error("a list that cannot be changed") }
+}
+
+fn drop_item<H: Host>(mut e: Engine<H>, o: u32, k: u64) fails { Halt } { let key: u32 = key_at(mut e, k)?; if !remove(mut e, o, key)? { fail e.type_error("a list that cannot be changed") } }
+
+/// Whether an array is one whose items all lie next to each other and may be changed.
+fn is_neat<H>(e: Engine<H>, o: u32) -> bool {
+    let t: view Thing = e.heap.things[o.to_u64()]
+    t.kind == .Array && !t.shut && !t.fixed && !t.hooked && t.len.to_u64() == t.items.len()
+}
+
+fn no_gaps<H>(e: Engine<H>, o: u32) -> bool { for v in e.heap.things[o.to_u64()].items { if v == .Hole { return false } }; true }
+
+/// js: Array.prototype.push 1
+fn array_push<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if c.this is .Obj(o) && is_neat(e, o) {
+        for k in 0..c.n { let v: Val = e.arg(c, k); e.heap.things[o.to_u64()].items.push(v) }
+        e.heap.fresh += 16 * c.n
+        let n: u64 = e.heap.things[o.to_u64()].items.len()
+        e.heap.things[o.to_u64()].len = n.to_u32()
+        return .Num(n.to_f64())
+    }
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    for k in 0..c.n { put_item(mut e, o, n + k, e.arg(c, k))? }
+    put_length(mut e, .Obj(o), n + c.n)?
+    .Num((n + c.n).to_f64())
+}
+
+/// js: Array.prototype.pop 0
+fn array_pop<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    if n == 0 { put_length(mut e, .Obj(o), 0)?; return .Undef }
+    let v: Val = item(mut e, o, n - 1)?
+    if is_neat(e, o) { e.heap.things[o.to_u64()].items.truncate(n - 1); e.heap.things[o.to_u64()].len = (n - 1).to_u32(); return v }
+    drop_item(mut e, o, n - 1)?
+    put_length(mut e, .Obj(o), n - 1)?
+    v
+}
+
+/// js: Array.prototype.shift 0
+fn array_shift<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    if n == 0 { put_length(mut e, .Obj(o), 0)?; return .Undef }
+    let v: Val = item(mut e, o, 0)?
+    if is_neat(e, o) && no_first_gaps(e, o) { let _ = try e.heap.things[o.to_u64()].items.remove(0); e.heap.things[o.to_u64()].len = (n - 1).to_u32(); return v }
+    move_items(mut e, o, 1, 0, n - 1)?
+    drop_item(mut e, o, n - 1)?
+    put_length(mut e, .Obj(o), n - 1)?
+    v
+}
+
+/// Gaps would show what lies above the array; those are rare enough to look for only in short ones.
+fn no_first_gaps<H>(e: Engine<H>, o: u32) -> bool { e.heap.things[o.to_u64()].items.len() > 64 || no_gaps(e, o) }
+
+/// Moves `n` items from one place to another in the same list, gaps and all.
+fn move_items<H: Host>(mut e: Engine<H>, o: u32, from: u64, to: u64, n: u64) fails { Halt } {
+    for j in 0..n {
+        let k: u64 = if to < from { j } else { n - 1 - j }
+        if there(mut e, o, from + k)? { let v: Val = item(mut e, o, from + k)?; put_item(mut e, o, to + k, v)? } else { drop_item(mut e, o, to + k)? }
+    }
+}
+
+/// js: Array.prototype.unshift 1
+fn array_unshift<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    if c.n > 0 {
+        if is_neat(e, o) && no_gaps(e, o) {
+            let list: Vec<Val> = [e.arg(c, k) for k in 0..c.n]
+            for v in e.heap.things[o.to_u64()].items { list.push(v) }
+            e.heap.things[o.to_u64()].len = list.len().to_u32()
+            e.heap.fresh += 16 * c.n
+            e.heap.things[o.to_u64()].items = move list
+            return .Num((n + c.n).to_f64())
+        }
+        move_items(mut e, o, 0, c.n, n)?
+        for k in 0..c.n { put_item(mut e, o, k, e.arg(c, k))? }
+    }
+    put_length(mut e, .Obj(o), n + c.n)?
+    .Num((n + c.n).to_f64())
+}
+
+/// A new list of the class of `o` with these items; `Hole` is a gap.
+fn list_like<H: Host>(mut e: Engine<H>, o: u32, move items: Vec<Val>) -> Val fails { Halt } {
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind == .View { return view_like(mut e, o, items)? }
+    if e.heap.things[i].kind == .Array && e.heap.things[i].proto != e.core_id(.Array) || e.heap.things[i].kind == .Proxy && is_array(e, .Obj(o)) || (e.heap.things[i].kind == .Array && e.heap.find(o, e.k.constructor) is .Some(_)) {
+        for v in items { let _ = held(mut e, v) }
+        let usual: Val = .Obj(e.core_id(.ArrayMaker))
+        let maker: Val = species(mut e, .Obj(o), usual)?
+        if maker != usual {
+            let out: Val = make(mut e, maker, [.Num(0.0)], .Undef)?
+            for k in 0..items.len() { if items[k] != .Hole { let _ = define_one(mut e, id_of(out), k.to_u32(), Prop { flags: ALL, a: items[k] })? } }
+            put_length(mut e, out, items.len())?
+            return out
+        }
+    }
+    e.array(move items)
+}
+
+/// js: Array.prototype.slice 2
+/// js: %View.prototype.slice 2
+fn array_slice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let (a, b): (u64, u64) = span(mut e, e.arg(c, 0), e.arg(c, 1), n)?
+    if is_neat(e, o) && b <= e.heap.things[o.to_u64()].items.len() { return list_like(mut e, o, e.heap.things[o.to_u64()].items[a..b].to_vec())? }
+    let out: Vec<Val> = []
+    for k in a..b { if there(mut e, o, k)? { let v: Val = item(mut e, o, k)?; out.push(held(mut e, v)) } else { out.push(.Hole) } }
+    list_like(mut e, o, move out)?
+}
+
+/// js: Array.prototype.splice 2
+fn array_splice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let (a, _): (u64, u64) = span(mut e, e.arg(c, 0), .Undef, n)?
+    let count: u64 = if c.n == 0 { 0 } else if c.n == 1 { n - a } else { std.num.min(to_length(mut e, e.arg(c, 1))?, n - a) }
+    let new: Vec<Val> = [e.arg(c, k) for k in 2..std.num.max(2u64, c.n)]
+    if is_neat(e, o) && n == e.heap.things[o.to_u64()].items.len() {
+        let i: u64 = o.to_u64()
+        let gone: Vec<Val> = e.heap.things[i].items[a..a + count].to_vec()
+        let m: u64 = new.len()
+        if m == count { for k in 0..m { e.heap.things[i].items[a + k] = new[k] } } else {
+            let tail: Vec<Val> = e.heap.things[i].items[a + count..n].to_vec()
+            e.heap.things[i].items.truncate(a)
+            for v in new { e.heap.things[i].items.push(v) }
+            for v in tail { e.heap.things[i].items.push(v) }
+            e.heap.things[i].len = e.heap.things[i].items.len().to_u32()
+            e.heap.fresh += 16 * m
+        }
+        return list_like(mut e, o, move gone)?
+    }
+    let gone: Vec<Val> = []
+    for k in a..a + count { if there(mut e, o, k)? { let v: Val = item(mut e, o, k)?; gone.push(held(mut e, v)) } else { gone.push(.Hole) } }
+    if new.len() != count { move_items(mut e, o, a + count, a + new.len(), n - a - count)?; if new.len() < count { for k in n - count + new.len()..n { drop_item(mut e, o, n - 1 - (k - (n - count + new.len())))? } } }
+    for k in 0..new.len() { put_item(mut e, o, a + k, new[k])? }
+    put_length(mut e, .Obj(o), n - count + new.len())?
+    list_like(mut e, o, move gone)?
+}
+
+/// js: Array.prototype.concat 1
+fn array_concat<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let o: u32 = to_object(mut e, c.this)?
+    let out: Vec<Val> = []
+    for k in 0..c.n + 1 {
+        let v: Val = if k == 0 { .Obj(o) } else { e.arg(c, k - 1) }
+        let spread: bool = false
+        if v is .Obj(x) { let s: Val = get(mut e, x, e.k.spreadable, v)?; spread = if s == .Undef { is_array(e, v) } else { truthy(e.heap, s) } }
+        if !spread { out.push(v); continue }
+        let (x, n): (u32, u64) = listed(mut e, v)?
+        if is_neat(e, x) { for w in e.heap.things[x.to_u64()].items { out.push(w) }; continue }
+        if n > 100_000_000 { fail e.type_error("a list that is too long") }
+        for j in 0..n { if there(mut e, x, j)? { let w: Val = item(mut e, x, j)?; out.push(held(mut e, w)) } else { out.push(.Hole) } }
+    }
+    list_like(mut e, o, move out)?
+}
+
+/// js: Array.prototype.join 1
+/// js: %View.prototype.join 1
+fn array_join<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let between: Vec<u16> = if e.arg(c, 0) == .Undef { [44] } else { let t: u32 = to_text(mut e, e.arg(c, 0))?; e.heap.units(t) }
+    // An array inside itself is left empty.
+    if e.joining.contains(o) { return e.heap.text("") }
+    e.joining.push(o)
+    let out: Vec<u16> = []
+    let why: Option<Halt> = .None
+    for k in 0..n {
+        if k > 0 { for x in between { out.push(x) } }
+        join_one(mut e, o, k, mut out) catch { Halt.Thrown(v) => { why = .Some(Halt.Thrown(v)); break }, Halt.Stopped => { why = .Some(Halt.Stopped); break } }
+        if out.len() > 500_000_000 { why = .Some(e.error(.RangeError, "a text that is too long")); break }
+    }
+    let _ = e.joining.truncate(e.joining.len() - 1)
+    if move why is .Some(x) { fail x }
+    e.heap.text_of(out)
+}
+
+fn join_one<H: Host>(mut e: Engine<H>, o: u32, k: u64, mut out: Vec<u16>) fails { Halt } { let v: Val = item(mut e, o, k)?; if !is_missing(v) { let t: u32 = to_text(mut e, v)?; e.heap.units_into(t, mut out) } }
+
+/// js: Array.prototype.toString 0
+fn array_show<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let f: Val = get_str(mut e, c.this, "join")?; if e.is_callable(f) { call(mut e, f, c.this, [])? } else { object_show(mut e, c)? } }
+
+/// js: Array.prototype.toLocaleString 0
+/// js: %View.prototype.toLocaleString 0
+fn array_local<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let out: Vec<u16> = []
+    for k in 0..n { if k > 0 { out.push(44) }; let v: Val = item(mut e, o, k)?; if !is_missing(v) { let f: Val = get_str(mut e, v, "toLocaleString")?; let w: Val = call(mut e, f, v, [])?; let t: u32 = to_text(mut e, w)?; e.heap.units_into(t, mut out) } }
+    e.heap.text_of(out)
+}
+
+/// js: Array.prototype.reverse 0
+/// js: %View.prototype.reverse 0
+fn array_reverse<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    if is_neat(e, o) { e.heap.things[o.to_u64()].items.reverse(); return .Obj(o) }
+    for k in 0..n / 2 {
+        let j: u64 = n - 1 - k
+        let (p, q): (bool, bool) = (there(mut e, o, k)?, there(mut e, o, j)?)
+        let (a, b): (Val, Val) = (held(mut e, item(mut e, o, k)?), held(mut e, item(mut e, o, j)?))
+        if q { put_item(mut e, o, k, b)? } else if p { drop_item(mut e, o, k)? }
+        if p { put_item(mut e, o, j, a)? } else if q { drop_item(mut e, o, j)? }
+    }
+    .Obj(o)
+}
+
+/// js: Array.prototype.forEach 1 = 0
+/// js: Array.prototype.map 1 = 1
+/// js: Array.prototype.filter 1 = 2
+/// js: Array.prototype.some 1 = 3
+/// js: Array.prototype.every 1 = 4
+/// js: Array.prototype.find 1 = 5
+/// js: Array.prototype.findIndex 1 = 6
+/// js: Array.prototype.findLast 1 = 7
+/// js: Array.prototype.findLastIndex 1 = 8
+/// js: Array.prototype.flatMap 1 = 9
+/// js: %View.prototype.forEach 1 = 0
+/// js: %View.prototype.map 1 = 1
+/// js: %View.prototype.filter 1 = 2
+/// js: %View.prototype.some 1 = 3
+/// js: %View.prototype.every 1 = 4
+/// js: %View.prototype.find 1 = 5
+/// js: %View.prototype.findIndex 1 = 6
+/// js: %View.prototype.findLast 1 = 7
+/// js: %View.prototype.findLastIndex 1 = 8
+fn array_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let how: u32 = if c.a is .Num(x) { x.to_u32() } else { 0 }
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let (f, me): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    if !e.is_callable(f) { let s: str = e.show(f); fail e.type_error("$s is no function") }
+    let out: Vec<Val> = []
+    let mark: u64 = e.heap.born.len()
+    for j in 0..n {
+        let k: u64 = if how is 7 | 8 { n - 1 - j } else { j }
+        if how < 5 || how == 9 { if !there(mut e, o, k)? { if how == 1 { out.push(.Hole) }; continue } }
+        let v: Val = item(mut e, o, k)?
+        let got: Val = call(mut e, f, me, [v, .Num(k.to_f64()), .Obj(o)])?
+        match how {
+            1 => { out.push(got); continue },
+            2 => { if truthy(e.heap, got) { out.push(held(mut e, v)) } else { e.heap.born.truncate(e.heap.born.len() - if got is .Obj(_) | .Str(_) | .Big(_) { 1 } else { 0 }) }; continue },
+            3 => if truthy(e.heap, got) { return .Bool(true) },
+            4 => if !truthy(e.heap, got) { return .Bool(false) },
+            5 | 7 => if truthy(e.heap, got) { return v },
+            6 | 8 => if truthy(e.heap, got) { return .Num(k.to_f64()) },
+            9 => { if is_array(e, got) { flatten(mut e, id_of(got), 0.0, mut out)? } else { out.push(got) }; continue },
+            _ => {},
+        }
+        e.heap.born.truncate(mark)
+    }
+    match how { 1 | 2 => list_like(mut e, o, move out)?, 9 => e.array(move out), 3 => .Bool(false), 4 => .Bool(true), 6 | 8 => .Num(-1.0), _ => .Undef }
+}
+
+fn flatten<H: Host>(mut e: Engine<H>, o: u32, depth: f64, mut out: Vec<Val>) fails { Halt } {
+    let (x, n): (u32, u64) = listed(mut e, .Obj(o))?
+    for k in 0..n { if !there(mut e, x, k)? { continue }; let v: Val = item(mut e, x, k)?; if depth >= 1.0 && is_array(e, v) { if e.nested > 250 { fail e.error(.RangeError, "too many arrays in each other") }; e.nested += 1; flatten(mut e, id_of(v), depth - 1.0, mut out)?; e.nested -= 1 } else { out.push(held(mut e, v)) } }
+}
+
+/// js: Array.prototype.flat 0
+fn array_flat<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let depth: f64 = if e.arg(c, 0) == .Undef { 1.0 } else { to_whole(mut e, e.arg(c, 0))? }
+    let o: u32 = to_object(mut e, c.this)?
+    let out: Vec<Val> = []
+    let nested: u32 = e.nested
+    flatten(mut e, o, depth, mut out) catch { Halt.Thrown(v) => { e.nested = nested; fail Halt.Thrown(v) }, Halt.Stopped => fail Halt.Stopped }
+    e.array(move out)
+}
+
+/// js: Array.prototype.reduce 1 = 0
+/// js: Array.prototype.reduceRight 1 = 1
+/// js: %View.prototype.reduce 1 = 0
+/// js: %View.prototype.reduceRight 1 = 1
+fn array_reduce<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let f: Val = e.arg(c, 0)
+    if !e.is_callable(f) { let s: str = e.show(f); fail e.type_error("$s is no function") }
+    let (sum, started): (Val, bool) = (e.arg(c, 1), c.n > 1)
+    let mark: u64 = e.heap.born.len()
+    for j in 0..n {
+        let k: u64 = if c.a == .Num(1.0) { n - 1 - j } else { j }
+        if !there(mut e, o, k)? { continue }
+        let v: Val = item(mut e, o, k)?
+        if !started { sum = held(mut e, v); started = true; mark = e.heap.born.len(); continue }
+        sum = call(mut e, f, .Undef, [sum, v, .Num(k.to_f64()), .Obj(o)])?
+        e.heap.born.truncate(mark)
+        let _ = held(mut e, sum)
+    }
+    if !started { fail e.type_error("`reduce` of an empty array without a value to start with") }
+    sum
+}
+
+/// js: Array.prototype.indexOf 1 = 0
+/// js: Array.prototype.lastIndexOf 1 = 1
+/// js: Array.prototype.includes 1 = 2
+/// js: %View.prototype.indexOf 1 = 0
+/// js: %View.prototype.lastIndexOf 1 = 1
+/// js: %View.prototype.includes 1 = 2
+fn array_index<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let v: Val = e.arg(c, 0)
+    let all: bool = c.a == .Num(2.0)
+    if n == 0 { return if all { .Bool(false) } else { .Num(-1.0) } }
+    if c.a == .Num(1.0) {
+        let from: f64 = if c.n > 1 { to_whole(mut e, e.arg(c, 1))? } else { n.to_f64() - 1.0 }
+        if from < 0.0 { from += n.to_f64() }
+        if from < 0.0 { return .Num(-1.0) }
+        let k: u64 = std.f64.min(from, n.to_f64() - 1.0).to_u64() + 1
+        while k > 0 { k -= 1; if there(mut e, o, k)? { let w: Val = item(mut e, o, k)?; if same(mut e, w, v) { return .Num(k.to_f64()) } } }
+        return .Num(-1.0)
+    }
+    let (from, _): (u64, u64) = span(mut e, e.arg(c, 1), .Undef, n)?
+    for k in from..n {
+        if !all && !there(mut e, o, k)? { continue }
+        let w: Val = item(mut e, o, k)?
+        if if all { e.heap.same_key(w, v) } else { same(mut e, w, v) } { return if all { .Bool(true) } else { .Num(k.to_f64()) } }
+    }
+    if all { .Bool(false) } else { .Num(-1.0) }
+}
+
+/// js: Array.prototype.fill 1
+/// js: %View.prototype.fill 1
+fn array_fill<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let (a, b): (u64, u64) = span(mut e, e.arg(c, 1), e.arg(c, 2), n)?
+    let v: Val = e.arg(c, 0)
+    let i: u64 = o.to_u64()
+    if e.heap.things[i].kind == .Array && !e.heap.things[i].shut && !e.heap.things[i].frozen && b <= e.heap.things[i].items.len() { for k in a..b { e.heap.things[i].items[k] = v }; return .Obj(o) }
+    for k in a..b { put_item(mut e, o, k, v)? }
+    .Obj(o)
+}
+
+/// js: Array.prototype.copyWithin 2
+/// js: %View.prototype.copyWithin 2
+fn array_copy<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let (to, _): (u64, u64) = span(mut e, e.arg(c, 0), .Undef, n)?
+    let (a, b): (u64, u64) = span(mut e, e.arg(c, 1), e.arg(c, 2), n)?
+    let m: u64 = std.num.min(b - a, n - to)
+    if m > 0 && a != to { if e.heap.things[o.to_u64()].kind == .View { let list: Vec<Val> = [view_item(mut e, o, a + k) for k in 0..m]; for k in 0..m { view_set(mut e, o, to + k, list[k])? } } else { move_items(mut e, o, a, to, m)? } }
+    .Obj(o)
+}
+
+/// js: Array.prototype.at 1
+/// js: %View.prototype.at 1
+fn array_at<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let k: f64 = to_whole(mut e, e.arg(c, 0))?
+    if k < 0.0 { k += n.to_f64() }
+    if k < 0.0 || k >= n.to_f64() { .Undef } else { item(mut e, o, k.to_u64())? }
+}
+
+/// Sorts without changing the order of what is equal. The function of a page may do anything, so it works on a copy.
+fn sort_list<H: Host>(mut e: Engine<H>, move list: Vec<Val>, f: Val) -> Vec<Val> fails { Halt } {
+    let n: u64 = list.len()
+    if f == .Undef {
+        let whole: bool = true
+        for v in list { if !(v is .Num(x)) || x < 0.0 || x != std.f64.floor(x) || x > 9e15 { whole = false } }
+        let texts: Vec<(u32, u32)> = []
+        for k in 0..n { let t: u32 = to_text(mut e, list[k])?; let _ = held(mut e, .Str(t)); texts.push((t, k.to_u32())) }
+        let _ = whole
+        let out: Vec<(u32, u32)> = merge_sort(mut e, move texts)
+        return [list[x.1.to_u64()] for x in out]
+    }
+    // Runs of 1, 2, 4 .. are joined.
+    let from: Vec<Val> = move list
+    let width: u64 = 1
+    while width < n {
+        let to: Vec<Val> = Vec.with_capacity<Val>(n)
+        let a: u64 = 0
+        while a < n {
+            let (m, b): (u64, u64) = (std.num.min(a + width, n), std.num.min(a + 2 * width, n))
+            let (i, j): (u64, u64) = (a, m)
+            // Two runs that are in order already need one look.
+            let straight: bool = m < b && !after(mut e, f, from[m - 1], from[m])?
+            while i < m && j < b { if straight || !after(mut e, f, from[i], from[j])? { to.push(from[i]); i += 1 } else { to.push(from[j]); j += 1 } }
+            while i < m { to.push(from[i]); i += 1 }
+            while j < b { to.push(from[j]); j += 1 }
+            a = b
+        }
+        from = move to
+        width *= 2
+    }
+    from
+}
+
+fn merge_sort<H>(mut e: Engine<H>, move list: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let n: u64 = list.len()
+    let from: Vec<(u32, u32)> = move list
+    let width: u64 = 1
+    while width < n {
+        let to: Vec<(u32, u32)> = Vec.with_capacity<(u32, u32)>(n)
+        let a: u64 = 0
+        while a < n {
+            let (m, b): (u64, u64) = (std.num.min(a + width, n), std.num.min(a + 2 * width, n))
+            let (i, j): (u64, u64) = (a, m)
+            while i < m && j < b { if e.heap.order(from[i].0, from[j].0) <= 0 { to.push(from[i]); i += 1 } else { to.push(from[j]); j += 1 } }
+            while i < m { to.push(from[i]); i += 1 }
+            while j < b { to.push(from[j]); j += 1 }
+            a = b
+        }
+        from = move to
+        width *= 2
+    }
+    from
+}
+
+fn after<H: Host>(mut e: Engine<H>, f: Val, a: Val, b: Val) -> bool fails { Halt } {
+    let mark: u64 = e.heap.born.len()
+    let got: Val = call(mut e, f, .Undef, [a, b])?
+    let n: f64 = if got is .Num(x) { x } else { to_number(mut e, got)? }
+    e.heap.born.truncate(mark)
+    n > 0.0
+}
+
+/// js: Array.prototype.sort 1 = 0
+/// js: Array.prototype.toSorted 1 = 1
+/// js: %View.prototype.sort 1 = 0
+/// js: %View.prototype.toSorted 1 = 1
+fn array_sort<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let f: Val = e.arg(c, 0)
+    if f != .Undef && !e.is_callable(f) { fail e.type_error("what a list is sorted by has to be a function") }
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let copy: bool = c.a == .Num(1.0)
+    let (list, none): (Vec<Val>, u64) = ([], 0)
+    for k in 0..n { if !copy && !there(mut e, o, k)? { continue }; let v: Val = held(mut e, item(mut e, o, k)?); if v == .Undef { none += 1 } else { list.push(v) } }
+    if e.heap.things[o.to_u64()].kind == .View && f == .Undef { list = sort_numbers(mut e, move list) } else { list = sort_list(mut e, move list, f)? }
+    for _ in 0..none { list.push(.Undef) }
+    if copy { return if e.heap.things[o.to_u64()].kind == .View { view_like(mut e, o, list)? } else { e.array(move list) } }
+    let m: u64 = list.len()
+    for k in 0..m { put_item(mut e, o, k, list[k])? }
+    for k in m..n { if there(mut e, o, k)? { drop_item(mut e, o, k)? } }
+    .Obj(o)
+}
+
+fn sort_numbers<H>(mut e: Engine<H>, move list: Vec<Val>) -> Vec<Val> {
+    let _ = e.nested
+    let bigs: bool = list.len() > 0 && list[0] is .Big(_)
+    if bigs { list.sort_by { (a: Val, b: Val) -> std.Ordering => { let (x, y): (u32, u32) = (if a is .Big(p) { p } else { 0 }, if b is .Big(q) { q } else { 0 }); compare_bigs(e.heap.bigs[x.to_u64()], e.heap.bigs[y.to_u64()]).cmp(0) } }; return list }
+    // As bits, numbers below zero go the other way.
+    let keys: Vec<u64> = []
+    for v in list { let n: f64 = if v is .Num(x) { x } else { 0.0 }; let b: u64 = std.f64.to_bits(n); keys.push(if n != n { 0xFFFFFFFFFFFFFFFF } else if b >> 63 == 1 { ~b } else { b | 1 << 63 }) }
+    keys.sort()
+    [if k == 0xFFFFFFFFFFFFFFFF { Val.Num(std.f64.NAN) } else { Val.Num(std.f64.from_bits(if k >> 63 == 1 { k & 0x7FFFFFFFFFFFFFFF } else { ~k })) } for k in keys]
+}
+
+/// js: Array.prototype.toReversed 0
+/// js: %View.prototype.toReversed 0
+fn array_reversed<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let out: Vec<Val> = []
+    for k in 0..n { out.push(held(mut e, item(mut e, o, n - 1 - k)?)) }
+    if e.heap.things[o.to_u64()].kind == .View { view_like(mut e, o, out)? } else { e.array(move out) }
+}
+
+/// js: Array.prototype.toSpliced 2
+fn array_spliced<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let (a, _): (u64, u64) = span(mut e, e.arg(c, 0), .Undef, n)?
+    let count: u64 = if c.n == 0 { 0 } else if c.n == 1 { n - a } else { std.num.min(to_length(mut e, e.arg(c, 1))?, n - a) }
+    let out: Vec<Val> = []
+    for k in 0..a { out.push(held(mut e, item(mut e, o, k)?)) }
+    for k in 2..std.num.max(2u64, c.n) { out.push(e.arg(c, k)) }
+    for k in a + count..n { out.push(held(mut e, item(mut e, o, k)?)) }
+    e.array(move out)
+}
+
+/// js: Array.prototype.with 2
+/// js: %View.prototype.with 2
+fn array_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (o, n): (u32, u64) = listed(mut e, c.this)?
+    let k: f64 = to_whole(mut e, e.arg(c, 0))?
+    if k < 0.0 { k += n.to_f64() }
+    if k < 0.0 || k >= n.to_f64() { fail e.error(.RangeError, "outside the list") }
+    let out: Vec<Val> = []
+    for j in 0..n { out.push(if j == k.to_u64() { e.arg(c, 1) } else { held(mut e, item(mut e, o, j)?) }) }
+    if e.heap.things[o.to_u64()].kind == .View { view_like(mut e, o, out)? } else { e.array(move out) }
+}
+
+// ── iterators ──────────────────────────────────────────────────────────────────────────────
+
+/// js: Array.prototype.values 0 = 0
+/// js: Array.prototype.keys 0 = 1
+/// js: Array.prototype.entries 0 = 2
+/// js: %View.prototype.values 0 = 0
+/// js: %View.prototype.keys 0 = 1
+/// js: %View.prototype.entries 0 = 2
+fn array_walk<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let o: u32 = to_object(mut e, c.this)?; walker(mut e, .Obj(o), if c.a is .Num(n) { n.to_u8() } else { 0 }, .ArrayIterator) }
+
+fn walker<H>(mut e: Engine<H>, over: Val, how: u8, proto: Core) -> Val {
+    let up: u32 = e.core_id(proto)
+    let _ = held(mut e, over)
+    let id: u32 = e.heap.thing(.Iterator, up)
+    let more: u32 = e.heap.add_more(.Iterator { over, at: 0.0, how })
+    e.heap.things[id.to_u64()].more = more
+    .Obj(id)
+}
+
+/// js: %ArrayIterator.next 0
+/// js: %MapIterator.next 0
+/// js: %SetIterator.next 0
+/// js: %TextIterator.next 0
+/// js: %RegexIterator.next 0
+fn walk_next<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if e.kind(c.this) != .Iterator { fail e.type_error("this is no iterator") }
+    let k: u64 = e.heap.things[id_of(c.this).to_u64()].more.to_u64()
+    let (over, at, how): (Val, f64, u8) = match e.heap.more[k] { .Iterator { over, at, how } => (over, at, how), _ => (.Undef, 0.0, 0) }
+    if over == .Undef { return e.step(.Undef, true) }
+    let i: u64 = at.to_u64()
+    let (out, next): (Val, f64) = (.Hole, at + 1.0)
+    match over {
+        .Str(t) => { if i < e.heap.text_len(t) { e.heap.settle(t); let two: bool = i + 1 < e.heap.text_len(t) && e.heap.unit(t, i) >= 0xD800 && e.heap.unit(t, i) < 0xDC00 && e.heap.unit(t, i + 1) >= 0xDC00 && e.heap.unit(t, i + 1) < 0xE000; next = at + if two { 2.0 } else { 1.0 }; out = e.heap.part(t, i, next.to_u64()) } },
+        .Obj(o) => match e.heap.things[o.to_u64()].kind {
+            .Map | .Set if how >= 10 => { let got: Option<(u64, Val, Val)> = e.entry_from(o, i); if got is .Some((j, a, b)) { next = j.to_f64() + 1.0; out = if how == 11 { a } else if how == 10 { b } else { let _ = held(mut e, a); e.array([a, b]) } } },
+            .Array if how == 20 => {
+                // A search that goes on: [the pattern, the text].
+                let (r, t): (Val, Val) = (e.heap.things[o.to_u64()].items[0], e.heap.things[o.to_u64()].items[1])
+                let got: Val = regex_run(mut e, r, t)?
+                if got != .Null {
+                    out = got
+                    if e.heap.things[o.to_u64()].items[2] != .Bool(true) { e.heap.more[k] = .Iterator { over: .Undef, at: 0.0, how }; return e.step(out, false) }
+                    past_empty(mut e, r, t, got)?
+                }
+            },
+            _ => { let (_, n): (u32, u64) = listed(mut e, over)?; if i < n { if how == 1 { out = .Num(at) } else { let v: Val = held(mut e, item(mut e, o, i)?); out = if how == 0 { v } else { e.array([.Num(at), v]) } } } },
+        },
+        _ => {},
+    }
+    e.heap.more[k] = .Iterator { over: if out == .Hole { .Undef } else { over }, at: next, how }
+    if out == .Hole { return e.step(.Undef, true) }
+    let _ = held(mut e, out)
+    e.step(out, false)
+}
+
+/// js: %Iterator.@@iterator 0
+/// js: %AsyncIterator.@@asyncIterator 0
+/// js: get Array.@@species 0
+/// js: get Map.@@species 0
+/// js: get Set.@@species 0
+/// js: get RegExp.@@species 0
+/// js: get Promise.@@species 0
+/// js: get ArrayBuffer.@@species 0
+/// js: get %View.@@species 0
+fn iterator_self<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let _ = e.nested; c.this }
+
+/// js: Iterator 0 maker
+fn iterator_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if c.target == .Undef || c.target == .Obj(c.me) { fail e.type_error("`Iterator` only stands above other classes") }; let up: u32 = proto_for(mut e, c.target, .Iterator)?; .Obj(e.heap.object(up)) }
+
+/// The methods of iterators are written in the language itself.
+const ITERATORS: str = "(function (proto, Iterator, tag) {
+    const object = (v) => { if (v === null || typeof v !== 'object' && typeof v !== 'function') throw new TypeError('an iterator has to be an object'); return v }
+    const need = (f) => { if (typeof f !== 'function') throw new TypeError('this is no function'); return f }
+    const count = (n) => { n = +n; if (n !== n) throw new RangeError('this is no number'); n = Math.trunc(n); if (n < 0) throw new RangeError('a number below zero'); return n }
+    const Helper = Object.create(proto)
+    const make = (it, gen) => { const g = gen(it, it.next); const o = Object.create(Helper); state.set(o, { g, it, going: false }); return o }
+    const state = new WeakMap()
+    const define = (o, name, value) => Object.defineProperty(o, name, { value, writable: true, configurable: true })
+    const step = (it, next) => { const r = next.call(it); if (r === null || typeof r !== 'object' && typeof r !== 'function') throw new TypeError('`next` gave no object'); return r }
+    const close = (it) => { const f = it.return; if (f !== undefined && f !== null) f.call(it) }
+    const quiet = (it) => { try { close(it) } catch {} }
+    const all = {
+        next() { const s = state.get(this); if (!s) throw new TypeError('this is no iterator'); s.going = true; return s.g.next() },
+        return() { const s = state.get(this); if (!s) throw new TypeError('this is no iterator'); if (!s.going) { s.going = true; s.g.return(); if (s.it) close(s.it); return { value: undefined, done: true } } return s.g.return() },
+    }
+    define(Helper, 'next', all.next); define(Helper, 'return', all.return)
+    Object.defineProperty(Helper, tag, { value: 'Iterator Helper', configurable: true })
+    const flat = (v, texts) => { if (!(texts && typeof v === 'string')) object(v); const f = v[Symbol.iterator]; const it = f === undefined || f === null ? v : f.call(v); return object(it) }
+    const methods = {
+        map(f) { object(this); need(f); return make(this, function* (it, next) { let k = 0, r, ok = false; try { while (!(r = step(it, next)).done) { const v = f(r.value, k++); ok = true; yield v; ok = false } ok = null } catch (e) { if (r && ok !== null && !r.done) quiet(it); throw e } finally { if (ok) close(it) } }) },
+        filter(f) { object(this); need(f); return make(this, function* (it, next) { let k = 0, r, ok = false; try { while (!(r = step(it, next)).done) { const v = r.value; if (f(v, k++)) { ok = true; yield v; ok = false } } } catch (e) { if (r && !r.done) quiet(it); throw e } finally { if (ok) close(it) } }) },
+        take(n) { object(this); n = count(n); return make(this, function* (it, next) { let r, ok = true; try { for (let k = n; k > 0; k--) { ok = false; r = step(it, next); if (r.done) return; ok = true; yield r.value } } finally { if (ok) close(it) } }) },
+        drop(n) { object(this); n = count(n); return make(this, function* (it, next) { let r, ok = false; for (let k = n; k > 0; k--) if (step(it, next).done) return; try { while (!(r = step(it, next)).done) { ok = true; yield r.value; ok = false } } finally { if (ok) close(it) } }) },
+        flatMap(f) { object(this); need(f); return make(this, function* (it, next) { let k = 0, r, ok = false; try { while (!(r = step(it, next)).done) { const inner = flat(f(r.value, k++), false); ok = true; yield* { [Symbol.iterator]: () => inner }; ok = false } } catch (e) { if (r && !r.done) quiet(it); ok = false; throw e } finally { if (ok) close(it) } }) },
+        reduce(f, ...start) { object(this); need(f); const next = this.next; let k = 0, sum; if (start.length) sum = start[0]; else { const r = step(this, next); if (r.done) throw new TypeError('`reduce` of nothing without a value to start with'); sum = r.value; k = 1 } let r; while (!(r = step(this, next)).done) { try { sum = f(sum, r.value, k++) } catch (e) { quiet(this); throw e } } return sum },
+        toArray() { object(this); const out = [], next = this.next; let r; while (!(r = step(this, next)).done) out.push(r.value); return out },
+        forEach(f) { object(this); need(f); const next = this.next; let k = 0, r; while (!(r = step(this, next)).done) { try { f(r.value, k++) } catch (e) { quiet(this); throw e } } },
+        some(f) { object(this); need(f); const next = this.next; let k = 0, r; while (!(r = step(this, next)).done) { let yes; try { yes = f(r.value, k++) } catch (e) { quiet(this); throw e } if (yes) { close(this); return true } } return false },
+        every(f) { object(this); need(f); const next = this.next; let k = 0, r; while (!(r = step(this, next)).done) { let yes; try { yes = f(r.value, k++) } catch (e) { quiet(this); throw e } if (!yes) { close(this); return false } } return true },
+        find(f) { object(this); need(f); const next = this.next; let k = 0, r; while (!(r = step(this, next)).done) { let yes; try { yes = f(r.value, k++) } catch (e) { quiet(this); throw e } if (yes) { close(this); return r.value } } },
+    }
+    for (const k in methods) define(proto, k, methods[k])
+    const Wrap = Object.create(proto)
+    define(Wrap, 'next', { next() { const s = state.get(this); return s.next.call(s.it) } }.next)
+    define(Wrap, 'return', { return() { const s = state.get(this), f = s.it.return; return f === undefined ? { value: undefined, done: true } : f.call(s.it) } }.return)
+    define(Iterator, 'from', { from(v) { const it = flat(v, true); if (proto.isPrototypeOf(it)) return it; const o = Object.create(Wrap); state.set(o, { it, next: it.next }); return o } }.from)
+    Object.defineProperty(proto, tag, { get() { return 'Iterator' }, set(v) { object(this); if (this === proto) throw new TypeError('this cannot be changed'); define(this, tag, v) }, configurable: true })
+})"
+
+// ── Map and Set ────────────────────────────────────────────────────────────────────────────
+
+fn new_table<H>(mut e: Engine<H>, kind: Kind, up: u32, move t: Table) -> Val {
+    let id: u32 = e.heap.thing(kind, up)
+    let more: u32 = e.heap.add_table(move t)
+    e.heap.things[id.to_u64()].more = more
+    held(mut e, .Obj(id))
+}
+
+/// js: Map 0 maker = 0
+/// js: Set 0 maker = 1
+/// js: WeakMap 0 maker = 2
+/// js: WeakSet 0 maker = 3
+fn table_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if c.target == .Undef { fail e.type_error("this class needs `new`") }
+    let which: u32 = if c.a is .Num(n) { n.to_u32() } else { 0 }
+    let (kind, core): (Kind, Core) = match which { 0 => (.Map, .Map), 1 => (.Set, .Set), 2 => (.WeakMap, .WeakMap), _ => (.WeakSet, .WeakSet) }
+    let up: u32 = proto_for(mut e, c.target, core)?
+    let out: Val = new_table(mut e, kind, up, Table {})
+    if is_missing(e.arg(c, 0)) { return out }
+    let pairs: bool = which is 0 | 2
+    let f: Val = get_str(mut e, out, if pairs { "set" } else { "add" })?
+    if !e.is_callable(f) { fail e.type_error("a class that has lost its methods") }
+    let own: bool = e.kind(f) == .Func && e.native_id(id_of(f)) is N_MAP_PROTOTYPE_SET | N_SET_PROTOTYPE_ADD
+    for v in list_from(mut e, e.arg(c, 0))? {
+        let (a, b): (Val, Val) = (v, v)
+        if pairs { let .Obj(o) = v else { fail e.type_error("a pair has to be an object") }; a = held(mut e, item(mut e, o, 0)?); b = held(mut e, item(mut e, o, 1)?) }
+        if own { table_put(mut e, id_of(out), a, b)? } else { let _ = (if pairs { call(mut e, f, out, [a, b])? } else { call(mut e, f, out, [a])? }) }
+    }
+    out
+}
+
+fn table_at<H>(mut e: Engine<H>, id: u32, key: Val) -> Option<u64> {
+    let hash: u64 = e.heap.hash_of(key)
+    let t: u64 = e.heap.pool(id)
+    let n: u64 = e.heap.tables[t].first.len()
+    if n == 0 { return .None }
+    let x: u32 = e.heap.tables[t].first[bucket_of(hash, n)]
+    while x != NOTHING { let k: u64 = x.to_u64(); if e.heap.tables[t].hashes[k] == hash { let there: Val = e.heap.tables[t].keys[k]; if there != .Hole && e.heap.same_key(there, key) { return .Some(k) } }; x = e.heap.tables[t].after[k] }
+    .None
+}
+
+fn table_put<H>(mut e: Engine<H>, id: u32, key: Val, v: Val) fails { Halt } {
+    let i: u64 = id.to_u64()
+    if e.heap.things[i].kind is .WeakMap | .WeakSet && !(key is .Obj(_)) { fail e.type_error("only objects can be held weakly") }
+    let k: u64 = e.heap.pool(id)
+    let at: Option<u64> = table_at(mut e, id, key)
+    if at is .Some(x) { e.heap.tables[k].values[x] = v; return }
+    let hash: u64 = e.heap.hash_of(key)
+    e.heap.fresh += 80
+    let one: Val = if key is .Num(n) && n == 0.0 { .Num(0.0) } else { key }
+    e.heap.tables[k].put(one, hash, v)
+}
+
+/// The next entry from a place on that has not been taken away.
+fn Engine.entry_from<H>(e: Engine<H>, id: u32, from: u64) -> Option<(u64, Val, Val)> {
+    let t: u64 = e.heap.pool(id)
+    let got: Option<(u64, u64)> = e.heap.tables[t].entry_from(from)
+    if got is .Some((k, serial)) { .Some((serial, e.heap.tables[t].keys[k], e.heap.tables[t].values[k])) } else { .None }
+}
+
+fn this_table<H>(mut e: Engine<H>, v: Val, a: Kind, b: Kind) -> u32 fails { Halt } { if v is .Obj(id) && (e.heap.things[id.to_u64()].kind == a || e.heap.things[id.to_u64()].kind == b) { return id }; fail e.type_error("a method of another class than this one") }
+
+/// js: Map.prototype.get 1
+/// js: WeakMap.prototype.get 1
+fn table_get<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_table(mut e, c.this, .Map, .WeakMap)?
+    let at: Option<u64> = table_at(mut e, id, e.arg(c, 0))
+    if at is .Some(x) { e.heap.tables[e.heap.pool(id)].values[x] } else { .Undef }
+}
+
+/// js: Map.prototype.set 2
+/// js: WeakMap.prototype.set 2
+fn table_set<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_table(mut e, c.this, .Map, .WeakMap)?; table_put(mut e, id, e.arg(c, 0), e.arg(c, 1))?; c.this }
+
+/// js: Set.prototype.add 1
+/// js: WeakSet.prototype.add 1
+fn table_add<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_table(mut e, c.this, .Set, .WeakSet)?; table_put(mut e, id, e.arg(c, 0), e.arg(c, 0))?; c.this }
+
+/// js: Map.prototype.has 1 = 0
+/// js: WeakMap.prototype.has 1 = 0
+/// js: Set.prototype.has 1 = 1
+/// js: WeakSet.prototype.has 1 = 1
+fn table_has<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = if c.a == .Num(0.0) { this_table(mut e, c.this, .Map, .WeakMap)? } else { this_table(mut e, c.this, .Set, .WeakSet)? }; .Bool(table_at(mut e, id, e.arg(c, 0)) is .Some(_)) }
+
+/// js: Map.prototype.delete 1 = 0
+/// js: WeakMap.prototype.delete 1 = 0
+/// js: Set.prototype.delete 1 = 1
+/// js: WeakSet.prototype.delete 1 = 1
+fn table_remove<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = if c.a == .Num(0.0) { this_table(mut e, c.this, .Map, .WeakMap)? } else { this_table(mut e, c.this, .Set, .WeakSet)? }
+    let at: Option<u64> = table_at(mut e, id, e.arg(c, 0))
+    let .Some(x) = at else { return .Bool(false) }
+    let t: u64 = e.heap.pool(id)
+    e.heap.tables[t].keys[x] = .Hole
+    e.heap.tables[t].values[x] = .Undef
+    e.heap.tables[t].count -= 1
+    .Bool(true)
+}
+
+/// js: Map.prototype.clear 0
+/// js: Set.prototype.clear 0
+fn table_clear<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_table(mut e, c.this, .Map, .Set)?
+    // Whoever goes over it now stays where they are, behind all that was there.
+    let t: u64 = e.heap.pool(id)
+    let next: u64 = e.heap.tables[t].next
+    e.heap.tables[t] = Table { packed: true, next }
+    .Undef
+}
+
+/// js: get Map.prototype.size 0 = 0
+/// js: get Set.prototype.size 0 = 1
+fn table_size<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = if c.a == .Num(0.0) { this_table(mut e, c.this, .Map, .Map)? } else { this_table(mut e, c.this, .Set, .Set)? }; .Num(e.heap.tables[e.heap.pool(id)].count.to_f64()) }
+
+/// js: Map.prototype.forEach 1
+/// js: Set.prototype.forEach 1
+fn table_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_table(mut e, c.this, .Map, .Set)?
+    if !e.is_callable(e.arg(c, 0)) { fail e.type_error("`forEach` needs a function") }
+    let k: u64 = 0
+    let mark: u64 = e.heap.born.len()
+    loop { let got: Option<(u64, Val, Val)> = e.entry_from(id, k); let .Some((j, a, b)) = got else { return .Undef }; k = j + 1; let _ = call(mut e, e.arg(c, 0), e.arg(c, 1), [b, a, c.this])?; e.heap.born.truncate(mark) }
+}
+
+/// js: Map.prototype.values 0 = 10
+/// js: Map.prototype.keys 0 = 11
+/// js: Map.prototype.entries 0 = 12
+/// js: Set.prototype.values 0 = 11
+/// js: Set.prototype.entries 0 = 12
+fn table_walk<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_table(mut e, c.this, .Map, .Set)?
+    let map: bool = e.heap.things[id.to_u64()].kind == .Map
+    let out: Val = walker(mut e, c.this, if c.a is .Num(n) { n.to_u8() } else { 0 }, .ArrayIterator)
+    let up: u32 = if map { e.map_walk } else { e.set_walk }
+    e.heap.set_proto(id_of(out), up)
+    out
+}
+
+/// What a method of sets takes: anything with `size`, `has` and `keys`, as a list and a way to ask.
+fn set_like<H: Host>(mut e: Engine<H>, v: Val) -> (f64, Val, Val) fails { Halt } {
+    let o: u32 = need_object(mut e, v)?
+    let s: Val = get_str(mut e, .Obj(o), "size")?
+    let n: f64 = to_number(mut e, s)?
+    if n != n { fail e.type_error("a set without a `size`") }
+    if n < 0.0 { fail e.error(.RangeError, "a set of less than nothing") }
+    let f: Val = get_str(mut e, v, "has")?
+    let g: Val = get_str(mut e, v, "keys")?
+    if !e.is_callable(f) || !e.is_callable(g) { fail e.type_error("a set needs `has` and `keys`") }
+    (std.f64.trunc(n), f, g)
+}
+
+fn keys_in<H: Host>(mut e: Engine<H>, v: Val, g: Val) -> Vec<Val> fails { Halt } {
+    let it: Val = call(mut e, g, v, [])?
+    let i: u64 = e.stack.len()
+    for _ in 0..4 { e.stack.push(.Undef) }
+    iter_have(mut e, i, it)?
+    loop { let got: Option<Val> = iter_next(mut e, i)?; if got is .Some(w) { e.stack.push(w) } else { break } }
+    let out: Vec<Val> = e.stack[i + 4..].to_vec()
+    e.stack.truncate(i)
+    for w in out { let _ = held(mut e, w) }
+    out
+}
+
+/// js: Set.prototype.union 1 = 0
+/// js: Set.prototype.intersection 1 = 1
+/// js: Set.prototype.difference 1 = 2
+/// js: Set.prototype.symmetricDifference 1 = 3
+/// js: Set.prototype.isSubsetOf 1 = 4
+/// js: Set.prototype.isSupersetOf 1 = 5
+/// js: Set.prototype.isDisjointFrom 1 = 6
+fn set_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let id: u32 = this_table(mut e, c.this, .Set, .Set)?
+    let how: u32 = if c.a is .Num(n) { n.to_u32() } else { 0 }
+    let v: Val = e.arg(c, 0)
+    let (size, f, g): (f64, Val, Val) = set_like(mut e, v)?
+    let mine: Vec<Val> = []
+    let k: u64 = 0
+    loop { let got: Option<(u64, Val, Val)> = e.entry_from(id, k); let .Some((j, a, _)) = got else { break }; mine.push(a); k = j + 1 }
+    if how is 4 | 6 && (how == 4 || mine.len().to_f64() <= size) {
+        if how == 4 && mine.len().to_f64() > size { return .Bool(false) }
+        for a in mine { let got: Val = call(mut e, f, v, [a])?; if truthy(e.heap, got) != (how == 4) { return .Bool(false) } }
+        return .Bool(true)
+    }
+    if how == 5 && mine.len().to_f64() < size { return .Bool(false) }
+    let up: u32 = e.core_id(.Set)
+    let out: Val = new_table(mut e, .Set, up, Table {})
+    let o: u32 = id_of(out)
+    if how is 1 | 2 && mine.len().to_f64() <= size { for a in mine { let got: Val = call(mut e, f, v, [a])?; if truthy(e.heap, got) == (how == 1) { table_put(mut e, o, a, a)? } }; return out }
+    let theirs: Vec<Val> = keys_in(mut e, v, g)?
+    if how is 5 | 6 { for a in theirs { if table_at(mut e, id, a) is .Some(_) != (how == 5) { return .Bool(false) } }; return .Bool(true) }
+    if how == 1 { for a in theirs { if table_at(mut e, id, a) is .Some(_) { table_put(mut e, o, a, a)? } }; return out }
+    let other: Val = new_table(mut e, .Set, up, Table {})
+    for a in theirs { table_put(mut e, id_of(other), a, a)? }
+    for a in mine { if how == 0 || table_at(mut e, id_of(other), a) is .None { table_put(mut e, o, a, a)? } }
+    if how is 0 | 3 { for a in theirs { if how == 0 || table_at(mut e, id, a) is .None { table_put(mut e, o, a, a)? } } }
+    out
+}
+
+/// js: WeakRef 1 maker
+fn weak_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    if c.target == .Undef { fail e.type_error("`WeakRef` needs `new`") }
+    if !(e.arg(c, 0) is .Obj(_)) { fail e.type_error("only objects can be held weakly") }
+    let up: u32 = proto_for(mut e, c.target, .WeakRef)?
+    let id: u32 = e.heap.thing(.WeakRef, up)
+    let more: u32 = e.heap.add_more(.Value(e.arg(c, 0)))
+    e.heap.things[id.to_u64()].more = more
+    .Obj(id)
+}
+
+/// js: WeakRef.prototype.deref 0
+fn weak_get<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if e.kind(c.this) != .WeakRef { fail e.type_error("this is no WeakRef") }; match e.heap.more[e.heap.things[id_of(c.this).to_u64()].more.to_u64()] { .Value(v) => v, _ => .Undef } }
+
+/// js: FinalizationRegistry 1 maker
+fn registry_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { if c.target == .Undef || !e.is_callable(e.arg(c, 0)) { fail e.type_error("`FinalizationRegistry` needs `new` and a function") }; let up: u32 = proto_for(mut e, c.target, .Object)?; .Obj(e.heap.object(up)) }
+
+/// It may tell when something is gone, but need not, and here it never does.
+///
+/// js: FinalizationRegistry.prototype.register 2
+/// js: FinalizationRegistry.prototype.unregister 1
+fn registry_none<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let _ = e.nested + c.n.to_u32(); .Undef }

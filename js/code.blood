@@ -1,0 +1,581 @@
+namespace leech.js
+
+/// What the machine does. In brackets the values on the stack before and after; `a` and `b` are what goes with it.
+@derive(Copy, Eq)
+pub enum Do {
+    Nothing,
+    // [] -> [v]
+    Undef, Null, True, False, Hole, Int, Const,
+    Dup, Dup2, Pop, Swap,
+    /// [x y z] -> [z x y]
+    Turn,
+    /// a: a place of the function's own; `In` when a cell is there; `Out`: a cell it holds on to.
+    Load, Store, Keep, LoadIn, StoreIn, LoadOut, StoreOut,
+    /// a: name. A variable that has no value yet is an error.
+    Check, CheckThis, CheckNew,
+    NewHole, NewCell, BoxUp, FreshCell,
+    /// a: name, b: where it was found the last time.
+    Global, GlobalMaybe, SetGlobal, DefineGlobal, DefineLet, InitLet,
+    This, Target, Callee,
+    /// a: where to.
+    Jump, IfTrue, IfFalse,
+    /// Go and keep the value, or take it off and go on: when false, true, not missing, not undefined.
+    AndJump, OrJump, GivenJump, DefinedJump,
+    /// When missing: `undefined` instead, and go.
+    ChainJump,
+    // Properties. a: name, b: where it was found the last time.
+    Get, GetKeep, Set, GetAt, GetAtKeep, SetAt, Method, MethodAt, Delete, DeleteAt,
+    /// [this key] -> [v], [this key v] -> [v]
+    GetSuper, SetSuper,
+    /// [o #x] -> [v], [o #x v] -> [v], [#x o] -> [yes]
+    GetHash, GetHashKeep, SetHash, HasHash,
+    Add, Sub, Mul, Div, Mod, Pow, BitAnd, BitOr, BitXor, Shl, Shr, Ushr,
+    Less, Greater, LessSame, GreaterSame, Like, Unlike, Same, NotSame, In, InstanceOf,
+    Neg, Plus, Not, BitNot, TypeOf, Inc, Dec, Numeric,
+    // Making things.
+    Object, Array, Push, PushHole, PushAll,
+    /// [o v] -> [o], [o k v] -> [o]
+    Put, PutAt, PutAll, PutProto,
+    /// [o k f] -> [o]; a: how it is written.
+    PutMethod,
+    Closure,
+    /// [k f] -> [k f]
+    GiveName,
+    /// [f this ..] -> [v]; a: how many. `All`: the arguments are in an array.
+    Call, CallAll, New, NewAll, Super, SuperAll,
+    Return, Throw, ThrowConst,
+    /// a: where to go when something is thrown.
+    Try, EndTry,
+    /// Three places from a on: what is gone over, its `next`, and whether it is done.
+    IterStart, IterStartAsync, IterStep, IterNext, IterRest, IterClose, IterCloseQuiet, IterCall, IterTake, IterCloseAsync,
+    KeysStart, KeysStep,
+    /// [above] -> [class proto]
+    Class,
+    /// [class key f] -> [class]; a: how it is written.
+    Field,
+    StartFields,
+    /// [f this] -> []
+    RunStatic,
+    NewHash,
+    /// [v k1 .. kn] -> [v rest]
+    RestObject, NeedObject, ToKey,
+    Regex, Site, JoinText,
+    /// [v] -> [v back]: `back` is true when `return()` was asked for, or with `a` 1 a number that says how it goes on.
+    /// YieldAll: [v] -> [what `next(v)` gave]. WasBack: [v] -> [v back].
+    Yield, YieldAll, WasBack, IterTakeAll, Await, Begin,
+    RestArgs, Arguments,
+    ImportCall, ImportMeta,
+}
+
+@derive(Copy)
+pub struct Ins { pub does: Do, pub a: u32 = 0, pub b: u32 = 0 }
+
+/// A function as it is run.
+pub struct Code {
+    /// Where it starts in `Program.all`, and where it ends.
+    pub from: u64 = 0,
+    pub to: u64 = 0,
+    pub takes: u32 = 0,
+    /// The `length` of the function.
+    pub length: u32 = 0,
+    pub places: u32 = 0,
+    pub flag: u32 = 0,
+    pub name: u32 = NO_KEY,
+    /// What it holds on to: a place of the function around it, or a cell that one holds.
+    pub cells: Vec<(bool, u32)> = [],
+    /// Lines, by the place in the code where each starts.
+    pub lines: Vec<(u32, u32)> = [],
+    /// The text of the function: which source, from where to where.
+    pub source: u32 = 0,
+    pub text_from: u32 = 0,
+    pub text_to: u32 = 0,
+    /// It needs its arguments as they came.
+    pub all_args: bool = false,
+}
+
+/// Where a name was found the last time.
+@derive(Copy)
+pub struct Found { pub shape: u32 = NOTHING, pub holder: u32 = NOTHING, pub slot: u32 = 0, pub turn: u32 = 0 }
+
+pub struct Program {
+    pub all: Vec<Ins> = [],
+    pub codes: Vec<Code> = [],
+    pub consts: Vec<Val> = [],
+    pub found: Vec<Found> = [],
+    pub sources: Vec<Source> = [],
+    /// The texts of tagged templates, made once: written and raw, in turn, and the object once it is there.
+    pub sites: Vec<Site> = [],
+}
+
+pub struct Source { pub name: str, pub text: str }
+pub struct Site { pub texts: Vec<Val>, pub made: Val = .Undef }
+
+/// What a module takes from others and gives to them.
+pub struct Links {
+    /// Names of files, in order.
+    pub files: Vec<str> = [],
+    /// file, the name there (`*` for all of it), and the cell of the module it goes in.
+    pub takes: Vec<(u32, str, u32)> = [],
+    /// The name others see, and the place of the variable that holds it.
+    pub gives: Vec<(str, u32)> = [],
+    /// The name others see, file, the name there; an empty first name with `*` passes on everything.
+    pub passes: Vec<(str, u32, str)> = [],
+}
+
+/// How a name came to be.
+@derive(Copy, Eq)
+enum Way { Var, Let, Const, Func, Class, Param, Caught, Hidden, Import, Itself }
+
+struct Name {
+    text: str, way: Way, func: u32,
+    place: u32 = 0,
+    /// Another function holds on to it.
+    boxed: bool = false,
+    /// Someone may ask before it has a value.
+    early: bool = false,
+    /// The place that gives it a value has been passed.
+    passed: bool = false,
+    /// A function in strict code, or an async one or generator: another of the same name is a mistake.
+    odd: bool = false,
+    /// It lives in the table all scripts share.
+    shared: bool = false,
+    /// In a module: a cell that was there before the module ran, by its number.
+    outside: bool = false,
+    /// While code is written: it has a value from here on.
+    done: bool = false,
+}
+
+struct Scope { above: u32, func: u32, names: Map<str, u32> = Map.new(), list: Vec<u32> = [], is_switch: bool = false, is_class: bool = false }
+
+/// A function while it is worked on.
+struct Work {
+    above: u32 = NOTHING, flag: u32 = 0, scope: u32 = 0, leaf: u32 = 0,
+    code: Vec<Ins> = [], lines: Vec<(u32, u32)> = [], cells: Vec<u32> = [],
+    used: u32 = 0, most: u32 = 0, name: u32 = NO_KEY, all_args: bool = false,
+    exits: Vec<Exit> = [],
+}
+
+/// Something a `break`, `continue` or `return` can leave: a loop, a label, or something that has to be ended first.
+struct Exit {
+    names: Vec<str> = [],
+    is_loop: bool = false, is_switch: bool = false,
+    /// Jumps that wait to hear where they go.
+    breaks: Vec<u64> = [], goes: Vec<u64> = [],
+    /// A `for` over something: the place of what is gone over.
+    iter: u32 = NOTHING, waits: bool = false,
+    /// A `finally`: the place of the number that says what comes after it, and all that may.
+    last: u32 = NOTHING,
+    ways: Vec<u64> = [],
+    /// Only the end of a `try`.
+    guard: bool = false,
+}
+
+pub struct Maker {
+    leaves: Vec<Leaf>,
+    scopes: Vec<Scope> = [], names: Vec<Name> = [], works: Vec<Work> = [],
+    /// The scope that each leaf opens, and the function it is.
+    opens: Map<u32, u32> = Map.new(),
+    source: u32 = 0,
+    module: bool = false,
+    pub links: Links = Links {},
+    pub why: str = "",
+    pub why_line: u32 = 0,
+    line: u32 = 0,
+    labels: Vec<str> = [],
+    depth: u32 = 0,
+    /// The function that is being written, and the last place that something jumps to.
+    now: u64 = 0,
+    landed: u64 = 0,
+    scope: u32 = 0,
+}
+
+// ── the first time through: what every name means ──────────────────────────────────────────
+
+fn Maker.wrong(mut m: Maker, line: u32, why: str) { if m.why == "" { m.why = why.clone(); m.why_line = line } }
+
+fn Maker.open(mut m: Maker, leaf: u32, above: u32, func: u32) -> u32 {
+    m.scopes.push(Scope { above, func })
+    let id: u32 = (m.scopes.len() - 1).to_u32()
+    m.opens.insert(leaf, id)
+    id
+}
+
+fn Maker.declare(mut m: Maker, scope: u32, text: str, way: Way, line: u32) {
+    let s: u64 = scope.to_u64()
+    let old: u32 = m.scopes[s].names.get(text) ?? NOTHING
+    if old != NOTHING {
+        let was: Way = m.names[old.to_u64()].way
+        let loose: bool = (way is .Var | .Func && was is .Var | .Func | .Param) || (way == .Var && was == .Caught) || way == .Hidden || was == .Hidden || (way == .Param && was == .Param)
+        if !loose { m.wrong(line, "`$text` is declared twice"); return }
+        if was == .Hidden { m.names[old.to_u64()].way = way }
+        if way == .Func && was is .Var | .Param { m.names[old.to_u64()].way = if was == .Param { .Param } else { .Func } }
+        return
+    }
+    let func: u32 = m.scopes[s].func
+    let shared: bool = scope == 0 && !m.module && way != .Hidden
+    m.names.push(Name { text: text.clone(), way, func, shared })
+    let id: u32 = (m.names.len() - 1).to_u32()
+    m.scopes[s].names.insert(text.clone(), id)
+    m.scopes[s].list.push(id)
+}
+
+/// The name `text` as seen from `scope`, or nothing when it is one of the page.
+fn Maker.look(m: Maker, scope: u32, text: str) -> u32 {
+    let at: u32 = scope
+    while at != NOTHING {
+        let id: u32 = m.scopes[at.to_u64()].names.get(text) ?? NOTHING
+        if id != NOTHING { return id }
+        at = m.scopes[at.to_u64()].above
+    }
+    NOTHING
+}
+
+fn Maker.uses(mut m: Maker, scope: u32, text: str) {
+    let id: u32 = m.look(scope, text)
+    if id == NOTHING { return }
+    let i: u64 = id.to_u64()
+    if m.names[i].func != m.scopes[scope.to_u64()].func { m.names[i].boxed = true; m.names[i].early = true } else if !m.names[i].passed { m.names[i].early = true }
+}
+
+/// `this`, `new.target`, the function itself and `arguments` belong to the nearest function that is no arrow function.
+fn Maker.uses_own(mut m: Maker, scope: u32, text: str) {
+    let at: u32 = scope
+    loop {
+        let f: u32 = m.scopes[at.to_u64()].func
+        if text == "arguments" && m.look(at, text) != NOTHING { let id: u32 = m.look(at, text); if m.names[id.to_u64()].way != .Hidden { m.uses(scope, text); return } }
+        if m.works[f.to_u64()].flag & ARROW == 0 {
+            let home: u32 = m.works[f.to_u64()].scope
+            m.declare(home, text, .Hidden, 0)
+            m.uses(scope, text)
+            return
+        }
+        at = m.scopes[m.works[f.to_u64()].scope.to_u64()].above
+    }
+}
+
+/// The `var`s in a statement, down to the next function.
+fn Maker.hoist(mut m: Maker, id: u32, scope: u32) {
+    if id == 0 { return }
+    let i: u64 = id.to_u64()
+    let line: u32 = m.leaves[i].line
+    match m.leaves[i].op {
+        .Var => { for k in m.leaves[i].list.clone() { m.declare_all(m.leaves[k.to_u64()].a, scope, .Var, line) } },
+        .Block | .Case => { for k in m.leaves[i].list.clone() { m.hoist(k, scope) } },
+        .Switch => { for k in m.leaves[i].list.clone() { m.hoist(k, scope) } },
+        .If => {
+            // A long chain of `else if` goes round here and not deeper.
+            let k: u32 = id
+            while k != 0 && m.leaves[k.to_u64()].op == .If { m.hoist(m.leaves[k.to_u64()].b, scope); k = m.leaves[k.to_u64()].c }
+            m.hoist(k, scope)
+        },
+        .For => { m.hoist(m.leaves[i].a, scope); m.hoist(m.leaves[i].list[0], scope) },
+        .ForIn | .ForOf | .ForAwait => { m.hoist(m.leaves[i].a, scope); m.hoist(m.leaves[i].c, scope) },
+        .While | .DoWhile | .Catch => m.hoist(m.leaves[i].b, scope),
+        .Label | .ExportDecl => m.hoist(m.leaves[i].a, scope),
+        .Try => { m.hoist(m.leaves[i].a, scope); m.hoist(m.leaves[i].b, scope); m.hoist(m.leaves[i].c, scope) },
+        _ => {},
+    }
+}
+
+fn Maker.declare_all(mut m: Maker, id: u32, scope: u32, way: Way, line: u32) {
+    let names: Vec<str> = []
+    names_in(m.leaves, id, mut names)
+    for n in names { m.declare(scope, n, way, line) }
+}
+
+/// What a list of statements declares for itself: `let`, `const`, classes and functions.
+fn Maker.declare_list(mut m: Maker, list: [u32], scope: u32, outer: bool) {
+    for id in list {
+        let at: u32 = id
+        if m.leaves[at.to_u64()].op is .ExportDecl | .ExportDefault { at = m.leaves[at.to_u64()].a }
+        while m.leaves[at.to_u64()].op == .Label { at = m.leaves[at.to_u64()].a }
+        let i: u64 = at.to_u64()
+        let line: u32 = m.leaves[i].line
+        match m.leaves[i].op {
+            .Let | .Const => { let way: Way = if m.leaves[i].op == .Let { .Let } else { .Const }; for k in m.leaves[i].list.clone() { m.declare_all(m.leaves[k.to_u64()].a, scope, way, line) } },
+            .ClassDecl => { let name: str = m.leaves[i].name.clone(); if name != "" { m.declare(scope, name, .Class, line) } },
+            .FuncDecl => {
+                let name: str = m.leaves[i].name.clone()
+                if name == "" { continue }
+                // In a block, and in a module, a name can be a function only once, but for plain ones in loose code.
+                let odd: bool = m.leaves[i].flag & (STRICT | ASYNC | GENERATOR) != 0
+                if !outer || (m.module && scope == 0) { let old: u32 = m.scopes[scope.to_u64()].names.get(name) ?? NOTHING; if old != NOTHING && m.names[old.to_u64()].way == .Func && (odd || m.names[old.to_u64()].odd) { m.wrong(line, "`$name` is declared twice") } }
+                m.declare(scope, name, .Func, line)
+                if odd { let k: u32 = m.look(scope, name); m.names[k.to_u64()].odd = true }
+                // Outside strict code a function in a block is a variable of the function around it too.
+                if !outer && m.leaves[i].flag & (STRICT | ASYNC | GENERATOR) == 0 {
+                    let f: u32 = m.scopes[scope.to_u64()].func
+                    let home: u32 = m.works[f.to_u64()].scope
+                    let there: u32 = m.look(m.scopes[scope.to_u64()].above, name)
+                    if there == NOTHING || (m.names[there.to_u64()].func == f && m.names[there.to_u64()].way is .Var | .Func) { m.declare(home, name, .Var, line) }
+                }
+            },
+            .ImportFrom => {
+                let from: str = m.leaves[i].name.clone()
+                let file: u32 = m.file_of(from)
+                for k in m.leaves[i].list.clone() {
+                    let here: str = m.leaves[m.leaves[k.to_u64()].a.to_u64()].name.clone()
+                    m.declare(scope, here, .Import, line)
+                    let id: u32 = m.look(scope, here)
+                    m.names[id.to_u64()].boxed = true
+                    m.names[id.to_u64()].early = true
+                    m.links.takes.push((file, m.leaves[k.to_u64()].name.clone(), id))
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+fn Maker.file_of(mut m: Maker, name: str) -> u32 {
+    for k in 0..m.links.files.len() { if m.links.files[k] == name { return k.to_u32() } }
+    m.links.files.push(name.clone())
+    (m.links.files.len() - 1).to_u32()
+}
+
+fn Maker.pass(mut m: Maker, id: u32, scope: u32) { let names: Vec<str> = []; names_in(m.leaves, id, mut names); for n in names { let k: u32 = m.look(scope, n); if k != NOTHING { m.names[k.to_u64()].passed = !m.scopes[scope.to_u64()].is_switch } } }
+
+/// A `var` cannot pass a `let`, class or function of the same name on its way out of the blocks around it.
+fn Maker.no_let_between(mut m: Maker, id: u32, scope: u32) {
+    let home: u32 = m.works[m.scopes[scope.to_u64()].func.to_u64()].scope
+    if scope == home { return }
+    let names: Vec<str> = []
+    for k in m.leaves[id.to_u64()].list.clone() { names_in(m.leaves, m.leaves[k.to_u64()].a, mut names) }
+    for n in names {
+        let at: u32 = scope
+        while at != home && at != NOTHING {
+            let k: u32 = m.scopes[at.to_u64()].names.get(n) ?? NOTHING
+            if k != NOTHING && m.names[k.to_u64()].way is .Let | .Const | .Class | .Func { m.wrong(m.leaves[id.to_u64()].line, "`$n` is declared twice"); return }
+            at = m.scopes[at.to_u64()].above
+        }
+    }
+}
+
+/// Goes through a leaf and what hangs from it.
+fn Maker.walk(mut m: Maker, id: u32, scope: u32) {
+    if id == 0 || m.why != "" { return }
+    m.depth += 1
+    if m.depth > 3000 { m.wrong(m.leaves[id.to_u64()].line, "more than 3000 levels in each other") } else { m.walk_in(id, scope) }
+    m.depth -= 1
+}
+
+fn Maker.walk_in(mut m: Maker, id: u32, scope: u32) {
+    let i: u64 = id.to_u64()
+    let (op, a, b, c, line): (Op, u32, u32, u32, u32) = (m.leaves[i].op, m.leaves[i].a, m.leaves[i].b, m.leaves[i].c, m.leaves[i].line)
+    match op {
+        .Name => { let name: str = m.leaves[i].name.clone(); if name == "arguments" { m.uses_arguments(scope) } else { m.uses(scope, name) } },
+        .This => m.uses_this(scope),
+        .NewTarget => m.uses_own(scope, "%target"),
+        .Super => { m.uses_own(scope, "%func"); m.uses_this(scope); m.may_super(scope, false, line) },
+        .Func => m.walk_func(id, scope),
+        .FuncDecl => m.walk_func(id, scope),
+        .Class | .ClassDecl => m.walk_class(id, scope),
+        .Block => {
+            let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+            let list: Vec<u32> = m.leaves[i].list.clone()
+            m.declare_list(list, inner, false)
+            for k in list { m.walk(k, inner) }
+        },
+        .Var => { m.no_let_between(id, scope); for k in m.leaves[i].list.clone() { m.walk(k, scope) } },
+        .Declare => { m.walk_pattern(a, scope); m.walk(b, scope); m.pass(a, scope) },
+        .For => {
+            let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+            m.declare_list([a], inner, false)
+            m.walk(a, inner)
+            m.walk(b, inner)
+            m.walk(m.leaves[i].list[0], inner)
+            m.walk(c, inner)
+        },
+        .ForIn | .ForOf | .ForAwait => {
+            let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+            m.declare_list([a], inner, false)
+            m.walk(b, inner)
+            if m.leaves[a.to_u64()].op is .Var | .Let | .Const { m.walk(a, inner) } else { m.walk_pattern(a, inner) }
+            m.walk(c, inner)
+        },
+        .If => {
+            let k: u32 = id
+            while k != 0 && m.leaves[k.to_u64()].op == .If { m.walk(m.leaves[k.to_u64()].a, scope); m.walk_body(m.leaves[k.to_u64()].b, scope); k = m.leaves[k.to_u64()].c }
+            m.walk_body(k, scope)
+        },
+        .Switch => {
+            m.walk(a, scope)
+            let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+            m.scopes[inner.to_u64()].is_switch = true
+            let cases: Vec<u32> = m.leaves[i].list.clone()
+            for k in cases { m.declare_list(m.leaves[k.to_u64()].list.clone(), inner, false) }
+            for k in cases { m.walk(m.leaves[k.to_u64()].a, inner); for x in m.leaves[k.to_u64()].list.clone() { m.walk(x, inner) } }
+        },
+        .Catch => {
+            let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+            if a != 0 { m.declare_all(a, inner, if m.leaves[a.to_u64()].op == .Name { .Caught } else { .Let }, line); m.walk_pattern(a, inner); m.pass(a, inner) }
+            // The block shares its names with the one that was caught, so that they cannot be declared again.
+            let list: Vec<u32> = m.leaves[b.to_u64()].list.clone()
+            m.opens.insert(b, inner)
+            m.declare_list(list, inner, false)
+            for k in list { m.walk(k, inner) }
+        },
+        .Binary | .Logic => {
+            // `a + b + c ..` leans to the left, however long it is.
+            let rights: Vec<u32> = []
+            let k: u32 = id
+            while m.leaves[k.to_u64()].op is .Binary | .Logic { rights.push(m.leaves[k.to_u64()].b); k = m.leaves[k.to_u64()].a }
+            m.walk(k, scope)
+            rights.reverse()
+            for x in rights { m.walk(x, scope) }
+        },
+        .Assign => { m.walk_pattern(a, scope); m.walk(b, scope) },
+        .Prop | .Member => { if m.leaves[i].flag & COMPUTED != 0 { m.walk(a, scope) }; m.walk(b, scope) },
+        .Hash | .HasHash => { m.walk(a, scope); m.uses_hash(scope, m.leaves[i].name.clone(), line) },
+        .Call => {
+            if m.leaves[a.to_u64()].op == .Super { m.uses_own(scope, "%func"); m.uses_this(scope); m.uses_own(scope, "%target"); m.may_super(scope, true, line) } else { m.walk(a, scope) }
+            for k in m.leaves[i].list.clone() { m.walk(k, scope) }
+        },
+        .ExportList => { for k in m.leaves[i].list.clone() { let name: str = m.leaves[k.to_u64()].name.clone(); m.gives(scope, name, units_text(m.leaves[k.to_u64()].units), line) } },
+        .ExportDecl => {
+            m.walk(a, scope)
+            let names: Vec<str> = []
+            if m.leaves[a.to_u64()].op is .Var | .Let | .Const { for k in m.leaves[a.to_u64()].list.clone() { names_in(m.leaves, m.leaves[k.to_u64()].a, mut names) } } else { names.push(m.leaves[a.to_u64()].name.clone()) }
+            for n in names { m.gives(scope, n, n, line) }
+        },
+        .ExportDefault => {
+            m.walk(a, scope)
+            let name: str = if m.leaves[a.to_u64()].op is .FuncDecl | .ClassDecl { m.leaves[a.to_u64()].name.clone() } else { "" }
+            if name == "" { name = "%default"; m.declare(scope, name, .Let, line) }
+            m.gives(scope, name, "default", line)
+        },
+        .ExportFrom => {
+            let from: str = m.leaves[i].name.clone()
+            let file: u32 = m.file_of(from)
+            for k in m.leaves[i].list.clone() { m.links.passes.push((units_text(m.leaves[k.to_u64()].units), file, m.leaves[k.to_u64()].name.clone())) }
+        },
+        .Break | .Continue | .Text | .Regex | .ImportFrom => {},
+        .Quasi => {},
+        .While => { m.walk(a, scope); m.walk_body(b, scope) },
+        .DoWhile => { m.walk_body(b, scope); m.walk(a, scope) },
+        .Label => m.walk_body(a, scope),
+        _ => {
+            m.walk(a, scope)
+            m.walk(b, scope)
+            m.walk(c, scope)
+            if m.leaves[i].list.len() > 0 { for k in m.leaves[i].list.clone() { m.walk(k, scope) } }
+        },
+    }
+}
+
+/// A statement that is no block: `if (a) function f() {}` gets one of its own.
+fn Maker.walk_body(mut m: Maker, id: u32, scope: u32) {
+    let at: u32 = id
+    while m.leaves[at.to_u64()].op == .Label { at = m.leaves[at.to_u64()].a }
+    if m.leaves[at.to_u64()].op != .FuncDecl { m.walk(id, scope); return }
+    let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+    m.declare_list([id], inner, false)
+    m.walk(at, inner)
+}
+
+/// A name that others see under `there`.
+fn Maker.gives(mut m: Maker, scope: u32, name: str, there: str, line: u32) {
+    let id: u32 = m.look(scope, name)
+    if id == NOTHING { m.wrong(line, "`$name` is exported but not declared"); return }
+    for one in m.links.gives { if one.0 == there { m.wrong(line, "`$there` is exported twice"); return } }
+    m.names[id.to_u64()].boxed = true
+    m.names[id.to_u64()].early = true
+    m.links.gives.push((there.clone(), id))
+}
+
+fn Maker.uses_this(mut m: Maker, scope: u32) { m.uses_own(scope, "%this") }
+
+fn Maker.uses_arguments(mut m: Maker, scope: u32) {
+    let id: u32 = m.look(scope, "arguments")
+    if id != NOTHING && m.names[id.to_u64()].way != .Hidden { m.uses(scope, "arguments"); return }
+    // Outside every function it is a name like any other.
+    let at: u32 = m.scopes[scope.to_u64()].func
+    while m.works[at.to_u64()].flag & ARROW != 0 { at = m.scopes[m.scopes[m.works[at.to_u64()].scope.to_u64()].above.to_u64()].func }
+    if m.works[at.to_u64()].flag & (SHORT | METHOD) == SHORT | METHOD { m.wrong(m.leaves[m.works[at.to_u64()].leaf.to_u64()].line, "`arguments` in the value of a field") }
+    if at != 0 { m.uses_own(scope, "arguments") }
+}
+
+fn Maker.uses_hash(mut m: Maker, scope: u32, name: str, line: u32) {
+    if m.look(scope, "#$name") == NOTHING { m.wrong(line, "`#$name` is not declared in a class around this") } else { m.uses(scope, "#$name") }
+}
+
+/// `super` is for methods, `super()` for the constructor of a class with `extends`.
+fn Maker.may_super(mut m: Maker, scope: u32, call: bool, line: u32) {
+    let at: u32 = m.scopes[scope.to_u64()].func
+    while m.works[at.to_u64()].flag & ARROW != 0 { at = m.scopes[m.scopes[m.works[at.to_u64()].scope.to_u64()].above.to_u64()].func }
+    let flag: u32 = m.works[at.to_u64()].flag
+    if at == 0 || (if call { flag & DERIVED == 0 } else { flag & METHOD == 0 }) { m.wrong(line, if call { "`super()` outside the constructor of a class with `extends`" } else { "`super` outside a method" }) }
+}
+
+/// The parts of a pattern that are worked out: standing values, computed names, and names it writes to.
+fn Maker.walk_pattern(mut m: Maker, id: u32, scope: u32) {
+    if id == 0 { return }
+    let i: u64 = id.to_u64()
+    match m.leaves[i].op {
+        .ArrayPat | .ObjectPat => { for k in m.leaves[i].list.clone() { m.walk_pattern(k, scope) } },
+        .Prop => { if m.leaves[i].flag & COMPUTED != 0 { m.walk(m.leaves[i].a, scope) }; m.walk_pattern(m.leaves[i].b, scope) },
+        .Rest => m.walk_pattern(m.leaves[i].a, scope),
+        .Default => { m.walk_pattern(m.leaves[i].a, scope); m.walk(m.leaves[i].b, scope) },
+        _ => m.walk(id, scope),
+    }
+}
+
+fn Maker.walk_func(mut m: Maker, id: u32, scope: u32) {
+    let i: u64 = id.to_u64()
+    let flag: u32 = m.leaves[i].flag
+    let line: u32 = m.leaves[i].line
+    let above: u32 = scope
+    let name: str = m.leaves[i].name.clone()
+    // A function with a name of its own sees itself by it.
+    if m.leaves[i].op == .Func && name != "" {
+        above = m.open(id + 0x40000000, scope, m.scopes[scope.to_u64()].func)
+        m.declare(above, name, .Itself, line)
+    }
+    let me: u32 = m.works.len().to_u32()
+    m.scopes.push(Scope { above, func: me })
+    let inner: u32 = (m.scopes.len() - 1).to_u32()
+    m.opens.insert(id, me)
+    m.works.push(Work { above: m.scopes[scope.to_u64()].func, flag, scope: inner, leaf: id })
+    if flag & DERIVED != 0 { m.declare(inner, "%this", .Hidden, line); let k: u32 = m.look(inner, "%this"); m.names[k.to_u64()].early = true }
+    let params: Vec<u32> = m.leaves[i].list.clone()
+    for p in params { m.declare_all(p, inner, .Param, line) }
+    let body: u32 = m.leaves[i].a
+    if flag & SHORT == 0 {
+        let list: Vec<u32> = m.leaves[body.to_u64()].list.clone()
+        for k in list { m.hoist(k, inner) }
+        m.declare_list(list, inner, true)
+        for p in params { m.walk_pattern(p, inner); m.pass(p, inner) }
+        for k in list { m.walk(k, inner) }
+    } else {
+        for p in params { m.walk_pattern(p, inner); m.pass(p, inner) }
+        m.walk(body, inner)
+    }
+}
+
+fn Maker.walk_class(mut m: Maker, id: u32, scope: u32) {
+    let i: u64 = id.to_u64()
+    let inner: u32 = m.open(id, scope, m.scopes[scope.to_u64()].func)
+    m.scopes[inner.to_u64()].is_class = true
+    let name: str = m.leaves[i].name.clone()
+    let line: u32 = m.leaves[i].line
+    if name != "" { m.declare(inner, name, .Const, line) }
+    // The names of this class cannot be used in what it comes from.
+    m.walk(m.leaves[i].a, inner)
+    let list: Vec<u32> = m.leaves[i].list.clone()
+    let seen: Vec<(str, u32)> = []
+    for k in list {
+        let key: u32 = m.leaves[k.to_u64()].a
+        if key == 0 || m.leaves[key.to_u64()].op != .Hash { continue }
+        let hash: str = m.leaves[key.to_u64()].name.clone()
+        let kind: u32 = m.leaves[k.to_u64()].flag & (GETTER | SETTER | STATIC)
+        // Only a `get` and a `set` can share a name.
+        for old in seen { if old.0 == hash && !((old.1 ^ kind) == (GETTER | SETTER)) { m.wrong(m.leaves[k.to_u64()].line, "`#$hash` is declared twice") } }
+        let twice: bool = false
+        for old in seen { if old.0 == hash { twice = true } }
+        if !twice { m.declare(inner, "#$hash", .Const, line) }
+        seen.push((hash.clone(), kind))
+    }
+    for k in list { let key: u32 = m.leaves[k.to_u64()].a; if m.leaves[k.to_u64()].flag & COMPUTED != 0 { m.walk(key, inner) }; m.walk(m.leaves[k.to_u64()].b, inner) }
+    if name != "" { let k: u32 = m.look(inner, name); m.names[k.to_u64()].passed = true }
+    if m.leaves[i].op == .ClassDecl && name != "" { let k: u32 = m.look(scope, name); m.names[k.to_u64()].passed = !m.scopes[scope.to_u64()].is_switch }
+}

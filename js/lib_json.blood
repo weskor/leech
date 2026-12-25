@@ -1,0 +1,237 @@
+namespace leech.js
+
+// `JSON`.
+
+struct Cursor { u: Vec<u16>, at: u64 = 0 }
+
+fn Cursor.blank(mut c: Cursor) { while c.at < c.u.len() && c.u[c.at] is 32 | 9 | 10 | 13 { c.at += 1 } }
+
+/// js: JSON.parse 2
+fn json_parse<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let t: u32 = arg_text(mut e, c, 0)?
+    let r: Cursor = Cursor { u: e.heap.units(t) }
+    let out: Val = json_value(mut e, mut r, 0)?
+    r.blank()
+    if r.at < r.u.len() { fail json_wrong(mut e, r) }
+    let _ = held(mut e, out)
+    if !e.is_callable(e.arg(c, 1)) { return out }
+    let o: u32 = e.plain()
+    e.put_str(o, "", out)
+    let _ = held(mut e, .Obj(o))
+    let key: u32 = e.heap.key("")
+    json_revive(mut e, o, key, e.arg(c, 1))?
+}
+
+fn json_wrong<H>(mut e: Engine<H>, r: Cursor) -> Halt {
+    if r.at >= r.u.len() { return e.error(.SyntaxError, "Unexpected end of JSON input") }
+    let v: Val = e.heap.text_of([r.u[r.at]])
+    let s: str = if v is .Str(t) { e.heap.str_of(t) } else { "" }
+    e.error(.SyntaxError, "Unexpected token '$s' in JSON at position ${r.at}")
+}
+
+fn json_value<H: Host>(mut e: Engine<H>, mut r: Cursor, depth: u32) -> Val fails { Halt } {
+    r.blank()
+    if depth > 2000 { fail e.error(.RangeError, "more than 2000 levels in each other") }
+    if r.at >= r.u.len() { fail json_wrong(mut e, r) }
+    let c: u16 = r.u[r.at]
+    if c == 34 { return json_text(mut e, mut r)? }
+    if c == 123 {
+        r.at += 1
+        let o: u32 = e.plain()
+        let _ = held(mut e, .Obj(o))
+        r.blank()
+        if r.at < r.u.len() && r.u[r.at] == 125 { r.at += 1; return .Obj(o) }
+        loop {
+            r.blank()
+            if r.at >= r.u.len() || r.u[r.at] != 34 { fail json_wrong(mut e, r) }
+            let k: Val = json_text(mut e, mut r)?
+            let key: u32 = if k is .Str(t) { e.heap.key_of_text(t) } else { NO_KEY }
+            r.blank()
+            if r.at >= r.u.len() || r.u[r.at] != 58 { fail json_wrong(mut e, r) }
+            r.at += 1
+            let v: Val = json_value(mut e, mut r, depth + 1)?
+            e.put(o, key, v)
+            r.blank()
+            if r.at < r.u.len() && r.u[r.at] == 44 { r.at += 1; continue }
+            if r.at < r.u.len() && r.u[r.at] == 125 { r.at += 1; return .Obj(o) }
+            fail json_wrong(mut e, r)
+        }
+    }
+    if c == 91 {
+        r.at += 1
+        let list: Vec<Val> = []
+        r.blank()
+        if r.at < r.u.len() && r.u[r.at] == 93 { r.at += 1; return held(mut e, e.array([])) }
+        loop {
+            list.push(json_value(mut e, mut r, depth + 1)?)
+            r.blank()
+            if r.at < r.u.len() && r.u[r.at] == 44 { r.at += 1; continue }
+            if r.at < r.u.len() && r.u[r.at] == 93 { r.at += 1; e.heap.fresh += 16 * list.len(); return held(mut e, e.array(move list)) }
+            fail json_wrong(mut e, r)
+        }
+    }
+    for (word, v) in [("true", Val.Bool(true)), ("false", Val.Bool(false)), ("null", Val.Null)] {
+        if c != word.byte(0).to_u16() { continue }
+        for k in 0..word.len() { if r.at >= r.u.len() || r.u[r.at] != word.byte(k).to_u16() { fail json_wrong(mut e, r) }; r.at += 1 }
+        return v
+    }
+    // A number.
+    let from: u64 = r.at
+    if c == 45 { r.at += 1 }
+    let digit = [48u16]
+    let _ = digit
+    if r.at >= r.u.len() || !is_num(r.u[r.at]) { fail json_wrong(mut e, r) }
+    if r.u[r.at] == 48 { r.at += 1 } else { while r.at < r.u.len() && is_num(r.u[r.at]) { r.at += 1 } }
+    let whole: bool = true
+    if r.at < r.u.len() && r.u[r.at] == 46 { whole = false; r.at += 1; if r.at >= r.u.len() || !is_num(r.u[r.at]) { fail json_wrong(mut e, r) }; while r.at < r.u.len() && is_num(r.u[r.at]) { r.at += 1 } }
+    if r.at < r.u.len() && r.u[r.at] is 101 | 69 { whole = false; r.at += 1; if r.at < r.u.len() && r.u[r.at] is 43 | 45 { r.at += 1 }; if r.at >= r.u.len() || !is_num(r.u[r.at]) { fail json_wrong(mut e, r) }; while r.at < r.u.len() && is_num(r.u[r.at]) { r.at += 1 } }
+    if whole && c != 45 && r.at - from < 16 { let n: u64 = 0; for k in from..r.at { n = n * 10 + (r.u[k] - 48).to_u64() }; return .Num(n.to_f64()) }
+    let s: str = ""
+    for k in from..r.at { push_ascii(mut s, r.u[k].to_u8()) }
+    .Num(lead_number(s).0)
+}
+
+fn is_num(x: u16) -> bool { x >= 48 && x <= 57 }
+
+fn json_text<H: Host>(mut e: Engine<H>, mut r: Cursor) -> Val fails { Halt } {
+    r.at += 1
+    let from: u64 = r.at
+    while r.at < r.u.len() && r.u[r.at] != 34 && r.u[r.at] != 92 && r.u[r.at] >= 32 { r.at += 1 }
+    if r.at < r.u.len() && r.u[r.at] == 34 { r.at += 1; return held(mut e, e.heap.text_of(r.u[from..r.at - 1])) }
+    let out: Vec<u16> = r.u[from..r.at].to_vec()
+    loop {
+        if r.at >= r.u.len() || r.u[r.at] < 32 { fail json_wrong(mut e, r) }
+        let c: u16 = r.u[r.at]
+        r.at += 1
+        if c == 34 { return held(mut e, e.heap.text_of(out)) }
+        if c != 92 { out.push(c); continue }
+        if r.at >= r.u.len() { fail json_wrong(mut e, r) }
+        let x: u16 = r.u[r.at]
+        let plain: u16 = match x { 34 | 92 | 47 => x, 98 => 8, 102 => 12, 110 => 10, 114 => 13, 116 => 9, 117 => 0, _ => fail json_wrong(mut e, r) }
+        r.at += 1
+        if x != 117 { out.push(plain); continue }
+        let v: u32 = 0
+        for _ in 0..4 { let d: Option<u32> = if r.at < r.u.len() && r.u[r.at] < 128 { hex_of(r.u[r.at].to_u8()) } else { .None }; let .Some(h) = d else { fail json_wrong(mut e, r) }; v = v * 16 + h; r.at += 1 }
+        out.push(v.to_u16())
+    }
+}
+
+fn json_revive<H: Host>(mut e: Engine<H>, o: u32, key: u32, f: Val) -> Val fails { Halt } {
+    if e.nested > 280 { fail e.error(.RangeError, "too many levels in each other") }
+    let v: Val = get(mut e, o, key, .Obj(o))?
+    if v is .Obj(id) {
+        let names: Vec<u32> = if is_array(e, v) { let (_, n): (u32, u64) = listed(mut e, v)?; [k.to_u32() for k in 0..n] } else { keys_of(mut e, id)? }
+        for k in names {
+            if is_symbol(k) { continue }
+            let p: Option<Prop> = own_any(mut e, id, k)?
+            if p is .Some(q) && q.flags & LIST != 0 { e.nested += 1; let w: Val = json_revive(mut e, id, k, f)?; e.nested -= 1; if w == .Undef { let _ = remove(mut e, id, k)? } else { let _ = define_one(mut e, id, k, Prop { flags: ALL, a: w })? } }
+        }
+    }
+    let name: Val = held(mut e, e.heap.key_value(key))
+    call(mut e, f, .Obj(o), [name, v])?
+}
+
+struct Writer { out: Vec<u16> = [], gap: Vec<u16> = [], f: Val = .Undef, only: Option<Vec<u32>> = .None, stack: Vec<u32> = [] }
+
+/// js: JSON.stringify 3
+fn json_write<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let w: Writer = Writer {}
+    let f: Val = e.arg(c, 1)
+    if e.is_callable(f) { w.f = f } else if is_array(e, f) {
+        let only: Vec<u32> = []
+        for v in array_like(mut e, f)? { let p: Val = this_plain(e, v); if p is .Str(_) | .Num(_) { let k: u32 = to_key(mut e, v)?; if !only.contains(k) { only.push(k) } } }
+        w.only = .Some(move only)
+    }
+    let g: Val = this_plain(e, e.arg(c, 2))
+    if g is .Num(_) { let n: f64 = to_whole(mut e, g)?; for _ in 0..std.f64.clamp(n, 0.0, 10.0).to_u64() { w.gap.push(32) } } else if g is .Str(t) { let u: Vec<u16> = e.heap.units(t); w.gap = u[0..std.num.min(10u64, u.len())].to_vec() }
+    let v: Val = e.arg(c, 0)
+    let o: Val = .Undef
+    if w.f != .Undef { let x: u32 = e.plain(); e.put_str(x, "", v); o = held(mut e, .Obj(x)) }
+    let key: u32 = e.heap.key("")
+    if !json_put(mut e, mut w, o, key, v)? { return .Undef }
+    e.heap.text_of(w.out)
+}
+
+/// Writes a value. False when it is one that JSON leaves out.
+fn json_put<H: Host>(mut e: Engine<H>, mut w: Writer, holder: Val, key: u32, value: Val) -> bool fails { Halt } {
+    let v: Val = value
+    if v is .Obj(_) | .Big(_) {
+        let f: Val = get_str(mut e, v, "toJSON")?
+        if e.is_callable(f) { let k: Val = held(mut e, e.heap.key_value(key)); v = call(mut e, f, v, [k])? }
+    }
+    if w.f != .Undef { let k: Val = held(mut e, e.heap.key_value(key)); v = call(mut e, w.f, holder, [k, v])? }
+    if v is .Obj(id) && e.heap.things[id.to_u64()].kind == .Boxed { let p: Val = this_plain(e, v); v = match p { .Num(_) => .Num(to_number(mut e, v)?), .Str(_) => .Str(to_text(mut e, v)?), _ => p } }
+    match v {
+        .Null => push_word(mut w.out, "null"),
+        .Bool(b) => push_word(mut w.out, if b { "true" } else { "false" }),
+        .Num(n) => push_word(mut w.out, if n != n || n.abs() == std.f64.INFINITY { "null" } else { number_text(n) }),
+        .Str(t) => { let u: Vec<u16> = e.heap.units(t); json_quote(mut w.out, u) },
+        .Big(_) => fail e.type_error("a BigInt cannot be written as JSON"),
+        .Obj(id) => {
+            if e.is_callable(v) { return false }
+            if w.stack.contains(id) { fail e.type_error("Converting circular structure to JSON") }
+            if w.stack.len() > 1500 { fail e.error(.RangeError, "too many levels in each other") }
+            w.stack.push(id)
+            json_inside(mut e, mut w, id, v)?
+            let _ = w.stack.truncate(w.stack.len() - 1)
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn json_inside<H: Host>(mut e: Engine<H>, mut w: Writer, id: u32, v: Val) fails { Halt } {
+    let any: bool = false
+    if is_array(e, v) {
+        let (o, n): (u32, u64) = listed(mut e, v)?
+        w.out.push(91)
+        for k in 0..n {
+            if any { w.out.push(44) }
+            any = true
+            json_line(mut w)
+            let x: Val = item(mut e, o, k)?
+            if !json_put(mut e, mut w, v, k.to_u32(), x)? { push_word(mut w.out, "null") }
+        }
+        if any { json_end(mut w) }
+        w.out.push(93)
+        return
+    }
+    let names: Vec<u32> = match w.only { .Some(l) => l.clone(), .None => keys_of(mut e, id)? }
+    w.out.push(123)
+    for k in names {
+        if is_symbol(k) { continue }
+        let p: Option<Prop> = own_any(mut e, id, k)?
+        let .Some(q) = p else { continue }
+        if w.only is .None && q.flags & LIST == 0 { continue }
+        let x: Val = if q.flags & PAIR == 0 { held(mut e, q.a) } else { get(mut e, id, k, v)? }
+        let before: u64 = w.out.len()
+        if any { w.out.push(44) }
+        json_line(mut w)
+        let name: Val = e.heap.key_value(k)
+        if name is .Str(t) { let u: Vec<u16> = e.heap.units(t); json_quote(mut w.out, u) }
+        w.out.push(58)
+        if w.gap.len() > 0 { w.out.push(32) }
+        if json_put(mut e, mut w, v, k, x)? { any = true } else { w.out.truncate(before) }
+    }
+    if any { json_end(mut w) }
+    w.out.push(125)
+}
+
+fn json_line(mut w: Writer) { if w.gap.len() == 0 { return }; w.out.push(10); for _ in 0..w.stack.len() { for x in w.gap { w.out.push(x) } } }
+fn json_end(mut w: Writer) { if w.gap.len() == 0 { return }; w.out.push(10); for _ in 1..w.stack.len() { for x in w.gap { w.out.push(x) } } }
+
+fn push_word(mut out: Vec<u16>, s: str) { for k in 0..s.len() { out.push(s.byte(k).to_u16()) } }
+
+pub fn json_quote(mut out: Vec<u16>, u: [u16]) {
+    out.push(34)
+    for k in 0..u.len {
+        let x: u16 = u[k]
+        let short: u16 = match x { 34 => 34, 92 => 92, 8 => 98, 12 => 102, 10 => 110, 13 => 114, 9 => 116, _ => 0 }
+        if short != 0 { out.push(92); out.push(short); continue }
+        // Half a character would not survive being written down.
+        let half: bool = x >= 0xD800 && x < 0xE000 && !(x < 0xDC00 && k + 1 < u.len && u[k + 1] >= 0xDC00 && u[k + 1] < 0xE000) && !(x >= 0xDC00 && k > 0 && u[k - 1] >= 0xD800 && u[k - 1] < 0xDC00)
+        if x < 32 || half { push_word(mut out, "\\u"); let s: str = ""; push_hex(mut s, x.to_u32(), 4); for i in 0..4u64 { out.push(lower_of(s.byte(i).to_u32()).to_u16()) }; continue }
+        out.push(x)
+    }
+    out.push(34)
+}
