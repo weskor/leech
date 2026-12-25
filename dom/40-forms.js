@@ -71,7 +71,7 @@ function faultsOf(at) {
   if (type === 'hidden' || type === 'submit' || type === 'image' || type === 'reset' || type === 'button') return o;
   const v = at.value;
   if (type !== 'range' && type !== 'color') o.valueMissing = asks && v === '' && !n.off(at) && !at.hasAttribute('readonly');
-  if (v === '') return o;
+  if (v === '') { if (dater && isDated(at)) o.badInput = dater.partly(at); return o; }
   if (type === 'email') o.typeMismatch = !(at.hasAttribute('multiple') ? v.split(',') : [v]).every(x => EMAIL.test(x));
   if (type === 'url') o.typeMismatch = !URL.canParse(v);
   if (type === 'textarea' || TEXTS[type]) {
@@ -202,6 +202,7 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
     v = clean(this, t, v);
     const old = this.value;
     n.setValue(this, v);
+    if (dater && isDated(this)) dater.forget(this);
     if (old !== v) { n.setCaret(this, v.length, v.length); aimless(this); }
   }
   get checked() { return n.ticked(this); }
@@ -217,7 +218,12 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
   set valueAsDate(d) { const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) bad('this field holds no day', 'InvalidStateError'); if (d !== null && !(d instanceof Date)) refuse('`valueAsDate` takes a `Date`'); this.value = d === null || Number.isNaN(+d) ? '' : t === 'month' ? fromNumber(t, (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : t === 'time' ? fromNumber(t, ((+d % DAY) + DAY) % DAY) : fromNumber(t, +d); }
   get width() { return sideOf(this, 'width'); } set width(v) { this.setAttribute('width', toInt(v, 32) >>> 0); } get height() { return sideOf(this, 'height'); } set height(v) { this.setAttribute('height', toInt(v, 32) >>> 0); }
   stepUp(k = 1) { stepBy(this, k); } stepDown(k = 1) { stepBy(this, -k); }
-  showPicker() { n.missing('`showPicker`'); }
+  showPicker() {
+    const t = n.type(this);
+    if (n.off(this) || (this.readOnly && (TEXTS[t] || t === 'number' || isDated(this)))) bad('this field cannot be used', 'InvalidStateError');
+    spendAct();
+    if (picksFrom(this)) dates().open(this); else if (t === 'file') this.click(); else if (this.list) n.missing('the list of a `<datalist>`');
+  }
   get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { setRef(this, 'popovertarget', x); }
 });
 const sideOf = (at, k) => n.type(at) !== 'image' ? 0 : n.measure(at, 6) ? n.measure(at, k === 'width' ? 2 : 3) : Math.max(0, wholeIn(at.getAttribute(k)) || 0);
@@ -323,7 +329,7 @@ element('Select', 'select', 'disabled? multiple? name required? size#+0', class 
   namedItem(s) { s = String(s); return (s && n.options(this).find(x => x.id === s || x.getAttribute('name') === s)) || null; }
   add(x, before = null) { const at = typeof before === 'number' ? n.options(this)[before] ?? null : before; (at ? at.parentNode : this).insertBefore(x, at); }
   remove(k) { if (arguments.length === 0) { this.parentNode?.removeChild(this); return; } n.options(this)[k]?.remove(); }
-  showPicker() { if (n.off(this)) bad('this list cannot be used', 'InvalidStateError'); if (n.clock() - actedAt > 5000) bad('only what someone does can open a list', 'NotAllowedError'); if (!this.multiple && !(this.size > 1)) n.openMenu(this); }
+  showPicker() { if (n.off(this)) bad('this list cannot be used', 'InvalidStateError'); spendAct(); if (!this.multiple && !(this.size > 1)) n.openMenu(this); }
   [Symbol.iterator]() { return n.options(this).values(); }
 });
 // `options[k] = x`, `options.length = k` and `select[k] = x`; Blood sends them here, with -1 for the length.
@@ -374,7 +380,7 @@ const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocompl
       for (const x of n.controls(this)) {
         n.setBit(x, 2048, false);
         if (x[FACE] !== undefined || x[MAKES]) { faces.push(x); continue; }
-        if (x.localName === 'select') { n.setTicked(x, undefined); for (const o of n.options(x)) n.setTicked(o, undefined); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); n.setTicked(x, undefined); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
+        if (x.localName === 'select') { n.setTicked(x, undefined); for (const o of n.options(x)) n.setTicked(o, undefined); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); if (dater && isDated(x)) dater.forget(x); n.setTicked(x, undefined); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
         x[IN] = undefined;
       }
       for (const x of faces) react(x, 'formResetCallback');
