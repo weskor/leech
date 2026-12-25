@@ -157,6 +157,8 @@ function changed(came, went, set, changes) {
 // ── what is seen ──
 
 const lookers = new Set();
+class ResizeObserverEntry {} class IntersectionObserverEntry {}
+rows(ResizeObserverEntry, 'target contentRect contentBoxSize borderBoxSize devicePixelContentBoxSize'); rows(IntersectionObserverEntry, 'target isIntersecting intersectionRatio boundingClientRect intersectionRect rootBounds time');
 class ResizeObserver {
   constructor(f) { this[OF] = f; this[IN] = new Map(); }
   observe(at, o) { this[IN].set(at, { was: null, box: o?.box }); lookers.add(this); soonFrame(); }
@@ -169,7 +171,7 @@ class ResizeObserver {
       if (now === (o.was ?? '0 0')) continue;
       o.was = now;
       const size = (a, b) => [{ inlineSize: a, blockSize: b }];
-      list.push({ target: at, contentRect: new DOMRect(pl, pt, w, h), contentBoxSize: size(w, h), borderBoxSize: size(bw, bh), devicePixelContentBoxSize: size(w, h) });
+      list.push(row(ResizeObserverEntry, { target: at, contentRect: new DOMRect(pl, pt, w, h), contentBoxSize: size(w, h), borderBoxSize: size(bw, bh), devicePixelContentBoxSize: size(w, h) }));
     }
     if (list.length) out(this[OF], this, list, this);
   }
@@ -188,14 +190,14 @@ class IntersectionObserver {
     const r0 = this.root && this.root.nodeType === 1 ? this.root.getBoundingClientRect() : new DOMRect(0, 0, G.innerWidth, G.innerHeight), m = this[WAIT].map(([v, pct], i) => pct ? v / 100 * (i % 2 ? r0.width : r0.height) : v);
     const r = new DOMRect(r0.x - m[3], r0.y - m[0], r0.width + m[1] + m[3], r0.height + m[0] + m[2]), list = [];
     for (const [at, was] of this[IN]) {
-      const b = at.getBoundingClientRect(), shown = at.isConnected && n.measure(at, 6) === 1;
-      const x0 = Math.max(b.left, r.left), y0 = Math.max(b.top, r.top), x1 = Math.min(b.right, r.right), y1 = Math.min(b.bottom, r.bottom), meets = shown && x1 >= x0 && y1 >= y0;
+      const b = at.getBoundingClientRect(), left = at.isConnected ? n.uncut(at, this.root?.nodeType === 1 ? this.root : null) : null, [vx, vy, vw, vh] = left ?? [0, 0, 0, 0];
+      const x0 = Math.max(vx, r.left), y0 = Math.max(vy, r.top), x1 = Math.min(vx + vw, r.right), y1 = Math.min(vy + vh, r.bottom), meets = left && x1 >= x0 && y1 >= y0;
       const area = b.width * b.height, part = meets ? area ? (x1 - x0) * (y1 - y0) / area : 1 : 0;
       let k = 0; if (meets) while (k < this.thresholds.length && this.thresholds[k] <= part) k++;
       const now = meets ? k + 1 : 0;
       if (now === was) continue;
       this[IN].set(at, now);
-      list.push({ target: at, isIntersecting: meets && (k > 0), intersectionRatio: part, boundingClientRect: b, intersectionRect: meets ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect(), rootBounds: r, time: n.clock() });
+      list.push(row(IntersectionObserverEntry, { target: at, isIntersecting: !!meets && k > 0, intersectionRatio: part, boundingClientRect: b, intersectionRect: meets ? new DOMRect(x0, y0, x1 - x0, y1 - y0) : new DOMRect(), rootBounds: r, time: n.clock() }));
     }
     if (list.length) out(this[OF], this, list, this);
   }

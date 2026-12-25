@@ -84,6 +84,12 @@ for (const C of [NodeList, HTMLCollection, NamedNodeMap]) define(C.prototype, Sy
 for (const k of ['forEach', 'entries', 'keys', 'values']) define(NodeList.prototype, k, { value: AP[k], writable: true, configurable: true, enumerable: true });
 const fixed = (list, C = NodeList) => n.list(list, C.prototype, C !== NodeList);
 
+// One and the same as long as it stays on its element.
+function attrOf(at, name) {
+  const all = at[LISTS] || (at[LISTS] = make(null)), had = (all.attrs ??= new Map()).get(name);
+  if (had && had[OF].at === at) return had;
+  const a = new Attr(WAIT, at, name, at.getAttribute(name)); all.attrs.set(name, a); return a;
+}
 class Attr extends Node {
   constructor(key, at, name, value) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at, value }; a.name = name; return a; }
   get value() { return this[OF].at ? this[OF].at.getAttribute(this.name) ?? this[OF].value : this[OF].value; }
@@ -159,10 +165,15 @@ class Element extends Node {
   get part() { return wordsOf(this, 'part'); }
   get slot() { return this.getAttribute('slot') ?? ''; }
   set slot(v) { this.setAttribute('slot', v); }
-  get attributes() { const l = n.list(this.getAttributeNames().map(k => new Attr(WAIT, this, k, this.getAttribute(k))), NamedNodeMap.prototype); l[OF] = this; return l; }
-  getAttributeNode(name) { return this.hasAttribute(name) ? new Attr(WAIT, this, n.spaceOf(this) ? String(name) : String(name).toLowerCase(), this.getAttribute(name)) : null; }
-  setAttributeNode(a) { if (a[OF].at && a[OF].at !== this) bad('the attribute is on another element', 'InUseAttributeError'); const old = this.getAttributeNode(a.name); this.setAttribute(a.name, a.value); a[OF].at = this; return old; }
-  removeAttributeNode(a) { this.removeAttribute(a.name); a[OF].at = null; return a; }
+  // Goes along with the element: React empties one with `while (list.length) at.removeAttributeNode(list[0])`.
+  get attributes() {
+    const all = this[LISTS] || (this[LISTS] = make(null));
+    if (!all.attributes) { all.attributes = n.list(() => this.getAttributeNames().map(k => attrOf(this, k)), NamedNodeMap.prototype, true); all.attributes[OF] = this; }
+    return all.attributes;
+  }
+  getAttributeNode(name) { return this.hasAttribute(name) ? attrOf(this, n.spaceOf(this) ? String(name) : String(name).toLowerCase()) : null; }
+  setAttributeNode(a) { if (a[OF].at && a[OF].at !== this) bad('the attribute is on another element', 'InUseAttributeError'); const old = this.getAttributeNode(a.name); if (old && old !== a) { old[OF].value = old.value; old[OF].at = null; } this.setAttribute(a.name, a.value); a[OF].at = this; ((this[LISTS] || (this[LISTS] = make(null))).attrs ??= new Map()).set(a.name, a); return old; }
+  removeAttributeNode(a) { a[OF].value = a.value; this.removeAttribute(a.name); a[OF].at = null; return a; }
   getAttributeNodeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttributeNode(k); }
   setAttributeNodeNS(a) { return this.setAttributeNode(a); }
   getAttributeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttribute(k); }
@@ -202,10 +213,11 @@ class Element extends Node {
   scroll(...to) { return this.scrollTo(...to); }
   scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollBox(this, this.scrollLeft + x, this.scrollTop + y); }); }
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
+  scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
   checkVisibility(o) {
-    if (!this.isConnected || !n.rects(this).length) return false;
-    if ((o?.checkVisibilityCSS || o?.visibilityProperty) && getComputedStyle(this).visibility !== 'visible') return false;
-    if (o?.checkOpacity || o?.opacityProperty) for (let at = this; at && at.nodeType === 1; at = slotOf(at) ?? (at.parentNode && n.isShadow(at.parentNode) ? at.parentNode.host : at.parentNode)) if (+getComputedStyle(at).opacity === 0) return false;
+    if (!this.isConnected || !n.rect(this)) return false;
+    if ((o?.visibilityProperty || o?.checkVisibilityCSS) && n.measure(this, 6) !== 1) return false;
+    if (o?.opacityProperty || o?.checkOpacity) for (const x of upFrom(this)) if (x.nodeType === 1 && G.getComputedStyle(x).opacity === '0') return false;
     return true;
   }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
@@ -234,7 +246,7 @@ function scrollGoal(to, x, y) {
   return [num(o.left, x), num(o.top, y)];
 }
 const isScroller = x => x === document.documentElement;
-function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); }
+function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) { later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); soonFrame(); } }
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
 const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
 const INTO = ['start', 'center', 'end', 'nearest'];

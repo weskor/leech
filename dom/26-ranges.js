@@ -298,7 +298,7 @@ class Selection {
   containsNode(x, part = false) { const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
   getComposedRanges() { const r = this[NOW](); return r ? [new StaticRange(r)] : []; }
   modify() { n.missing('`modify` of a selection'); }
-  toString() { return this[NOW]()?.toString() ?? ''; }
+  toString() { if (focused && n.canType(focused)) return focused.value.slice(...caretOf(focused)); const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
 }
 Selection.prototype.empty = Selection.prototype.removeAllRanges; Selection.prototype.setPosition = Selection.prototype.collapse;
 listed(Selection);

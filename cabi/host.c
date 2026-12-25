@@ -134,7 +134,7 @@ static void check_live(Bytes font) {
     const char *page = "<!doctype html><style>body{margin:0}button{display:block;width:40px;height:20px}</style><button id=b>0</button><input id=i>"
         "<script>let n=0;b.onclick=()=>{b.textContent=++n;fetch('d.txt',{method:'POST',body:'hi'}).then(r=>r.text()).then(t=>console.log(t+Math.random()))};"
         "setTimeout(()=>{document.body.style.background='#f00'},50)</script>";
-    MUST(l && leech_live_add_font(l, font.at, font.len) && leech_live_seed(l, 7) && leech_live_load(l, TEXT(page), TEXT("https://a.test/x/"), 80, 60));
+    MUST(l && leech_live_add_font(l, font.at, font.len) && leech_live_seed(l, 7) && leech_live_starts(l, 1.7e12) && leech_live_load(l, TEXT(page), TEXT("https://a.test/x/"), 80, 60));
     uint8_t px[80 * 60 * 4];
     double next = leech_live_run(l, 0);
     uint64_t turn = leech_live_turn(l);
