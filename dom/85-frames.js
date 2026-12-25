@@ -43,6 +43,8 @@ function outside(w) {
 
 // Frames that are still to load, which the load of this page waits for.
 const coming = new Set();
+// Those of the page itself whose turn has not come, as a script before them is still at work.
+const unread = new Set();
 const isBlank = s => /^about:blank([?#]|$)/i.test(s);
 const isLazy = x => x.getAttribute('loading')?.toLowerCase() === 'lazy';
 function frameCame(x) {
@@ -91,10 +93,17 @@ function travel(to, how, body = '', kind = null) { const w = n.thisFrame(); if (
 // Which window a `target` means: -1 for a new one.
 function aimAt(name) { name = name ?? document.querySelector('base[target]')?.getAttribute('target') ?? ''; const k = name.toLowerCase(); return k === '' || k === '_self' ? n.thisFrame() : k === '_parent' ? n.frameAround() : k === '_top' ? 0 : k[0] === '_' ? -1 : n.frameNamed(name); }
 function sendWindow(w, to, instead) {
+  if (!maySend(w)) return;
   if (/^javascript:/i.test(to) && !n.isNear(w)) return;
   if (w === 0) n.tellFrame(0, 'goTo', to, instead); else if (w > 0) { if (to.includes('#') && n.isNear(w)) n.tellFrame(w, 'goTo', to, instead); else n.tellHolder(w, 'frameGoes', to, instead ? 'replace' : 'get', '', null, n.thisFrame()); }
 }
-function runAddress(to) { if (n.isMute()) return; try { return n.runScript('javascript:', plus(to.slice(11).replace(/\+/g, '%2B'))); } catch (e) { complain(e); } }
+// A frame in a `sandbox` may take only itself and what is in it elsewhere.
+function maySend(w) {
+  if (n.isAbove(w) || !n.isBarred(w === 0 ? 'allow-top-navigation' : '')) return true;
+  n.say('error', 'a frame in a `sandbox` may not take the page around it elsewhere');
+  return false;
+}
+function runAddress(to) { if (n.isBarred('allow-scripts')) return; try { return n.runScript('javascript:', plus(to.slice(11).replace(/\+/g, '%2B'))); } catch (e) { complain(e); } }
 
 // ── messages ──
 
@@ -103,12 +112,13 @@ const seenOrigin = s => s === 'file://' ? 'null' : s;
 function meantFor(to, from) { to = to === undefined ? '/' : String(to); if (to === '*') return null; if (to === '/') return n.origin(from); const u = URL.parse(to); if (!u) bad(`\`${to}\` is no origin`, 'SyntaxError'); return u.protocol === 'file:' ? 'file://' : u.origin; }
 function post(w, [v, o, moved], from) {
   const some = o !== null && typeof o === 'object';
+  if (some ? o.transfer === null : moved === null) refuse('`transfer` is no list');
   // It is copied by the window that gets it, so that what comes out is of its own classes.
   if (n.isOpen(w)) n.tellFrame(w, 'message', v, meantFor(some ? o.targetOrigin : o === undefined && arguments[1].length < 2 ? undefined : o, from), some ? o.transfer : moved, from); else copied(v, moved);
 }
 function message(v, to, moved, from) {
   const [data, ports] = copied(v, moved), origin = seenOrigin(n.origin(from)), source = windowOf(from);
-  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } fire(G, 'message', { data, origin, source, ports }, kinds.MessageEvent); });
+  later(() => { if (to !== null && to !== n.origin()) { n.say('warn', `a message for \`${to}\` did not go to a window of \`${n.origin()}\``); return; } const ev = trust(new kinds.MessageEvent('message', { origin, source, ports })); ev[OF].data = data; send(G, ev); });
 }
 // A copy of `v` and the ports that go along.
 function copied(v, moved) {

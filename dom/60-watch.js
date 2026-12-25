@@ -140,7 +140,7 @@ function changed(came, went, set, changes) {
     else if (tag === 'img') watchFile(x);
     else if (tag === 'link') watchFile(x);
     else if (tag === 'details') detailsCame(x);
-    else if (tag === 'iframe') frameCame(x);
+    else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
     else if (tag === 'style') { if (/@import/i.test(x.textContent)) { files.set(x, true); later(lookAtFiles); } else later(() => fire(x, 'load')); }
     else { const d = customs.get(tag); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
   }
@@ -149,7 +149,7 @@ function changed(came, went, set, changes) {
     if (d) { if (d.watches.has(k)) react(x, 'attributeChangedCallback', k, set[i + 2], set[i + 3], null); }
     else if (k === 'popover') { if (n.bit(x, 128) && (set[i + 3] === null || x.popover !== x[PATH])) { if (x.popover === null) { hideFrom(x, true, true); soonToggle(x, 'open', 'closed'); letDown(x); } else hidePopover(x, true, true, false); } }
     else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
-    else if (x.localName === 'iframe') { if (x.isConnected) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc') && set[i + 3] !== null)) loadFrame(x); else if (k === 'name') n.nameFrame(x); } }
+    else if (x.localName === 'iframe') { if (x.isConnected) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc'))) loadFrame(x); else if (k === 'name') n.nameFrame(x); } }
     else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);
     else if ((k === 'src' || k === 'srcset') && x.localName === 'img') watchFile(x);
     else if ((k === 'href' || k === 'rel' || k === 'disabled') && x.localName === 'link' && x.isConnected) { if (k === 'disabled') sheets.delete(x); watchFile(x); }

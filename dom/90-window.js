@@ -54,7 +54,7 @@ class Storage {
 }
 const stores = new Map();
 // The windows of one origin have the same.
-function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (who === 'null' || !kept.has(who)) kept.set(who, new Map()); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map()); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
 
 // ── time ──
 
@@ -120,12 +120,12 @@ function turn() {
 let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
-function runText(x, name, src) { if (n.isMute()) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; S.busy--; checkpoint(); } }
+function runText(x, name, src) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { current = was; S.busy--; checkpoint(); } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
   const kind = kindOf(x);
-  if (n.isMute() || kind === null || n.ran(x) || (kind === 'classic' && x.hasAttribute('nomodule'))) return next && next();
+  if (n.isBarred('allow-scripts') || kind === null || n.ran(x) || (kind === 'classic' && x.hasAttribute('nomodule'))) return next && next();
   const src = x.getAttribute('src'), text = x.textContent;
   if (src === null && text === '') return next && next();
   n.setRan(x, true);
@@ -181,7 +181,7 @@ function filesCame() { lookAtFiles(); lookAtFonts(); }
 function setState(s) { state = s; fire(document, 'readystatechange'); }
 function atEnd() {
   if (loaded || state === 'loading' || holds > 0) return;
-  for (const x of coming) if (x.isConnected && !isLazy(x)) return;
+  for (const x of coming) if (x.isConnected && !isLazy(x) && n.homeOf(x) === document) return;
   for (const x of files.keys()) if (x.isConnected && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
   later(() => { setState('complete'); send(G, trust(new Event('load')), false); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
@@ -189,14 +189,17 @@ function atEnd() {
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin(still) {
   steps = [[n.address(), null]]; step = 0;
+  if (!still) for (const x of n.tagged(document, 'iframe')) unread.add(x);
   seeShades(document, true);
   // A page in a frame that had nothing to run was there before anyone looked into it.
   if (still) { loaded = true; state = 'complete'; return; }
   const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
-  for (const x of n.tagged(document, 'iframe')) frameCame(x);
-  const run = (l, end) => { const x = l.shift(); if (!x) return end(); start(x, () => run(l, end)); };
+  // A frame starts when the scripts before it are done, as if the page were still being read.
+  const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
+  const framed = to => { while (inner.length && inner[0] !== to) { const x = inner.shift(); if (unread.delete(x) && x.isConnected) frameCame(x); } inner.shift(); if (!to) unread.clear(); };
+  const run = (l, end) => { const x = l.shift(); if (l === first) framed(x); if (!x) return end(); start(x, () => run(l, end)); };
   run(first, () => { setState('interactive'); run(after, () => { fire(document, 'DOMContentLoaded', { bubbles: true }); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
@@ -241,11 +244,11 @@ const shown = {
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 hang(shown);
 hang({
-  window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), localStorage: storage('local'), sessionStorage: storage('session'), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
-  alert(s = '') { n.say('alert', String(s)); }, confirm(s = '') { n.say('confirm', String(s)); return false; }, prompt(s = '') { n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
+  alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => {
     if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();
@@ -263,6 +266,7 @@ Object.setPrototypeOf(Window.prototype, n.names(EventTarget.prototype));
 Object.setPrototypeOf(G, Window.prototype);
 define(Window, Symbol.hasInstance, { value: x => x === G });
 tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navigator);
+for (const k of ['local', 'session']) { let made; define(G, k + 'Storage', { get() { if (n.origin() === 'null') bad('a page without an origin keeps nothing', 'SecurityError'); return made ??= storage(k); }, enumerable: true, configurable: true }); }
 G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.

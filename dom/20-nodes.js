@@ -114,7 +114,7 @@ class DOMTokenList {
   remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
   toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
   replace(a, b) { a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
-  supports(w) { return this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : refuse('this list has no words of its own'); }
+  supports(w) { return this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
   toString() { return this.value; }
   forEach(f, self) { n.words(this[OF], this[IN]).forEach((w, i) => f.call(self, w, i, this)); }
   entries() { return n.words(this[OF], this[IN]).entries(); }

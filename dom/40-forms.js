@@ -393,13 +393,14 @@ function submitForm(form, by) {
 }
 function sendForm(form, by) {
   if (!form.isConnected) return;
+  if (n.isBarred('allow-forms')) { n.say('error', 'a form in a `sandbox` without `allow-forms` is not sent'); return; }
   const own = (k, usual) => (by && by.hasAttribute('form' + k) ? by.getAttribute('form' + k) : form.getAttribute(k)) ?? usual;
   const method = own('method', 'get').toLowerCase();
   if (method === 'dialog') { const d = form.closest('dialog'); if (d) d.close(by && by.localName !== 'form' ? by.getAttribute('value') ?? undefined : undefined); return; }
   if (form[LISTS]?.busy) return;
   const data = new FormData(form, by && by.nodeType ? by : null), to = URL.parse(own('action', '') || n.address(), document.baseURI);
   if (!to) return;
-  const w = aimAt(own('target', undefined)), send = (at, how, body, kind) => w === n.thisFrame() || w < 0 ? travel(at, how, body, kind) : w === 0 ? n.tellFrame(0, 'travel', at, how, body, kind) : n.tellHolder(w, 'frameGoes', at, how, body, kind, n.thisFrame());
+  const w = aimAt(own('target', undefined)), send = (at, how, body, kind) => !maySend(w) ? undefined : w === n.thisFrame() || w < 0 ? travel(at, how, body, kind) : w === 0 ? n.tellFrame(0, 'travel', at, how, body, kind) : n.tellHolder(w, 'frameGoes', at, how, body, kind, n.thisFrame());
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
   if (method !== 'post') { to.search = new URLSearchParams(pairs).toString(); send(to.href, 'get', ''); }
   else if (kind === 'multipart/form-data') { const [body, type] = bodyOf(data); send(to.href, 'post', body, type); }

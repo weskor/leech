@@ -45,8 +45,8 @@ class Document extends Node {
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
   get designMode() { return 'off'; }
-  get cookie() { return [...S.cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
-  set cookie(s) { setCookie(String(s)); }
+  get cookie() { if (n.origin() === 'null') bad('a page without an origin has no cookies', 'SecurityError'); return [...S.cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
+  set cookie(s) { if (n.origin() === 'null') bad('a page without an origin has no cookies', 'SecurityError'); setCookie(String(s)); }
   get fonts() { return fontSet; }
   get styleSheets() { return sheetsIn(this); }
   get adoptedStyleSheets() { return adoptedFor(this); }

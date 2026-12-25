@@ -16,6 +16,8 @@
 namespace leech
 
 /// So many frames may be on a page, and so deep in each other.
+/// What `sandbox` can allow of what is there to be forbidden; the last is forbidden by any `sandbox`.
+priv const SAND: [str; 7] = ["allow-same-origin", "allow-scripts", "allow-top-navigation", "allow-forms", "allow-popups", "allow-modals", ""]
 priv const MOST_FRAMES: u64 = 50
 priv const DEEPEST_FRAME: u32 = 6
 /// All frames of a page are drawn with no more pixels than this at a time.
@@ -45,8 +47,8 @@ struct WinPane {
     origin: str = "",
     base: Option<Url> = .None,
     name: str = "",
-    /// `sandbox` without `allow-scripts`.
-    mute: bool = false,
+    /// What `sandbox` forbids it, as a bit for each of `SAND`, with that of the frames around it.
+    barred: u32 = 0,
     /// It was read to the end and has nothing that runs.
     still: bool = false,
     /// The room it has in the frame; nothing without a box. `fit` is `lays` of the pane around when that was looked up.
@@ -54,6 +56,8 @@ struct WinPane {
     told: [f64; 2] = [0.0, 0.0],
     fit: u64 = 0,
     lays: u64 = 1,
+    /// It is told that it closes.
+    leaves: bool = false,
     /// Its realm is still in use after it was closed, so what belongs to that is kept too.
     held: bool = false,
     seen: bool = false,
@@ -131,6 +135,7 @@ fn origin_of(u: Url) -> str { if u.scheme == "file" { "file://" } else { u.origi
 /// Makes a window for an `<iframe>` with an empty page in it, unless there are too many.
 fn open_pane(mut e: leech.js.Engine<Live>, holder: u32) -> Option<u16> {
     let up: u16 = e.host.doc.knots[holder.to_u64()].home
+    if !e.host.panes[up.to_u64()].open { return .None }
     let (deep, count): (u32, u64) = (e.host.panes[up.to_u64()].deep + 1, 0)
     for p in e.host.panes { if p.open { count += 1 } }
     let why: str = if deep > DEEPEST_FRAME { "an `<iframe>` more than $DEEPEST_FRAME deep in others" } else if count > MOST_FRAMES { "more than $MOST_FRAMES `<iframe>`s on a page" } else { "" }
@@ -177,9 +182,11 @@ fn put_page(mut e: leech.js.Engine<Live>, w: u16, markup: str, url: str, maker: 
     let at: Url = match read_url(url, .None) { .Some(u) => u, .None => Url { scheme: "about", path: "blank", plain: true } }
     let own: bool = at.scheme != "about"
     e.host.panes[k].base = if own { .None } else { .Some(near) }
-    let away: bool = is_sandboxed(e.host, holder, "allow-same-origin")
-    e.host.panes[k].origin = if away || at.scheme == "data" { "null" } else if own { origin_of(at) } else { theirs }
-    e.host.panes[k].mute = is_sandboxed(e.host, holder, "allow-scripts")
+    let barred: u32 = e.host.panes[e.host.panes[k].up.to_u64()].barred
+    for i in 0u64..7 { if is_sandboxed(e.host, holder, SAND[i]) { barred |= 1u32 << i.to_u32() } }
+    e.host.panes[k].barred = barred
+    let away: bool = barred & 1 != 0
+    e.host.panes[k].origin = if away || at.scheme == "data" { "null" } else if own && at.scheme != "blob" { origin_of(at) } else { theirs }
     e.host.url = at
     e.host.doc.saw_all()
     e.host.doc.turn += 1
@@ -191,9 +198,9 @@ priv fn near_of(l: Live, w: u16) -> Url { if l.panes[w.to_u64()].base is .Some(u
 fn close_pane(mut e: leech.js.Engine<Live>, w: u16) {
     let k: u64 = w.to_u64()
     if k == 0 || !e.host.panes[k].open { return }
+    e.host.panes[k].open = false
     for i in 1..e.host.panes.len() { if e.host.panes[i].open && e.host.panes[i].up == w { close_pane(mut e, i.to_u16()) } }
     if e.host.pane == w { let up: u16 = e.host.panes[k].up; turn_to(mut e.host, up) }
-    e.host.panes[k].open = false
     e.host.panes[k].held = e.host.panes[k].runs
     if e.host.typed_in == w { e.host.typed_in = 0 }
     if e.host.pressed_in == .Some(w) { e.host.pressed_in = .None }
@@ -278,13 +285,13 @@ priv fn pane_arg(mut e: leech.js.Engine<Live>, v: leech.js.Val) -> Option<u16> f
 fn app_open_frame(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let w: Option<u16> = pane_in(e.host, k)
-    if w is .None { w = open_pane(mut e, k); if w is .Some(p) { let up: u16 = e.host.doc.knots[k.to_u64()].home; put_page(mut e, p, "<!DOCTYPE html>", "about:blank", up); e.host.panes[p.to_u64()].still = true } }
+    if w is .None { w = open_pane(mut e, k); if w is .Some(p) { let up: u16 = e.host.doc.knots[k.to_u64()].home; put_page(mut e, p, "", "about:blank", up); e.host.panes[p.to_u64()].still = true } }
     id_or_none(e.host, w)
 }
 /// app: .closeFrame
 fn app_close_frame(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    if pane_in(e.host, k) is .Some(w) { if e.host.panes[w.to_u64()].runs { let _ = tell_pane(mut e, w, "leave", [])? }; close_pane(mut e, w) }
+    if pane_in(e.host, k) is .Some(w) { if e.host.panes[w.to_u64()].runs && !e.host.panes[w.to_u64()].leaves { e.host.panes[w.to_u64()].leaves = true; let _ = tell_pane(mut e, w, "leave", [])? }; close_pane(mut e, w) }
     .Undef
 }
 /// Puts a page in the window of an `<iframe>`: its markup and address, and the number of the window that asked for it. True when it has
@@ -296,7 +303,8 @@ fn app_fill_frame(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     let asker: Option<u16> = pane_arg(mut e, e.arg(c, 3))?
     let .Some(old) = pane_in(e.host, k) else { return .Bool(false) }
     let maker: u16 = asker ?? e.host.panes[old.to_u64()].up
-    if e.host.panes[old.to_u64()].runs { let _ = tell_pane(mut e, old, "leave", [])? }
+    if e.host.panes[old.to_u64()].leaves { return .Bool(false) }
+    if e.host.panes[old.to_u64()].runs { e.host.panes[old.to_u64()].leaves = true; let _ = tell_pane(mut e, old, "leave", [])? }
     // What it heard may have closed it.
     if !e.host.panes[old.to_u64()].open { return .Bool(false) }
     let i: u64 = old.to_u64()
@@ -313,7 +321,7 @@ fn app_fill_frame(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
 /// The number of the window of an `<iframe>`; -1 for none.
 /// app: .frameOf
 fn app_frame_of(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let k: u32 = node_arg(mut e, e.arg(c, 0))?; id_or_none(e.host, pane_in(e.host, k)) }
-/// The windows of the frames in a window, or in this one, in the order of the page.
+/// The windows of the frames in a window, or in this one, in the order they came.
 /// app: .frames
 fn app_frames(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let w: u16 = pane_arg(mut e, e.arg(c, 0))? ?? e.realm()
@@ -321,14 +329,26 @@ fn app_frames(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fa
     e.array(move out)
 }
 fn kid_panes(l: Live, w: u16) -> Vec<u16> {
-    let any: bool = false
-    for p in l.panes { if p.open && p.id != 0 && p.up == w { any = true } }
     let out: Vec<u16> = []
-    if !any || !l.panes[w.to_u64()].open { return out }
-    let root: u32 = l.panes[w.to_u64()].root
-    let at: u32 = root
-    while at != NO_NODE { if l.doc.knots[at.to_u64()].tag == "iframe" { if pane_in(l, at) is .Some(p) { out.push(p) } }; at = l.doc.after(root, at, true) }
+    if !l.panes[w.to_u64()].open { return out }
+    for k in 1..l.panes.len() { if l.panes[k].open && l.panes[k].up == w { out.push(k.to_u16()) } }
+    out.sort_by { a, b => l.panes[a.to_u64()].id.cmp(l.panes[b.to_u64()].id) }
     out
+}
+/// The window of a frame by its number or name, as `window[0]` and `window.left`.
+@inline(never)
+fn frame_called(mut e: leech.js.Engine<Live>, key: u32) -> Option<leech.js.Val> fails { leech.js.Halt } {
+    if key & leech.js.SYMBOL == leech.js.SYMBOL { return .None }
+    let kids: Vec<u16> = kid_panes(e.host, e.host.pane)
+    if kids.len() == 0 { return .None }
+    let id: u32 = 0
+    if leech.js.is_index(key) { if key.to_u64() >= kids.len() { return .None }; id = e.host.panes[kids[key.to_u64()].to_u64()].id }
+    else {
+        let name: str = e.key_text(key)
+        for k in kids { if id == 0 && name != "" && e.host.panes[k.to_u64()].name == name { id = e.host.panes[k.to_u64()].id } }
+        if id == 0 { return .None }
+    }
+    .Some(tell(mut e, "windowOf", [.Num(id.to_f64())])?)
 }
 /// Numbers of windows: this one, the one around it, the one whose script called the function this is asked in. A closed one is -1, and so is what is around it.
 /// app: .thisFrame
@@ -428,9 +448,23 @@ fn app_frame_named(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.V
     for p in e.host.panes { if p.open && p.name == s { return .Num(p.id.to_f64()) } }
     .Num(-1.0)
 }
-/// Whether scripts of the page itself may run here.
-/// app: .isMute
-fn app_is_mute(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Bool(e.host.panes[e.realm().to_u64()].mute) }
+/// Whether `sandbox` forbids this window what one of `SAND` allows.
+/// app: .isBarred
+fn app_is_barred(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let barred: u32 = e.host.panes[e.realm().to_u64()].barred
+    if barred == 0 { return .Bool(false) }
+    let what: str = text_arg(mut e, e.arg(c, 0))?
+    for i in 0u64..7 { if SAND[i] == what { return .Bool((barred >> i.to_u32()) & 1 != 0) } }
+    .Bool(false)
+}
+/// Whether window `w` is this one or in it.
+/// app: .isAbove
+fn app_is_above(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Some(w) = pane_arg(mut e, e.arg(c, 0))? else { return .Bool(false) }
+    let me: u16 = e.realm()
+    while w != me && w != 0 { w = e.host.panes[w.to_u64()].up }
+    .Bool(w == me)
+}
 /// Has window number so and so hear something: `n.tellFrame(w, name, ..)`.
 /// app: .tellFrame
 fn app_tell_frame(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
@@ -458,6 +492,17 @@ fn app_take_keys(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 /// One object that all windows share, for what belongs to the page as a whole.
 /// app: .shared
 fn app_shared(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; if e.host.shared == .Undef { let o: u32 = e.plain(); e.host.shared = .Obj(o) }; e.host.shared }
+
+/// Whether the page in an `<iframe>`, one without scripts, has all the files it asks for.
+fn is_frame_full(mut e: leech.js.Engine<Live>, holder: u32) -> bool {
+    let .Some(w) = pane_in(e.host, holder) else { return true }
+    let from: u16 = e.host.pane
+    turn_to(mut e.host, w)
+    laid(mut e.host)
+    let full: bool = e.host.page.wanted().len() == 0
+    turn_to(mut e.host, from)
+    full
+}
 
 // ── room and pixels ─────────────────────────────────────────────────────────────────────────
 

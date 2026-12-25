@@ -283,7 +283,7 @@ function handlers(proto, names) {
 
 const compiled = new Map();
 function writtenHandler(at, type) {
-  if (n.isMute()) return null;
+  if (n.isBarred('allow-scripts')) return null;
   let from = at;
   if (at === G) { if (!ofWindow.has(type)) return null; from = document.body; if (!from) return null; }
   else if (!isNode(at) || at.nodeType !== 1 || (ofWindow.has(type) && at === document.body)) return null;
