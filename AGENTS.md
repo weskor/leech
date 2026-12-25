@@ -49,8 +49,8 @@ Done:
 - `unicode.blood`, `unicode_data.blood`: what a character is. `perl bench/unicode.pl > unicode_data.blood` writes the tables.
 - `bidi.blood`: the order of text that runs both ways. `lines.blood`: from the text of a block to glyphs in order: fonts,
   directions, scripts, shaping across elements without edges, and the pieces of inline boxes in such a line.
-  Where a line may end comes from a table in `layout.blood`, filled with what Chromium does with 34 by 34 kinds of character, and a second one for
-  `word-break: break-all`. Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
+  Where a line may end comes from `break_data.blood`: what Chromium does with every character but those of rare scripts, put in groups. `python3 bench/breaks.py > break_data.blood` writes it.
+  Whether a word may be broken goes with each letter (`Cell.loose`), as part of a line may have `nowrap`.
 - Soft hyphens: `Cell.shy` is the width of the hyphen, which is there only when the line ends at it. The widest line, the narrowest width and evened-out lines count it.
 - `hyphen.blood`, `hyphen_data.blood`: `hyphens: auto` for English by TeX's American patterns (`python3 bench/hyphen.py .../hyphen.en > hyphen_data.blood`) and some 110 common words by themselves. Words with
   a capital, digit or apostrophe stay whole, and the last word of a block goes to the next line first, as in Chromium. `Cell.parted` marks such places. `boxes.py` can't check this: the Chromium of this machine has
@@ -138,6 +138,15 @@ Done:
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
 - `zoom`: every length of a style has it in it (`TextStyle.zoom`, `Around.zoom`): what is passed down is made larger first (`zoomed_by`). A drawing grows as a whole: in it a pixel is a pixel again. `inspect` shows sizes with
   the `zoom` in them. Values that say what is done anyway, as `writing-mode: horizontal-tb`, go without a report (`is_usual`).
+- White space at the end of a line: `Cell.kept` marks spaces that stay (`pre-wrap` lets them hang, `break-spaces` does not). Tabs count from the edge of the block, and `tab-size` may be a length. `Cell.gaps` says where `text-align: justify` may put room, by `text-justify` (`TextStyle.spread`).
+- `first_line.blood`: `::first-line`. The inline elements and the text of a block get twins with the look of the first line, in one frame (`Frame.first`) that stands for the pseudo-element. The text is shaped twice: the first line is broken on the cells of the twins, and what follows goes on with the plain
+  ones from the same character (`Cell.at`, `joined_at`). `Frame.own` leads from a twin to the real frame, so whatever compares the `frame` of a `Cell` or `Part` with an element has to ask `own_of`. The narrowest and widest width count all text as if it stood on the first line, as in Chromium. What does nothing there is reported
+  (`for_first_line`), and so is `text-wrap: balance` or `pretty` next to it. Without a report: first text in a container of queries.
+- `vertical-align` on an inline element goes by everything in it (`lifts_of`, `Frame.lifts`, `raised`), `top` and `bottom` too. Not right yet: `top` and `bottom` inside a box that is itself raised.
+- Lines under text that come from an element around the block go by the size of the block's own text (`underline`), as in Chromium.
+- Elements with `display: contents` count nothing themselves and let counters through. `list-style-type: ""` gives no marker. A font name without quotes has to be made of identifiers: `Font Awesome 5 Free` is not valid.
+- `system-ui`, `sans-serif` and the like are the host's first family that is not of one width (`host_family`), so names after them are not tried, and a `@font-face` of that name is not taken for it. An instance of a variable font knows its size and whether it was made for slanted text (`Font.size`, `Font.leans`).
+- Which letter stands where (`spots_in` in `live_pick.blood`) goes word by word: glyphs are shared out over the letters that show, and cells for hyphens (`is_written`) and characters nothing is drawn for (`is_unseen`) are passed over.
 - `casing.blood`: `text-transform`: a word starts after anything but letters and digits (`hello-world` becomes `Hello-World`, as in Chromium), also over the edges of inline elements, and by the capitals of all of Unicode. Rules for single languages are not there.
 - `told_height` is `asked_height` with limits that ask for the height of the content (`min-height: max-content`): use it wherever there is a `Dom`. On a flex box or grid with a height of its own Chromium takes that height for the content's, and this does not. `safe` and `unsafe` stay in the style as written: ask `align_of` and `justify_of`, and `safely` for the room.
 - Percentages for heights in a cell go by its height only when the cell or the table has a height of its own (`TableWork.set`), as in Chromium; `Room.base` tells the cell what they refer to. `max-width` on a cell holds back what its column asks for.
@@ -171,7 +180,7 @@ Done:
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF, unless `image-orientation: none` asks otherwise (`find_shot` keeps a second `Picture`). `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
-- `::first-letter` is looked for in the boxes in it (`first_text`), with all marks beside it and accents on it. `::first-line` is reported.
+- `::first-letter` is looked for in the boxes in it (`first_text`), with all marks beside it and accents on it. For `::first-line` see `first_line.blood`.
 - `@supports` (`supports_holds`) answers by what is there; what nobody knows but is written well is false without a report. `supports_loose` is for where a declaration may stand without brackets.
 - Custom properties that need each other in a circle have no value (`open` in `resolve_custom`); names are kept without their escapes.
 - `Picture.told` says which sides an SVG gives itself. One without a shape is laid out as 300 by 150 but drawn as large as its place. `file.svg#name` shows that `<view>` (`show_view`).
@@ -442,6 +451,9 @@ Of what lies over what: 1,200 random stacks of coloured boxes of 120 by 120 with
 transforms, scrolled 0 to 90, against Chromium's pixels: 5 have more than 30 pixels off by over 40 of 255. Boxes in the flow inside a sticky box
 that is moved count for the height of the page as if it were not, as in Chromium. `contain` is done, but for `style`.
 
+Of text in web-platform-tests, on 25 December 2026, reference tests passed and failed, of those the Chromium of this machine passes or not: `css-text` 1,097 and 427, `css-pseudo` 151 and 109, `css-inline` 99 and 60, `css-fonts` 243 and 125, `css-text-decor` 128 and 120, `css-content` 60 and 8, `css-lists` 90 and 112, `css-counter-styles` 48 and 371, and of `CSS2` `text` 339 and 70, `selectors` 465 and 14,
+`fonts` 140 and 20, `linebox` 109 and 2, `lists` 145 and 11, `generated-content` 207 and 19. Of `::first-line`: 13 of 400 random paragraphs have a box off, of `vertical-align` on nested inline boxes 36 of 400.
+
 After that, 7,500 damaged layouts with a wider list of properties, and 24,000 more with floats, fixed and sticky boxes, scrolled: no failures.
 
 Of drawings: 1,200 random ones of 100 by 100, with `<use>`, `<symbol>`, inner `<svg>`, linear gradients and inheritance, against Chromium's
@@ -608,6 +620,6 @@ and net, providers supplied by the host, a very fast cold start.
 - What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
-- `./check.sh` starts some 25 test builds at once. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
+- `./check.sh` runs a dozen test builds side by side. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
 - `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
 - Reports must be true: say what was measured, where, and what was not tried.
