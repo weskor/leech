@@ -1,0 +1,106 @@
+/// `@scope`: rules that only count inside some elements, and not past some others. Of two rules that are equally strong
+/// the one whose scope starts nearer wins.
+namespace leech
+
+/// One `@scope`. Selectors in it start from `:scope`, and are written out that way when they are read.
+pub struct Zone {
+    /// Where it starts. Without a selector that is the element around its `<style>`.
+    from: Vec<Selector>,
+    /// What is left out again.
+    to: Vec<Selector>,
+    /// The one around it.
+    up: u32 = NO_NODE,
+    bare: bool = false,
+    root: u32 = NO_NODE,
+    tree: u32 = 0,
+}
+
+/// What stands for `&` right inside a `@scope`.
+priv const IN_ZONE: str = ":where(:scope)"
+priv const MAX_ZONES: u64 = 5_000
+
+/// Reads what stands behind `@scope`, and answers with its number.
+priv fn read_zone(mut sh: Sheet, what: str, at: Place, line: u32) -> Option<u32> {
+    if sh.zones.len() >= MAX_ZONES { note(mut sh, line, "more than $MAX_ZONES `@scope`s, so this one is left out"); return .None }
+    let rest: str = what.trim().clone()
+    let one: Zone = Zone { from: [], to: [], up: at.zone, bare: true }
+    let parts: Vec<str> = ["", ""]
+    for k in 0..2 {
+        if k == 1 {
+            if !lower(rest).starts_with("to") { break }
+            rest = rest[2..].trim().clone()
+        }
+        if !rest.starts_with("(") { if k == 0 { continue } else { return .None } }
+        let past: u64 = past_close(rest, 0)
+        parts[k] = rest[1..inner_end(rest, 0, past)].trim().clone()
+        if parts[k] == "" { return .None }
+        rest = rest[past..].trim().clone()
+    }
+    if rest != "" { return .None }
+    if parts[0] != "" {
+        // Inside another scope it is a selector like the others there; inside a rule only `&` stands for that.
+        let inside: bool = at.zone != NO_NODE && at.parent == IN_ZONE
+        let text: str = if inside || (at.parent != "" && parts[0].contains("&")) { nested(parts[0], at.parent) } else { parts[0].clone() }
+        let .Some(list) = move parse_selectors(text) else { return .None }
+        one.from = move list
+        one.bare = false
+    }
+    if parts[1] != "" { let .Some(list) = move parse_selectors(nested(parts[1], IN_ZONE)) else { return .None }; one.to = move list }
+    sh.zones.push(move one)
+    .Some((sh.zones.len() - 1).to_u32())
+}
+
+/// Finds the elements where each `@scope` starts, the outer ones first.
+priv fn find_roots(mut p: Places, d: Dom, sheet: Sheet) {
+    for z in sheet.zones {
+        let set: Vec<bool> = Vec.filled<bool>(d.nodes.len(), false)
+        for i in 1..d.nodes.len() {
+            let k: u32 = i.to_u32()
+            if d.nodes[i].tag == "" || (z.bare && k != z.root) { continue }
+            set[i] = if z.up != NO_NODE { hops_to(d, p, sheet, z.up, z.from, k, z.tree) != NO_NODE } else { z.bare || match_any(d, p, z.from, k, z.tree, NO_NODE) }
+        }
+        p.roots.push(move set)
+    }
+}
+
+/// How many steps up the nearest element is where the scope starts, for one that the selectors fit; `NO_NODE` when there is none.
+priv fn hops_to(d: Dom, p: Places, sheet: Sheet, zone: u32, sels: Vec<Selector>, node: u32, tree: u32) -> u32 {
+    for s in sels { let n: u32 = hops_of(d, p, sheet, zone, s, node, tree); if n != NO_NODE { return n } }
+    if sels.len() == 0 { 0 } else { NO_NODE }
+}
+
+priv fn hops_of(d: Dom, p: Places, sheet: Sheet, zone: u32, s: Selector, node: u32, tree: u32) -> u32 {
+    let at: u32 = node
+    let hops: u32 = 0
+    while at != NO_NODE && at != 0 {
+        if p.roots[zone.to_u64()][at.to_u64()] && match_from(d, p, s, s.parts.len() - 1, node, tree, at) == 0 && !cut_off(d, p, sheet.zones[zone.to_u64()].to, node, at, tree) { return hops }
+        let next: u32 = d.owner_of(at)
+        at = if next == NO_NODE && tree != ALL_TREES && d.tree_of(at) == tree { d.host_of(tree) } else { next }
+        hops += 1
+    }
+    NO_NODE
+}
+
+/// Whether the element, or one between it and the start, is left out.
+priv fn cut_off(d: Dom, p: Places, to: Vec<Selector>, node: u32, root: u32, tree: u32) -> bool {
+    if to.len() == 0 { return false }
+    let at: u32 = node
+    while at != NO_NODE && at != 0 {
+        if match_any(d, p, to, at, tree, root) { return true }
+        if at == root { return false }
+        at = d.owner_of(at)
+    }
+    false
+}
+
+/// Whether a selector speaks of `:scope` where that is not known, in `:has()` or `of`.
+priv fn hides_scope(s: Selector, deep: bool) -> bool {
+    for part in s.parts { for one in part.simples { match one {
+        .Scope => { if deep { return true } },
+        .Is(l) | .Not(l) => { for x in l { if hides_scope(x, deep) { return true } } },
+        .Has { text: _, list } => { for x in list { if hides_scope(x, true) { return true } } },
+        .NthOf { a: _, b: _, last: _, text: _, list } => { for x in list { if hides_scope(x, true) { return true } } },
+        _ => {},
+    } } }
+    false
+}

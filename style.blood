@@ -80,6 +80,7 @@ pub struct TextStyle {
     pub letters: Ink = .Auto,
     /// `-webkit-text-stroke`.
     pub rim: f64 = 0.0,
+    pub underline_offset: Size = .Auto,
     pub rim_ink: Ink = .Auto,
     /// `text-underline-position: under`.
     pub under: bool = false,
@@ -159,6 +160,8 @@ pub struct Style {
     pub max_width: Size = .Auto,
     pub max_height: Size = .Auto,
     pub ratio: f64 = 0.0,
+    /// Whether the shape of a picture goes before `ratio` (`auto`).
+    pub soft_ratio: bool = false,
     pub inset: [Size; 4] = [.Auto, .Auto, .Auto, .Auto],
     pub margin: [Size; 4] = [ZERO, ZERO, ZERO, ZERO],
     pub padding: [Size; 4] = [ZERO, ZERO, ZERO, ZERO],
@@ -259,7 +262,6 @@ pub struct Style {
     pub decoration_color: Ink = .Auto,
     /// `Auto` leaves both to the font.
     pub decoration_width: Size = .Auto,
-    pub underline_offset: Size = .Auto,
     pub vertical: str = "baseline",
     /// Used when `vertical` is `length`.
     pub raise: Size = .Len { px: 0.0, pct: 0.0 },
@@ -481,7 +483,7 @@ dialog { position: absolute; inset-inline: 0; margin: auto; padding: 1em; border
 q::before { content: open-quote } q::after { content: close-quote }
 ::placeholder { color: #757575 } ::marker { font-variant-numeric: tabular-nums; text-transform: none; white-space: pre; text-indent: 0 }
 fieldset { min-width: min-content; margin-inline: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove threedface } legend { padding-inline: 2px }
-img, video, canvas { overflow: clip } svg:not(:root), symbol, marker, pattern, foreignobject { overflow: hidden } foreignobject { display: block }
+img, video, canvas { overflow: clip } img:is([sizes=auto i], [sizes^='auto,' i]) { contain: size !important; contain-intrinsic-size: 300px 150px } svg:not(:root), symbol, marker, pattern, foreignobject { overflow: hidden } foreignobject { display: block }
 text { display: block; white-space: nowrap; text-indent: 0 } svg a:any-link { color: inherit; text-decoration: none }
 "
 
@@ -494,10 +496,10 @@ priv struct Scope { priv up: u32, priv own: Map<str, Option<str>>, priv names: s
 priv struct Spot { priv nth: u32 = 0, priv last: u32 = 0, priv type_nth: u32 = 0, priv type_last: u32 = 0, priv before: u32 = NO_NODE }
 
 /// Where every element stands, and which ones each `:has()` of the page is true for.
-priv struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new(), priv nth: Map<str, Vec<[u32; 2]>> = Map.new() }
+priv struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new(), priv nth: Map<str, Vec<[u32; 2]>> = Map.new(), priv roots: Vec<Vec<bool>> = [] }
 
 /// A box with a `container-type` and the size it got; a height of -1 is not known. `up` is the one around it.
-priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h: f64, priv scope: u32 }
+priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h: f64, priv scope: u32, priv em: f64 = 16.0 }
 
 /// Everything needed to style the elements of one document.
 pub struct Cascade {
@@ -548,7 +550,7 @@ pub struct Cascade {
 
 /// One declaration block that applies, and its place in the order.
 @derive(Copy)
-priv struct Hit { priv rule: u32, priv layer: u32, priv spec: u32, priv deep: u32 = 0 }
+priv struct Hit { priv rule: u32, priv layer: u32, priv spec: u32, priv deep: u32 = 0, priv far: u32 = NO_NODE }
 
 priv const INLINE: u32 = 0xFFFF_FFFF
 priv const HINTS: u32 = 0xFFFF_FFFE
@@ -567,8 +569,13 @@ pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
     for s in d.css {
         if s.media != "" && !media_holds(mut sheet, lower(s.media), vw, vh, s.line) { continue }
         let from: u64 = sheet.rules.len()
+        let zones: u64 = sheet.zones.len()
         if s.link != "" { take_sheet(mut sheet, given, resolved(d.base, s.link), s.line, top, vw, vh) } else { read_css(mut sheet, given, s.text, s.line, d.base, top, vw, vh) }
         for i in from..sheet.rules.len() { sheet.rules[i].tree = s.within }
+        for i in zones..sheet.zones.len() {
+            sheet.zones[i].tree = s.within
+            if sheet.zones[i].bare && s.node != NO_NODE { sheet.zones[i].root = d.owner_of(s.node); if sheet.zones[i].root == NO_NODE && s.within != 0 { sheet.zones[i].root = d.host_of(s.within) } }
+        }
     }
     let index: Map<str, Vec<(u32, u32)>> = Map.new()
     let pseudos: Set<str> = Set.new()
@@ -594,6 +601,7 @@ pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade {
     for n in d.nodes { if n.attr("style") is .Some(s) && s.contains("sibling-") { by_place = true }; if n.attr("style") is .Some(s) && s.contains("zoom") { zooms = true }; if !by_font && n.attr("style") is .Some(s) && asks_font(s) { by_font = true } }
     find_has(mut places, d, sheet, author)
     count_nth(mut places, d, sheet, author)
+    find_roots(mut places, d, sheet)
     Cascade { base: d.base.clone(), sheet: move sheet, ranks, author, index: move index, places: move places, by_font, by_place, zooms, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), pseudos: move pseudos, around: Around { vw, vh, cqw: vw, cqh: vh } }
 }
 
@@ -658,7 +666,7 @@ priv fn find_has(mut p: Places, d: Dom, sheet: Sheet, from: u64) {
             if s.pseudo != "" { continue }
             let .Some(some) = by.get_view_str(key_for(s)) else { continue }
             let seen: Set<u64> = Set.new()
-            for x in some.view_of() { if match_simples(d, p, s.parts[s.parts.len() - 1].simples, x, d.tree_of(x)) { mark_has(d, p, s, s.parts.len() - 1, x, mut set, mut seen) } }
+            for x in some.view_of() { if match_simples(d, p, s.parts[s.parts.len() - 1].simples, x, d.tree_of(x), NO_NODE) { mark_has(d, p, s, s.parts.len() - 1, x, mut set, mut seen) } }
         }
         p.has.insert(text.clone(), move set)
     }
@@ -674,7 +682,7 @@ priv fn count_nth(mut p: Places, d: Dom, sheet: Sheet, from: u64) {
         let set: Vec<[u32; 2]> = Vec.filled<[u32; 2]>(d.nodes.len(), [0, 0])
         for group in families(d) {
             let hits: Vec<u32> = []
-            for k in group { if d.nodes[k.to_u64()].tag != "" && match_any(d, p, lists[which], k, d.tree_of(k)) { hits.push(k) } }
+            for k in group { if d.nodes[k.to_u64()].tag != "" && match_any(d, p, lists[which], k, d.tree_of(k), NO_NODE) { hits.push(k) } }
             for i in 0..hits.len() { set[hits[i].to_u64()] = [i.to_u32() + 1, (hits.len() - i).to_u32()] }
         }
         p.nth.insert(text.clone(), move set)
@@ -697,7 +705,7 @@ priv fn mark_has(d: Dom, p: Places, s: Selector, k: u64, node: u32, mut set: Vec
     loop {
         at = if comb == ' ' || comb == '>' { d.owner_of(at) } else { p.spots[at.to_u64()].before }
         if at == NO_NODE || at == 0 { return }
-        if k == 0 { set[at.to_u64()] = true } else if match_simples(d, p, s.parts[k - 1].simples, at, d.tree_of(at)) { mark_has(d, p, s, k - 1, at, mut set, mut seen) }
+        if k == 0 { set[at.to_u64()] = true } else if match_simples(d, p, s.parts[k - 1].simples, at, d.tree_of(at), NO_NODE) { mark_has(d, p, s, k - 1, at, mut set, mut seen) }
         if comb == '>' || comb == '+' { return }
     }
 }
@@ -720,14 +728,21 @@ priv fn key_for(sel: Selector) -> str {
 }
 
 /// Takes the size a container got, and answers with its number. `up` is the container around it.
-fn Cascade.hold(mut me: Cascade, node: u32, up: Option<u32>, names: str, w: f64, h: Option<f64>, scope: u32) -> u32 {
-    let one: Holder = Holder { up, names: names.clone(), w, h: h ?? -1.0, scope }
+fn Cascade.hold(mut me: Cascade, node: u32, up: Option<u32>, names: str, w: f64, h: Option<f64>, scope: u32, em: f64 = 16.0) -> u32 {
+    let one: Holder = Holder { up, names: names.clone(), w, h: h ?? -1.0, scope, em }
     let k: u32 = me.held.get(node) ?? NO_NODE
     if k != NO_NODE { me.holders[k.to_u64()] = move one; return k }
     me.holders.push(move one)
     let at: u32 = (me.holders.len() - 1).to_u32()
     let _ = me.held.insert(node, at)
     at
+}
+
+/// The width of the nearest container, and the height of the nearest one that has it; -1 without.
+priv fn Cascade.held_by(me: Cascade, k: u32) -> (f64, f64) {
+    let up: Option<u32> = .Some(k)
+    while up is .Some(j) { if me.holders[j.to_u64()].h >= 0.0 { return (me.holders[k.to_u64()].w, me.holders[j.to_u64()].h) }; up = me.holders[j.to_u64()].up }
+    (me.holders[k.to_u64()].w, -1.0)
 }
 
 /// Whether the nearest container that a condition can be about, meets it.
@@ -743,9 +758,9 @@ priv fn Cascade.meets(me: Cascade, x: Asked, from: Option<u32>, scope: u32) -> b
     while at is .Some(k) {
         let one: view Holder = me.holders[k.to_u64()]
         if (x.name == "" || split_top(one.names, ' ').contains(x.name)) && (!x.tall || one.h >= 0.0) {
-            if !x.styled { return holds(x.ask, one.w, one.h) == .Some(true) }
+            if !x.styled { return holds_for(x.ask, one.w, one.h, one.em, me.around.rem) == .Some(true) }
             let k: u32 = one.scope
-            return holds(told(x.ask) { (n: str) -> Option<str> => inherited(me.scopes, me.sheet, k, n, false) }, one.w, one.h) == .Some(true)
+            return holds_for(told(x.ask) { (n: str) -> Option<str> => inherited(me.scopes, me.sheet, k, n, false) }, one.w, one.h, one.em, me.around.rem) == .Some(true)
         }
         at = one.up
     }
@@ -929,7 +944,7 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
     let order: Vec<(u32, u32, bool)> = []
     for strong in [false, true] {
         let author: u64 = me.author
-        hits.sort_by { (a: Hit, b: Hit) -> Ordering => { let x: u64 = hit_key(a, strong, author); let y: u64 = hit_key(b, strong, author); if x == y { a.rule.cmp(b.rule) } else { x.cmp(y) } } }
+        hits.sort_by { (a: Hit, b: Hit) -> Ordering => { let x: u64 = hit_key(a, strong, author); let y: u64 = hit_key(b, strong, author); if x == y { if a.far == b.far { a.rule.cmp(b.rule) } else { b.far.cmp(a.far) } } else { x.cmp(y) } } }
         for h in hits {
             let list: [Decl] = decls_of(me.sheet, own, hints, h.rule)
             for k in 0..list.len { if list[k].important == strong { order.push((h.rule, k.to_u32(), list[k].name.starts_with("--"))) } }
@@ -940,20 +955,22 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
         for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; let from: str = rule_name(me.sheet, me.author, rule); credit(mut me.won, dec.name, dec.name, dec, from, rule, me.sheet.place_of(dec.line)) } }
     }
     if me.floor is .Some((_, scope)) { out.scope = scope } else {
-        me.set_custom(own, hints, order, mut out, base, n)
+        me.set_custom(own, hints, order, mut out, base, n, container)
         me.sink(d, node, pseudo, parent, container, own, hints, order, hits, out.scope)
     }
     // What is passed down grows with `zoom`. A drawing grows as a whole, so in it a pixel is a pixel again.
-    let by: f64 = if drawn { 1.0 / base.text.zoom } else if me.zooms { me.zoom_of(own, hints, order, n) } else { 1.0 }
+    let by: f64 = if drawn { 1.0 / base.text.zoom } else if me.zooms { me.zoom_of(own, hints, order, out.scope) } else { 1.0 }
     let larger: Style = if by != 1.0 { zoomed_by(base, by) } else { Style {} }
     let base: view Style = if by != 1.0 { larger } else { base }
     if by != 1.0 { out.text = base.text.clone() }
     if pseudo == "" && n.attr("lang") is .Some(v) { let l: str = lower(v); out.text.asian = if l == "ja" || l.starts_with("ja-") { 1 } else if l == "zh" || l.starts_with("zh-") { 2 } else { 0 } }
+    // On the root itself `rem` is the size text starts with, also when it was styled before.
+    if n.parent == 0 && pseudo == "" { me.around.rem = 16.0; me.around.rlh = Around {}.rlh }
     let around: Around = Around { em: base.text.size, color: base.text.color, zoom: base.text.zoom, ..me.around }
     if container is .Some(k) {
-        around.cqw = me.holders[k.to_u64()].w
-        let up: Option<u32> = container
-        while up is .Some(j) { if me.holders[j.to_u64()].h >= 0.0 { around.cqh = me.holders[j.to_u64()].h; break }; up = me.holders[j.to_u64()].up }
+        let (w, h) = me.held_by(k)
+        around.cqw = w
+        if h >= 0.0 { around.cqh = h }
     }
     around.dark = base.text.dark
     if me.by_place { let (nth, among) = place_among(d, node); around.nth = nth; around.among = among }
@@ -1006,12 +1023,12 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
 }
 
 /// What `zoom` an element asks for: the last one that can be read.
-priv fn Cascade.zoom_of(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, n: Node) -> f64 {
+priv fn Cascade.zoom_of(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, scope: u32) -> f64 {
     let by: f64 = 1.0
     for (rule, k, custom) in order {
         if custom { continue }
         let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]
-        if dec.name == "zoom" { if read_zoom(dec.value) is .Some(v) { by = v } }
+        if dec.name == "zoom" { let v: str = if dec.value.contains("var(") { me.var_filled(dec.value, scope) ?? "normal" } else { dec.value.clone() }; if read_zoom(v) is .Some(x) { by = x } }
     }
     by
 }
@@ -1034,6 +1051,7 @@ priv fn zoomed_by(from: Style, by: f64) -> Style {
     t.word_spacing = t.word_spacing * by
     if t.indent is .Len { px, pct } { t.indent = .Len { px: px * by, pct } }
     t.rim = t.rim * by
+    if t.underline_offset is .Len { px, pct } { t.underline_offset = .Len { px: px * by, pct } }
     t.border_gap = [t.border_gap[0] * by, t.border_gap[1] * by]
     for k in 0..t.shadows.len() { t.shadows[k].x = t.shadows[k].x * by; t.shadows[k].y = t.shadows[k].y * by; t.shadows[k].blur = t.shadows[k].blur * by }
     Style { text: move t, ..from.clone() }
@@ -1102,7 +1120,9 @@ priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, containe
         let (rule, k): (u32, u32) = at
         let r: view Rule = c.sheet.rules[rule.to_u64()]
         let s: view Selector = r.sels[k.to_u64()]
-        if s.pseudo != pseudo || match_from(d, c.places, s, s.parts.len() - 1, node, r.tree) != 0 { continue }
+        if s.pseudo != pseudo { continue }
+        let far: u32 = NO_NODE
+        if r.zone == NO_NODE { if match_from(d, c.places, s, s.parts.len() - 1, node, r.tree, NO_NODE) != 0 { continue } } else { far = hops_of(d, c.places, c.sheet, r.zone, s, node, r.tree); if far == NO_NODE { continue } }
         if r.within.len() > 0 {
             let fits: bool = true
             for x in r.within {
@@ -1113,8 +1133,8 @@ priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, containe
         let layer: u32 = if r.layer == NO_LAYER { 0x1_FFFE } else { c.ranks[r.layer.to_u64()] + 1 }
         // A rule applies once, at its most specific matching selector.
         let seen: bool = false
-        for i in 0..hits.len() { if hits[i].rule == rule { seen = true; if s.spec > hits[i].spec { hits[i].spec = s.spec } } }
-        if !seen { hits.push(Hit { rule, layer, spec: s.spec, deep: d.depth_of(r.tree) }) }
+        for i in 0..hits.len() { if hits[i].rule == rule { seen = true; if s.spec > hits[i].spec { hits[i].spec = s.spec; hits[i].far = far } else if s.spec == hits[i].spec && far < hits[i].far { hits[i].far = far } } }
+        if !seen { hits.push(Hit { rule, layer, spec: s.spec, deep: d.depth_of(r.tree), far }) }
     }
 }
 
@@ -1167,13 +1187,14 @@ priv fn read_hints(n: Node, mut out: Vec<Decl>) {
 
 /// 0 when parts `0..=k` match with the last on `node`; 1 when not; 2 when no element further up can
 /// change that. Without the 2, a long selector could try every combination of ancestors.
-priv fn match_from(d: Dom, p: Places, s: Selector, k: u64, node: u32, tree: u32) -> u8 {
-    if !match_simples(d, p, s.parts[k].simples, node, tree) { return 1 }
+/// `root` is what `:scope` stands for inside a `@scope`.
+priv fn match_from(d: Dom, p: Places, s: Selector, k: u64, node: u32, tree: u32, root: u32) -> u8 {
+    if !match_simples(d, p, s.parts[k].simples, node, tree, root) { return 1 }
     if k == 0 { return 0 }
     let comb: u8 = s.parts[k].comb
     if comb == '/' || comb == '%' {
         let at: u32 = if comb == '/' { d.slot_in(node, tree) } else { d.part_host(node, tree) }
-        return if at == NO_NODE { 1 } else { match_from(d, p, s, k - 1, at, tree) }
+        return if at == NO_NODE { 1 } else { match_from(d, p, s, k - 1, at, tree, root) }
     }
     let at: u32 = node
     loop {
@@ -1183,18 +1204,18 @@ priv fn match_from(d: Dom, p: Places, s: Selector, k: u64, node: u32, tree: u32)
             at = if next == NO_NODE && d.tree_of(at) == tree { d.host_of(tree) } else if d.tree_of(at) != tree && tree != ALL_TREES { NO_NODE } else { next }
         } else { at = p.spots[at.to_u64()].before }
         if at == NO_NODE || at == 0 { return if comb == ' ' || comb == '>' { 2 } else { 1 } }
-        let r: u8 = match_from(d, p, s, k - 1, at, tree)
+        let r: u8 = match_from(d, p, s, k - 1, at, tree, root)
         if r != 1 || comb == '>' || comb == '+' { return r }
     }
 }
 
-priv fn match_any(d: Dom, p: Places, list: Vec<Selector>, node: u32, tree: u32) -> bool {
-    for s in list { if s.pseudo == "" && match_from(d, p, s, s.parts.len() - 1, node, tree) == 0 { return true } }
+priv fn match_any(d: Dom, p: Places, list: Vec<Selector>, node: u32, tree: u32, root: u32) -> bool {
+    for s in list { if s.pseudo == "" && match_from(d, p, s, s.parts.len() - 1, node, tree, root) == 0 { return true } }
     false
 }
 
 /// `tree` is the one that the rule stands in. An element of another one only fits what is written for those.
-priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32) -> bool {
+priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32, root: u32) -> bool {
     let n: view Node = d.nodes[node.to_u64()]
     let spot: Spot = p.spots[node.to_u64()]
     let far: bool = tree != ALL_TREES && d.split() && d.tree_of(node) != tree
@@ -1210,8 +1231,8 @@ priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32
             .Class(c) => n.classes.contains(c),
             .Id(v) => match n.attr("id") { .Some(x) => x == v, .None => false },
             .Attr { name, op, value, fold } => match n.attr(name) { .Some(x) => if fold { attr_fits(lower(x), op, value) } else { attr_fits(x, op, value) }, .None => false },
-            .Is(x) => match_any(d, p, x, node, tree),
-            .Not(x) => !match_any(d, p, x, node, tree),
+            .Is(x) => match_any(d, p, x, node, tree, root),
+            .Not(x) => !match_any(d, p, x, node, tree, root),
             .Has { text, list: _ } => match p.has.get_view_str(text) { .Some(set) => set[node.to_u64()], .None => false },
             .Lang(names) => speaks(d, node, names),
             .Nth { a, b, last, of_type } => {
@@ -1223,13 +1244,14 @@ priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32
                 .None => false,
             },
             .Root => n.parent == 0,
+            .Scope => if root == NO_NODE { n.parent == 0 } else { node == root },
             .Host { list, around } => far && node == d.host_of(tree) && (list.len() == 0 || {
                 let at: u32 = node
                 let ok: bool = false
-                while at != NO_NODE && at != 0 && !ok { ok = match_any(d, p, list, at, d.tree_of(at)); if !around { break }; at = d.nodes[at.to_u64()].parent }
+                while at != NO_NODE && at != 0 && !ok { ok = match_any(d, p, list, at, d.tree_of(at), root); if !around { break }; at = d.nodes[at.to_u64()].parent }
                 ok
             }),
-            .Slotted(x) => d.slot_in(node, tree) != NO_NODE && match_any(d, p, x, node, d.tree_of(node)),
+            .Slotted(x) => d.slot_in(node, tree) != NO_NODE && match_any(d, p, x, node, d.tree_of(node), root),
             .Part(names) => d.has_parts(node, tree, names),
             .Empty => !n.full && (if d.split() { d.kids_of(node).len() == 0 } else { n.kids.len() == 0 }),
             .State(s) => in_state(d, n, node, s),
@@ -1384,17 +1406,19 @@ priv fn is_disabled(d: Dom, n: Node) -> bool {
 /// How long one value may get through `var()`, so that doubling cannot use up all memory.
 priv const MAX_VALUE: u64 = 65_536
 
-priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, parent: Style, n: Node) {
+priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, parent: Style, n: Node, container: Option<u32>) {
     let raw: Map<str, str> = Map.new()
     for (rule, k, custom) in order { if custom { let dec: view Decl = decls_of(me.sheet, own, hints, rule)[k.to_u64()]; raw.insert(dec.name.clone(), if dec.value.contains("attr(") { replace_attrs(dec.value, n, 0) ?? "initial" } else { dec.value.clone() }) } }
     if raw.len() == 0 { return }
     let done: Map<str, Option<str>> = Map.new()
-    for name in raw.keys() { resolve_custom(me.scopes, me.sheet, raw, parent.scope, name, mut done, 0, [me.around.vw * 100.0, me.around.vh * 100.0]) }
+    let around: Around = me.around
+    if container is .Some(k) { let (w, h) = me.held_by(k); around.cqw = w; if h >= 0.0 { around.cqh = h } }
+    for name in raw.keys() { resolve_custom(me.scopes, me.sheet, raw, parent.scope, name, mut done, 0, around) }
     me.scopes.push(Scope { up: parent.scope, own: move done })
     out.scope = (me.scopes.len() - 1).to_u32()
 }
 
-priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up: u32, name: str, mut done: Map<str, Option<str>>, depth: u64, seen: [f64; 2]) {
+priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up: u32, name: str, mut done: Map<str, Option<str>>, depth: u64, around: Around) {
     if done.contains_str(name) { return }
     // Taken as invalid while being worked out, which is what a property that needs itself is.
     done.insert(name.clone(), .None)
@@ -1406,13 +1430,16 @@ priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up:
         // The browser has none of its own.
         "unset" | "revert" => if inherits(sheet, name) { inherited(scopes, sheet, up, name, false) } else { initial_of(sheet, name) },
         _ => {
-            for used in names_in(text) { if raw.contains_str(used) { resolve_custom(scopes, sheet, raw, up, used, mut done, depth + 1, seen) } }
-            filled_in(text, seen) { (n: str) -> Option<str> => if done.contains_str(n) { done.get_cloned_str(n) ?? .None } else { inherited(scopes, sheet, up, n, true) } }
+            for used in names_in(text) { if raw.contains_str(used) { resolve_custom(scopes, sheet, raw, up, used, mut done, depth + 1, around) } }
+            filled_in(text, [around.vw, around.vh]) { (n: str) -> Option<str> => if done.contains_str(n) { done.get_cloned_str(n) ?? .None } else { inherited(scopes, sheet, up, n, true) } }
         },
     }
     // One with a type of its own does not take what is not of that type.
     if sheet.props.get_view_str(name) is .Some(reg) && reg.syntax != "*" && v is .Some(t) {
-        v = typed_text(reg.syntax, t)
+        let typed: Option<str> = typed_text(reg.syntax, t)
+        // What goes by a container does so where it is written, not where it is used.
+        if t.contains("cq") && !t.contains("em") && reg.syntax == "<length>" { if num(t, around) is .Some(x) && x.kind == .Length && x.pct == 0.0 && !x.cut { typed = .Some("${x.v}px") } }
+        v = move typed
         if v is .None { v = if reg.inherits { inherited(scopes, sheet, up, name, false) } else { reg.initial.clone() } }
     }
     done.insert(name.clone(), v)
@@ -1566,25 +1593,36 @@ priv fn replace_vars(s: str, depth: u64, look: str -> Option<str> from { look })
     let out: str = ""
     let from: u64 = 0
     while i < s.len() {
-        out.push(s[from..i])
+        if from == 0 { out.push(s[0..i]) } else { push_apart(mut out, s[from..i]) }
         let past: u64 = past_close(s, i + 3)
         let inner: str = s[i + 4..inner_end(s, i + 3, past)].clone()
         let comma: u64 = 0
         while comma < inner.len() && inner.byte(comma) != ',' { comma += 1 }
         match look(inner[0..comma].trim()) {
-            .Some(v) => out.push(v),
+            .Some(v) => push_apart(mut out, v),
             .None => {
                 if comma >= inner.len() { return .None }
-                match replace_vars(inner[comma + 1..inner.len()].trim(), depth + 1, look) { .Some(v) => out.push(v), .None => return .None }
+                match replace_vars(inner[comma + 1..inner.len()].trim(), depth + 1, look) { .Some(v) => push_apart(mut out, v), .None => return .None }
             },
         }
         if out.len() > MAX_VALUE { return .None }
         from = past
         i = next_var(s, past)
     }
-    out.push(s[from..s.len()])
+    push_apart(mut out, s[from..s.len()])
     .Some(out.trim().clone())
 }
+
+/// Adds a part of a value. What a `var()` stands for never grows together with what is beside it, as in `var(--color)var(--place)`.
+priv fn push_apart(mut out: str, more: str) {
+    if out.len() > 0 && more.len() > 0 {
+        let (a, b): (u8, u8) = (out.byte(out.len() - 1), more.byte(0))
+        if (wordy(a) || a == ')' || a == '%') && (wordy(b) || b == '#' || b == '.' || b == '+') { out.push(" ") }
+    }
+    out.push(more)
+}
+
+priv fn wordy(c: u8) -> bool { (c >= '0' && c <= '9') || (c | 32) >= 'a' && (c | 32) <= 'z' || c == '_' || c == '-' || c >= 128 }
 
 // ── declarations ────────────────────────────────────────────────────────────────────────────
 
@@ -1599,10 +1637,10 @@ priv fn apply(mut out: Style, parent: Style, c: Around, dec: Decl, name: str, sc
         let scope: u32 = out.scope
         let own: bool = scope != parent.scope
         // A `var()` without a value makes the declaration count as `unset`.
-        value = filled_in(value, [c.vw * 100.0, c.vh * 100.0]) { (n: str) -> Option<str> => var_at(scopes, sheet, scope, own, n) } ?? "unset"
+        value = filled_in(value, [c.vw, c.vh]) { (n: str) -> Option<str> => var_at(scopes, sheet, scope, own, n) } ?? "unset"
         if value == "" { value = "unset" } else { value = parted(value) }
     }
-    if value.contains("attr(") { value = replace_attrs(value, n, 0) ?? "unset" }
+    if value.contains("attr(") { filled = true; value = replace_attrs(value, n, 0) ?? "unset" }
     let word: str = if value.len() <= 12 { lower(value) } else { "" }
     if word is "unset" | "initial" | "inherit" | "revert" | "revert-layer" {
         if word.starts_with("revert") { return .Value(value) }
@@ -1621,7 +1659,15 @@ priv fn apply(mut out: Style, parent: Style, c: Around, dec: Decl, name: str, sc
         return if set(mut out, if from_parent { parent } else { first }, c, name, "inherit") is .Unknown { .Name } else { .Fine }
     }
     if name == "all" { return .Value(value) }
-    match set(mut out, parent, c, name, value) { .Yes => .Fine, .Unknown => .Name, .No => .Value(value) }
+    match set(mut out, parent, c, name, value) {
+        .Yes => .Fine,
+        .Unknown => .Name,
+        .No => {
+            // What a `var()` or `attr()` made of it is only known when it is too late for the declaration before this one.
+            if filled { let first: Style = Style {}; let _ = set(mut out, if passes_down(name) { parent } else { first }, c, name, "inherit") }
+            .Value(value)
+        },
+    }
 }
 
 /// Makes the text as many times larger than it was asked to be. Lines keep their height.
@@ -1652,7 +1698,7 @@ fn Cascade.var_filled(me: Cascade, v: str, scope: u32) -> Option<str> { replace_
 
 /// Whether a property is inherited when nothing sets it.
 priv fn passes_down(name: str) -> bool {
-    name is "color" | "line-break" | "font-size-adjust" | "image-orientation" | "hyphenate-limit-chars" | "shape-rendering" | "image-rendering" | "text-box-edge" | "orphans" | "widows" | "font" | "font-family" | "font-stretch" | "font-width" | "font-optical-sizing" | "font-size" | "font-weight" | "font-style" | "font-variant" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-caps" | "font-variant-east-asian" | "font-variant-position" | "font-variant-alternates" | "font-kerning" | "font-feature-settings" | "font-variation-settings" | "line-height" | "letter-spacing" | "word-spacing" | "text-indent" | "text-align" | "direction" | "text-transform" | "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "word-break" | "hyphens" | "hyphenate-character" | "overflow-wrap" | "tab-size" | "list-style" | "list-style-type" | "list-style-position" | "list-style-image" | "text-align-last" | "caption-side" | "empty-cells" | "visibility" | "border-collapse" | "border-spacing" | "fill" | "stroke" | "fill-opacity" | "stroke-opacity" | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "fill-rule" | "clip-rule" | "color-interpolation-filters" | "marker" | "marker-start" | "marker-mid" | "marker-end" | "paint-order" | "text-anchor" | "dominant-baseline" | "stroke-dasharray" | "stroke-dashoffset" | "text-shadow" | "-webkit-text-fill-color" | "-webkit-text-stroke-width" | "-webkit-text-stroke-color" | "text-decoration-skip-ink" | "font-synthesis" | "font-synthesis-style" | "quotes" | "color-scheme"
+    name is "color" | "line-break" | "font-size-adjust" | "image-orientation" | "hyphenate-limit-chars" | "shape-rendering" | "image-rendering" | "text-box-edge" | "orphans" | "widows" | "font" | "font-family" | "font-stretch" | "font-width" | "font-optical-sizing" | "font-size" | "font-weight" | "font-style" | "font-variant" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-caps" | "font-variant-east-asian" | "font-variant-position" | "font-variant-alternates" | "font-kerning" | "font-feature-settings" | "font-variation-settings" | "line-height" | "letter-spacing" | "word-spacing" | "text-indent" | "text-align" | "direction" | "text-transform" | "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "word-break" | "hyphens" | "hyphenate-character" | "overflow-wrap" | "tab-size" | "list-style" | "list-style-type" | "list-style-position" | "list-style-image" | "text-align-last" | "caption-side" | "empty-cells" | "visibility" | "border-collapse" | "border-spacing" | "fill" | "stroke" | "fill-opacity" | "stroke-opacity" | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "fill-rule" | "clip-rule" | "color-interpolation-filters" | "marker" | "marker-start" | "marker-mid" | "marker-end" | "paint-order" | "text-anchor" | "dominant-baseline" | "stroke-dasharray" | "stroke-dashoffset" | "text-shadow" | "-webkit-text-fill-color" | "-webkit-text-stroke-width" | "-webkit-text-stroke-color" | "text-decoration-skip-ink" | "text-underline-offset" | "text-underline-position" | "font-synthesis" | "font-synthesis-style" | "quotes" | "color-scheme"
 }
 
 /// For `@supports (name: value)`.
@@ -1825,14 +1871,19 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "max-width" => size(mut s.max_width, o.max_width, filling(mut s, 2, summing(mut s, o, 2, v, c)), c, "none"),
         "max-height" => size(mut s.max_height, o.max_height, filling(mut s, 5, summing(mut s, o, 5, v, c)), c, "none"),
         "aspect-ratio" => {
-            if v == "inherit" { s.ratio = o.ratio; return .Yes }
-            let t: Vec<str> = split_top(v, '/')
-            if v == "auto" { s.ratio = 0.0; return .Yes }
+            if v == "inherit" { s.ratio = o.ratio; s.soft_ratio = o.soft_ratio; return .Yes }
+            if v == "auto" { s.ratio = 0.0; s.soft_ratio = false; return .Yes }
+            // With `auto` the shape of a picture goes first, which is known once there is a file.
+            let words: Vec<str> = split_top(v, ' ')
+            let soft: bool = words.len() > 1 && (words[0] == "auto" || words[words.len() - 1] == "auto")
+            let rest: str = if soft { std.text.join([x.clone() for x in words if x != "auto"], " ") } else { v }
+            let t: Vec<str> = split_top(rest, '/')
             if t.len() > 2 { return .No }
             let .Some(x) = plain(t[0], c) else { return .No }
             let .Some(y) = plain(if t.len() == 2 { t[1] } else { "1" }, c) else { return .No }
             if x < 0.0 || y < 0.0 { return .No }
             s.ratio = if y == 0.0 { 0.0 } else { x / y }
+            s.soft_ratio = soft
             true
         },
         "top" => size(mut s.inset[0], o.inset[0], v, c, "auto"),
@@ -2148,7 +2199,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             s.text.under = has_word(low, "under")
             low is "auto" | "under" | "left" | "right" | "under left" | "under right" | "left under" | "right under"
         },
-        "text-underline-offset" => size(mut s.underline_offset, o.underline_offset, v, c, "auto"),
+        "text-underline-offset" => size(mut s.text.underline_offset, o.text.underline_offset, v, c, "auto"),
         "text-decoration" => {
             let line: str = ""
             let look: str = "solid"
@@ -2291,8 +2342,8 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             true
         },
         "order" => if v == "inherit" { s.order = o.order; true } else { match whole(v, c) { .Some(n) => { s.order = n; true }, .None => false } },
-        "align-items" => word(mut s.align_items, o.align_items, v, PLACES),
-        "align-self" => word(mut s.align_self, o.align_self, v, "auto anchor-center $PLACES"),
+        "align-items" => word(mut s.align_items, o.align_items, v, PLACES) || by_last_line(mut s.align_items, v),
+        "align-self" => word(mut s.align_self, o.align_self, v, "auto anchor-center $PLACES") || by_last_line(mut s.align_self, v),
         "justify-items" => word(mut s.justify_items, o.justify_items, v, "left right $PLACES"),
         "justify-self" => word(mut s.justify_self, o.justify_self, v, "auto left right anchor-center $PLACES"),
         "align-content" => word(mut s.align_content, o.align_content, v, SPREADS),
@@ -2403,6 +2454,14 @@ priv const HEADING_ALIGN: str = "-leech-heading"
 priv const BORDER_STYLES: str = "none hidden solid dashed dotted double groove ridge inset outset"
 priv const PLACES: str = "normal stretch start end center flex-start flex-end self-start self-end baseline"
 priv const SPREADS: str = "normal stretch start end center flex-start flex-end space-between space-around space-evenly baseline"
+
+/// `first baseline` and `last baseline`.
+priv fn by_last_line(mut to: str, v: str) -> bool {
+    let t: Vec<str> = split_top(lower(v), ' ')
+    if t.len() != 2 || !(t.contains("baseline") && (t.contains("first") || t.contains("last"))) { return false }
+    to = if t.contains("last") { "last baseline" } else { "baseline" }
+    true
+}
 
 priv fn both(a: Set1, b: Set1) -> Set1 { if a == .Yes { b } else { a } }
 
@@ -2640,7 +2699,7 @@ priv fn size(mut to: Size, from: Size, v: str, c: Around, open: str) -> bool {
 /// A length or percentage that is not below zero.
 priv fn distance(mut to: Size, from: Size, v: str, c: Around) -> bool {
     if v == "inherit" { to = from; return true }
-    match length(v, c) { .Some(.Len { px, pct }) if px >= 0.0 && pct >= 0.0 || v.contains("(") => { to = .Len { px, pct }; true }, .Some(.Bound { px, pct, lo, hi }) => { to = .Bound { px, pct, lo, hi }; true }, _ => false }
+    match length(v, c) { .Some(.Len { px, pct }) if px >= 0.0 && pct >= 0.0 || v.contains("(") => { to = .Len { px, pct }; true }, .Some(.Bound { px, pct, lo, hi }) => { to = .Bound { px, pct, lo, hi }; true }, .Some(.Bent { px, pct, ends }) => { to = .Bent { px, pct, ends }; true }, _ => false }
 }
 
 priv fn dots(mut to: f64, from: f64, v: str, c: Around) -> bool {
@@ -2776,7 +2835,7 @@ priv fn tracks(mut to: Tracks, from: Tracks, v: str, c: Around) -> bool {
         }
         if out.list.len() == 0 { return false }
         // How often it fits can only be told when every track says how wide it is.
-        if out.auto != "" { for t in out.list { if !(t.min is .Len { .. } | .Bound { .. }) && !(t.max is .Len { .. } | .Bound { .. }) || t.cap != .Auto { return false } } }
+        if out.auto != "" { for t in out.list { if !is_length(t.min) && !is_length(t.max) || t.cap != .Auto { return false } } }
     }
     to = move out
     true
