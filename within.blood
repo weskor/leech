@@ -1,0 +1,185 @@
+/// The pages in the `<iframe>`s of a page without scripts: each a `Page` of its own, of `srcdoc` or of a file the host has, laid out in
+/// the room of its frame and hung there as a picture while the page around it is drawn. For a live page see `live_frames.blood`.
+namespace leech
+
+/// So deep may frames be in each other, and so many may there be on a page, those in frames included.
+const DEEPEST_FRAME: u32 = 6
+const MOST_FRAMES: u64 = 50
+/// All frames of a page are drawn with no more pixels than this at a time.
+const MOST_FRAMED: u64 = 40_000_000
+
+/// An `<iframe>` and the page in it, once that is there.
+struct Seat { node: u32, name: str, page: Vec<Page> }
+
+/// The frames of a page that was just read, those with `srcdoc` with their page.
+fn Page.find_seats(mut me: Page) {
+    me.seats.clear()
+    if me.dom.live { return }
+    let found: Vec<u32> = []
+    for k in 0..me.dom.nodes.len() { if me.dom.nodes[k].tag == "iframe" { found.push(k.to_u32()) } }
+    let kept: u64 = 0
+    for k in found {
+        let n: view Node = me.dom.nodes[k.to_u64()]
+        let (line, doc): (u32, Option<str>) = (n.line, n.attr("srcdoc"))
+        let src: str = (n.attr("src") ?? "").trim().clone()
+        if doc is .None && (src == "" || lower(src).starts_with("about:")) { continue }
+        if me.deep >= DEEPEST_FRAME || kept >= me.most_seats { me.dom.odd.push(StyleText { text: if me.deep >= DEEPEST_FRAME { "an `<iframe>` more than $DEEPEST_FRAME deep in others stays empty" } else { "a page gets $MOST_FRAMES `<iframe>`s, shared out over the frames in it, so this one stays empty" }, line }); me.dom.framed.push(k); continue }
+        kept += 1
+        me.seats.push(Seat { node: k, name: if doc is .Some(_) { "" } else { resolved(me.dom.base, src) }, page: [] })
+        if doc is .Some(markup) { let at: u64 = me.seats.len() - 1; me.seat(at, markup, found.len()) }
+    }
+    for k in 0..me.seats.len() { let name: str = me.seats[k].name.clone(); if is_data(name) { if data_bytes(name) is .Some(b) { let _ = me.seat_file(name, b) } } }
+}
+
+/// Puts a page in frame `k`.
+priv fn Page.seat(mut me: Page, k: u64, markup: str, n: u64) {
+    let left: u64 = me.most_seats - std.num.min(me.most_seats, n)
+    let one: Page = Page { deep: me.deep + 1, most_seats: left / std.num.max(1u64, n) }
+    if one.load(markup, 300.0, 150.0) { me.dom.framed.push(me.seats[k].node); me.seats[k].page = [move one] }
+}
+
+/// Gives a file to the frames that wait for it. True when there are any.
+fn Page.seat_file(mut me: Page, name: str, data: Vec<u8>) -> bool {
+    let out: bool = false
+    for k in 0..me.seats.len() {
+        if me.seats[k].page.len() == 0 && me.seats[k].name == name && name != "" {
+            out = true
+            let n: u64 = me.seats.len()
+            // A page begins with a `<` as an SVG does.
+            let page: bool = data[0] == '<' || !is_picture(data)
+            if !page || lower(name[0..std.num.min(std.bytes.find_byte(name, 0, name.len(), '?'), name.len())]).ends_with(".svg") || name.starts_with("data:image/svg") {
+                me.seat(k, "<!DOCTYPE html><body style=\"margin: 0\"><img src=\"file\">", n)
+                if me.seats[k].page.len() > 0 { let _ = me.seats[k].page[0].add_file("file", data.clone()) }
+            } else { let text: Option<str> = try std.text.from_utf8(data); if text is .Some(t) { me.seat(k, t, n) } }
+            continue
+        }
+        if me.seats[k].page.len() == 0 { continue }
+        for x in me.seats[k].page[0].wanted() { if resolved(me.base_of(k), x) == name { out = true; let _ = me.seats[k].page[0].add_file(x, data.clone()) } }
+    }
+    out
+}
+
+/// What names in the page of frame `k` start from, as seen from this one.
+fn Page.base_of(me: Page, k: u64) -> str { if me.seats[k].name == "" { me.dom.base.clone() } else { me.seats[k].name.clone() } }
+
+/// What the frames want of the host, by the names it has from this page. Of their pages only once all is there that tells how large they are.
+fn Page.seats_want(mut me: Page, mut out: Vec<str>) {
+    for s in me.seats { if s.page.len() == 0 && s.name != "" && !is_data(s.name) && !me.gone.contains(s.name) && !out.contains(s.name) { out.push(s.name.clone()) } }
+    if out.len() > 0 { return }
+    me.fit_seats()
+    for k in 0..me.seats.len() {
+        if me.seats[k].page.len() == 0 { continue }
+        for x in me.seat_wants(k) { let name: str = resolved(me.base_of(k), x); if !out.contains(name) { out.push(name) } }
+    }
+}
+
+/// What the page of frame `k` wants. The fonts of the host have a say in that.
+fn Page.seat_wants(mut me: Page, k: u64) -> Vec<str> {
+    let one: Page = std.mem.replace(mut me.seats[k].page[0], Page {})
+    lend_fonts(mut me, mut one)
+    let out: Vec<str> = one.wanted()
+    lend_fonts(mut one, mut me)
+    me.seats[k].page[0] = move one
+    out
+}
+
+/// The room a frame has for its page, from the corner inside its padding.
+fn room_in(f: Flow, id: u32) -> Rect { let s: view Style = f.look(id); let e: Edges = edges(s, 0.0); snapped(inset(frame_rect(f, id), [e.t, e.r, e.b, e.l])) }
+
+/// Gives every page in a frame the size of its room, and says which box each has.
+fn Page.fit_seats(mut me: Page) -> Vec<u32> {
+    let boxes: Vec<u32> = Vec.filled<u32>(me.seats.len(), NO_NODE)
+    let .Some(f) = move me.take_flow() else { return boxes }
+    for i in 0..f.frames.len() { if f.frames[i].what is .Block | .Atom { for k in 0..me.seats.len() { if boxes[k] == NO_NODE && me.seats[k].node == f.frames[i].node { boxes[k] = i.to_u32() } } } }
+    for k in 0..boxes.len() { if boxes[k] != NO_NODE && me.seats[k].page.len() > 0 { let r: Rect = room_in(f, boxes[k]); let _ = me.seats[k].page[0].resize(std.f64.max(1.0, r.w), std.f64.max(1.0, r.h)) } }
+    me.flow = .Some(move f)
+    boxes
+}
+
+/// Hangs the pages in their frames, those rows that show between `top` and `low`. Answers how many pictures there were before.
+@inline(never)
+fn Page.hang_seats(mut me: Page, top: f64, low: f64, mut left: u64) -> u64 {
+    let boxes: Vec<u32> = me.fit_seats()
+    let .Some(f) = move me.take_flow() else { return 0 }
+    let first: u64 = f.pictures.len()
+    let shown: Vec<Option<Rect>> = shown_at(f)
+    let rooms: Vec<Rect> = [if b == NO_NODE { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { room_in(f, b) } for b in boxes]
+    me.flow = .Some(move f)
+    for k in 0..boxes.len() {
+        if boxes[k] == NO_NODE || me.seats[k].page.len() == 0 { continue }
+        let id: u64 = boxes[k].to_u64()
+        let r: Rect = rooms[k]
+        let (from, to): (f64, f64) = seen_rows(r, shown[id] is .Some(_), top, low)
+        if to <= from || r.w < 1.0 { continue }
+        let px: u64 = r.w.to_u64() * (to - from).to_u64()
+        if px > left { me.too_many(me.dom.nodes[me.seats[k].node.to_u64()].line); continue }
+        left -= px
+        let one: Page = std.mem.replace(mut me.seats[k].page[0], Page {})
+        lend_fonts(mut me, mut one)
+        let before: u64 = one.hang_seats(from, to, mut left)
+        let cv: Option<svg.Canvas> = one.draw_over(from.to_u64(), (to - from).to_u64())
+        one.unhang(before)
+        lend_fonts(mut one, mut me)
+        me.seats[k].page[0] = move one
+        let .Some(c) = move cv else { continue }
+        let .Some(f) = move me.take_flow() else { continue }
+        f.frames[id].shows = f.pictures.len().to_u32()
+        f.pictures.push(page_picture(move c, from))
+        me.flow = .Some(move f)
+    }
+    first
+}
+priv fn Page.too_many(mut me: Page, line: u32) { let .Some(f) = move me.take_flow() else { return }; f.css.say(line, "more than $MOST_FRAMED pixels of frames at a time, so this one stays empty"); me.flow = .Some(move f) }
+/// The answer of `inspect` with that for the pages in the frames.
+fn Page.inspect_seats(mut me: Page, own: str) -> str {
+    let boxes: Vec<u32> = me.fit_seats()
+    let list: Vec<str> = []
+    for k in 0..boxes.len() {
+        if boxes[k] == NO_NODE || me.seats[k].page.len() == 0 { continue }
+        let .Some(f) = move me.take_flow() else { continue }
+        let r: Rect = room_in(f, boxes[k])
+        me.flow = .Some(move f)
+        let one: Page = std.mem.replace(mut me.seats[k].page[0], Page {})
+        lend_fonts(mut me, mut one)
+        list.push(frame_json(me.seats[k].node, r, one.inspect()))
+        lend_fonts(mut one, mut me)
+        me.seats[k].page[0] = move one
+    }
+    with_frames(own, list)
+}
+
+/// Lays out the pages in frames, those too of which nothing shows, so that what is wrong in them is known.
+fn Page.lay_seats(mut me: Page) {
+    let boxes: Vec<u32> = me.fit_seats()
+    for k in 0..boxes.len() {
+        if boxes[k] == NO_NODE || me.seats[k].page.len() == 0 { continue }
+        let one: Page = std.mem.replace(mut me.seats[k].page[0], Page {})
+        lend_fonts(mut me, mut one)
+        one.lay_seats()
+        lend_fonts(mut one, mut me)
+        me.seats[k].page[0] = move one
+    }
+}
+
+/// Takes the pictures out again that `hang_seats` put there.
+fn Page.unhang(mut me: Page, first: u64) {
+    let .Some(f) = move me.take_flow() else { return }
+    for i in 0..f.frames.len() { if f.frames[i].shows != NO_NODE && f.frames[i].shows.to_u64() >= first { f.frames[i].shows = NO_NODE } }
+    f.pictures.truncate(first)
+    me.flow = .Some(move f)
+}
+
+/// Which rows of a frame's page show between two rows of the page around it: all when it is drawn elsewhere than where it was laid out.
+fn seen_rows(r: Rect, turned: bool, top: f64, low: f64) -> (f64, f64) { if turned { (0.0, r.h) } else { (std.f64.clamp(std.f64.floor(top - r.y), 0.0, r.h), std.f64.clamp(std.f64.ceil(low - r.y), 0.0, r.h)) } }
+
+/// The page of a frame as a picture, of which the first rows may be left out.
+fn page_picture(move cv: svg.Canvas, down: f64) -> Picture { let (w, h): (f64, f64) = (cv.width.to_f64(), cv.height.to_f64()); Picture { name: FRAMED, w, h, ratio: w / h, raw: .Some(move cv), down } }
+
+/// What the pages in frames ask for that will not work, by the file or the line of the frame.
+fn Page.seat_problems(me: Page, mut out: Vec<Problem>) {
+    for s in me.seats {
+        if s.page.len() == 0 { continue }
+        let file: str = if s.name == "" { "srcdoc on line ${me.dom.nodes[s.node.to_u64()].line}" } else { s.name.clone() }
+        for p in s.page[0].problems() { out.push(Problem { kind: p.kind.clone(), node: NO_NODE, line: p.line, text: p.text.clone(), file: if p.file == "" { file.clone() } else { "$file: ${p.file}" } }) }
+    }
+}

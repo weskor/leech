@@ -19,7 +19,7 @@ tagged(Crypto);
 const crypto = new Crypto(WAIT);
 // later: n refuse bad bytesOf crypto G
 function makeSubtle() {
-  const none = new ArrayBuffer(0), KEY = Symbol(), only = v => { if (!(v instanceof ArrayBuffer) && !ArrayBuffer.isView(v)) refuse('this takes an ArrayBuffer or a view of one'); return (v.buffer ?? v).detached ? none : bytesOf(v).slice().buffer; };
+  const none = new ArrayBuffer(0), KEY = Symbol(), only = v => { if (n.kindOf(v) !== 'ArrayBuffer' && !ArrayBuffer.isView(v)) refuse('this takes an ArrayBuffer or a view of one'); return (v.buffer ?? v).detached ? none : bytesOf(v).slice().buffer; };
   const SIZES = { 1: 160, 256: 256, 384: 384, 512: 512 }, BLOCK = { 1: 512, 256: 512, 384: 1024, 512: 1024 };
   const lacks = what => { n.missing(`${what} in \`crypto.subtle\``); bad(`${what} is not here`, 'NotSupportedError'); };
   const nameOf = a => String(typeof a === 'string' ? a : a?.name ?? refuse('an algorithm needs a name')).toUpperCase();
