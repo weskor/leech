@@ -2,6 +2,7 @@
 
 // When someone last pressed something, which lets scripts open things for a while, once.
 let actedAt = -1e9, everActed = false;
+const hasActed = () => everActed;
 const isActing = () => n.clock() - actedAt < 5000;
 function spendAct() { if (!isActing()) bad('only what someone does can open this', 'NotAllowedError'); actedAt = -1e9; }
 let focused = null, backwards = false, byKeys = true;
@@ -29,6 +30,7 @@ function focusOn(x, keys, o, always) {
   }
   const old = focused;
   if (old === x) return;
+  if (nav) nav.focused = true;
   if (old) { changedLast(old); if (n.menu() === old) n.closeMenu(); if (dater && picksFrom(old)) { if (dater.isOpen() === old) dater.close(); if (isDated(old)) dater.leave(old); } if (n.canType(old) && old.localName === 'input') n.showCaret(old, 0); }
   focused = x;
   // Someone may be in the page of a frame, or go there.
@@ -42,6 +44,7 @@ function focusOn(x, keys, o, always) {
 }
 // Tells the painter what is picked, or where someone types, right before the page is drawn.
 function pickedNow() {
+  glowNow();
   const at = focused?.isConnected ? focused : null;
   if (isDated(at)) return n.pickNow(null);
   if (at && n.canType(at)) { const [a, b] = caretOf(at); if (a === b && at.readOnly) return n.pickNow(null); return n.pickNow(at, a, at, b, true, line.upper); }
@@ -68,12 +71,12 @@ function startAction(way) {
       if (t === 'hidden') continue;
       if (t === 'checkbox') { const was = at.checked, half = at.indeterminate; tick(at, !was); at.indeterminate = false; return ev => { if (ev.defaultPrevented) { tick(at, was); at.indeterminate = half; } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
       if (t === 'radio') { const was = n.group(at).find(x => x.checked); if (was === at) return () => {}; tick(at, true); return ev => { if (ev.defaultPrevented) { tick(at, false); if (was) tick(was, true); } else if (at.isConnected) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } }; }
-      if (t === 'submit' || t === 'image' || t === 'reset') return ev => { at[NOW] = [Math.round(ev.offsetX) || 0, Math.round(ev.offsetY) || 0]; const f = n.form(at); if (f && !ev.defaultPrevented && !n.off(at)) t === 'reset' ? resetForm(f) : submitForm(f, at); else if (!f && !ev.defaultPrevented && !n.off(at)) pressButton(at, 'button', ev.target); };
+      if (t === 'submit' || t === 'image' || t === 'reset') return ev => { at[NOW] = [Math.round(ev.offsetX) || 0, Math.round(ev.offsetY) || 0]; const f = n.form(at); if (f && !ev.defaultPrevented && !n.off(at)) t === 'reset' ? resetForm(f) : submitForm(f, at, ev.isTrusted); else if (!f && !ev.defaultPrevented && !n.off(at)) pressButton(at, 'button', ev.target); };
       if (t === 'color') return ev => { if (!ev.defaultPrevented && !n.off(at) && at.isConnected && isActing()) dates().open(at); };
-      return ev => { if (!ev.defaultPrevented && t === 'button' && !n.off(at)) pressButton(at, t, ev.target); };
+      return ev => { if (!ev.defaultPrevented && t === 'button' && !n.off(at)) pressButton(at, t, ev.target, ev.isTrusted); };
     }
     if (tag === 'button') return ev => {
-      if (!ev.defaultPrevented && !n.off(at)) pressButton(at, at.type, ev.target);
+      if (!ev.defaultPrevented && !n.off(at)) pressButton(at, at.type, ev.target, ev.isTrusted);
     };
     if ((tag === 'a' || tag === 'area') && at.hasAttribute('href')) return ev => { if (!ev.defaultPrevented) follow(at, ev); };
     if (tag === 'summary' && at.parentNode?.localName === 'details' && firstSummary(at.parentNode) === at) return ev => { if (!ev.defaultPrevented) at.parentNode.open = !at.parentNode.open; };
@@ -82,11 +85,12 @@ function startAction(way) {
   return null;
 }
 function follow(a, ev) {
-  const to = a.href;
+  const to = a instanceof HTMLElement ? a.href : address(a.getAttribute('href')) ?? '';
   if (/^javascript:/i.test(to)) { try { n.runScript('javascript:', decodeURIComponent(to.slice(11))); } catch (e) { complain(e); } return; }
-  const w = aimAt(a.getAttribute('target') ?? undefined);
-  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || a.hasAttribute('download')) { n.go(to, a.hasAttribute('download') ? 'download' : 'open', ''); return; }
-  if (w === n.thisFrame()) goTo(to, false); else sendWindow(w, to, false);
+  const w = aimAt(a.getAttribute('target') ?? undefined), file = a.hasAttribute('download'), user = ev.isTrusted;
+  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { n.go(to, file ? 'download' : 'open', ''); return; }
+  if (file) { setOut({ how: 'push', url: to, by: a, user, file: a.getAttribute('download'), go: () => n.go(to, 'download', '') }); return; }
+  if (w === n.thisFrame()) goTo(to, false, { by: a, user }); else sendWindow(w, to, false);
 }
 // ── the pointer ──
 

@@ -1,0 +1,176 @@
+namespace leech
+
+/// What a page with this in it says to `what`, which may wait for something.
+priv fn asked_of(body: str, what: str) -> str {
+    let s: str = played(body, "(async () => { await 0; console.log('@@' + await (async () => { $what })()); })().catch(e => console.log('@@wrong ' + e.name + ': ' + e.message)); 0\nwait 100")
+    let parts: Vec<str> = [x.clone() for x in s.split("|@@")]
+    if parts.len() > 1 { parts[1].clone() } else { s }
+}
+
+test "text that scripts light up" {
+    let app: App = App.new()
+    let page: str = "<!doctype html><style>body { margin: 0; font: 20px/30px x } ::highlight(a) { background: #0000ff } ::highlight(b) { background-color: #00ff00 } p { margin: 0 } #q::highlight(a) { background: #ff0000 } ::selection { background: #112233 }</style><p id=p>aaaa bbbb</p><p id=q>cccc</p>"
+    assert app.load(page, "https://a.test/", 300.0, 60.0)
+    assert dot(mut app, 5, 15) != "16711680"
+    let turn: u64 = app.turn()
+    let _ = app.script("var r = new Range(), h = new Highlight(r); r.setStart(p.firstChild, 0); r.setEnd(p.firstChild, 2); const s = new Range(); s.selectNodeContents(q); h.add(s); CSS.highlights.set('a', h)")
+    assert app.turn() != turn
+    // Between the letters and the next line, as there is no font.
+    assert dot(mut app, 1, 16) == "16711680" && dot(mut app, 1, 45) == "255"
+    let _ = app.script("CSS.highlights.set('b', new Highlight(r)); getSelection().selectAllChildren(q)")
+    assert dot(mut app, 1, 16) == "65280" && dot(mut app, 1, 45) == "3351057"
+    let _ = app.script("h.priority = 1; r.setStart(p.firstChild, 1)")
+    assert dot(mut app, 1, 16) == "white"
+    let _ = app.script("r.setStart(p.firstChild, 0)")
+    assert dot(mut app, 1, 16) == "16711680"
+    let _ = app.script("p.firstChild.remove()")
+    assert dot(mut app, 1, 45) == "white"
+    assert app.script("[CSS.highlights.size, [...CSS.highlights.keys()].join(), h.size, getComputedStyle(q, '::highlight(a)').backgroundColor, CSS.supports('selector(::highlight(a))'), CSS.supports('selector(::highlight)'), CSS.supports('selector(::highlight(a):hover)')].join()") == "2,a,b,2,rgb(255, 0, 0),true,false,false"
+}
+
+test "going places within a page" {
+    // Without `navigation` the history goes as before, and a place is found scrolled as it was left.
+    assert asked_of("<div style=height:900px></div><p id=q>q</p><div style=height:900px></div>", "const l = [], tell = e => l.push(e.type + location.hash + JSON.stringify(e.state)); addEventListener('popstate', tell); addEventListener('hashchange', tell); scrollTo(0, 50); location.hash = 'q'; const at = scrollY; history.pushState({ a: 1 }, '', '?b'); await new Promise(f => setTimeout(f, 5)); history.go(-2); await new Promise(f => setTimeout(f, 5)); return [at, scrollY, history.length, location.href, ...l].join(' ')") == "900 50 3 https://a.test/x/page.html popstate#qnull hashchangeundefined popstatenull"
+    let page: str = "<a id=a href=/other>x</a><button id=b></button>"
+    let more: str = "const N = navigation, l = [], tick = () => new Promise(f => setTimeout(f, 5)); for (const k of ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange']) N.addEventListener(k, e => l.push(k + (e.navigationType ?? '') + (e.error?.name ?? '')));"
+    // Another page is not needed when a script brings what is on it.
+    assert asked_of(page, "$more N.onnavigate = e => { if (e.canIntercept) e.intercept({ async handler() { l.push(location.pathname + N.transition.navigationType + e.userInitiated); } }); }; b.focus(); a.click(); await N.transition.finished; await N.navigate('/two', { state: { x: 1 }, info: 5 }).finished; const e = N.currentEntry; await N.back().finished; return [N.entries().length, N.currentEntry.index, e.index, e.getState().x, N.canGoForward, document.activeElement === document.body, history.length, ...l].join(' ')") == "3 1 2 1 true true 3 navigatepush currententrychangepush /otherpushfalse navigatesuccess navigatepush currententrychangepush /twopushfalse navigatesuccess navigatetraverse currententrychangetraverse /othertraversefalse navigatesuccess"
+    assert asked_of(page, "$more N.onnavigate = e => e.preventDefault(); const r = N.navigate('#x'); return [await r.committed.catch(e => e.name), await r.finished.catch(e => e.name), location.hash, ...l].join(' ')") == "AbortError AbortError  navigatepush navigateerrorAbortError"
+    assert asked_of(page, "$more N.onnavigate = e => e.intercept({ precommitHandler: async c => { await tick(); if (e.navigationType === 'push') c.redirect('/three'); }, handler: () => l.push(location.pathname) }); const r = N.navigate('/two'); l.push(location.pathname); await r.finished; await N.reload().finished; N.updateCurrentEntry({ state: 7 }); return [N.currentEntry.getState(), ...l].join(' ')") == "7 navigatepush /x/page.html currententrychangepush /three navigatesuccess navigatereload currententrychangereload /three navigatesuccess currententrychange"
+    // What nobody takes on goes to the host.
+    assert played(page, "navigation.onnavigate = e => console.log(e.destination.url, e.destination.sameDocument, e.sourceElement?.id); 0\nat #a") == "0|go get https://a.test/other|https://a.test/other false a"
+    assert asked_of(page, "return [await navigation.back().finished.catch(e => e.name), await navigation.traverseTo('x').committed.catch(e => e.name), await navigation.navigate('https://[').committed.catch(e => e.name)].join()") == "InvalidStateError,InvalidStateError,SyntaxError"
+}
+
+test "streams, and bytes that are packed" {
+    let gather: str = "const all = async s => { const l = []; for await (const x of s) l.push(x); return l; }, text = l => new TextDecoder().decode(new Uint8Array(l.flatMap(x => [...x])));"
+    for f in ["gzip", "deflate", "deflate-raw"] {
+        assert asked_of("", "$gather const s = 'abc '.repeat(50000), l = await all(new Blob([s]).stream().pipeThrough(new CompressionStream('$f'))), size = l.reduce((k, x) => k + x.length, 0); const back = new Blob(l).stream().pipeThrough(new DecompressionStream('$f')); return [size < 2000, text(await all(back)) === s].join()") == "true,true"
+    }
+    // Out as soon as it can be, and nothing may stand behind the end.
+    assert asked_of("", "$gather const [b] = await all(new Blob(['hello']).stream().pipeThrough(new CompressionStream('gzip'))), d = new DecompressionStream('gzip'), w = d.writable.getWriter(), r = d.readable.getReader(); for (const x of b) w.write(new Uint8Array([x])); let one = ''; while (one.length < 5) one += text([(await r.read()).value]); w.write(new Uint8Array([1])).catch(() => {}); return one + ' ' + await r.read().catch(e => e.name)") == "hello TypeError"
+    assert asked_of("", "const d = new DecompressionStream('gzip'), w = d.writable.getWriter(); d.readable.getReader().read().catch(() => {}); return w.write(new Uint8Array(20)).catch(e => e.name)") == "TypeError"
+    assert asked_of("", "const s = new ReadableStream({ type: 'bytes', autoAllocateChunkSize: 4, pull(c) { const v = c.byobRequest.view; v[0] = v.length; c.byobRequest.respond(1); } }), r = s.getReader({ mode: 'byob' }), a = await r.read(new Uint8Array(8)), b = await r.read(new Uint16Array(3), { min: 2 }); r.releaseLock(); const q = s.getReader(); const c = await q.read(); return [a.value.length, a.value[0], a.value.buffer.byteLength, b.value.length, b.value.buffer.byteLength, c.value.length, c.value[0], r.constructor.name, s.locked].join()") == "1,8,8,2,6,1,4,ReadableStreamBYOBReader,true"
+    assert asked_of("", "$gather const l = [], [a, b] = ReadableStream.from([1, 2, 3]).tee(); await a.pipeThrough(new TransformStream({ transform(v, c) { c.enqueue(v * 2); c.enqueue('x'); } })).pipeTo(new WritableStream({ write(v) { l.push(v); }, close() { l.push('end'); } })); return [...l, ...await all(b)].join()") == "2,x,4,x,6,x,end,1,2,3"
+    assert asked_of("", "const r = new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([104, 105])); c.close(); } })); return await r.text() + r.bodyUsed + await new Response('ab').body.getReader({ mode: 'byob' }).read(new Uint8Array(9)).then(x => x.value.length)") == "hitrue2"
+}
+
+test "patterns for addresses" {
+    assert asked_of("", "const p = new URLPattern({ pathname: '/books/:id(\\\\d+)/:rest*' }), m = p.exec('https://a.test/books/12/x/y'); return [m.pathname.groups.id, m.pathname.groups.rest, p.test('https://a.test/books/x'), p.hasRegExpGroups, p.pathname, p.hostname].join(' ')") == "12 x/y false true /books/:id(\\d+)/:rest* *"
+    assert asked_of("", "const p = new URLPattern('https://*.example.com/{a/}?b?q=*#:h'), m = p.exec('https://x.example.com/b?q=1#z'); return [m.hostname.groups[0], m.search.groups[0], m.hash.groups.h, p.port === '', p.pathname].join(' ')") == "x 1 z true /{a/}?b"
+    assert asked_of("", "const l = []; for (const a of [['(a'], ['/x'], [{ pathname: '/:a/:a' }], [{ port: 'x' }]]) try { new URLPattern(...a); l.push(1); } catch (e) { l.push(e.name); } return [...l, new URLPattern('/A', 'https://b.test', { ignoreCase: true }).test('https://b.test/a')].join()") == "TypeError,TypeError,TypeError,TypeError,true"
+}
+
+test "databases: stores, indexes, cursors, and transactions that end by themselves" {
+    let help: str = "const got = q => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = e => { e.preventDefault(); e.stopPropagation(); no(q.error); }; }), open = (name, v, up) => { const q = indexedDB.open(name, v); q.onupgradeneeded = e => up(q.result, q.transaction, e); return got(q); }, ended = t => new Promise(ok => { t.oncomplete = () => ok('complete'); t.onabort = () => ok('abort ' + t.error?.name); });"
+    let books: str = "$help const db = await open('b', 1, db => { const s = db.createObjectStore('books', { keyPath: 'isbn' }); s.createIndex('author', 'author'); s.createIndex('title', 'title', { unique: true }); s.createIndex('tags', 'tags', { multiEntry: true }); s.put({ isbn: 3, title: 'Q', author: 'Fred', tags: ['a', 'b'] }); s.put({ isbn: 1, title: 'W', author: 'Fred', tags: ['b'] }); s.put({ isbn: 2, title: 'B', author: 'Barney' }); });"
+    assert asked_of("", "$books const s = db.transaction('books').objectStore('books'), l = []; await new Promise(ok => { s.index('author').openCursor(null, 'prev').onsuccess = e => { const c = e.target.result; if (!c) { ok(); return; } l.push(c.key + c.primaryKey + c.value.title); c.continue(); }; }); return l.join()") == "Fred3Q,Fred1W,Barney2B"
+    assert asked_of("", "$books const s = db.transaction('books').objectStore('books'), tag = s.index('tags'); const r = await Promise.all([s.getAllKeys(IDBKeyRange.lowerBound(1, true)), tag.count('b'), tag.getAllKeys(), s.index('title').get('W'), s.get(9)].map(got)); return JSON.stringify([r[0], r[1], r[2], r[3].isbn, r[4] === undefined])") == "[[2,3],2,[3,1,3],1,true]"
+    // One mistake that nobody takes care of undoes all of a transaction.
+    assert asked_of("", "$books const t = db.transaction('books', 'readwrite'), s = t.objectStore('books'), end = ended(t); s.delete(1); s.add({ isbn: 7, title: 'Q' }); const a = await end, l = await got(db.transaction('books').objectStore('books').getAllKeys()); let e; try { s.get(1); } catch (x) { e = x.name; } return [a, l, e].join()") == "abort ConstraintError,1,2,3,TransactionInactiveError"
+    assert asked_of("", "$books const t = db.transaction('books', 'readwrite'), s = t.objectStore('books'); await got(s.add({ isbn: 1, title: 'X' })).catch(e => e.name); await got(s.openCursor(2)).then(c => got(c.update({ isbn: 2, title: 'N', author: 'Al' }))); await ended(t); return (await got(db.transaction('books').objectStore('books').index('author').getAll())).map(b => b.title).join('')") == "NWQ"
+    // A new version waits until those who have the old one let go.
+    assert asked_of("", "$books const l = []; db.onversionchange = e => { l.push(e.oldVersion, e.newVersion); db.close(); }; const d2 = await open('b', 2, (db, t) => { l.push(t.mode, [...db.objectStoreNames].join()); db.createObjectStore('n', { autoIncrement: true }); }); const t = d2.transaction('n', 'readwrite'), s = t.objectStore('n'), v = { when: new Date(5), m: new Map([[1, new Set([2])]]), b: new Uint8Array([1, 2]) }; v.me = v; await got(s.add(v)); await got(s.put('x', 40)); l.push(await got(s.add('y'))); const w = await got(s.get(1)); l.push(w.me === w, w !== v, +w.when, w.m.get(1).has(2), w.b.join('')); await indexedDB.databases().then(x => l.push(x[0].name + x[0].version)); return l.join()") == "1,2,versionchange,books,41,true,true,5,true,12,b2"
+    assert asked_of("", "const c = (a, b) => indexedDB.cmp(a, b); return [c(1, 'a'), c([1, 2], [1]), c(new Date(3), 9), c('b', 'a'), c(new Uint8Array([1]), 'z'), (() => { try { c({}, 1); } catch (e) { return e.name; } })()].join()") == "-1,1,1,1,1,DataError"
+}
+
+test "a host keeps what a site stores" {
+    let first: leech.App = leech.App.new()
+    assert first.load("<p>", "https://a.test/x", 100.0, 100.0)
+    let _ = first.run(1.0)
+    let _ = first.script("localStorage.a = 'x\"y'; const q = indexedDB.open('d', 3); q.onupgradeneeded = () => { const s = q.result.createObjectStore('s', { autoIncrement: true }); s.createIndex('i', 'n'); s.put({ n: -0, d: new Date(7), b: new Blob(['hi']), l: [, 1n, NaN], u: undefined, e: new RangeError('r') }); }; q.onsuccess = () => { globalThis.db = q.result; }; 0")
+    let _ = first.run(20.0)
+    // This one is not over when the host asks.
+    let _ = first.script("const s = db.transaction('s', 'readwrite').objectStore('s'); s.clear(); const more = () => { s.count().onsuccess = more; }; 0")
+    let text: str = first.keep()
+    let next: leech.App = leech.App.new()
+    next.kept(text.clone())
+    assert next.load("<p>", "https://a.test/", 100.0, 100.0)
+    assert next.keep() == text
+    let _ = next.script("globalThis.r = []; const q = indexedDB.open('d'); q.onsuccess = () => { const s = q.result.transaction('s', 'readwrite').objectStore('s'); s.index('i').get(0).onsuccess = async e => { const v = e.target.result; r.push(q.result.version, Object.is(v.n, -0), +v.d, 0 in v.l, v.l[1] === 1n, v.l[2] !== v.l[2], 'u' in v, v.e instanceof RangeError, await v.b.text()); }; s.add(1).onsuccess = e => r.push(e.target.result); }; 0")
+    let _ = next.run(20.0)
+    assert next.script("[localStorage.a, ...r].join()") == "x\"y,3,true,7,false,true,true,true,true,hi,2"
+    let odd: leech.App = leech.App.new()
+    odd.kept("{nonsense")
+    assert odd.load("<script>localStorage.a</script>", "https://a.test/", 100.0, 100.0)
+    let told: Vec<leech.Said> = odd.said()
+    assert told.len() == 1
+}
+
+test "drawings: the objects that go along with their attributes, both ways" {
+    let got: str = asked_of("<svg id=s width=200 height=100 viewBox='0 0 200 100'><rect id=r x='10%' y=5 width=40 height=20 transform='translate(1,2) rotate(30)'/><polyline id=p points='1,2 3 4 5,6'/><text id=t x='10 20'>ab c</text><circle id=c cx=50 cy=50 r=20 stroke=red stroke-width=4 /></svg>", "at = i => document.getElementById(i), r = at('r'), s = at('s'), err = f => { try { f(); return 'none'; } catch (e) { return e.name; } }, o = []; o.push(r.x.baseVal.value, r.x.baseVal.unitType, r.x.baseVal.valueAsString); r.x.baseVal.value = 30; o.push(r.getAttribute('x')); r.setAttribute('x', '7'); o.push(r.x.baseVal.value, r.x.baseVal === r.x.baseVal, err(() => { r.x.animVal.value = 1; })); const q = s.createSVGPoint(); q.x = 9; at('p').points.appendItem(q); q.y = 8; o.push(at('p').getAttribute('points'), at('p').points[3] === q, at('p').points.numberOfItems, err(() => at('p').points.getItem(9))); const l = r.transform.baseVal, t = s.createSVGTransform(); t.setScale(2, 3); l.appendItem(t); o.push(r.getAttribute('transform'), l[1].angle, l[0].type); l[0].matrix.e = 5; o.push(r.getAttribute('transform')); l.clear(); o.push(r.getAttribute('transform') === '', l.consolidate()); const c = at('c'); o.push(c.isPointInFill({ x: 60, y: 50 }), c.isPointInFill({ x: 1, y: 50 }), c.isPointInStroke({ x: 71, y: 50 }), c.isPointInStroke({ x: 50, y: 50 })); const x = at('t'); o.push(x.getNumberOfChars(), x.getStartPositionOfChar(1).x, x.getSubStringLength(0, 1) > 0, err(() => x.getEndPositionOfChar(4)), x.x.baseVal.length, s.viewBox.baseVal.width, s.preserveAspectRatio.baseVal.align); return o.join('|');")
+    assert got == "20|2|10%|15%|7|true|NoModificationAllowedError|1 2 3 4 5 6 9 8|true|4|IndexSizeError|translate(1 2) rotate(30) scale(2 3)|30|2|matrix(1 0 0 1 5 2) rotate(30) scale(2 3)|true||true|false|true|false|4|20|true|IndexSizeError|2|200|6"
+}
+
+test "work in pieces, by how urgent it is" {
+    let got: str = asked_of("", "const o = [], c = new TaskController({ priority: 'background' }), l = [scheduler.postTask(() => o.push('v')), scheduler.postTask(() => o.push('c'), { signal: c.signal }), scheduler.postTask(async () => { o.push('u'); await scheduler.yield(); o.push('u2'); }, { priority: 'user-blocking' }), scheduler.postTask(() => o.push('b'), { priority: 'background' })], off = scheduler.postTask(() => o.push('never'), { signal: AbortSignal.abort('no') }).catch(e => o.push(e)); c.signal.onprioritychange = e => o.push(e.previousPriority); c.setPriority('user-blocking'); await Promise.all([...l, off]); const d = await new Promise(ok => requestIdleCallback(ok)); return [...o, d instanceof IdleDeadline, d.didTimeout, d.timeRemaining() > 0].join();")
+    assert got == "background,no,c,u,u2,v,b,true,false,true"
+}
+
+test "locks, answers that are kept, leave, and policies" {
+    let locks: str = asked_of("", "const o = [], k = navigator.locks, a = k.request('a', async l => { o.push(l.name + l.mode); await new Promise(ok => setTimeout(ok, 5)); return 3; }), b = k.request('a', { mode: 'shared' }, () => o.push('b')), c = k.request('a', { mode: 'shared' }, () => o.push('c')), none = await k.request('a', { ifAvailable: true }, l => l), q = await k.query(), s = new AbortController(), off = k.request('a', { signal: s.signal }, () => 1).catch(e => o.push(e.name)); s.abort(); o.push(none, q.held.length, q.pending.length); o.push(await a, await b > 0, await c > 0, await off > 0); return o.join();")
+    assert locks == "aexclusive,,1,2,AbortError,b,c,3,true,true,true"
+    let app: App = App.new()
+    let shut: str = "Promise.all([navigator.clipboard.readText().catch(e => e.name), navigator.clipboard.readText()]).then(l => { globalThis.clip = l.join(); }); caches.open('v1').then(async c => { await c.put('/x?1', new Response('hi', { headers: { a: 'b' } })); const r = await caches.match('/x?1'); globalThis.kept = [await r.text(), r.headers.get('a'), !!(await c.match('/x')), !!(await c.match('/x', { ignoreSearch: true })), (await c.keys())[0].url, await c.delete('/x?1'), await caches.keys()].join(); }); 0"
+    assert app.load("<p>", "https://a.test/", 100.0, 100.0)
+    let _ = app.script(shut)
+    let _ = app.run(10.0)
+    let asked: Vec<Errand> = app.asks()
+    assert asked.len() == 2 && asked[0].kind == "paste"
+    app.answer(asked[0].id, 403, "", [], "")
+    app.hand("text/plain", "", text_bytes_of("so it is"))
+    app.answer(asked[1].id, 200, "", [], "")
+    let _ = app.run(20.0)
+    assert app.script("clip") == "NotAllowedError,so it is"
+    // One clipboard for scripts and for someone who copies and pastes: the errand `copy` out, `hand` in.
+    let _ = app.script("navigator.clipboard.write([new ClipboardItem({ 'text/html': '<b>x</b>', 'text/plain': new Blob(['x']) })]); navigator.clipboard.read().then(async ([l]) => { globalThis.clip = l.types.join() + await (await l.getType('text/html')).text(); }); 0")
+    let _ = app.run(30.0)
+    let both: Vec<Errand> = app.asks()
+    assert both.len() == 2
+    for x in both { if x.kind == "go" { assert x.method == "copy" && x.url == "x" && lossy(x.body) == "<b>x</b>"; app.hand("text/plain", "", text_bytes_of(x.url)); app.hand("text/html", "", x.body.clone()) } }
+    for x in both { if x.kind == "paste" { app.answer(x.id, 200, "", [], "") } }
+    let _ = app.run(40.0)
+    assert app.script("clip") == "text/plain,text/html<b>x</b>"
+    // What was read is not there for the next one to paste.
+    let _ = app.script("addEventListener('paste', e => { globalThis.clip = 'pasted ' + e.clipboardData.types.length }); 0")
+    let _ = app.paste()
+    assert app.script("clip") == "pasted 0"
+    assert app.script("kept") == "hi,b,false,true,https://a.test/x?1,true,v1"
+    let _ = app.script("caches.open('v2').then(c => c.put('/y', new Response('later'))); 0")
+    let _ = app.run(30.0)
+    let next: App = App.new()
+    next.kept(app.keep())
+    assert next.load("<p>", "https://a.test/", 100.0, 100.0)
+    let _ = next.script("caches.match('/y').then(r => r.text()).then(t => { globalThis.t = t; }); 0")
+    let _ = next.run(10.0)
+    assert next.script("t") == "later"
+    let trust: str = asked_of("<p>", "const p = trustedTypes.createPolicy('x', { createHTML: s => s + '!', createScript: s => s }), h = p.createHTML('<i>'), at = document.querySelector('p'); at.innerHTML = h; let e; try { p.createScriptURL('a'); } catch (x) { e = x.name; } return [h, trustedTypes.isHTML(h), trustedTypes.isHTML('<i>'), at.innerHTML, eval(p.createScript('1+2')), e, trustedTypes.getAttributeType('script', 'src'), (await navigator.permissions.query({ name: 'geolocation' })).state].join();")
+    assert trust == "<i>!,true,false,<i>!</i>,3,TypeError,TrustedScriptURL,denied"
+}
+
+test "copies of buffers that change size, and of errors" {
+    let got: str = asked_of("", "const b = new ArrayBuffer(8, { maxByteLength: 16 }), v = new Uint8Array(b), w = new Uint8Array(b, 4, 4), o = []; v[5] = 9; const c = structuredClone({ v, w }); o.push(c.v.buffer === c.w.buffer, c.v.buffer.maxByteLength, c.w[1]); c.v.buffer.resize(12); o.push(c.v.length, c.w.length, v.length); b.resize(6); o.push(w.length); try { structuredClone(w) } catch (e) { o.push(e.name) } const t = structuredClone(b, { transfer: [b] }); o.push(t.resizable, t.byteLength, v.length); const q = structuredClone(new QuotaExceededError('m', { quota: 3 })); o.push(q instanceof QuotaExceededError, q.quota, structuredClone(Object.assign(new TypeError('x'), { message: undefined })).message); return o.join()")
+    assert got == "true,16,9,12,4,8,0,DataCloneError,true,6,0,true,3,undefined"
+}
+
+/// A page that does all sorts of things with what is in `dom/` for databases, streams, history and the like, one on top of the other. Whatever comes of
+/// it is fine, as long as it comes back. Sweep it with `blood test --seeds 5000 --engine native -k "damaged uses"`.
+test "damaged uses of databases, streams, history and shapes"(seed: u64) {
+    let x: u64 = (seed * 104_729 + 7) % 2_147_483_648
+    let makes: [str] = ["new Highlight(new Range())", "new ReadableStream({ type: 'bytes', autoAllocateChunkSize: 3, pull(c) { c.enqueue(new Uint8Array(2)); if (Math.random() < .3) c.close(); } })", "new CompressionStream('gzip')", "new DecompressionStream('deflate-raw')", "new URLPattern({ pathname: '/:a(\\d+)?/*' })", "indexedDB.open('d', 1 + O.length % 3)", "new DOMMatrix([1, 2, 3, 4, 5, 6])", "new DOMQuad()", "document.querySelector('svg').createSVGPoint()", "document.querySelector('path')", "document.querySelector('polygon').points", "new TaskController({ priority: 'background' })", "navigation.currentEntry", "navigation", "new ArrayBuffer(4, { maxByteLength: 30 })", "new Uint8Array(new ArrayBuffer(9, { maxByteLength: 30 }), 1)", "IDBKeyRange.bound(1, [2])", "navigator.locks", "caches", "trustedTypes.createPolicy('p' + O.length, { createHTML: s => s })", "new ClipboardItem({ 'text/plain': 'x' })", "document.querySelector('rect').transform.baseVal", "new TransformStream()", "new CountQueuingStrategy({ highWaterMark: 1 })"]
+    let acts: [str] = ["CSS.highlights.set('a', A)", "CSS.highlights.delete('a')", "A.add?.(B)", "document.querySelector('p').firstChild.remove()", "A.getReader({ mode: 'byob' }).read(new Uint8Array(4)).catch(() => {})", "A.pipeThrough(B).cancel().catch(() => {})", "A.writable.getWriter().write(B).catch(() => {})", "A.tee()", "A.onupgradeneeded = e => { const s = e.target.result.createObjectStore('s' + O.length, { keyPath: 'k', autoIncrement: true }); s.createIndex('i', 'v', { multiEntry: true }); s.put({ v: [1, 'a', new Date(3)] }) }", "{ const d = A.result, t = d.transaction(d.objectStoreNames, 'readwrite'), s = t.objectStore(d.objectStoreNames[0]); s.add({ v: 3 }); s.openCursor(null, 'prev').onsuccess = e => { const c = e.target.result; if (c) { c.update({ ...c.value, v: 4 }); c.delete(); c.continue() } } }", "A.result.close()", "indexedDB.deleteDatabase('d')", "A.multiplySelf(B).invertSelf()", "A.getBounds()", "A.appendItem(B)", "A.isPointInFill(B)", "A.getScreenCTM?.()", "A.pathSegList; A.getPointAtLength?.(1e9)", "A.abort(); A.setPriority?.('user-blocking')", "scheduler.postTask(() => O.length = 0, { signal: A.signal }).catch(() => {})", "history.pushState({}, '', '#' + O.length)", "history.back()", "A.navigate('#x', { history: 'push' }).finished?.catch(() => {})", "navigation.onnavigate = e => e.canIntercept && e.intercept({ handler: () => scheduler.yield() })", "A.traverseTo?.(navigation.entries()[0].key).finished.catch(() => {})", "A.resize(O.length % 31)", "A.set(B, 1)", "A.buffer.resize(3); A.fill(7).slice(1)", "A.exec('https://a.test/1/x')", "A.request('l', { steal: O.length % 2 > 0 }, () => new Promise(() => {})).catch(() => {})", "A.open('c').then(c => c.put('/a', new Response(B))).catch(() => {})", "structuredClone([A, B])", "structuredClone(A, { transfer: [B] })", "A.createHTML(B)", "navigator.clipboard.write([A]).catch(() => {})", "A.getItem(0).setRotate(3, 4, 5)", "A.initialize(B)", "A.length = 2; A.x = 1e30; A.y = NaN", "new Response(A).arrayBuffer().catch(() => {})", "A.consolidate(); A.clear()"]
+    let app: App = App.new()
+    let page: str = "<!doctype html><style>::highlight(a) { color: red }</style><p>text <b>here</b></p><svg width=30 height=30><rect width=9 height=9 transform='rotate(3) scale(2)' /><path d='M0 0L9 9a3 3 0 0 0 4 4z' stroke=red /><polygon points='1,2 3,4 5,6'></polygon></svg><script>var O = []; onerror = onunhandledrejection = () => true</script>"
+    let _ = app.load(page, "https://a.test/", 100.0, 80.0)
+    let now: f64 = 0.0
+    for _ in 0..6 + rolled(mut x, 20) {
+        match rolled(mut x, 7) {
+            0 | 1 => { let make: str = makes[rolled(mut x, 24)].clone(); let _ = app.script("O.push($make); 0") },
+            2 => { now += 10.0; let _ = app.run(now); for q in app.asks() { app.answer(q.id, 404, "", [], q.url) } },
+            3 => { let _ = app.draw(0, 60) },
+            4 => if rolled(mut x, 3) == 0 { let text: str = app.keep(); let cut: u64 = if rolled(mut x, 2) == 0 { text.len() } else { rolled(mut x, text.len() + 1) }; while !text.is_char_boundary(cut) { cut -= 1 }; app.kept(text[0..cut].clone()) },
+            _ => { let (a, b): (u64, u64) = (rolled(mut x, 9), rolled(mut x, 9)); let act: str = acts[rolled(mut x, 40)].clone(); let _ = app.script("{ const A = O[$a % O.length], B = O[$b % O.length]; try { $act } catch (e) { if (!(e instanceof Error)) throw e } } 0") },
+        }
+    }
+    let _ = app.inspect()
+}

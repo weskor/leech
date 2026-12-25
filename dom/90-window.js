@@ -4,39 +4,41 @@ class Window extends EventTarget { constructor() { refuse('Illegal constructor')
 handlers(Window.prototype, HANDLERS); handlers(Window.prototype, WINDOWS);
 class Location { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
 const here = () => new URL(n.address());
-for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } u[k] = v; goTo(u.href, false); }, enumerable: true, configurable: true });
-Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { travel(n.address(), 'reload'); }, toString() { return this.href; } });
+for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } const was = u.hash; u[k] = v; if (k !== 'hash' || u.hash !== was) goTo(u.href, false); }, enumerable: true, configurable: true });
+Object.assign(Location.prototype, { assign(v) { this.href = v; }, replace(v) { goTo(address(String(v)), true); }, reload() { reload(); }, toString() { return this.href; } });
 const location = new Location(WAIT);
 const bareOf = s => s.replace(/#.*$/s, '');
-function goTo(to, instead) {
-  const from = n.address();
+// A place taken before the page was all there is no step of its own. `o` has more for `setOut`.
+function goTo(to, instead, o) {
+  const from = n.address(), how = instead || (!o?.push && (to === from || (!full && !o?.by))) ? 'replace' : 'push';
   // Another place on the same page needs no other page.
-  if (to.includes('#') && bareOf(to) === bareOf(from)) {
-    if (to !== from) { if (instead) steps[step] = [to, null]; else { steps.length = step + 1; steps.push([to, null]); step++; } n.setAddress(to); }
-    toPlace(true);
-    if (to !== from) later(() => { fire(G, 'popstate', { state: null }, kinds.PopStateEvent); fire(G, 'hashchange', { oldURL: from, newURL: to }, kinds.HashChangeEvent); });
-    return;
-  }
   if (/^javascript:/i.test(to)) { later(() => runAddress(to)); return; }
-  travel(to, instead ? 'replace' : 'get');
+  const same = o?.data === undefined && to.includes('#') && bareOf(to) === bareOf(from);
+  setOut({ how, url: to, same, go: same ? () => {
+    settle(how, to, null, nav?.kept);
+    fire(G, 'popstate', { state: null }, kinds.PopStateEvent);
+    if (n.address() === to) toPlace(true);
+    if (to !== from) otherHash(from, to);
+  } : () => travel(to, how === 'push' ? 'get' : 'replace'), ...o });
 }
 let aimed = null;
-function toPlace(scroll) {
+function toPlace(scroll, still) {
   const id = here().hash.slice(1);
   if (aimed) { n.setBit(aimed, 32, false); aimed = null; }
-  if (id === '') { if (scroll) G.scrollTo(0, 0); return; }
+  if (id === '') { if (scroll) G.scrollTo(0, 0); return true; }
   let x = document.getElementById(id);
   if (!x) try { x = document.getElementById(decodeURIComponent(id)); } catch (_) {}
-  if (x) { aimed = x; n.setBit(x, 32, true); openAround(x); x.scrollIntoView(); } else if (id === 'top' && scroll) G.scrollTo(0, 0);
+  if (x) { aimed = x; n.setBit(x, 32, true); if (!still) { openAround(x); x.scrollIntoView(); } } else if (id === 'top' && scroll) G.scrollTo(0, 0);
+  return !!x;
 }
 let steps = [], step = 0;
 class History {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this.scrollRestoration = 'auto'; }
   get length() { return steps.length; }
   get state() { return steps[step][1]; }
-  pushState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps.length = step + 1; steps.push([u, structuredClone(s)]); step++; n.setAddress(u); }
-  replaceState(s, _, to) { const u = to == null ? n.address() : address(String(to)); if (u === null || new URL(u).origin !== here().origin) bad('the address is of another site', 'SecurityError'); steps[step] = [u, structuredClone(s)]; n.setAddress(u); }
-  go(k = 0) { if (k === 0) { travel(n.address(), 'reload'); return; } const to = step + k; if (to < 0 || to >= steps.length) { if (k < 0) { if (n.thisFrame() === 0) n.go('', 'back', ''); else n.missing('going back to another page in an `<iframe>`'); } return; } later(() => { const from = n.address(); step = to; n.setAddress(steps[to][0]); fire(G, 'popstate', { state: steps[to][1] }, kinds.PopStateEvent); if (from !== n.address() && bareOf(from) === bareOf(n.address())) { toPlace(true); fire(G, 'hashchange', { oldURL: from, newURL: n.address() }, kinds.HashChangeEvent); } }); }
+  pushState(s, _, to) { pushed('push', s, to); }
+  replaceState(s, _, to) { pushed('replace', s, to); }
+  go(k = 0) { goBy(Math.trunc(k) || 0); }
   back() { this.go(-1); }
   forward() { this.go(1); }
 }
@@ -54,7 +56,7 @@ class Storage {
 }
 const stores = new Map();
 // The windows of one origin have the same.
-function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map()); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map((name === 'local' && savedOf('local')) || [])); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
 
 // ── time ──
 
@@ -78,8 +80,14 @@ let now = null;
 const later = f => { soon.push(f); };
 function requestAnimationFrame(f) { if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
 function cancelAnimationFrame(id) { frames = frames.filter(x => x.id !== id); }
-function requestIdleCallback(f, o) { idle.push({ id: ++serial, f }); return serial; }
-function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); }
+class IdleDeadline {
+  constructor(key, late) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = { late, end: n.clock() + 50 }; }
+  get didTimeout() { return this[OF].late; }
+  timeRemaining() { return this[OF].late ? 0 : Math.max(0, Math.min(this[OF].end, timers.length > first ? timers[first].at : Infinity, frames.length ? n.clock() + 16 : Infinity) - n.clock()); }
+}
+function requestIdleCallback(f, o) { if (typeof f !== 'function') refuse('`requestIdleCallback` takes a function'); const x = { id: ++serial, f, late: false }; idle.push(x); if (o?.timeout > 0) setTimeout(() => { if (!idle.includes(x)) return; cancelIdleCallback(x.id); x.late = true; out(f, G, new IdleDeadline(WAIT, true)); }, o.timeout); return x.id; }
+let idling = [];
+function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); for (const x of idling) if (x.id === id) x.gone = true; }
 let looks = false;
 function soonFrame() { looks = true; }
 let lastFrame = -100, lastSeen = -1;
@@ -87,7 +95,7 @@ let lastFrame = -100, lastSeen = -1;
 // Everything that is due now, and when there is something again: -1 for never.
 let restful = 0;
 function turn() {
-  let left = 10000;
+  let left = 10000, run = 0;
   const t0 = n.clock();
   for (;;) {
     // A worker that has closed itself.
@@ -95,7 +103,9 @@ function turn() {
     checkpoint();
     // Also those of scripts that are no modules, and on a page that has none.
     if (n.importsWait()) moreModules();
-    if (soon.length) { const l = soon; soon = []; for (const f of l) { S.busy++; try { f(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); } } if (--left < 0) break; continue; }
+    if (soon.length) { const l = soon; soon = []; for (const f of l) { S.busy++; try { f(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); } } if (--left < 0) break; if (++run < 20) continue; }
+    // Tasks that go on for ever leave room for what waits for the clock.
+    run = 0;
     if (timers.length > first && timers[first].at <= t0) {
       const t = timers[first]; timers[first++] = null; if (first === timers.length) { timers = []; first = 0; } else if (first > 1000 && first * 2 > timers.length) { timers.splice(0, first); first = 0; } now = t; deep = t.deep;
       out(t.f, G, ...t.args);
@@ -104,7 +114,7 @@ function turn() {
       if (--left < 0) break;
       continue;
     }
-    break;
+    if (!soon.length) break;
   }
   const seen = n.seen(), wants = frames.length > 0 || stirs(t0) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
   // The same sum as below, or by its rounding the frame is due and never comes.
@@ -117,7 +127,7 @@ function turn() {
     for (const x of [...lookers]) x[NOW]();
   }
   // One that asks for the next waits a little, or no time would ever go by.
-  if (idle.length && !soon.length && t0 >= restful) { restful = t0 + 4; const l = idle; idle = []; for (const x of l) out(x.f, G, { didTimeout: false, timeRemaining: () => 40 }); }
+  if (idle.length && !soon.length && t0 >= restful) { restful = t0 + 4; const l = idling = idle; idle = []; for (const x of l) if (!x.gone) out(x.f, G, new IdleDeadline(WAIT, false)); }
   // What changed sets off, and gets its time.
   // What stands behind a script that has yet to come does not move before it did.
   if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
@@ -214,7 +224,7 @@ function atEnd() {
   for (const x of files.keys()) if (x.isConnected && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
   // Whoever looks at the page saw it before this.
-  later(() => { n.settleMoves(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
+  later(() => { n.settleMoves(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin(still) {
@@ -254,16 +264,10 @@ const performance = Object.assign(new Performance(), {
   timing: { navigationStart: n.born(), ...Object.fromEntries([...TIMES.split(' ').slice(5, 14), 'domLoading'].map(k => [k, n.born()])), ...Object.fromEntries(['redirectStart', 'redirectEnd', ...LOADS.split(' ').slice(0, 8)].map(k => [k, 0])) }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
 });
 class Navigator {}
-const navigator = Object.assign(make(Navigator.prototype), { userActivation: { get isActive() { return isActing(); }, get hasBeenActive() { return everActed; } }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, clipboard: { writeText(s) { n.go(String(s), 'copy', ''); return Promise.resolve(); }, readText() { n.missing('reading the clipboard'); return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); } }, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false,
-  // Nobody is asked anything here, so what is not allowed now stays that way.
-  permissions: { query(o) { if (!o || o.name === undefined) return Promise.reject(new TypeError('`query` takes the name of a permission')); return Promise.resolve(Object.assign(new EventTarget(), { name: String(o.name), state: o.name === 'clipboard-write' ? 'granted' : 'denied', onchange: null })); } } });
+for (const k of ['clipboard', 'permissions', 'locks', 'storage', 'userActivation']) n.pair(Navigator.prototype, k, function () { return inKeepers()[k]; });
+const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false });
 class Screen {}
 const screen = Object.assign(make(Screen.prototype), {}); for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors({ get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, get availWidth() { return G.innerWidth; }, get availHeight() { return G.innerHeight; }, colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0, orientation: { get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }, angle: 0, addEventListener() {}, removeEventListener() {} } }))) define(screen, k, d);
-// Work in pieces: what is asked for first goes first, within what counts as urgent.
-const scheduler = {
-  postTask(f, o = {}) { return new Promise((ok, no) => { if (o.signal?.aborted) return no(o.signal.reason); const id = setTimeout(() => { try { ok(f()); } catch (e) { no(e); } }, Math.max(o.delay ?? 0, o.priority === 'background' ? 1 : 0)); o.signal?.addEventListener('abort', () => { clearTimeout(id); no(o.signal.reason); }); }); },
-  yield() { return new Promise(ok => setTimeout(ok, 0)); },
-};
 const counts = new Map(), clocks = new Map(); let indent = '';
 const say = (kind, list) => n.say(kind, indent + (list.length && typeof list[0] === 'string' && list[0].includes('%') ? filled(list) : list.map(v => n.show(v)).join(' ')));
 function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === '%') return '%'; if (!rest.length) return all; const v = rest.shift(); return k === 'c' ? '' : k === 's' ? (typeof v === 'object' ? n.show(v) : String(v)) : k === 'd' || k === 'i' ? String(Math.trunc(+v)) : k === 'f' ? String(+v) : n.show(v); }); return [t, ...rest.map(v => n.show(v))].join(' '); }
@@ -282,19 +286,19 @@ const history = new History(WAIT);
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
-  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, TextDecoderStream, Blob, File, FileReader, ReadableStream, TransformStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
-  WebKitMutationObserver: MutationObserver, TextEncoderStream, WritableStream, WritableStreamDefaultWriter, CountQueuingStrategy, ByteLengthQueuingStrategy, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
+  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, Blob, File, FileReader, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
+  WebKitMutationObserver: MutationObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 n.hang(shown);
 for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get: () => inSecret()[k], set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
 n.hang({
-  scheduler, clientInformation: navigator, window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  clientInformation: navigator, window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
-  alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() {}, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
+  alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() { nav?.stop(); }, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => {
     if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
     if (lookers.size) soonFrame();
@@ -318,4 +322,4 @@ G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

@@ -6,6 +6,8 @@
 use strict; use warnings;
 # With `script` as its argument it gives the scripts of dom/*.js as one text instead.
 my $script = @ARGV && $ARGV[0] eq 'script';
+# With `late` it writes dom_late.blood.
+my $late = @ARGV && $ARGV[0] eq 'late';
 my (@rows, @waiting);
 for my $file (sort glob 'live*.blood') {
   next if $file =~ /_tests/;
@@ -27,7 +29,7 @@ my %named;
 for my $file (sort glob 'dom/*.js') { open my $f, '<', $file or die $file; while (<$f>) { while (/^(?:async )?(?:function\*?|class) (\w+)|^(?:const|let) (\w+)/g) { my $w = $1 // $2; die "$file: `$w` is in $named{$w} already" if $named{$w}; $named{$w} = $file } } }
 my %seen;
 for (@rows) { my $name = "$_->{how} $_->{path}"; die "twice: $name" if $seen{$name}++ }
-open my $null, '>', '/dev/null'; my $old = select($script ? $null : *STDOUT);
+open my $null, '>', '/dev/null'; my $old = select($script || $late ? $null : *STDOUT);
 print "// Made by bench/dom.pl from the comments in live*.blood and the scripts in dom/. Don't edit.\nnamespace leech\n\n";
 my (@calls, %arm, $k);
 $k = 0;
@@ -73,6 +75,7 @@ print "]\n\n/// What a function of a WebAssembly module is for scripts.\nconst D
 for (@calls) { my $ids = join ' | ', @{ $arm{$_} }; print "        $ids => { $_ },\n" }
 print "        _ => .Undef,\n    }\n}\n\n";
 my $src = '';
+my @late;
 for my $file (sort glob 'dom/*.js') {
   open my $f, '<', $file or die $file;
   # Comments that have a line for themselves and the space before a line do nothing for a machine.
@@ -81,7 +84,7 @@ for my $file (sort glob 'dom/*.js') {
   while (<$f>) {
     if (m{^// later: (.+)$}) { $later = $1; next }
     if (defined $later && !defined $body && /^function (\w+)\(\) \{$/) { $src .= "function $1() { return new Later("; $body = ''; next }
-    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $body =~ s/([\\'])/\\$1/g; $body =~ s/\n/\\n/g; $src .= "'$names', '$body')($names); }\n"; undef $later; undef $body; next }
+    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $body =~ s/([\\"])/\\$1/g; $body =~ s/\$/\$\$/g; $body =~ s/\n/\\n/g; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; undef $later; undef $body; next }
     next if m{^\s*//} || /^\s*$/;
     s/^\s+//;
     if (defined $body) { $body .= $_ } else { $src .= $_ }
@@ -90,3 +93,4 @@ for my $file (sort glob 'dom/*.js') {
 }
 select($old);
 print $src if $script;
+if ($late) { print "// Made by bench/dom.pl from the scripts in dom/. Don't edit.\nnamespace leech\n\n/// What stands below `// later:` in the scripts: a page takes a text of it when it first needs one.\nconst DOM_LATE: [str; " . @late . "] = [\n"; print qq{    "$_",\n} for @late; print "]\n" }

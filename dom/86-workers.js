@@ -14,7 +14,7 @@ function hire(to, kind, name, heard, shared = false) {
     // `say` puts it on the console, when nobody takes care of it.
     failed(o, say) { later(() => { if (!h.dead) heard.failed(o, say); }); },
     isReady() { h.ready = true; for (const [what, x] of h.list.splice(0)) n.tellFrame(h.w, what, ...x); },
-    wants(key, ...how) { later(() => { if (h.dead) return; n.closeWorker(h.w); h.w = -1; h.tries++; fetchFor(h, key, ...how); }); },
+    wants(key, ...how) { later(() => { if (h.dead) return; dismiss(h); h.tries++; fetchFor(h, key, ...how); }); },
     isOver() { later(() => letGo(h)); },
   };
   h.broken = () => { h.dead = true; heard.broken(); };
@@ -22,7 +22,9 @@ function hire(to, kind, name, heard, shared = false) {
   if (far) { n.say('error', `the worker \`${to}\` is of another site`); later(h.broken); } else fetchFor(h, to);
   return h;
 }
-function letGo(h) { h.dead = true; h.list = []; if (h.w >= 0) n.closeWorker(h.w); h.w = -1; }
+function letGo(h) { h.dead = true; h.list = []; dismiss(h); }
+// What it had locked or was changing in a database is let go first.
+function dismiss(h) { if (h.w >= 0) { n.tellFrame(h.w, 'over'); n.closeWorker(h.w); } h.w = -1; }
 function fetchFor(h, key, kind = 'script', url = key, method = 'GET', sent = '', data = null) {
   h.open++;
   const done = (status, headers, body, at) => { h.open--; if (h.dead) return; h.got.set(key, { status, headers, type: unheaded(headers).get('content-type') ?? '', body, url: at, read: kind !== 'script' }); if (!h.open) startWorker(h); }, near = atHand(url);
@@ -135,7 +137,7 @@ function atOnce(...how) { return wanted('an `XMLHttpRequest` that is waited for'
 function workerMaker() {
   return h => {
   const gone = /^(HTML|SVG|CSS|MathML|XPath|XML(Doc|Ser)|on|inner|outer|screen|scroll|page|DOM(Impl|Par|Tok|StringM)|(Mouse|Pointer|Wheel|Drag|Keyboard|Input|Focus|Composition|Text|Touch|UI|PopState|HashChange|PageTransition|BeforeUnload|Submit|FormData|Toggle|Command|Storage|Transition|Animation|AnimationPlayback|MediaQueryList|Clipboard|Device\w+|ContentVis\w+|Navigat\w+|Track)Event$)/;
-  const more = 'Touch CDATASection ProcessingInstruction Node CharacterData Text Comment DocumentType DocumentFragment ShadowRoot Document Element NodeList RadioNodeList NamedNodeMap Attr Window Location History Storage Navigator NodeFilter TreeWalker NodeIterator AbstractRange StaticRange Range Selection ValidityState CaretPosition DataTransfer DataTransferItem DataTransferItemList ElementInternals CustomStateSet MediaList StyleSheet StyleSheetList CanvasRenderingContext2D WebKitCSSMatrix MediaQueryList Animation AnimationEffect AnimationTimeline DocumentTimeline KeyframeEffect CustomElementRegistry MutationObserver MutationRecord ResizeObserver ResizeObserverEntry ResizeObserverSize IntersectionObserver IntersectionObserverEntry Image Option Audio WebKitMutationObserver PerformanceNavigationTiming Screen SharedWorker Highlight HighlightRegistry Navigation NavigationHistoryEntry NavigationDestination NavigationTransition NavigationActivation VisualViewport event clientInformation window frames document history customElements opener status screenX screenY screenLeft screenTop devicePixelRatio requestIdleCallback cancelIdleCallback getComputedStyle matchMedia getSelection alert confirm prompt print open stop focus blur moveTo resizeTo moveBy resizeBy length parent top frameElement closed visualViewport localStorage sessionStorage navigation'.split(' ');
+  const more = 'Touch CDATASection ProcessingInstruction NavigationPrecommitController Clipboard ClipboardItem UserActivation Node CharacterData Text Comment DocumentType DocumentFragment ShadowRoot Document Element NodeList RadioNodeList NamedNodeMap Attr Window Location History Storage Navigator NodeFilter TreeWalker NodeIterator AbstractRange StaticRange Range Selection ValidityState CaretPosition DataTransfer DataTransferItem DataTransferItemList ElementInternals CustomStateSet MediaList StyleSheet StyleSheetList CanvasRenderingContext2D WebKitCSSMatrix MediaQueryList Animation AnimationEffect AnimationTimeline DocumentTimeline KeyframeEffect CustomElementRegistry MutationObserver MutationRecord ResizeObserver ResizeObserverEntry ResizeObserverSize IntersectionObserver IntersectionObserverEntry Image Option Audio WebKitMutationObserver PerformanceNavigationTiming Screen SharedWorker Highlight HighlightRegistry Navigation NavigationHistoryEntry NavigationDestination NavigationTransition NavigationActivation VisualViewport event clientInformation window frames document history customElements opener status screenX screenY screenLeft screenTop devicePixelRatio requestIdleCallback cancelIdleCallback getComputedStyle matchMedia getSelection alert confirm prompt print open stop focus blur moveTo resizeTo moveBy resizeBy length parent top frameElement closed visualViewport localStorage sessionStorage navigation'.split(' ');
   for (const k of Object.getOwnPropertyNames(G)) if (gone.test(k) || more.includes(k)) delete G[k];
   if (h.shared) { delete G.requestAnimationFrame; delete G.cancelAnimationFrame; }
   const hang = (name, value) => define(G, name, { value, writable: true, configurable: true }), only = name => ({ [name]: class { constructor() { refuse('Illegal constructor'); } } })[name];
@@ -149,7 +151,7 @@ function workerMaker() {
   for (const k of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) define(Place.prototype, k, { get() { return at[k]; }, enumerable: true, configurable: true });
   define(Place.prototype, 'toString', { value() { return at.href; }, writable: true, enumerable: true, configurable: true });
   const nav = make(Nav.prototype);
-  for (const k of ['appCodeName', 'appName', 'appVersion', 'platform', 'product', 'userAgent', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'permissions', 'locks', 'storage']) if (navigator[k] !== undefined) define(Nav.prototype, k, { get: () => navigator[k], enumerable: true, configurable: true });
+  for (const k of ['appCodeName', 'appName', 'appVersion', 'platform', 'product', 'userAgent', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'permissions', 'locks', 'storage']) if (k in navigator) define(Nav.prototype, k, { get: () => navigator[k], enumerable: true, configurable: true });
   const said = (k, value) => define(G, k, { get: () => value, enumerable: true, configurable: true });
   said('location', place); said('navigator', nav);
   define(G, 'self', { get: () => G, set() {}, enumerable: true, configurable: true });

@@ -107,6 +107,8 @@ pub struct Live {
     menu_asked: bool = false,
     /// What goes to which window: errands of its scripts, but for those of the page itself.
     sent: Vec<(u32, u16)> = [],
+    /// The errands of scripts that want to read the clipboard.
+    reads: Vec<u32> = [],
     /// What all of them share, and the keys for what nobody gets to see, by their names.
     shared: leech.js.Val = .Undef,
     keys: Map<str, u32> = Map.new(),
@@ -114,6 +116,11 @@ pub struct Live {
     carets: Map<u32, (u32, u32)> = Map.new(),
     /// What is picked, as the scripts told it right before the page is drawn.
     chosen: Option<Chosen> = .None,
+    /// The highlights of scripts, the lowest first: a name and the ranges in it. `glow_names` are those whose style was asked for.
+    glowing: Vec<(str, Vec<Chosen>)> = [],
+    glow_names: Vec<str> = [],
+    /// What the host kept for the site, until a script asks for it.
+    kept: str = "",
     /// The list of a `<select>` that is open.
     menu: Option<Menu> = .None,
     /// What is open at a field for a date, time or colour.
@@ -361,6 +368,13 @@ priv fn furnish(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
     let _ = try e.stack.pop()
 }
 
+/// The text of a part of the scripts that is read at its first call.
+/// app: .latent
+fn app_latent(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u64 = leech.js.to_index(mut e, e.arg(c, 0))?
+    if k < DOM_LATE.len() { e.heap.text(DOM_LATE[k]) } else { .Undef }
+}
+
 /// Puts what is named `Class.name` on its prototype. The scripts call this once the classes are there.
 /// app: .install
 fn app_install(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
@@ -391,6 +405,14 @@ fn app_install(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val f
 }
 
 /// Which prototype goes with a tag: `n.proto("div", HTMLDivElement.prototype)`.
+/// app: .follows
+/// How a view goes with its buffer: `null` when nothing is left of it, true when it goes along with the end.
+fn app_follows(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Obj(id) = e.arg(c, 0) else { return .Undef }
+    if e.kind(e.arg(c, 0)) != .View { return .Undef }
+    if leech.js.view_out(e, id) { .Null } else { .Bool(leech.js.is_open(e, id)) }
+}
+
 /// app: .proto
 fn app_proto(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let name: str = leech.js.to_str(mut e, e.arg(c, 0))?
@@ -404,7 +426,9 @@ fn app_pair(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fail
     let .Obj(at) = e.arg(c, 0) else { return .Undef }
     let key: u32 = leech.js.to_key(mut e, e.arg(c, 1))?
     let (get, put): (leech.js.Val, leech.js.Val) = (e.arg(c, 2), e.arg(c, 3))
-    e.define(at, key, leech.js.Prop { flags: leech.js.LIST | leech.js.CHANGE | leech.js.PAIR, a: get, b: put })
+    // With a fifth argument it is a name of the window itself, which is not listed. What scripts call the window in a frame only stands for it.
+    if e.arg(c, 4) != .Undef { at = e.global }
+    e.define(at, key, leech.js.Prop { flags: (if e.arg(c, 4) == .Undef { leech.js.LIST } else { 0 }) | leech.js.CHANGE | leech.js.PAIR, a: get, b: put })
     .Undef
 }
 
@@ -486,6 +510,12 @@ pub fn App.seed(mut me: App, n: u64) {
     me.e.host.turns = x
 }
 
+/// What its site keeps from one visit to the next, `localStorage` and `indexedDB` with it, for all origins on the page: one text for the host to put away,
+/// empty when there is nothing. What a transaction has done so far is not in it before that has ended.
+pub fn App.keep(mut me: App) -> str { let v: leech.js.Val = me.act("keepAll", []); if v is .Str(_) { leech.js.to_str(mut me.e, v) catch { _ => "" } } else { "" } }
+/// Hands that back, before `load`.
+pub fn App.kept(mut me: App, move s: str) { me.e.host.kept = s }
+
 /// Reads a page and starts its scripts; `url` is where it came from. False when the size or the address makes no sense.
 /// After this: `asks`, `answer` them, and `run` when it is time.
 pub fn App.load(mut me: App, html: str, url: str, w: f64, h: f64) -> bool {
@@ -496,8 +526,9 @@ pub fn App.load(mut me: App, html: str, url: str, w: f64, h: f64) -> bool {
     let (now, turns): (f64, u64) = (me.e.host.now, me.e.host.turns)
     let _ = page.load("", w, h)
     page.lasting = true
+    let kept: str = std.mem.take(mut me.e.host.kept)
     page.motion = !me.e.host.still
-    me.e = leech.js.Engine.new(Live { doc: doc_of(html), page: move page, url: at, now, turns, born: me.e.host.born, still: me.e.host.still })
+    me.e = leech.js.Engine.new(Live { doc: doc_of(html), page: move page, url: at, now, turns, born: me.e.host.born, still: me.e.host.still, kept })
     let home: str = origin_of(me.e.host.url)
     me.e.host.panes.push(WinPane { open: true, runs: true, shown: me.e.me, origin: move home })
     me.stuck = false
@@ -609,8 +640,11 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
     turn_to(mut me.e.host, 0)
     let (w, there): (u16, bool) = (0, true)
     for k in 0..me.e.host.sent.len() { if me.e.host.sent[k].0 == id { w = me.e.host.sent[k].1; there = me.e.host.panes[w.to_u64()].open; let _ = try me.e.host.sent.remove(k); break } }
+    let reads: bool = false
+    for k in 0..me.e.host.reads.len() { if me.e.host.reads[k] == id { reads = true; let _ = try me.e.host.reads.remove(k); break } }
     // Who asked is gone.
-    if !there { return }
+    if !there { if reads { me.given = [] }; return }
+    if reads && status == 200 { me.hand_to(w) }
     turn_to(mut me.e.host, w)
     let name: Option<str> = .None
     for (k, had) in me.e.host.files { if k == id { name = .Some(had.clone()) } }
@@ -726,7 +760,7 @@ pub fn App.text(mut me: App, s: str) -> bool { let v: leech.js.Val = me.e.heap.t
 /// The window that has the keys.
 fn App.typed_in(me: App) -> u16 { let w: u16 = me.e.host.typed_in; if w != 0 && me.e.host.panes[w.to_u64()].open && me.e.host.panes[w.to_u64()].runs { w } else { 0 } }
 
-/// Something for the next `paste` or `drag`: text of a kind such as `text/plain` or `text/html`, or with a name a file.
+/// Something for the next `paste` or `drag`, or for a script that wants to read the clipboard (the errand `paste`), before its `answer`: text of a kind such as `text/plain` or `text/html`, or with a name a file.
 pub fn App.hand(mut me: App, kind: str, name: str, move data: Vec<u8>) {
     me.given.push(Offer { kind: kind.clone(), name: name.clone(), data: move data })
 }
@@ -811,27 +845,32 @@ priv fn App.set_off(mut me: App) {
 /// All windows, when there are more.
 priv fn App.all_ready(mut me: App) { for w in 1..me.e.host.panes.len() { if me.e.host.panes[w].open && !me.e.host.panes[w].works { me.ready_in(w.to_u16()) } }; me.ready() }
 /// What is picked, or where someone types, in the page itself; each of the frames has its own put on its page.
-priv fn App.lit_all(mut me: App) -> Vec<Lit> {
+priv fn App.lit_all(mut me: App) {
     for w in 1..me.e.host.panes.len() {
         if !me.e.host.panes[w].open || me.e.host.panes[w].works || !me.e.host.panes[w].runs { continue }
         let _ = me.act_in(w.to_u16(), "pickedNow", [])
-        let lit: Vec<Lit> = lit_now(mut me.e.host)
-        me.e.host.page.light(move lit)
+        glow_all(mut me.e.host)
     }
     let _ = me.act("pickedNow", [])
-    lit_now(mut me.e.host)
+    glow_all(mut me.e.host)
+}
+/// Hands the page of the window at work what scripts light up in it, and what is picked on top of that.
+priv fn glow_all(mut h: Live) {
+    let glows: Vec<Style> = []
+    let lit: Vec<Lit> = glow_now(mut h, mut glows)
+    for z in lit_now(mut h, mut glows) { lit.push(z) }
+    h.page.light(move lit, move glows)
 }
 pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     me.all_ready()
-    let lit: Vec<Lit> = me.lit_all()
+    me.lit_all()
     let (first, hung): (u64, Vec<(u64, u32)>) = hang_slates(mut me.e.host)
-    me.e.host.page.light(move lit)
     let left: u64 = MOST_FRAMED
     let frames: Vec<(u32, u32)> = hang_frames(mut me.e.host, top.to_f64(), (top + rows).to_f64(), mut left)
     let out: Option<svg.Canvas> = me.e.host.page.draw(top, rows)
     take_frames(mut me.e.host, frames)
-    for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.light([]) } }
-    me.e.host.page.light([])
+    for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.light([], []) } }
+    me.e.host.page.light([], [])
     take_slates(mut me.e.host, first, hung)
     if me.e.host.menu is .None && me.e.host.card is .None && me.e.host.drag is .None { return move out }
     let .Some(cv) = move out else { return .None }

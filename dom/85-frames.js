@@ -220,7 +220,7 @@ function takeKeys() {
   fire(G, 'focus');
 }
 function keysWent() { fire(G, 'blur'); }
-function leave() { fire(G, 'pagehide', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() < 0) return; fire(G, 'unload'); for (const x of n.tagged(document, 'iframe')) n.closeFrame(x); timers = []; frames = []; idle = []; soon = []; lookers.clear(); }
+function leave() { fire(G, 'pagehide', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() < 0) return; fire(G, 'unload'); databases?.letGo(); keepers?.letGo(); for (const x of n.tagged(document, 'iframe')) n.closeFrame(x); timers = []; frames = []; idle = []; soon = []; lookers.clear(); }
 // Tab at the end of what is in a frame goes on in the page around it.
 function tabOn(x, back) { focused = x; takeKeys(); nextFocus(back); }
 function tabIn(back) { takeKeys(); if (focused) focusOn(null, true); nextFocus(back); }
