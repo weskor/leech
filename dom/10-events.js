@@ -234,7 +234,7 @@ let hearing;
 define(G, 'event', { get() { return hearing; }, set(v) { define(G, 'event', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 function hearAt(at, target, related, ev, capture, phase) {
   const s = ev[OF], all = at[HEARS], list = all && all[s.type];
-  const written = !capture && at[OF] === undefined ? writtenHandler(at, s.type) : null;
+  const written = !capture && (at[OF] === undefined || isNode(at)) ? writtenHandler(at, s.type) : null;
   if (!list && !written) { if (s.trusted && all && OLDER[s.type] && all[OLDER[s.type]]) { const was = s.type; s.type = OLDER[was]; hearAt(at, target, related, ev, capture, phase); s.type = was; } return; }
   s.target = target;
   if (related) s.relatedTarget = related;

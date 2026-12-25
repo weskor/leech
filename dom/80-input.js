@@ -120,7 +120,7 @@ function pointer(kind, x, y, button, mods) {
   // It went on to a frame in here.
   if (kind === 'enter') return;
   const at = captured && captured.isConnected ? captured : found;
-  if (kind === 'move') { mouse(at, 'pointermove', { ...o, ...POINTER, button: -1 }, PointerEvent); mouse(at, 'mousemove', o); if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && pressed.field.isConnected) { const k = n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { picked(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
+  if (kind === 'move') { mouse(at, 'pointermove', { ...o, ...POINTER, button: -1 }, PointerEvent); mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && pressed.field.isConnected) { const k = n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { picked(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
   if (kind === 'down') {
     if (at.localName !== 'iframe') takeKeys();
     const goes = mouse(at, 'pointerdown', { ...o, ...POINTER, button, pressure: 0.5 }, PointerEvent);
@@ -133,12 +133,16 @@ function pointer(kind, x, y, button, mods) {
     if (!label) focusOn(to ?? null, false);
     if (button !== 0) return;
     if (to && opensList(to)) { n.openMenu(to); return; }
+    // What is picked stays so until it is clear that it is not to be dragged.
+    const grab = pressed && again === 1 && !m.shiftKey ? grabAt(found, x, y) : null;
+    if (grab) { grab.x = x; grab.y = y; pressed.grab = grab; if (grab.sort === 'field' || grab.sort === 'text') { pressed.pick = { found, to, x, y }; return; } }
     if (to && pressed) { pressed.field = to; putCaret(to, x, y, again); }
     if (!to || !FIELDS[to.localName]) pickFrom(found, x, y, again, m.shiftKey); else picking = null;
     if (to && to.localName === 'input' && n.type(to) === 'range') drag(to, x);
     return;
   }
   const p = pressed;
+  if (p?.pick && p.pick.x === x && p.pick.y === y) { const { found, to } = p.pick; if (to && to.isConnected) putCaret(to, x, y, 1); if (found.isConnected && (!to || !FIELDS[to.localName])) pickFrom(found, x, y, 1, false); }
   pressed = null; picking = null;
   if (p) for (const z of upFrom(p.at)) n.setBit(z, 2, false);
   mouse(at, 'pointerup', { ...o, ...POINTER, button }, PointerEvent);
@@ -173,7 +177,7 @@ function pickFrom(at, x, y, count, on) {
   picking = null;
   if (at.closest?.('button, select, input, textarea, summary, label') && !n.edited(at)) return;
   // Something that can be dragged goes along with the pointer, and what cannot be picked leaves alone what is.
-  if (count < 2 && at.closest?.('a[href], img, [draggable=true]') || n.unpicked(at)) return;
+  if (pressed?.grab && !pressed.pick || n.unpicked(at)) return;
   let within = at; while (within && !(within.nodeType === 1 && n.edited(within))) within = within.parentNode;
   const host = within && edits().hostOf(within), p = host ? n.placeIn(host, x, y) ?? [host, 0] : n.placeAt(x, y, true);
   line.upper = !!p?.[2];
@@ -331,7 +335,7 @@ class Intl_segments { constructor(s) { this.s = s; } *[Symbol.iterator]() { let 
 // `span`: from where to where it goes in place of what is there, when that is not what is picked.
 function type_in(at, s, how, quiet, span) {
   if (!typedAt.has(at)) typedAt.set(at, at.value);
-  const o = { bubbles: true, composed: true, inputType: how, data: how === 'insertText' || how === 'insertFromPaste' ? s : null };
+  const o = { bubbles: true, composed: true, inputType: how, data: how === 'insertText' || how === 'insertFromPaste' || how === 'insertFromDrop' ? s : null };
   if (!quiet && !fire(at, 'beforeinput', { ...o, cancelable: true }, InputEvent)) return;
   const v = at.value, was = n.caret(at) ?? [v.length, v.length], [a, b] = span ?? was, most = parseInt(at.getAttribute('maxlength'), 10);
   if (most >= 0) s = s.slice(0, Math.max(0, most - (v.length - (b - a))));

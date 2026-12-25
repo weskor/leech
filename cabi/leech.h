@@ -153,12 +153,17 @@ bool leech_live_key(uint64_t handle, bool down, const uint8_t *key, size_t key_l
 /* Text that did not come from one key: pasted, or put together by an input method. */
 bool leech_live_text(uint64_t handle, const uint8_t *text, size_t len);
 
-/* Something for the next leech_live_paste: text of a `kind` such as `text/plain` or `text/html`, in UTF-8, or with a `name` a
+/* Something for the next leech_live_paste or for what leech_live_drag brings: text of a `kind` such as `text/plain` or `text/html`, in UTF-8, or with a `name` a
    file of that kind. Call it once for each. */
 bool leech_live_hand(uint64_t handle, const uint8_t *kind, size_t kind_len, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
 /* Pastes what was handed over, as control and V do; leech_live_key does not do so by itself and answers false for it. The page
    hears of it first. True when something was done with it. */
 bool leech_live_paste(uint64_t handle);
+/* Something from outside, given with leech_live_hand, is dragged over the page: LEECH_MOVE for every place on the way, then LEECH_UP
+   when it is let go or LEECH_LEAVE when it goes away again. Answers with what letting go there does, or has done. What is dragged
+   from the page itself goes by leech_live_pointer, and leech_live_draw shows it under the pointer. */
+enum { LEECH_NOTHING = 0, LEECH_COPY = 1, LEECH_CARRY = 2, LEECH_LINK = 3 };
+uint32_t leech_live_drag(uint64_t handle, uint32_t kind, double x, double y, uint32_t mods);
 
 /* Runs a script as if it stood on the page. What it comes to is in LEECH_RESULT; when it goes wrong that is empty and LEECH_SAID
    has the error. */

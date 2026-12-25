@@ -225,7 +225,7 @@ const sideOf = (at, k) => n.type(at) !== 'image' ? 0 : n.measure(at, 6) ? n.meas
 class DataTransferItem {
   constructor(key, kind, type, what) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = { kind, type, what }; }
   get kind() { return this[OF].kind; } get type() { return this[OF].type; }
-  getAsFile() { return this[OF].kind === 'file' ? this[OF].what : null; }
+  getAsFile() { return this[OF].kind === 'file' && !this[OF].shut ? this[OF].what : null; }
   getAsString(f) { if (this[OF].kind === 'string' && f) later(() => f(this[OF].what)); }
   webkitGetAsEntry() { return null; }
 }
@@ -234,14 +234,15 @@ class DataTransferItemList {
   get length() { return this[OF].list.length; }
   add(x, type) {
     const all = this[OF];
+    if (all.shut) return null;
     if (x instanceof File) { const i = new DataTransferItem(WAIT, 'file', x.type, x); all.list.push(i); restocked(all); return i; }
     if (arguments.length < 2) refuse('`add` takes a file, or a text and its type');
     type = lowered(String(type));
     if (all.list.some(i => i.kind === 'string' && i.type === type)) bad('there is text of that type already', 'NotSupportedError');
     const i = new DataTransferItem(WAIT, 'string', type, String(x)); all.list.push(i); restocked(all); return i;
   }
-  remove(k) { if ((k >>>= 0) >= this.length) return; this[OF].list.splice(k, 1); restocked(this[OF]); }
-  clear() { if (!this.length) return; this[OF].list.length = 0; restocked(this[OF]); }
+  remove(k) { if (this[OF].shut) bad('this data cannot be changed', 'InvalidStateError'); if ((k >>>= 0) >= this.length) return; this[OF].list.splice(k, 1); restocked(this[OF]); }
+  clear() { if (this[OF].shut || !this.length) return; this[OF].list.length = 0; restocked(this[OF]); }
 }
 define(DataTransferItemList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 function restocked(all) { const { items, list } = all; for (const k of Object.keys(items)) { if (!list.includes(items[k])) items[k][OF] = { kind: '', type: '', what: null }; delete items[k]; } list.forEach((x, k) => define(items, k, { value: x, enumerable: true, configurable: true })); all.files = null; all.types = null; }
@@ -250,13 +251,13 @@ class DataTransfer {
   constructor() { const all = { list: [], files: null, types: null, drop: 'none', may: 'none' }; all.items = new DataTransferItemList(WAIT, all); this[OF] = all; }
   get items() { return this[OF].items; }
   get dropEffect() { return this[OF].drop; } set dropEffect(v) { if (['none', 'copy', 'link', 'move'].includes(v = String(v))) this[OF].drop = v; }
-  get effectAllowed() { return this[OF].may; } set effectAllowed(v) { if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v = String(v))) this[OF].may = v; }
-  get files() { return this[OF].files ??= fixed(this[OF].list.filter(x => x.kind === 'file').map(x => x[OF].what), FileList); }
+  get effectAllowed() { return this[OF].may; } set effectAllowed(v) { if (!this[OF].shut && ['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v = String(v))) this[OF].may = v; }
+  get files() { return this[OF].files ??= fixed(this[OF].shut === 'hidden' ? [] : this[OF].list.filter(x => x.kind === 'file').map(x => x[OF].what), FileList); }
   get types() { const l = this[OF].list; return this[OF].types ??= Object.freeze([...l.filter(x => x.kind === 'string').map(x => x.type), ...(l.some(x => x.kind === 'file') ? ['Files'] : [])]); }
-  getData(type) { if (!arguments.length) refuse('`getData` takes a type'); const to = MIME(type), x = this[OF].list.find(i => i.kind === 'string' && i.type === to), s = x ? x[OF].what : ''; return lowered(strip(String(type))) === 'url' ? s.split(/\r?\n/).find(l => l && l[0] !== '#') ?? '' : s; }
-  setData(type, s) { if (arguments.length < 2) refuse('`setData` takes a type and a text'); type = MIME(type); const l = this[OF].list, k = l.findIndex(i => i.kind === 'string' && i.type === type); if (k >= 0) l.splice(k, 1); l.push(new DataTransferItem(WAIT, 'string', type, String(s))); restocked(this[OF]); }
-  clearData(type) { const all = this[OF]; if (type !== undefined) type = MIME(type); all.list = all.list.filter(i => i.kind !== 'string' || (type !== undefined && i.type !== type)); restocked(all); }
-  setDragImage() {}
+  getData(type) { if (!arguments.length) refuse('`getData` takes a type'); if (this[OF].shut === 'hidden') return ''; const to = MIME(type), x = this[OF].list.find(i => i.kind === 'string' && i.type === to), s = x ? x[OF].what : ''; return lowered(strip(String(type))) === 'url' ? s.split(/\r?\n/).find(l => l && l[0] !== '#') ?? '' : s; }
+  setData(type, s) { if (arguments.length < 2) refuse('`setData` takes a type and a text'); if (this[OF].shut) return; type = MIME(type); const l = this[OF].list, k = l.findIndex(i => i.kind === 'string' && i.type === type); if (k >= 0) l.splice(k, 1); l.push(new DataTransferItem(WAIT, 'string', type, String(s))); restocked(this[OF]); }
+  clearData(type) { const all = this[OF]; if (all.shut) return; if (type !== undefined) type = MIME(type); all.list = all.list.filter(i => i.kind !== 'string' || (type !== undefined && i.type !== type)); restocked(all); }
+  setDragImage(x, dx, dy) { if (!(x instanceof Element)) refuse('`setDragImage` takes an element'); if (!this[OF].shut) this[OF].shown = [x, wholeIn(dx) || 0, wholeIn(dy) || 0]; }
 }
 class FileList { item(k) { return this[k >>> 0] ?? null; } }
 define(FileList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
