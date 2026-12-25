@@ -105,6 +105,68 @@ function maySend(w) {
 }
 function runAddress(to) { if (n.isBarred('allow-scripts')) return; try { return n.runScript('javascript:', plus(to.slice(11).replace(/\+/g, '%2B'))); } catch (e) { complain(e); } }
 
+// ── writing a page ──
+
+// The text written since `document.open`, and the scripts in it whose turn has not come. All of it is read again for every piece, and what is new
+// goes behind what is there: nodes stay the same ones.
+let opened = null, waits = [], runs = false, pieces = 0;
+function openPage() {
+  if (opened !== null || (state === 'loading' && !loaded)) return;
+  const me = n.thisFrame();
+  if (me > 0) n.tellHolder(me, 'frameOpened');
+  opened = ''; pieces = 0; waits = []; runs = false; loaded = false; state = 'loading';
+  G[HEARS] = undefined; document[HEARS] = undefined;
+  document.replaceChildren();
+}
+function writePage(s) {
+  if (opened === null) {
+    if (current && state !== 'complete') { n.say('warn', 'what a script that came later writes with `document.write` is left out'); return; }
+    openPage();
+  }
+  if (opened === true) return;
+  if (current && current.isConnected) {
+    // What a script writes comes right after it.
+    const end = opened.indexOf(current.textContent + '</script'), at = end < 0 ? opened.length : opened.indexOf('>', end) + 1 || opened.length;
+    opened = opened.slice(0, at) + s + opened.slice(at);
+    current.after(n.read(current.parentNode.nodeType === 1 ? current.parentNode : document.body, s, true, true));
+    return;
+  }
+  opened += s;
+  // Many small pieces are put together until something waits for them.
+  if (++pieces < 20) putPage(false); else if (pieces === 20) later(() => { if (opened !== null) { pieces = 0; putPage(false); } });
+}
+function putPage(all) {
+  let s = opened;
+  if (!all) {
+    // A tag or a script that is not finished yet waits for the rest.
+    const k = s.lastIndexOf('<'); if (k >= 0 && !s.includes('>', k)) s = s.slice(0, k);
+    const i = s.search(/<script\b(?![\s\S]*<\/script)/i); if (i >= 0) s = s.slice(0, i);
+  }
+  const p = n.page(s, true);
+  for (const x of n.tagged(p, 'script')) n.setRan(x, false);
+  grow(document, p);
+}
+function grow(at, p) {
+  const have = [...n.kids(at)], next = [...n.kids(p)];
+  let i = 0;
+  while (i < next.length && i < have.length && have[i].nodeType === next[i].nodeType && have[i].nodeName === next[i].nodeName) {
+    const a = have[i], b = next[i++];
+    if (a.nodeType === 3 && a.data !== b.data && b.data.startsWith(a.data)) a.data = b.data;
+    else if (a.nodeType === 1 && a.localName !== 'iframe' && (a.localName !== 'script' || !n.ran(a))) { for (const k of b.getAttributeNames()) if (!a.hasAttribute(k) && at === document) a.setAttribute(k, b.getAttribute(k)); grow(a, b); }
+  }
+  for (; i < next.length; i++) at.appendChild(next[i]);
+}
+function runWaiting() {
+  if (runs) return;
+  const x = waits.shift();
+  if (!x) { if (opened === true) { opened = null; endPage(); } return; }
+  runs = true;
+  start(x, () => { runs = false; runWaiting(); });
+}
+function closePage() { if (opened === null || opened === true) return; putPage(true); opened = true; runWaiting(); }
+function endPage() { setState('interactive'); fire(document, 'DOMContentLoaded', { bubbles: true }); later(atEnd); }
+function frameOpened(x) { x[GOES] = (x[GOES] ?? 0) + 1; coming.add(x); }
+
 // ── messages ──
 
 const seenOrigin = s => s === 'file://' ? 'null' : s;

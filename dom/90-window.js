@@ -160,7 +160,7 @@ function moreModules() {
 }
 function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, new TextDecoder().decode(body)); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
 // One that a script put on the page.
-function runWritten(x) { if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
+function runWritten(x) { if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
@@ -180,7 +180,7 @@ function filesCame() { lookAtFiles(); lookAtFonts(); }
 
 function setState(s) { state = s; fire(document, 'readystatechange'); }
 function atEnd() {
-  if (loaded || state === 'loading' || holds > 0) return;
+  if (loaded || state === 'loading' || opened !== null || holds > 0) return;
   for (const x of coming) if (x.isConnected && !isLazy(x) && n.homeOf(x) === document) return;
   for (const x of files.keys()) if (x.isConnected && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   loaded = true;
@@ -271,4 +271,4 @@ G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, begin, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

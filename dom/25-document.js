@@ -94,13 +94,14 @@ class Document extends Node {
   exitFullscreen() { return Promise.resolve(); }
   startViewTransition(f) { const o = typeof f === 'function' ? f : f?.update, done = Promise.resolve(o ? out(o) : undefined); return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {} }; }
   write(...list) {
+    if (this === document && (opened !== null || state !== 'loading')) { writePage(list.join('')); return; }
     // While a script of the page runs, what it writes comes right after it.
     if (this === document && current && state === 'loading') { const p = n.read(current.parentNode?.nodeType === 1 ? current.parentNode : this.body, list.join(''), true, true); current.after(p); return; }
-    n.missing('`document.write` after the page was read');
+    n.missing('`document.write` into a document without a window');
   }
   writeln(...list) { this.write(...list, '\n'); }
-  open() { n.missing('`document.open`'); return this; }
-  close() {}
+  open() { if (this === document) openPage(); else n.missing('`document.open` of a document without a window'); return this; }
+  close() { if (this === document) closePage(); }
 }
 listed(Document);
 // What is at a point of the window, as it is seen from a document or a shadow.
