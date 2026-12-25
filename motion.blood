@@ -5,15 +5,15 @@ namespace leech
 /// The two ends of `@keyframes`, which are all that shows on a still page, and every step of it for one that moves.
 pub struct Keyframes { priv first: Vec<Decl> = [], priv last: Vec<Decl> = [], priv steps: Vec<Keystep> = [] }
 
-/// How far a step of `@keyframes` is, from 0 to 1, and what it says.
-priv struct Keystep { priv at: f64, priv decls: Vec<Decl> }
+/// How far a step of `@keyframes` is, from 0 to 1, and what it says. With a `span` it is that far in a stretch of what the animation goes by (`along.blood`).
+priv struct Keystep { priv at: f64, priv span: str, priv decls: Vec<Decl> }
 
 /// The longhands of `animation`, a list each, as names and other values go together by their place in them.
 @derive(Eq)
 pub struct Motions {
     priv names: Vec<str> = [],
-    /// In seconds.
-    priv lengths: Vec<f64> = [0.0],
+    /// In seconds, -1 for `auto`.
+    priv lengths: Vec<f64> = [-1.0],
     priv eases: Vec<str> = ["ease"],
     /// How often, -1 for without an end.
     priv counts: Vec<f64> = [1.0],
@@ -23,8 +23,9 @@ pub struct Motions {
     priv delays: Vec<f64> = [0.0],
     priv joins: Vec<str> = ["replace"],
     priv clocks: Vec<str> = ["auto"],
-    /// `animation-range-start`, for those that go by scrolling.
+    /// `animation-range`, for those that go by scrolling.
     priv starts: Vec<str> = ["normal"],
+    priv ends: Vec<str> = ["normal"],
 }
 
 /// Those of `transition`.
@@ -46,12 +47,17 @@ priv fn read_keyframes(mut sh: Sheet, name: str, src: str, line: u32) {
             let w: str = lower(at.trim())
             if w is "from" | "0%" { for x in own { out.first.push(x.clone()) } }
             if w is "to" | "100%" { for x in own { out.last.push(x.clone()) } }
-            if sh.moving { let far: Option<f64> = if w == "from" { .Some(0.0) } else if w == "to" { .Some(1.0) } else if w.ends_with("%") { match num(w, Around {}) { .Some(n) if n.v == 0.0 && n.pct >= 0.0 && n.pct <= 100.0 => .Some(n.pct / 100.0), _ => .None } } else { .None }; if far is .Some(x) { out.steps.push(Keystep { at: x, decls: own.clone() }) } }
+            let words: Vec<str> = split_top(w, ' ')
+            let (span, part): (str, str) = if words.len() == 2 && span_at(words[0]) is .Some(_) { (words[0].clone(), words[1].clone()) } else { ("", w.clone()) }
+            let far: Option<f64> = if w == "from" { .Some(0.0) } else if w == "to" { .Some(1.0) } else if part.ends_with("%") { match num(part, Around {}) { .Some(n) if n.v == 0.0 && (span != "" || (n.pct >= 0.0 && n.pct <= 100.0)) => .Some(n.pct / 100.0), _ => .None } } else { .None }
+            if far is .Some(x) { out.steps.push(Keystep { at: x, span, decls: own.clone() }) }
         }
         i = std.num.max(end, open + 1)
     }
     sh.moves.insert(name.clone(), move out)
 }
+/// Whether any of them is more than a jump.
+fn Transits.takes_time(me: Transits) -> bool { me.names.any() { (x: str) -> bool => x != "none" } && me.lengths.any() { (x: f64) -> bool => x > 0.0 } }
 
 priv fn seconds(v: str) -> Option<f64> { match num(v, Around {}) { .Some(n) if n.kind == .Time => .Some(n.v), _ => .None } }
 
@@ -70,13 +76,9 @@ priv fn set_motion(mut to: Motions, part: str, v: str) -> bool {
             "direction" => { for t in all { if !has_word(WAYS, t) { return false } }; to.ways = move all },
             "fill-mode" => { for t in all { if !has_word(FILLS, t) { return false } }; to.fills = move all },
             "play-state" => { for t in all { if !has_word("running paused", t) { return false } }; to.states = move all },
-            "duration" => { let out: Vec<f64> = []; for t in all { if lower(t) == "auto" { out.push(0.0) } else if seconds(t) is .Some(x) && x >= 0.0 { out.push(x) } else { return false } }; to.lengths = move out },
+            "duration" => { let out: Vec<f64> = []; for t in all { if lower(t) == "auto" { out.push(-1.0) } else if seconds(t) is .Some(x) && x >= 0.0 { out.push(x) } else { return false } }; to.lengths = move out },
             "timing-function" => { let out: Vec<str> = []; for t in all { let .Some(e) = ease_text(t) else { return false }; out.push(e) }; to.eases = move out },
             "composition" => { for t in all { if !has_word("replace add accumulate", t) { return false } }; to.joins = move all },
-            "timeline" => { to.clocks = move all },
-            "range-start" => { to.starts = move all },
-            "range" => { to.starts = [first_range(t) for t in all] },
-            "range-end" => {},
             _ => return false,
         }
         return true
@@ -84,19 +86,21 @@ priv fn set_motion(mut to: Motions, part: str, v: str) -> bool {
     let out: Motions = Motions { counts: [], ways: [], fills: [], states: [], delays: [], lengths: [], eases: [] }
     for one in all {
         let (name, count, way, fill, state, delay): (str, f64, str, str, str, f64) = ("none", 1.0, "normal", "none", "running", 0.0)
-        let (long, ease): (f64, str) = (0.0, "ease")
+        let (long, ease): (f64, str) = (-1.0, "ease")
         let times: u64 = 0
-        let named: bool = false
+        let (named, counted): (bool, bool) = (false, false)
         for t in split_top(one, ' ') {
             let w: str = lower(t)
             if seconds(w) is .Some(x) { times += 1; if times == 1 { if x < 0.0 { return false }; long = x }; if times == 2 { delay = x }; if times > 2 { return false }; continue }
-            if w == "infinite" { count = -1.0; continue }
-            if plain(w, Around {}) is .Some(x) { count = x; continue }
+            if w == "infinite" { if counted { return false }; counted = true; count = -1.0; continue }
+            if plain(w, Around {}) is .Some(x) { if counted || x < 0.0 { return false }; counted = true; count = x; continue }
             if has_word(WAYS, w) && w != "normal" { way = w; continue }
             if has_word(FILLS, w) && w != "none" { fill = w; continue }
             if w is "running" | "paused" { state = w; continue }
             if ease_text(w) is .Some(e) { ease = e; continue }
-            if w is "normal" | "none" | "auto" | "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end" || w.ends_with(")") { continue }
+            if w == "auto" { times += 1; if times > 1 { return false }; continue }
+            if w is "normal" | "none" { continue }
+            if w.ends_with(")") { return false }
             if named { return false }
             named = true
             name = if is_quoted(t) { bare(t) } else { t.clone() }
@@ -112,6 +116,24 @@ priv fn set_motion(mut to: Motions, part: str, v: str) -> bool {
     }
     to = move out
     true
+}
+
+/// One longhand of `animation` as another style has it.
+priv fn take_motion(mut s: Style, o: Style, part: str) {
+    if s.motions.len() == 0 && o.motions.len() == 0 { return }
+    let m: Motions = if o.motions.len() > 0 { o.motions[0].clone() } else { Motions {} }
+    if s.motions.len() == 0 { s.motions = [Motions {}] }
+    match part {
+        "name" => s.motions[0].names = m.names, "iteration-count" => s.motions[0].counts = m.counts, "delay" => s.motions[0].delays = m.delays, "direction" => s.motions[0].ways = m.ways, "fill-mode" => s.motions[0].fills = m.fills,
+        "play-state" => s.motions[0].states = m.states, "duration" => s.motions[0].lengths = m.lengths, "timing-function" => s.motions[0].eases = m.eases, "composition" => s.motions[0].joins = m.joins, _ => {},
+    }
+}
+/// The same for `transition`.
+priv fn take_transit(mut s: Style, o: Style, part: str) {
+    if s.transits.len() == 0 && o.transits.len() == 0 { return }
+    let t: Transits = if o.transits.len() > 0 { o.transits[0].clone() } else { Transits {} }
+    if s.transits.len() == 0 { s.transits = [Transits {}] }
+    match part { "property" => s.transits[0].names = t.names, "duration" => s.transits[0].lengths = t.lengths, "delay" => s.transits[0].delays = t.delays, "timing-function" => s.transits[0].eases = t.eases, "behavior" => s.transits[0].jumps = t.jumps, _ => {} }
 }
 
 /// `transition` and what it is made of.
@@ -157,15 +179,7 @@ priv fn set_transit(mut to: Transits, part: str, v: str) -> bool {
     true
 }
 
-/// The first half of `animation-range`: a length, or a name with or without one.
-priv fn first_range(v: str) -> str {
-    let t: Vec<str> = split_top(v, ' ')
-    if t.len() == 0 { return "normal" }
-    let word: u8 = t[0].byte(0)
-    if t.len() > 1 && word >= 'a' && word <= 'z' && !t[0].contains("(") && t[0] != "normal" { "${t[0]} ${t[1]}" } else { t[0].clone() }
-}
-
-/// The declarations an animation leaves behind. `odd` is for what cannot be told. On a page that moves, only those that go by scrolling do.
+/// The declarations an animation leaves behind. `odd` is for what cannot be told. On a page that moves there are none.
 priv fn left_by(m: Motions, sheet: Sheet, mut odd: Vec<str>) -> Vec<Decl> {
     let out: Vec<Decl> = []
     for k in 0..m.names.len() {
@@ -176,26 +190,22 @@ priv fn left_by(m: Motions, sheet: Sheet, mut odd: Vec<str>) -> Vec<Decl> {
         let fill: str = m.fills[k % m.fills.len()].clone()
         let delay: f64 = m.delays[k % m.delays.len()]
         let clock: str = lower(m.clocks[k % m.clocks.len()])
-        if clock == "none" || (sheet.moving && clock == "auto") { continue }
+        // Those that go by scrolling are put where they stand once there is a layout (`Page.along`).
+        if (clock != "auto" && clock != "none") || sheet.moving { continue }
         let back: bool = way.contains("reverse")
-        if clock.starts_with("scroll(") && clock.ends_with(")") && !has_word(clock[7..clock.len() - 1], "x") && !has_word(clock[7..clock.len() - 1], "inline") && lower(m.starts[k % m.starts.len()]) is "normal" | "0" | "0%" | "0px" {
-            // Nothing is scrolled where the page starts, so there it stands at its beginning.
-            odd.push("the animation `$name` goes by scrolling, and is drawn as it is at the top")
-            for x in (if back { keys.last } else { keys.first }).view_of() { out.push(x.clone()) }
-            continue
-        }
-        if clock != "auto" { odd.push("the animation `$name` goes by scrolling, and is left out"); continue }
-        if m.states[k % m.states.len()] == "paused" {
+        // What takes no time is over at once.
+        let short: bool = delay <= 0.0 && (m.lengths[k % m.lengths.len()] <= 0.0 || count == 0.0)
+        if !short && (clock == "none" || m.states[k % m.states.len()] == "paused") {
             // It stands at its beginning, unless a delay keeps it from that.
             if delay < 0.0 { odd.push("the animation `$name` stands still halfway, and is left out"); continue }
             if delay == 0.0 || fill is "backwards" | "both" { for x in (if back { keys.last } else { keys.first }).view_of() { out.push(x.clone()) } }
             continue
         }
-        if count < 0.0 { odd.push("the animation `$name` never ends, and is left out"); continue }
+        if count < 0.0 && !short { odd.push("the animation `$name` never ends, and is left out"); continue }
         if !(fill is "forwards" | "both") { continue }
         if count != std.f64.floor(count) { odd.push("the animation `$name` ends halfway, and is left out"); continue }
         // Going to and fro, every second time ends where it started.
-        let turned: bool = way.starts_with("alternate") && std.f64.floor(count / 2.0) * 2.0 == count && count > 0.0
+        let turned: bool = count == 0.0 || (way.starts_with("alternate") && std.f64.floor(count / 2.0) * 2.0 == count)
         for x in (if back != turned { keys.first } else { keys.last }).view_of() { out.push(x.clone()) }
     }
     out
@@ -214,8 +224,8 @@ fn moving_word(s: Style, name: str) -> str {
     if m.names.len() == 0 { m.names = ["none"] }
     let list: Vec<str> = match name {
         "transition-property" => t.names, "transition-duration" => [time_word(v) for v in t.lengths], "transition-delay" => [time_word(v) for v in t.delays], "transition-timing-function" => t.eases, "transition-behavior" => [if v { "allow-discrete" } else { "normal" } for v in t.jumps],
-        "animation-name" => m.names, "animation-duration" => [time_word(v) for v in m.lengths], "animation-delay" => [time_word(v) for v in m.delays], "animation-timing-function" => m.eases, "animation-iteration-count" => [if v < 0.0 { "infinite" } else { round_f(v) } for v in m.counts],
-        "animation-direction" => m.ways, "animation-fill-mode" => m.fills, "animation-play-state" => m.states, "animation-composition" => m.joins, "animation-timeline" => m.clocks, "animation-range-start" => m.starts, "animation-range-end" => ["normal"], "animation-range" => m.starts,
+        "animation-name" => m.names, "animation-duration" => [time_word(std.f64.max(v, 0.0)) for v in m.lengths], "animation-delay" => [time_word(v) for v in m.delays], "animation-timing-function" => m.eases, "animation-iteration-count" => [if v < 0.0 { "infinite" } else { round_f(v) } for v in m.counts],
+        "animation-direction" => m.ways, "animation-fill-mode" => m.fills, "animation-play-state" => m.states, "animation-composition" => m.joins, "animation-range" => m.starts,
         "transition" => {
             let out: Vec<str> = []
             for k in 0..t.names.len() {
@@ -231,9 +241,14 @@ fn moving_word(s: Style, name: str) -> str {
             out
         },
         "animation" => {
+            // What it cannot say makes it say nothing.
+            if m.clocks.len() != 1 || m.starts.len() != 1 || m.ends.len() != 1 { return "" }
+            for x in m.clocks { if x != "auto" { return "" } }
+            for x in m.starts { if x != "normal" { return "" } }
+            for x in m.ends { if x != "normal" { return "" } }
             let out: Vec<str> = []
             for k in 0..m.names.len() {
-                let (long, wait, many): (f64, f64, f64) = (m.lengths[k % m.lengths.len()], m.delays[k % m.delays.len()], m.counts[k % m.counts.len()])
+                let (long, wait, many): (f64, f64, f64) = (std.f64.max(m.lengths[k % m.lengths.len()], 0.0), m.delays[k % m.delays.len()], m.counts[k % m.counts.len()])
                 let one: Vec<str> = []
                 if long != 0.0 || wait != 0.0 { one.push(time_word(long)) }
                 let ease: str = m.eases[k % m.eases.len()].clone()
