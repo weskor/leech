@@ -51,7 +51,7 @@ class Document extends Node {
   get styleSheets() { return sheetsIn(this); }
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
-  get timeline() { return { currentTime: n.clock() }; }
+  get timeline() { return inMotion().clock; }
   hasFocus() { return this === document && n.isAbove(n.typedIn()); }
   createElement(tag, o) {
     tag = String(tag);
@@ -87,7 +87,7 @@ class Document extends Node {
   caretRangeFromPoint(x, y) { const p = placeFrom(x, y); if (!p) return null; const r = new Range(); r.setStart(p[0], p[1]); r.collapse(true); return r; }
   caretPositionFromPoint(x, y) { const p = placeFrom(x, y); return p && new CaretPosition(WAIT, p); }
   getSelection() { return selection; }
-  getAnimations() { return []; }
+  getAnimations() { return motionsOf(this); }
   execCommand(name) { const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); if (k === 'selectall') { pickAll(); return true; } n.missing(`execCommand('${name}')`); return false; }
   queryCommandSupported() { return false; }
   queryCommandEnabled() { return false; }

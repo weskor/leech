@@ -61,6 +61,7 @@ const toInt = (v, bits) => { v = +v; if (!isFinite(v)) return 0; v = Math.trunc(
 const REALS = new Set(['pressure', 'tangentialPressure', 'width', 'height', 'deltaX', 'deltaY', 'deltaZ', 'elapsedTime', 'loaded', 'total', 'clientX', 'clientY', 'screenX', 'screenY', 'movementX', 'movementY']);
 function asField(k, was, v) {
   if (v === undefined) return was;
+  if (k === 'elapsedTime' && !Number.isFinite(+v)) refuse('`elapsedTime` is a number');
   if (typeof was === 'number') return REALS.has(k) ? +v : k === 'button' ? toInt(v, 16) : k === 'code' ? (+v & 0xFFFF) : toInt(v, 32);
   if (typeof was === 'string') return String(v);
   if (typeof was === 'boolean') return !!v;
@@ -124,8 +125,8 @@ kind('ToggleEvent', 'Event', { oldState: '', newState: '', source: null });
 kind('CommandEvent', 'Event', { command: '', source: null });
 kind('CloseEvent', 'Event', { wasClean: false, code: 0, reason: '' });
 kind('StorageEvent', 'Event', { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
-kind('TransitionEvent', 'Event', { propertyName: '', elapsedTime: 0, pseudoElement: '' });
-kind('AnimationEvent', 'Event', { animationName: '', elapsedTime: 0, pseudoElement: '' });
+kind('TransitionEvent', 'Event', { propertyName: '', elapsedTime: 0, pseudoElement: '', animation: null });
+kind('AnimationEvent', 'Event', { animationName: '', elapsedTime: 0, pseudoElement: '', animation: null });
 kind('MediaQueryListEvent', 'Event', { media: '', matches: false });
 kind('ClipboardEvent', 'Event', { clipboardData: null });
 kind('DeviceMotionEvent', 'Event', { acceleration: null, accelerationIncludingGravity: null, rotationRate: null, interval: 0 });
@@ -148,8 +149,6 @@ class EventTarget {
     if (f === null || f === undefined || (signal && signal.aborted)) return;
     const all = me[HEARS] || (me[HEARS] = make(null));
     type = String(type);
-    // Frameworks hear everything at the top of the page, which says nothing about what the page needs.
-    if (!all[type] && (type.startsWith('transition') || type.startsWith('animation')) && me.parentNode && me.parentNode !== document.body && me.parentNode !== document) n.missing('to hear of `transition` and `animation`, as nothing moves here,');
     const list = all[type] || (all[type] = []);
     for (const x of list) if (x.f === f && x.capture === capture && !x.on) return;
     list.push({ f, capture, once, passive: isPassive(me, type, asked), on: false, gone: false });
