@@ -271,7 +271,7 @@ const history = new History(WAIT);
 // Every class a page can reach says its own name.
 const shown = {
   ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
-  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList, Animation, KeyframeEffect,
+  DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList, Animation, KeyframeEffect,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, Blob, File, FileReader, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
   WebKitMutationObserver: MutationObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, Crypto,
 };

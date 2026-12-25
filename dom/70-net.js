@@ -288,6 +288,7 @@ function cloned(v, moved) {
       case 'Boxed': return keep(Object(x.valueOf()));
       case 'File': return keep(new File([x[OF]], x.name, { type: x.type, lastModified: x.lastModified }));
       case 'Blob': return keep(new Blob([x[OF]], { type: x.type }));
+      case 'DOMPoint': case 'DOMPointReadOnly': case 'DOMRect': case 'DOMRectReadOnly': case 'DOMMatrix': case 'DOMMatrixReadOnly': case 'DOMQuad': { const k = kindIn(x), C = G[k]; return keep(/Point|Rect/.test(k) ? new C(...x[OF]) : C[/Quad/.test(k) ? 'fromQuad' : 'fromMatrix'](x)); }
       case 'ImageData': return keep(new ImageData(go(x.data), x.width, x.height));
       case 'MessagePort': if (moved?.has(x)) { y = keep(movedPort(x)); moved.set(x, y); return y; } break;
       case 'ImageBitmap': case 'Object': case '': case 'Arguments': y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;

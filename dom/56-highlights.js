@@ -1,7 +1,11 @@
 // ── text that scripts light up ──
 
 // Classes that few pages use hang on the window as something that makes all of them at the first look: `load` answers with an object that has them by name.
-function lazily(load, names) { for (const k of names.split(' ')) define(G, k, { get: () => load()[k], set(v) { define(G, k, { value: v, writable: true, configurable: true }); }, configurable: true }); }
+function lazily(load, names) {
+  names = names.split(' ');
+  const put = (k, v) => define(G, k, { value: v, writable: true, configurable: true }), take = k => { const all = load(); for (const x of names) if (!waits.has(x)) continue; else { waits.delete(x); put(x, all[x]); } return all[k]; }, waits = new Set(names);
+  for (const k of names) define(G, k, { get: () => take(k), set(v) { waits.delete(k); put(k, v); }, configurable: true });
+}
 let glows = null;
 const inGlow = () => glows ??= makeGlows();
 lazily(inGlow, 'Highlight HighlightRegistry');
