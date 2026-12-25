@@ -126,11 +126,13 @@ Done:
   says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns boxes are always sliced.
 - `marker.blood`: markers inside and outside, numbers, letters, strings and pictures (`list-style-image`, gradients too; one outside its item makes the first line higher, `mark_height`), `start`, `reversed`, `value` and `type`. `<details>` shows its summary and, when it
   is open, a block with the rest.
+  What counts in a list is what is drawn as an item, whatever element it is, as in Chromium (`count_items`), so that asks for the styles of a list before its boxes are there. A marker stands beside the first line, so it moves with floats before the item (`pushed_by_floats`). `::before` and `::after` can be items, with the number 0.
+  Without a report: `counter-increment` and the like on `list-item` do not change the numbers of markers.
 - `<wbr>` is a zero-width space from the browser sheet. `typed_text` gives `@property` values their type; a length in `em` is resolved where it is used.
 - Whole pixels as in Chromium: a baseline is rounded in two steps (`settled`, `has_box`), a solid or double line under text by itself. Transforms that only move keep the fraction (`only_moves`); other ones, `contain: paint`,
   `contain: layout style`, `content-visibility: auto` and `will-change: transform` put the box on a whole pixel first (`stands_whole`). An inline SVG starts on a whole pixel.
 - What is written with `currentcolor` is passed down as written: `Style.ground_word` for a background, `Shadow.plain` for shadows. The colours of the system are those of Chromium on Linux, light and dark, the old names too (`color_in`).
-- `background-attachment: local` moves along by `Flow.moved_in`. `fixed` does as `scroll` in a box that is transformed. The background of the page is cut off and faded by `clip-path` and `opacity` on `<html>` (`paint_part`). Where shared borders of a table meet, the wider one goes on (`join_corners`).
+- `background-attachment: local` moves along by `Flow.moved_in`. `fixed` does as `scroll` in a box that is transformed. The background of the page waits for the layer of the root when that has an effect (`Ground`), so filters, masks and clips on `<html>` work on it. Filters on the root do not hold what is fixed (`keeps_in`). Where shared borders of a table meet, the wider one goes on (`join_corners`).
 - `position: relative` takes percentages from the block around it (`shift_of`), or its part of the grid (`Frame.area`). `Frame.known` is the height percentages refer to, -1 when open.
 - A blurred box that goes past the canvas is drawn on a larger one (`paint_wide`), so strips come out as the whole does. Not with a `backdrop-filter`, a spread over 2,000 pixels, or more than four deep.
 - `:defined` is false for elements with a hyphen or an `is`, as there are no scripts.
@@ -210,6 +212,7 @@ Done:
   value of `fill` and `stroke`. Of 1,500 random drawings, some of which were used to fix things, 6 have more than 8 pixels off by over 60 of 255.
 - `tint.blood`: colours of pictures turned into sRGB while unpacking: ICC profiles with curves and a matrix, and `cICP`, `gAMA` and `cHRM` of a PNG, in that order. `Picture.odd` holds what `find_picture` reports about a
   file, such as a second frame. 48 colours in eight RGB profiles are within 1 of 255 of Chromium's. Profiles with tables only and those for ink are reported.
+- `filter`, `clip-path` and `mask` with something from another file or a `data:` URL work on boxes of the page (`open_file`, `close_file` in `drawing.blood`), filters in drawings too; clips and masks there are reported. A `backdrop-filter` goes over what is there, so `opacity()` in it does next to nothing.
 - `stencil.blood`: `<clipPath>`, `<mask>` and `<pattern>`, on parts of a drawing and (the first two) on boxes of the page, and what CSS does to a part of a drawing as a whole:
   `clip-path` with shapes, filter functions, `mix-blend-mode`. `draw_apart` draws an element on a canvas of its own, `Drawing.flat` only its outlines, and with `Drawing.dry` nothing is
   drawn, to see how large a group is. `Drawing.sizes` are the boxes being measured, one per turned group, as in Chromium. `arrow.blood`: markers. All of a page goes over
