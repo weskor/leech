@@ -128,7 +128,7 @@ pub struct GlobalIn { pub kind: u32, pub changes: bool, pub start: Vec<Known> }
 pub struct TableIn { pub kind: u32, pub size: Limits, pub start: Vec<Known> }
 /// `how`: 0 goes in a table at the start, 1 waits to be asked for, 2 only says which functions are pointed at.
 pub struct Elements { pub how: u8, pub table: u32, pub at: Vec<Known>, pub kind: u32, pub items: Vec<Vec<Known>> }
-pub struct Data { pub waits: bool, pub at: Vec<Known>, pub bytes: Vec<u8> }
+pub struct Data { pub waits: bool, pub memory: u32 = 0, pub at: Vec<Known>, pub bytes: Vec<u8> }
 
 /// A function as it is run: where its steps start in `Module.all`, and how many places it needs.
 @derive(Copy)
@@ -328,7 +328,7 @@ pub fn read_module(b: [u8]) -> Module {
             2 => read_imports(mut m, mut r, b),
             3 => { for _ in 0..r.count(b) { let t: u32 = r.type_at(b, A_SIG); if r.why == "" { m.funcs.push(t) } } },
             4 => read_tables(mut m, mut r, b),
-            5 => { for _ in 0..r.count(b) { let l: Limits = r.limits(b, false); m.memories.push(l) }; m.one_memory(mut r) },
+            5 => { for _ in 0..r.count(b) { let l: Limits = r.limits(b, false); m.memories.push(l) }; m.some_memories(mut r) },
             6 => { for _ in 0..r.count(b) { let kind: u32 = r.kind(b); let changes: bool = r.may_change(b); let start: Vec<Known> = m.known(mut r, b, kind); m.globals.push((kind, changes)); m.own_globals.push(GlobalIn { kind, changes, start: move start }) } },
             7 => read_exports(mut m, mut r, b),
             8 => {
@@ -361,7 +361,8 @@ pub fn read_module(b: [u8]) -> Module {
     m
 }
 
-fn Module.one_memory(m: Module, mut r: Bytes) { if m.memories.len() > 1 { r.lacks("more than one memory") } }
+/// There can be so many memories as browsers allow.
+fn Module.some_memories(m: Module, mut r: Bytes) { if m.memories.len() > 100 { r.wrong("more than 100 memories") } }
 /// What goes with a kind of exception.
 fn Bytes.tag(mut r: Bytes, b: [u8], m: Module) -> u32 {
     if r.byte(b) != 0 { r.wrong("a tag of an unknown kind") }
@@ -441,7 +442,7 @@ fn read_imports(mut m: Module, mut r: Bytes, b: [u8]) {
         match what {
             0 => { one.at = r.type_at(b, A_SIG); if r.why == "" { m.funcs.push(one.at); m.outer_funcs += 1 } },
             1 => { one.sort = .Table; one.kind = r.pointer(b); one.size = r.limits(b, true); m.tables.push((one.kind, one.size)) },
-            2 => { one.sort = .Memory; one.size = r.limits(b, false); m.memories.push(one.size); m.one_memory(mut r) },
+            2 => { one.sort = .Memory; one.size = r.limits(b, false); m.memories.push(one.size); m.some_memories(mut r) },
             3 => { one.sort = .Global; one.kind = r.kind(b); one.changes = r.may_change(b); m.globals.push((one.kind, one.changes)); m.outer_globals += 1 },
             4 => { one.sort = .Tag; one.at = r.tag(b, m); m.tags.push(one.at); m.outer_tags += 1 },
             _ => r.wrong("something of an unknown kind is taken from outside"),
@@ -510,13 +511,13 @@ fn read_data(mut m: Module, mut r: Bytes, b: [u8]) {
     for _ in 0..r.count(b) {
         let flag: u32 = r.num(b)
         if flag > 2 { r.wrong("data of an unknown kind"); return }
-        if flag == 2 && r.num(b) != 0 { r.wrong("data for a memory that is not there") }
-        if flag != 1 && r.why == "" && m.memories.len() == 0 { r.wrong("data without a memory") }
-        let at: Vec<Known> = if flag == 1 { [] } else { m.known(mut r, b, if r.why == "" && m.memories[0].long { I64 } else { I32 }) }
+        let k: u32 = if flag == 2 { r.num(b) } else { 0 }
+        if flag != 1 && r.why == "" && k.to_u64() >= m.memories.len() { r.wrong("data without a memory") }
+        let at: Vec<Known> = if flag == 1 { [] } else { m.known(mut r, b, if m.long_memory(k) { I64 } else { I32 }) }
         let n: u64 = r.num(b).to_u64()
         let (from, to): (u64, u64) = r.part(n)
         if r.why != "" { return }
-        m.data.push(Data { waits: flag == 1, at: move at, bytes: b[from..to].to_vec() })
+        m.data.push(Data { waits: flag == 1, memory: k, at: move at, bytes: b[from..to].to_vec() })
     }
 }
 
@@ -603,6 +604,26 @@ fn Module.known_thing(m: Module, mut r: Bytes, b: [u8], mut out: Vec<Known>, mut
     kinds.truncate(from)
     kinds.push(gives)
 }
+/// Whether a type of functions goes as said, with a letter for each value: `t` any reference of the host, `r` one that is no `null`, `a` an array of numbers of 2 bytes that can change, `i` a number.
+/// The last one is what it gives.
+pub fn Module.goes_as(m: Module, t: u32, sign: str) -> bool {
+    let s: view Sig = m.sigs[t.to_u64()]
+    let b: [u8] = sign
+    if s.takes.len() + 1 != b.len || s.gives.len() != 1 || !m.plain(t) { return false }
+    for k in 0..b.len {
+        let kind: u32 = if k < s.takes.len() { s.takes[k] } else { s.gives[0] }
+        let good: bool = match b[k] {
+            116 => kind == REF | NULLS | AN_EXTERN,
+            114 => kind == REF | AN_EXTERN,
+            97 => kind & (REF | NULLS) == REF | NULLS && kind & HEAP >= TYPED && m.plain((kind & HEAP) - TYPED) && m.sigs[((kind & HEAP) - TYPED).to_u64()].form == A_LIST && m.sigs[((kind & HEAP) - TYPED).to_u64()].takes[0] == I16 && m.sigs[((kind & HEAP) - TYPED).to_u64()].changes[0],
+            _ => kind == I32,
+        }
+        if !good { return false }
+    }
+    true
+}
+/// Whether a type was written by itself, is no kind of another one and has none.
+fn Module.plain(m: Module, t: u32) -> bool { let s: view Sig = m.sigs[t.to_u64()]; if s.up != NOTHING || s.open { return false }; for (first, n) in m.groups { if t >= first && t < first + n { return n == 1 } }; false }
 /// What a field is when it is taken out.
 fn full(kind: u32) -> u32 { if kind is I8 | I16 { I32 } else { kind } }
 /// Whether there is a value for it when nobody gives one.

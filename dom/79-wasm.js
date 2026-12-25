@@ -38,8 +38,9 @@ function makeWasm() {
   const sizes = (d, memory) => {
     if (d === null || (typeof d !== 'object' && typeof d !== 'function')) refuse('a description was expected');
     const address = d.address === undefined ? 'i32' : `${d.address}`, far = address === 'i64' || (address !== 'i32' && refuse(`\`${address}\` is no kind of address`));
-    let least = d.initial, top = d.maximum;
+    let least = d.initial;
     if (least !== undefined) least = count(least, '`initial`', far);
+    let top = d.maximum;
     if (top !== undefined) top = count(top, '`maximum`', far);
     const minimum = d.minimum;
     if (minimum !== undefined) { if (least !== undefined) refuse('`initial` and `minimum` cannot both be there'); least = count(minimum, '`minimum`', far); }
@@ -50,19 +51,29 @@ function makeWasm() {
     return [least, top, far];
   };
   const typeOf = v => { const s = `${v}`; return Object.hasOwn(TYPES, s) ? TYPES[s] : refuse(`\`${s}\` is no type of a value`); };
-  const read = (b, only) => { const m = n.wasmRead(b, only); if (typeof m === 'string') throw new CompileError(m); return m; };
+  // What `options` ask for: functions for texts, and texts by their name as they are taken from this module.
+  const asked = o => {
+    if (o === undefined || o === null) return [false, null];
+    if (typeof o !== 'object' && typeof o !== 'function') refuse('the options have to be an object');
+    let list = o.builtins, from = o.importedStringConstants;
+    if (list !== undefined) { if (list === null || (typeof list !== 'object' && typeof list !== 'function') || typeof list[Symbol.iterator] !== 'function') refuse('`builtins` has to be a list'); list = [...list].map(x => `${x}`); if (new Set(list).size < list.length) throw new CompileError('`builtins` has something twice'); } else list = [];
+    return [list.includes('js-string'), from === undefined || from === null ? null : `${from}`];
+  };
+  const read = (b, only, o) => { const m = n.wasmRead(b, only, ...asked(o)); if (typeof m === 'string') throw new CompileError(m); return m; };
   class Module {
-    constructor(bytes) { if (!arguments.length) refuse('a module needs its bytes'); born(Module, this, read(bytes)); }
+    constructor(bytes, options) { if (!arguments.length) refuse('a module needs its bytes'); born(Module, this, read(bytes, false, options)); }
     static exports(m) { const l = n.wasmAbout(idOf(m, Module), true), out = []; for (let i = 0; i < l.length; i += 2) out.push({ name: l[i], kind: KINDS[l[i + 1]] }); return out; }
-    static imports(m) { const l = n.wasmAbout(idOf(m, Module), false), out = []; for (let i = 0; i < l.length; i += 5) out.push({ module: l[i], name: l[i + 1], kind: KINDS[l[i + 2]] }); return out; }
+    static imports(m) { const l = n.wasmAbout(idOf(m, Module), false), out = []; for (let i = 0; i < l.length; i += 5) if (l[i + 2] < 5) out.push({ module: l[i], name: l[i + 1], kind: KINDS[l[i + 2]] }); return out; }
     static customSections(m, name) { const id = idOf(m, Module); if (arguments.length < 2 || name === undefined) refuse('which section?'); return n.wasmCustom(id, `${name}`); }
   }
   const taken = (m, imports) => {
     const id = idOf(m, Module), l = n.wasmAbout(id, false), out = [];
     if (imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))) refuse('what a module takes has to be an object');
-    if (l.length && imports === undefined) refuse('the module takes something from outside');
+    if (imports === undefined && l.some((x, i) => i % 5 === 2 && x < 5)) refuse('the module takes something from outside');
     for (let i = 0; i < l.length; i += 5) {
-      const [from, name, sort, kind, changes] = l.slice(i, i + 5), o = imports[from], where = `\`${name}\` of \`${from}\``;
+      const [from, name, sort, kind, changes] = l.slice(i, i + 5);
+      if (sort > 4) { out.push(sort === 5 ? n.wasmGlobal(kind, false, name) : n.wasmHost(id, i / 5, sort - 100)); continue; }
+      const o = imports[from], where = `\`${name}\` of \`${from}\``;
       if (o === null || (typeof o !== 'object' && typeof o !== 'function')) refuse(`\`${from}\` is no object`);
       const v = o[name];
       if (sort === 0) { if (typeof v !== 'function') throw new LinkError(`${where} is no function`); out.push(n.wasmHost(id, i / 5, v)); }
@@ -113,7 +124,7 @@ function makeWasm() {
     get length() { const id = idOf(this, Table); return back(n.wasmLong(id), n.wasmFar(id)); }
     grow(by, v) { const id = idOf(this, Table); if (!arguments.length) refuse('by how much?'); const far = n.wasmFar(id), old = n.wasmMore(id, count(by, 'the number', far), first(n.wasmKind(id), arguments, 1)); if (old === null) throw new RangeError('the table cannot grow so much'); return back(old, far); }
     get(k) { const id = idOf(this, Table); if (!arguments.length) refuse('which place?'); k = count(k, 'the place', n.wasmFar(id)); if (k >= n.wasmLong(id)) throw new RangeError('that place is outside the table'); return n.wasmGet(id, k); }
-    set(k, v) { const id = idOf(this, Table); if (!arguments.length) refuse('which place?'); k = count(k, 'the place', n.wasmFar(id)); if (k >= n.wasmLong(id)) throw new RangeError('that place is outside the table'); if (!n.wasmPut(id, k, first(n.wasmKind(id), arguments, 1))) throw new RangeError('that place is outside the table'); }
+    set(k, v) { const id = idOf(this, Table); if (!arguments.length) refuse('which place?'); k = count(k, 'the place', n.wasmFar(id)); if (k >= n.wasmLong(id)) throw new RangeError('that place is outside the table'); if (!n.wasmPut(id, k, arguments.length > 1 ? v : first(n.wasmKind(id), arguments, 1))) throw new RangeError('that place is outside the table'); }
   }
   class Global {
     constructor(d, v) {
@@ -160,24 +171,25 @@ function makeWasm() {
   define(Table.prototype.set, 'length', { value: 1 }); define(Table.prototype.grow, 'length', { value: 1 });
   define(Table, 'length', { value: 1 }); define(Global, 'length', { value: 1 }); define(Instance, 'length', { value: 1 }); define(Exception, 'length', { value: 2 });
   const copied = b => { if (!(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b)) refuse('this takes an ArrayBuffer or a view of one'); return b instanceof ArrayBuffer ? b.slice(0) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice(); };
-  const later = async (b, then) => { const c = copied(b); await undefined; return then(new Module(c)); };
-  const flow = async s => {
+  const later = async (b, options, then) => { const c = copied(b); await undefined; return then(new Module(c, options)); };
+  const flow = async (s, options) => {
     const r = await s;
     if (!(r instanceof Response)) refuse('a Response was expected');
     if ((r.headers.get('content-type') ?? '').toLowerCase().trim() !== 'application/wasm') refuse('the file is not of the type `application/wasm`');
     if (!r.ok) refuse(`the file came with status ${r.status}`);
-    return new Module(await r.arrayBuffer());
+    return new Module(await r.arrayBuffer(), options);
   };
   const fits = o => { if (o !== undefined && (o === null || (typeof o !== 'object' && typeof o !== 'function'))) refuse('what a module takes has to be an object'); };
   const pair = (module, imports) => ({ module, instance: new Instance(module, imports) });
   const W = {
-    validate(b) { return typeof n.wasmRead(copied(b), true) !== 'string'; },
-    async compile(b) { return later(b, m => m); },
-    async instantiate(b, imports) { fits(imports); if (b instanceof Module) return new Instance(b, imports); return later(b, m => pair(m, imports)); },
-    async compileStreaming(s) { return flow(s); },
-    async instantiateStreaming(s, imports) { fits(imports); return pair(await flow(s), imports); },
+    validate(b, options) { const c = copied(b), a = asked(options); return typeof n.wasmRead(c, true, ...a) !== 'string'; },
+    async compile(b, options) { return later(b, options, m => m); },
+    async instantiate(b, imports, options) { fits(imports); if (b instanceof Module) return new Instance(b, imports); return later(b, options, m => pair(m, imports)); },
+    async compileStreaming(s, options) { return flow(s, options); },
+    async instantiateStreaming(s, imports, options) { fits(imports); return pair(await flow(s, options), imports); },
   };
-  for (const k of ['instantiate', 'instantiateStreaming']) define(W[k], 'length', { value: 1 });
+  for (const k of ['validate', 'compile', 'compileStreaming', 'instantiate', 'instantiateStreaming']) define(W[k], 'length', { value: 1 });
+  define(Module, 'length', { value: 1 });
   for (const [k, value] of Object.entries({ Module, Instance, Memory, Table, Global, Tag, Exception, CompileError, LinkError, RuntimeError })) define(W, k, { value, writable: true, configurable: true });
   define(W, 'JSTag', { value: JSTag, enumerable: true });
   define(W, Symbol.toStringTag, { value: 'WebAssembly', configurable: true });
