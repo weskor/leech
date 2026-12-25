@@ -46,7 +46,9 @@ function makeMotion() {
     if (one === 0 && out.phase !== 'before' && x === long && t.iterations !== 0) one = 1;
     const nth = out.nth = out.phase === 'after' && t.iterations === Infinity ? Infinity : one === 1 ? Math.floor(far) - 1 : Math.floor(far);
     const turned = t.direction === 'reverse' || (t.direction !== 'normal' && (nth === Infinity ? t.direction === 'alternate-reverse' : (nth + (t.direction === 'alternate-reverse' ? 1 : 0)) % 2 === 1));
-    out.p = n.ease(t.easing, turned ? 1 - one : one, (out.phase === 'before' && !turned) || (out.phase === 'after' && turned));
+    // Steps that would be taken right here were not taken yet.
+    out.left = (out.phase === 'before' && !turned) || (out.phase === 'after' && turned);
+    out.p = n.ease(t.easing, turned ? 1 - one : one, out.left);
     return out;
   }
   const farOf = s => s.effect ? computed(s.effect[S].t, nowOf(s), speed(s) < 0) : { phase: 'idle', p: null, nth: null, active: null, end: 0, long: 0 };
@@ -101,7 +103,7 @@ function makeMotion() {
     for (const l of out.values()) { if (l[0][0] > 0) l.unshift([0, null, e.usual ?? 'linear', 'replace']); if (l.at(-1)[0] < 1) l.push([1, null, 'linear', 'replace']); }
     return e.tracks = out;
   }
-  function steps(e, p, firm, out) {
+  function steps(e, { p, left }, firm, out) {
     const over = j => JOINS.indexOf(j === 'auto' ? e.composite : j);
     for (const [name, l] of tracksOf(e)) {
       let i = 0, t = 0;
@@ -110,7 +112,7 @@ function makeMotion() {
       while (i + 2 < l.length && (l[i + 1][0] <= p || l[i + 1][0] === 0) && l[i + 1][0] < 1) i++;
       const a = l[i], b = l[i + 1];
       t = b[0] === a[0] ? 1 : (p - a[0]) / (b[0] - a[0]);
-      out.push([name, a[1], over(a[3]), b[1], over(b[3]), n.ease(a[2], t, false), firm]);
+      out.push([name, a[1], over(a[3]), b[1], over(b[3]), n.ease(a[2], t, !!left), firm]);
     }
   }
 
@@ -290,9 +292,9 @@ function makeMotion() {
       if (e.code || !e.at.style) bad('it has no `style`', 'NoModificationAllowedError'); if (!e.at.isConnected) wrongState('the element is not on the page');
       for (let x = e.at; x; x = x.parentElement) if (G.getComputedStyle(x).display === 'none') wrongState('the element is not shown');
       // As it is with those below it, and at its end also when it does not stay there.
-      const own = computed({ ...e.t, fill: 'both' }, nowOf(s), speed(s) < 0).p; if (own === null) return;
+      const own = computed({ ...e.t, fill: 'both' }, nowOf(s), speed(s) < 0); if (own.p === null) return;
       const at = spot(e, true), rows = [];
-      for (const x of [...new Set([...at.all, s])].sort(order)) { const p = x === s ? own : farOf(x).p; if (p !== null) steps(x.effect[S], p, rank(x) === 0, rows); if (x === s) break; }
+      for (const x of [...new Set([...at.all, s])].sort(order)) { const f = x === s ? own : farOf(x); if (f.p !== null) steps(x.effect[S], f, rank(x) === 0, rows); if (x === s) break; }
       n.moveSet(e.at, 0, rows); at.sent = null;
       const css = G.getComputedStyle(e.at), all = [...tracksOf(e).keys()].map(k => [k, css.getPropertyValue(k)]);
       send(e.at, 0, at);
@@ -323,7 +325,7 @@ function makeMotion() {
   function send(el, code, at) {
     if (slow) { slow.set(at, [el, code, at]); return; }
     const rows = [];
-    for (const s of [...at.all].sort(order)) { const p = farOf(s).p; if (p !== null) steps(s.effect[S], p, rank(s) === 0, rows); }
+    for (const s of [...at.all].sort(order)) { const f = farOf(s); if (f.p !== null) steps(s.effect[S], f, rank(s) === 0, rows); }
     const key = rows.length ? JSON.stringify(rows) : '';
     if (key === at.sent) return;
     at.sent = key; n.moveSet(el, code, rows.length ? rows : null);
