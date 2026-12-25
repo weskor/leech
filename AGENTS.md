@@ -160,6 +160,12 @@ Done:
   Layout uses only the header; painting unpacks, a JPEG at a half to an eighth where that is enough. Photos
   are turned upright by their EXIF, unless `image-orientation: none` asks otherwise (`find_shot` keeps a second `Picture`). `object-fit`, `object-position`, `background-size`, `-position` and
   `-repeat`, also for gradients. A lost picture leaves its `alt` text.
+- `::first-letter` is looked for in the boxes in it (`first_text`), with all marks beside it and accents on it. `::first-line` is reported.
+- `@supports` (`supports_holds`) answers by what is there; what nobody knows but is written well is false without a report. `supports_loose` is for where a declaration may stand without brackets.
+- Custom properties that need each other in a circle have no value (`open` in `resolve_custom`); names are kept without their escapes.
+- `Picture.told` says which sides an SVG gives itself. One without a shape is laid out as 300 by 150 but drawn as large as its place. `file.svg#name` shows that `<view>` (`show_view`).
+- How wide a flex box wants to be goes by `item_spans`, `stretched` (the height an item will get, for its ratio) and `beside_spans` (columns that wrap). Items start from their size without its limits (`free_height`).
+- The height asked for of a table leaves out its captions, that of its frame has them in it (`captions_high` in `told_height`). Percentages of columns don't count where a cell, grid or flex box sizes itself by the table (`passes_parts`).
 - `source.blood`: which file an `<img>` shows, from `srcset`, `sizes` and `<picture>`, as Chromium chooses with nothing in its cache and one
   pixel of the screen for each of the page. `wanted_pictures` names only that one, so it depends on the window.
 - `scroll.blood`: `position: fixed` and `sticky`. The page is laid out unscrolled; `scroll_to` moves the few boxes that follow the

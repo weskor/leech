@@ -481,11 +481,14 @@ priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<u32>, move kids:
     }
     if blocks { kids = take_out(mut f, id, kids) }
     if boxes || blocks { kids = wrap_runs(mut f, id, kids, boxes) }
+    // They are drawn in this order too.
+    if boxes { for k in kids { if f.look(k).order != 0 { kids = by_order(f, kids); break } } }
     if in_columns(f, id) && blocks { kids = part_by_spans(mut f, id, kids) }
     f.frames[id.to_u64()].kids = move kids
     for side in 0..2 { if trims(f, id, side) { hand_trim(mut f, id, side) } }
     if is_table(f, id) { ready_table(d, mut f, id) }
-    if node != 0 && node != NO_NODE && f.frames[id.to_u64()].what != .Inline && f.css.speaks_of(d, node, "first-letter", container) { split_first(d, mut f, id, container) }
+    if node != 0 && node != NO_NODE && !boxes && f.frames[id.to_u64()].what != .Inline && f.css.speaks_of(d, node, "first-letter", container) { split_first(d, mut f, id, container) }
+    if node != 0 && node != NO_NODE && !boxes && f.frames[id.to_u64()].what != .Inline && f.css.speaks_of(d, node, "first-line", container) { f.css.say(d.nodes[node.to_u64()].line, "`::first-line` is not supported") }
 }
 
 priv fn breaks_line(f: Flow, k: u32) -> bool { f.frames[k.to_u64()].what == .Block && !f.frames[k.to_u64()].out && !floats(f, k) }
@@ -673,15 +676,32 @@ priv fn inline_reach(f: Flow, id: u32) -> (f64, f64) {
     (if trims(f, id, 0) { c } else { a }, if trims(f, id, 1) { e } else { b })
 }
 
+const PAST_TEXT: u32 = 0xFFFF_FFFE
+
+/// The text that the first letter of a block is in, also when that is in a box in it: `NO_NODE` when there is nothing to see, `PAST_TEXT` when something else comes first.
+priv fn first_text(f: Flow, id: u32) -> u32 {
+    for i in 0..f.frames[id.to_u64()].kids.len() {
+        let k: u32 = f.frames[id.to_u64()].kids[i]
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.out || floats(f, k) { continue }
+        if one.what == .Text { if blank(one.text) { continue }; return k }
+        if one.what == .Inline || one.what == .Block && f.look(k).display is "block" | "list-item" | "flow-root" { let got: u32 = first_text(f, k); if got == NO_NODE && one.what == .Inline { continue }; return got }
+        return PAST_TEXT
+    }
+    NO_NODE
+}
+
 /// Puts the first letter in a box of its own, with the marks around it.
 priv fn split_first(d: Dom, mut f: Flow, id: u32, container: Option<u32>) {
     let me: u64 = id.to_u64()
     let node: u32 = f.frames[me].node
+    let t: u32 = first_text(f, id)
+    if t >= PAST_TEXT { return }
+    // The box around that text is where the letter hangs, and what it inherits from.
+    let home: u32 = f.frames[t.to_u64()].up
     let at: u64 = 0
-    while at < f.frames[me].kids.len() { let k: view Frame = f.frames[f.frames[me].kids[at].to_u64()]; if k.what != .Text || !blank(k.text) { break }; at += 1 }
-    if at == f.frames[me].kids.len() { return }
-    let t: u32 = f.frames[me].kids[at]
-    if f.frames[t.to_u64()].what != .Text { f.css.say(d.nodes[node.to_u64()].line, "`::first-letter` only works on text that is directly in the element"); return }
+    while at < f.frames[home.to_u64()].kids.len() && f.frames[home.to_u64()].kids[at] != t { at += 1 }
+    if at == f.frames[home.to_u64()].kids.len() { return }
     let letter: str = ""
     let rest: str = ""
     let seen: bool = false
@@ -690,27 +710,29 @@ priv fn split_first(d: Dom, mut f: Flow, id: u32, container: Option<u32>) {
         let ch: std.text.Char = std.text.Char(c)
         let white: bool = c == ' ' || c == '\t' || c == '\n' || c == '\r'
         if !seen && letter == "" && white { continue }
-        let mark: bool = c == '"' || c == '\'' || c == '(' || c == '[' || (c >= 0x2018 && c <= 0x201F) || c == 0xAB || c == 0xBB
-        if done || white || (seen && !mark) { done = true; rest.push_char(ch); continue }
+        let kind: u32 = leech.js.letter_kind(c)
+        let mark: bool = kind >= 13 && kind <= 17
+        // Accents belong to the letter before them.
+        if done || white || (seen && !mark && !(kind >= 5 && kind <= 7)) { done = true; rest.push_char(ch); continue }
         letter.push_char(ch)
         if !mark { seen = true }
     }
-    let own_style: u64 = f.frames[id.to_u64()].style.to_u64()
+    let own_style: u64 = f.frames[home.to_u64()].style.to_u64()
     let s: Style = f.css.style(d, node, "first-letter", .Some(f.styles[own_style]), container)
     let raised: bool = s.initial[0] > 0.0
     if raised { raise_letter(mut f, id, mut s) }
     let floats: bool = s.float != "none"
     let own: u32 = add_style(mut f, move s)
-    let made: u32 = add_frame(mut f, NO_NODE, if floats { .Block } else { .Inline }, own, id)
+    let made: u32 = add_frame(mut f, NO_NODE, if floats { .Block } else { .Inline }, own, home)
     let text: u32 = add_frame(mut f, NO_NODE, .Text, own, made)
     f.frames[text.to_u64()].text = move letter
     f.frames[made.to_u64()].kids = [text]
     if raised { trim_letter(d, mut f, made, id) }
     f.frames[t.to_u64()].text = move rest
-    let kids: Vec<u32> = f.frames[me].kids[..at].to_vec()
+    let kids: Vec<u32> = f.frames[home.to_u64()].kids[..at].to_vec()
     kids.push(made)
-    for k in at..f.frames[me].kids.len() { kids.push(f.frames[me].kids[k]) }
-    f.frames[me].kids = move kids
+    for k in at..f.frames[home.to_u64()].kids.len() { kids.push(f.frames[home.to_u64()].kids[k]) }
+    f.frames[home.to_u64()].kids = move kids
 }
 
 /// Beside blocks, and in flex and grid, runs of text get a block of their own.
@@ -1387,7 +1409,8 @@ priv fn shaped_width(f: Flow, id: u32, cw: f64, ch: Option<f64>) -> (Option<f64>
     let e: Edges = edges(s, cw)
     let lo: f64 = match px_of(s.min_height, ch) { .Some(h) => wide_of(f, id, cw, outer(s, h, e.t + e.b)), .None => 0.0 }
     let hi: f64 = match px_of(s.max_height, ch) { .Some(h) => wide_of(f, id, cw, outer(s, h, e.t + e.b)), .None => HUGE }
-    (match px_of(s.height, ch) { .Some(h) => .Some(within(wide_of(f, id, cw, outer(s, h, e.t + e.b)), lo, hi)), .None => .None }, lo, hi)
+    let high: Option<f64> = match px_of(s.height, ch) { .Some(h) => .Some(outer(s, h, e.t + e.b)), .None => stretched(f, id) }
+    (match high { .Some(h) => .Some(within(wide_of(f, id, cw, h), lo, hi)), .None => .None }, lo, hi)
 }
 
 /// The width that goes with a height of `h`.
@@ -1416,6 +1439,12 @@ priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Opt
 @inline(never)
 priv fn told_height(d: Dom, mut f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Option<f64>, Room) {
     let (want, room): (Option<f64>, Room) = asked_height(f, id, w, cw, ch)
+    if is_table(f, id) && (want is .Some(_) || room.hi < HUGE) {
+        let more: f64 = captions_high(d, mut f, id, w)
+        if want is .Some(v) { want = .Some(v + more) }
+        room.lo += more
+        if room.hi < HUGE { room.hi += more }
+    }
     let (lo, hi): (bool, bool) = (f.look(id).min_height is .MaxContent | .MinContent | .FitContent, f.look(id).max_height is .MaxContent | .MinContent | .FitContent)
     if !lo && !hi { return (want, room) }
     // Its floats are not to stand among the others yet.
@@ -1610,7 +1639,7 @@ priv fn own_spans(d: Dom, mut f: Flow, id: u32) -> Option<(f64, f64)> {
         if f.frames[i].replaced && f.frames[i].control == "" && asks_part(f.look(id).max_width) { lo = side }
         return .Some((lo, hi))
     }
-    if f.frames[i].replaced { hi = open_width(d, f, id, 0.0, height_inside(f, f.frames[i].up), .None, if is_length(f.look(id).width) { 300.0 + side } else { side }); lo = hi; if may_vanish(f, id) { lo = side }; return .Some((lo, hi)) }
+    if f.frames[i].replaced { hi = open_width(d, f, id, 0.0, height_inside(f, f.frames[i].up), if f.frames[i].control == "" { stretched(f, id) } else { .None }, if is_length(f.look(id).width) { 300.0 + side } else { side }); lo = hi; if may_vanish(f, id) { lo = side }; return .Some((lo, hi)) }
     if alone(f.look(id)) { lo = side + f.look(id).intrinsic[0]; return .Some((lo, lo)) }
     .None
 }
@@ -1657,7 +1686,7 @@ priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 @inline(never)
 priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if holds_text(f, id) { return text_spans(d, mut f, id) }
-    if is_table(f, id) { return table_spans(d, mut f, id) }
+    if is_table(f, id) { return table_spans(d, mut f, id, !passes_parts(f, id)) }
     if is_grid(f.look(id).display) { return grid_spans(d, mut f, id) }
     if f.look(id).display is "flex" | "inline-flex" {
         if f.look(id).direction.starts_with("row") { return row_spans(d, mut f, id) }
@@ -1758,7 +1787,8 @@ priv fn row_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     for n in 0..f.frames[id.to_u64()].kids.len() {
         let k: u32 = f.frames[id.to_u64()].kids[n]
         if f.frames[k.to_u64()].out { continue }
-        let (a, b): (f64, f64) = item_spans(f, k, outer_spans(d, mut f, k))
+        let own: (f64, f64) = outer_spans(d, mut f, k)
+        let (a, b): (f64, f64) = item_spans(d, mut f, k, own)
         let gap: f64 = if many { px_or(f.look(id).gap[1], 0.0, 0.0) } else { 0.0 }
         hi += b + gap
         lo = if f.look(id).flex_wrap != "nowrap" { std.f64.max(lo, a) } else { lo + a + gap }
@@ -1769,14 +1799,31 @@ priv fn row_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 
 /// An item that cannot grow is no wider than its basis, and one that cannot shrink no narrower.
 @inline(never)
-priv fn item_spans(f: Flow, k: u32, got: (f64, f64)) -> (f64, f64) {
+priv fn item_spans(d: Dom, mut f: Flow, k: u32, got: (f64, f64)) -> (f64, f64) {
     let (a, b): (f64, f64) = got
     let .Some(v) = px_of(f.look(k).basis, .None) else { return got }
     let e: Edges = edges(f.look(k), 0.0)
     let basis: f64 = outer(f.look(k), v, e.l + e.r) + e.ml + e.mr
-    if f.look(k).grow == 0.0 { b = std.f64.min(b, basis) }
-    if f.look(k).shrink == 0.0 { b = std.f64.max(b, basis) }
-    (a, std.f64.max(a, b))
+    let (lo, hi) = limits_of(d, mut f, k, 0.0, .None)
+    let least: f64 = if f.look(k).min_width == .Auto && f.look(k).overflow[0] is "visible" | "clip" { a } else { lo + e.ml + e.mr }
+    let most: f64 = hi + e.ml + e.mr
+    if f.look(k).grow == 0.0 { a = std.f64.min(a, basis); b = std.f64.min(b, basis) }
+    if f.look(k).shrink == 0.0 { a = std.f64.max(a, basis); b = std.f64.max(b, basis) }
+    a = within(a, least, most)
+    (a, std.f64.max(a, within(b, least, most)))
+}
+
+/// How high an item of one row of a flex box with a known height is, where it reaches from top to bottom.
+priv fn stretched(f: Flow, id: u32) -> Option<f64> {
+    let up: u32 = f.frames[id.to_u64()].up
+    if up == NO_NODE || f.look(id).height != .Auto || f.frames[id.to_u64()].out { return .None }
+    let s: view Style = f.look(up)
+    if !(s.display is "flex" | "inline-flex") || !s.direction.starts_with("row") || s.flex_wrap != "nowrap" { return .None }
+    let own: view Style = f.look(id)
+    if !((if own.align_self == "auto" { s.align_items.clone() } else { own.align_self.clone() }) is "stretch" | "normal") || own.margin[0] == .Auto || own.margin[2] == .Auto { return .None }
+    let .Some(h) = height_inside(f, up) else { return .None }
+    let e: Edges = edges(own, 0.0)
+    .Some(std.f64.max(h - e.mt - e.mb, e.t + e.b))
 }
 
 /// Columns stand beside each other where the height is limited.
@@ -1786,8 +1833,10 @@ priv fn beside_spans(d: Dom, mut f: Flow, id: u32) -> Option<(f64, f64)> {
     let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
     let s: view Style = f.look(id)
     let e: Edges = edges(s, 0.0)
-    let most: f64 = std.f64.min(px_or(s.height, -1.0, HUGE), px_or(s.max_height, -1.0, HUGE))
+    let base: Option<f64> = if f.frames[id.to_u64()].up == NO_NODE { .None } else { height_inside(f, f.frames[id.to_u64()].up) }
+    let most: f64 = std.f64.min(match px_of(s.height, base) { .Some(v) => v, .None => HUGE }, match px_of(s.max_height, base) { .Some(v) => v, .None => HUGE })
     if s.sizing == "border-box" { most -= e.t + e.b }
+    if stretched(f, id) is .Some(v) { most = std.f64.min(most, v - e.t - e.b) }
     if most >= 0.0 && most < HUGE / 2.0 {
         let gap: f64 = px_or(s.gap[0], 0.0, 0.0)
         let across: f64 = px_or(s.gap[1], 0.0, 0.0)
@@ -1799,7 +1848,7 @@ priv fn beside_spans(d: Dom, mut f: Flow, id: u32) -> Option<(f64, f64)> {
             let m: Edges = edges(f.look(k), 0.0)
             let (want, room) = asked_height(f, k, b - m.ml - m.mr, 0.0, .None)
             let told: Flowed = lay(d, mut f, k, b - m.ml - m.mr, want, room)
-            let h: f64 = told.h + m.mt + m.mb
+            let h: f64 = (match px_of(f.look(k).basis, .Some(most)) { .Some(v) => within(outer(f.look(k), v, m.t + m.b), room.lo, room.hi), .None => told.h }) + m.mt + m.mb
             if high >= 0.0 && high + gap + h > most + HAIR { hi += wide + across; wide = 0.0; high = -gap }
             high += gap + h
             wide = std.f64.max(wide, b)
@@ -1874,7 +1923,12 @@ priv fn give_height(mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
 
 /// As wide as the content, but no wider than the room there is.
 @inline(never)
-priv fn fit(d: Dom, mut f: Flow, id: u32, room: f64, cw: f64) -> f64 { let (lo, hi) = spans_in(d, mut f, id, cw); std.f64.min(std.f64.max(lo, room), hi) }
+priv fn fit(d: Dom, mut f: Flow, id: u32, room: f64, cw: f64) -> f64 {
+    let (lo, hi) = spans_in(d, mut f, id, cw)
+    // Once it is laid out by itself, percentages of the columns of a table count again.
+    if is_table(f, id) && passes_parts(f, id) { let e: Edges = edges(f.look(id), cw); let (_, all) = table_spans(d, mut f, id, true); hi = std.f64.max(hi, all + e.l + e.r) }
+    std.f64.min(std.f64.max(lo, room), hi)
+}
 
 // ── layout ──────────────────────────────────────────────────────────────────────────────────
 
@@ -2311,6 +2365,7 @@ priv fn leans_on_height(mut f: Flow, id: u32) -> bool {
             if found { break }
             let s: view Style = f.look(k)
             for v in [s.height, s.min_height, s.max_height] { if asks_part(v) { found = true } }
+            if s.position == "relative" && (asks_part(s.inset[0]) || asks_part(s.inset[2])) { found = true }
             // In a column, a basis other than the content only counts once there is a height to share.
             if is_length(s.basis) && shows is "flex" | "inline-flex" { found = true }
             // Items pass the height on, and an inline box stands in the lines of this one.
@@ -3352,6 +3407,15 @@ priv fn align_of(f: Flow, id: u32, k: u32) -> str {
 /// What is asked for, without `safe` or `unsafe` before it.
 priv fn bare_place(v: str) -> str { if v.starts_with("safe ") { v[5..v.len()].clone() } else if v.starts_with("unsafe ") { v[7..v.len()].clone() } else { v.clone() } }
 
+/// The height a style asks for without its limits, for an item `w` wide of a flex box that goes down.
+@inline(never)
+priv fn free_height(d: Dom, mut f: Flow, k: u32, w: f64, cw: f64, ch: Option<f64>) -> Option<f64> {
+    let e: Edges = edges(f.look(k), cw)
+    let s: view Style = f.look(k)
+    if px_of(s.height, ch) is .Some(v) { return .Some(outer(s, s.summed(3, v, ch ?? 0.0), e.t + e.b) + (if is_table(f, k) { captions_high(d, mut f, k, w) } else { 0.0 })) }
+    if s.ratio > 0.0 { .Some(if s.sizing == "border-box" { w / s.ratio } else { (w - e.l - e.r) / s.ratio + e.t + e.b }) } else { .None }
+}
+
 /// The room left over for `k`, or none where there is too little and it asks to be `safe`: then it starts where it would. `k` is an item of `id`, across when `down` is not set.
 @inline(never)
 priv fn safely(f: Flow, id: u32, k: u32, down: bool, free: f64) -> f64 {
@@ -3361,10 +3425,10 @@ priv fn safely(f: Flow, id: u32, k: u32, down: bool, free: f64) -> f64 {
     if v.starts_with("safe ") { 0.0 } else { free }
 }
 
-/// Kids by their `order`, and those with the same one as they are written.
+/// Kids by their `order`, and those with the same one as they are written. What is out of the flow has none.
 @inline(never)
 priv fn by_order(f: Flow, ids: Vec<u32>) -> Vec<u32> {
-    let keyed: Vec<(i64, u64)> = [(f.look(ids[n]).order, n) for n in 0..ids.len()]
+    let keyed: Vec<(i64, u64)> = [(if f.frames[ids[n].to_u64()].out { 0 } else { f.look(ids[n]).order }, n) for n in 0..ids.len()]
     keyed.sort_by { (a: (i64, u64), b: (i64, u64)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
     [ids[k.1] for k in keyed.view_of()]
 }
@@ -3432,9 +3496,6 @@ priv fn flex_begin(f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>) -> Vec<
     let ids: Vec<u32> = []
     let outs: Vec<u32> = []
     for k in f.frames[id.to_u64()].kids { if f.frames[k.to_u64()].out { outs.push(k) } else { ids.push(k) } }
-    let ordered: bool = true
-    for k in 1..std.num.max(ids.len(), 1) { if f.look(ids[k]).order < f.look(ids[k - 1]).order { ordered = false } }
-    if !ordered { ids = by_order(f, ids) }
     [FlexWork {
         e, cw, ch, row, flip: f.look(id).direction.ends_with("reverse"), wraps: f.look(id).flex_wrap != "nowrap", back: f.look(id).flex_wrap == "wrap-reverse", known_h,
         gap: px_or(f.look(id).gap[if row { 1u64 } else { 0u64 }], if row { cw } else { known_h ?? 0.0 }, 0.0),
@@ -3644,12 +3705,14 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
     if row {
         // A picture gets its width from the height it is stretched to, and does not shrink below what its height gives.
         let tall: Option<f64> = if stretch && !wraps && ch is .Some(h) { .Some(h - m.mt - m.mb) } else { .None }
-        let open: f64 = if replaced { within(open_width(d, f, k, cw, ch, tall, cw), lo_w, hi_w) } else { 0.0 }
+        let room: f64 = cw - m.ml - m.mr
+        // Limits along the direction do not count for where it starts from.
+        let open: f64 = if replaced { open_width(d, f, k, cw, ch, tall, room) } else { 0.0 }
         let asks: bool = px_of(f.look(k).width, .Some(cw)) is .Some(_)
-        let own: Option<f64> = if replaced { .Some(if asks { picture_width(d, f, k, cw, ch, cw) } else { open }) } else { asked_width(d, mut f, k, cw, ch) }
+        let own: Option<f64> = if replaced { .Some(if asks { outer(f.look(k), px_or(f.look(k).width, cw, 0.0), extra) } else { open }) } else { asked_width(d, mut f, k, cw, ch) }
         if own is .None && keeps_shape(f, k) && tall is .Some(h) { own = .Some(wide_of(f, k, cw, h)) }
         let (least, most) = spans_in(d, mut f, k, cw)
-        if replaced { least = if f.frames[k.to_u64()].control is "text" | "select" && may_vanish(f, k) { extra } else { open } }
+        if replaced { least = if f.frames[k.to_u64()].control is "text" | "select" && may_vanish(f, k) { extra } else { within(open, lo_w, hi_w) } }
         // An item shrinks to what is in it, also when it asks for a width.
         else if shows && !alone(f.look(k)) && f.look(k).width != .Auto { let (a, _) = inner_spans(d, mut f, k); least = a + m.l + m.r }
         if f.look(k).sums.len() > 0 && !replaced {
@@ -3686,7 +3749,7 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
     let (want, room) = told_height(d, mut f, k, w, cw, ch)
     out.hi = room.hi
     let fixed: Option<f64> = match basis {
-        .Auto => want,
+        .Auto => free_height(d, mut f, k, w, cw, ch),
         // `flex: 1` in a column that is as high as its content: the item's own height counts.
         .Bound { .. } | .Bent { .. } => if ch is .None { .None } else { .Some(outer(f.look(k), px_or(basis, ch ?? 0.0, 0.0), extra)) },
         .Len { px, pct } => if ch is .None && (pct != 0.0 || (px == 0.0 && !f.look(k).from_none)) { .None } else { .Some(outer(f.look(k), px_or(basis, ch ?? 0.0, 0.0), extra)) },
