@@ -67,6 +67,7 @@ priv fn draw_label(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u3
     let t: svg.Transform = all.tf
     let scale: f64 = std.f64.sqrt((t.a * t.a + t.b * t.b + t.c * t.c + t.d * t.d) / 2.0)
     let l: Label = set_label(d, mut f, node, s, if scale > 0.0 && scale.is_finite() { scale } else { 1.0 }, reach)
+    if has_own_color(f, all, l) { f.css.say(d.nodes[node.to_u64()].line, "`text-decoration-color` does nothing inside an SVG; the line is painted like the letters") }
     if f.fonts.len() > 0 {
         let layers: u64 = all.under.len()
         if s.opacity < 1.0 { let _ = start_layer(mut f, mut art, mut all, d.nodes[node.to_u64()].line, s.opacity, .None) }
@@ -107,7 +108,6 @@ priv fn open_span(d: Dom, mut f: Flow, mut l: Label, node: u32, move s: Style, u
     else { for (name, whole) in [("x", reach[0]), ("y", reach[1]), ("dx", reach[0]), ("dy", reach[1]), ("rotate", 1.0)] { lists.push(numbers(n, name, whole, s.text.size)) } }
     if road { for _ in 0..5 { lists.push([]) } }
     if n.attr("writing-mode") is .Some(v) { if v.starts_with("vertical") || v.starts_with("tb") { f.css.say(n.line, "`writing-mode: $v` is not supported") } }
-    if s.decoration != "none" { f.css.say(n.line, "`text-decoration` inside an SVG is not drawn") }
     let one: Span = Span { node, frame: 0, up, from: l.row.steps.len(), lists: move lists }
     if n.attr("textLength") is .Some(_) {
         let v: f64 = far(n, "textLength", reach[0], -1.0)
@@ -505,12 +505,174 @@ priv fn ink_label(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, l: Label,
     }
     let i: u64 = 0
     let path: svg.PathBuf = svg.path_buf_new(256)
+    let marks: Marks = Marks {}
+    if is_marked(f, all, l) { join_puts(l, mut marks); ink_lines(d, mut f, mut art, mut all, l, mut marks, reach, over, false) }
     while i < l.puts.len() {
         let (span, wide): (u64, f64) = (l.puts[i].span, l.puts[i].wide)
         path.clear()
         while i < l.puts.len() && l.puts[i].span == span && l.puts[i].wide == wide { add_letter(f, all.tf, l.puts[i], mut path); i += 1 }
         let s: Style = f.look(l.spans[span].frame).to_owned()
         ink_shape(d, mut f, mut art, mut all, d.nodes[l.spans[span].node.to_u64()], s, path, reach, .Some(over), l.spans[span].thin, wide)
+    }
+    if marks.runs.len() > 0 { ink_lines(d, mut f, mut art, mut all, l, mut marks, reach, over, true) }
+}
+
+/// The letters that have one line of `text-decoration` in one go, by their place in `Label.puts`, and which bands of letters are known.
+priv struct Marks { priv runs: Vec<(u64, u64)> = [], priv bands: Map<Band, (f64, f64)> = Map.new() }
+
+/// Whether some of the text has a line under, over or through it.
+priv fn is_marked(f: Flow, all: Drawing, l: Label) -> bool {
+    for s in all.styles { if s.decoration != "none" { return true } }
+    for one in l.spans { if f.look(one.frame).decoration != "none" { return true } }
+    false
+}
+
+/// Whether a line asks for a colour of its own.
+priv fn has_own_color(f: Flow, all: Drawing, l: Label) -> bool {
+    for s in all.styles { if s.decoration != "none" && !(s.decoration_color is .Auto) { return true } }
+    for one in l.spans { let s: view Style = f.look(one.frame); if s.decoration != "none" && !(s.decoration_color is .Auto) { return true } }
+    false
+}
+
+/// Letters that follow each other without room between them, on the same height. A turned one stands alone.
+@inline(never)
+priv fn join_puts(l: Label, mut out: Marks) {
+    let i: u64 = 0
+    while i < l.puts.len() {
+        let a: Put = l.puts[i]
+        let to: u64 = i + 1
+        while to < l.puts.len() {
+            let (b, was): (Put, Put) = (l.puts[to], l.puts[to - 1])
+            let near: bool = (b.x - was.x - was.cell.w * was.wide).abs() < 0.01 || (was.x - b.x - b.cell.w * b.wide).abs() < 0.01
+            if a.on || b.on || a.turn != 0.0 || b.turn != 0.0 || a.cell.frame != b.cell.frame || a.span != b.span || a.y != b.y || a.wide != b.wide || (!near && !b.cell.tied) { break }
+            to += 1
+        }
+        out.runs.push((i, to))
+        i = to
+    }
+}
+
+/// Draws the lines of `text-decoration`. As in Chromium they are painted like the letters of the nearest element that has any, and
+/// `text-decoration-color` does nothing.
+@inline(never)
+priv fn ink_lines(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, l: Label, mut marks: Marks, reach: [f64; 2], over: svg.BBox, through: bool) {
+    let spent: u64 = 0
+    for n in 0..marks.runs.len() {
+        let (from, to): (u64, u64) = marks.runs[n]
+        let span: u64 = l.puts[from].span
+        // From the outside in: the elements around the text, then those in it.
+        let around: Vec<(Style, u32)> = [(s.clone(), l.spans[0].node) for s in all.styles if s.decoration != "none"]
+        let path: Vec<u64> = [span]
+        while path[path.len() - 1] != l.spans[path[path.len() - 1]].up && path.len() < 1000 { path.push(l.spans[path[path.len() - 1]].up) }
+        for k in 0..path.len() { let one: view Span = l.spans[path[path.len() - 1 - k]]; if f.look(one.frame).decoration != "none" { around.push((f.look(one.frame).to_owned(), one.node)) } }
+        if around.len() == 0 { continue }
+        // Many lines on every letter count as shapes.
+        spent += around.len()
+        if spent / 20 >= f.css.shapes_left { f.css.shapes_left = 0; return }
+        f.css.shapes_left -= spent / 20
+        spent %= 20
+        // In a drawing a line goes by the size of the letters it is at, not by that of the element that asks for it.
+        let size: f64 = f.look(l.puts[from].cell.frame).text.size
+        for z in 0..around.len() { around[z].0.text.size = size }
+        let (paint, node): (Style, u32) = around[around.len() - 1].clone()
+        // Each by itself: in one outline two that lie over each other could leave a hole.
+        for t in around.view_of() {
+            let (s, _): (Style, u32) = t.clone()
+            for kind in split_top(s.decoration, ' ') {
+                if (kind == "line-through") != through { continue }
+                let ink: svg.PathBuf = svg.path_buf_new(16)
+                add_marks(f, all.tf, l, from, to, s, kind, mut marks.bands, mut ink)
+                ink_shape(d, mut f, mut art, mut all, d.nodes[node.to_u64()], paint, ink, reach, .Some(over), l.spans[span].thin, 1.0)
+            }
+        }
+    }
+}
+
+/// Adds the line of kind `kind` that style `s` gives the letters `from` to `to`. It is worked out in the pixels it is drawn in.
+@inline(never)
+priv fn add_marks(f: Flow, tf: svg.Transform, l: Label, from: u64, to: u64, s: Style, kind: str, mut bands: Map<Band, (f64, f64)>, mut out: svg.PathBuf) {
+    let k: f64 = l.scale
+    let first: Put = l.puts[from]
+    let (lo, hi): (f64, f64) = (1e300, -1e300)
+    for i in from..to { if l.puts[i].x < lo { lo = l.puts[i].x; first = l.puts[i] }; hi = std.f64.max(hi, l.puts[i].x + l.puts[i].cell.w * first.wide) }
+    let wide: f64 = (if first.on { first.cell.w } else { (hi - lo) / first.wide }) * k
+    if !(wide > 0.0) || wide > 1e6 || first.wide <= 0.0 { return }
+    let cells: Vec<Cell> = []
+    for i in from..to { let p: Put = l.puts[i]; cells.push(Cell { x: if first.on { 0.0 } else { (p.x - lo) / first.wide * k }, w: p.cell.w * k, dx: p.cell.dx * k, dy: p.cell.dy * k, ..p.cell }) }
+    let size: f64 = s.text.size * k
+    let raw: f64 = std.f64.max(1.0, if px_of(s.decoration_width, .Some(s.text.size)) is .Some(w) { std.f64.round(w * k) } else { size / 10.0 })
+    // Unlike on a page, lines in a drawing are not made of whole pixels.
+    let thick: f64 = raw
+    let (above, below, _): (f64, f64, f64) = font_box(f, first.cell.font, size)
+    let big: Style = s.clone()
+    big.underline_offset = match px_of(s.underline_offset, .Some(s.text.size)) { .Some(v) => .Len { px: v * k, pct: 0.0 }, .None => .Auto }
+    let line: svg.PathBuf = svg.path_buf_new(16)
+    let .Some(y) = line_top(big, kind, 0.0, raw, std.f64.round(above), below) else { return }
+    if kind == "line-through" { y = -std.f64.round(above) / 3.0 - raw / 2.0 }
+    let next: f64 = if kind == "overline" { -thick - 1.0 } else { thick + 1.0 }
+    let high: f64 = match s.decoration_style { "double" => thick * 2.0 + 1.0, "wavy" => thick * 3.0 + 1.0, _ => thick }
+    let gaps: Vec<(f64, f64)> = []
+    if kind == "underline" && !s.text.through { crossed(mut bands, k, f, cells, LineBox { from: 0, to: cells.len(), x: 0.0, y: 0.0, w: wide, h: 0.0, base: 0.0 }, 0.0, 0.0, y, high, thick, 0.0, wide, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+    gaps.push((wide + 1e6, wide + 1e6))
+    let at: f64 = 0.0
+    for g in gaps.view_of() {
+        let (stop, on): (f64, f64) = g
+        let end: f64 = std.f64.min(stop, wide)
+        if end > at { mark_piece(mut line, s.decoration_style, at, end, wide, y, thick, if kind == "line-through" && s.decoration_style != "double" { 0.0 } else { next }) }
+        at = std.f64.max(at, on)
+    }
+    let seat: svg.Transform = seat_of(first)
+    if first.turn == 0.0 && !first.on && tf.b == 0.0 && tf.c == 0.0 && tf.d != 0.0 { seat.f = (std.f64.round(tf.apply(first.x, first.y).y) - tf.f) / tf.d }
+    bend(mut line, 0, svg.tf_mul(seat, svg.tf_scale(1.0 / k, 1.0 / k)))
+    for m in line.cmds { out.cmds.push(m) }
+}
+
+/// The part between `from` and `to` of a line that is `wide` as a whole.
+priv fn mark_piece(mut out: svg.PathBuf, look: str, from: f64, to: f64, wide: f64, y: f64, thick: f64, next: f64) {
+    if look is "solid" | "double" {
+        add_box(mut out, Rect { x: from, y, w: to - from, h: thick }, Corners {})
+        if look == "double" { add_box(mut out, Rect { x: from, y: y + next, w: to - from, h: thick }, Corners {}) }
+        return
+    }
+    if look != "wavy" {
+        // The dashes of the whole, each cut off where this part ends.
+        let (dash, step): (f64, f64) = dash_steps(look == "dotted", wide, thick)
+        let n: f64 = std.f64.max(0.0, std.f64.floor((from - dash) / step))
+        while n * step < to && n < 20_000.0 {
+            let (a, b): (f64, f64) = (std.f64.max(from, n * step), std.f64.min(std.f64.min(to, wide), n * step + dash))
+            let round: f64 = if look == "dotted" && thick > 3.0 && b - a >= dash - 1e-6 { thick / 2.0 } else { 0.0 }
+            if b > a { add_box(mut out, Rect { x: a, y, w: b - a, h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] }) }
+            n += 1.0
+        }
+        return
+    }
+    let (step, tall): (f64, f64) = (0.5 + std.f64.round(2.0 * thick + 0.5), 0.5 + std.f64.round(3.0 * thick + 0.5))
+    let mid: f64 = y + next + 0.5
+    let line: svg.PathBuf = svg.path_buf_new(64)
+    let started: bool = false
+    // It goes on past both ends, and is cut off straight there.
+    let n: f64 = std.f64.floor((from - thick) / (2.0 * step))
+    while n * 2.0 * step < to + thick && n < 20_000.0 {
+        for i in 0..=12 {
+            let t: f64 = i.to_f64() / 12.0
+            let x: f64 = n * 2.0 * step + 2.0 * step * (1.5 * t * (1.0 - t) + t * t * t)
+            if x < from - thick - step / 2.0 || x > to + thick + step / 2.0 { continue }
+            let h: f64 = mid + 3.0 * t * (1.0 - t) * (1.0 - 2.0 * t) * tall
+            if started { line.line_to(x, h) } else { line.move_to(x, h); started = true }
+        }
+        n += 1.0
+    }
+    let sc: svg.StrokeScratch = svg.stroke_scratch_new()
+    let wave: svg.PathBuf = svg.path_buf_new(64)
+    svg.expand_stroke(line, svg.StrokeStyle { width: thick, cap: .Butt, join: .Miter, miter_limit: 4.0 }, 0.1, mut sc, mut wave)
+    for m in wave.cmds {
+        out.cmds.push(match m {
+            .Move { x, y } => .Move { x: std.f64.clamp(x, from, to), y },
+            .Line { x, y } => .Line { x: std.f64.clamp(x, from, to), y },
+            .Quad { cx, cy, x, y } => .Quad { cx: std.f64.clamp(cx, from, to), cy, x: std.f64.clamp(x, from, to), y },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => .Cubic { c1x: std.f64.clamp(c1x, from, to), c1y, c2x: std.f64.clamp(c2x, from, to), c2y, x: std.f64.clamp(x, from, to), y },
+            .Close => .Close,
+        })
     }
 }
 

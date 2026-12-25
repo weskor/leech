@@ -78,6 +78,8 @@ pub struct Frame {
     shared: Vec<Shared> = [],
     /// The legend of a `<fieldset>`, which stands in its border.
     pub legend: u32 = NO_NODE,
+    /// Some cell of this row of a table reaches into the next one.
+    reaches: bool = false,
     /// How far a table cell moves its content down, or a legend that of its fieldset.
     drop: f64 = 0.0,
     /// The box around it trims its first or its last line, which are those of this one.
@@ -86,9 +88,11 @@ pub struct Frame {
     spread: bool = false,
     /// How high these columns may be, for one of those anonymous boxes.
     left_over: f64 = HUGE,
-    /// How it is parted over columns, and for a box with columns: how wide they are, the gap, how high and how many.
-    pieces: Pieces = Pieces {},
-    rules: [f64; 4] = [0.0, 0.0, 0.0, 0.0],
+    /// Where it is drawn again, for the head of a table in columns: how far from its place.
+    again: Vec<(f64, f64)> = [],
+    /// How it is parted over columns, and the lines in its gaps: places in `Flow.pieces` and `.ruled`, from 1.
+    pieces: u32 = 0,
+    rules: u32 = 0,
     /// The height of the captions above a table, which its border and background leave out.
     over: f64 = 0.0,
     /// The same for those below it.
@@ -267,6 +271,13 @@ pub struct Flow {
     scaled: Map<u32, Scaled> = Map.new(),
     /// The frame of each `<foreignObject>`.
     guests: Map<u32, u32> = Map.new(),
+    /// Table cells whose text was put at their top because they go on in another column, and how far it moved.
+    lifted: Vec<(u32, f64)> = [],
+    /// How boxes are parted over columns, and the lines in the gaps of boxes.
+    pieces: Vec<Pieces> = [],
+    ruled: Vec<Vec<GapLine>> = [],
+    /// How much the boxes keep free at the end of which column, for their edge below.
+    kept: Map<u32, (f64, f64)> = Map.new(),
     /// The text of pseudo-elements that count or quote.
     made: Map<u64, str> = Map.new(),
     /// The numbers of the items of every list that was asked for one.
@@ -371,7 +382,11 @@ priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<u32>, move kids:
     let blocks: bool = false
     for k in kids { if f.frames[k.to_u64()].torn || breaks_line(f, k) { blocks = true } }
     // What is around it takes the blocks out.
-    if f.frames[id.to_u64()].what == .Inline && blocks { f.frames[id.to_u64()].torn = true; f.frames[id.to_u64()].kids = move kids; return }
+    if f.frames[id.to_u64()].what == .Inline && blocks {
+        if f.look(id).clip.len() + f.look(id).old_clip.len() + f.look(id).mask.len() > 0 { let line: u32 = line_of(f, d, id); f.css.say(line, "`clip-path` and `mask` on an inline element with a block in it work on its pieces only, not on the block") }
+        f.frames[id.to_u64()].torn = true; f.frames[id.to_u64()].kids = move kids
+        return
+    }
     if blocks { kids = take_out(mut f, id, kids) }
     if boxes || blocks { kids = wrap_runs(mut f, id, kids, boxes) }
     if in_columns(f, id) && blocks { kids = part_by_spans(mut f, id, kids) }
@@ -436,7 +451,14 @@ priv fn part_off(mut f: Flow, x: u32, mixed: Vec<u32>, mut out: Vec<u32>) {
         if last { break }
         let b: u32 = mixed[i]
         f.frames[x.to_u64()].shares.push(b)
-        if s.opacity < 1.0 { let own: Style = f.look(b).to_owned(); own.opacity = own.opacity * s.opacity; let style: u32 = add_style(mut f, move own); f.frames[b.to_u64()].style = style }
+        if s.opacity < 1.0 || s.filters.len() > 0 || s.blend != "normal" {
+            let own: Style = f.look(b).to_owned()
+            own.opacity = own.opacity * s.opacity
+            for x in s.filters { own.filters.push(x.clone()) }
+            if own.blend == "normal" { own.blend = s.blend.clone() }
+            let style: u32 = add_style(mut f, move own)
+            f.frames[b.to_u64()].style = style
+        }
         out.push(b)
     }
 }
@@ -1957,7 +1979,8 @@ priv fn remember(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room, told:
     f.frames[i].told = Flowed { h: high, first: got.first, last: got.last, top: meet(m.mt).with(got.top), bottom: meet(m.mb).with(got.bottom), through: got.through && !closed(f, id) && high == 0.0 }
     f.frames[i].w = w
     f.frames[i].h = high
-    f.frames[i].pieces = Pieces {}
+    f.frames[i].pieces = 0
+    f.frames[i].again.clear()
     f.frames[i].asked_w = w
     f.frames[i].asked_h = h ?? -1.0
     f.frames[i].asked_for = key_of(h, room)
@@ -3005,7 +3028,7 @@ priv fn lay_flex(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64
     for l in 0..g[0].lines.len() { for n in g[0].lines[l].0..g[0].lines[l].1 {
         lay_item_whole(d, mut f, mut g[0], l, n)
     } }
-    flex_places(mut f, id, g[0])
+    flex_places(d, mut f, id, g[0])
 }
 
 /// Lays out an item to see how thick it is.
@@ -3146,7 +3169,7 @@ priv fn flex_settle(d: Dom, mut f: Flow, mut g: FlexWork, l: u64, n: u64) -> ToL
 
 /// Puts the items in their places, now that all are laid out.
 @inline(never)
-priv fn flex_places(mut f: Flow, id: u32, g: FlexWork) -> Flowed {
+priv fn flex_places(d: Dom, mut f: Flow, id: u32, g: FlexWork) -> Flowed {
     let (e, row, flip, back): (Edges, bool, bool, bool) = (g.e, g.row, g.flip, g.back)
     let out: Flowed = Flowed {}
     let justify: str = justified(f, id)
@@ -3154,8 +3177,10 @@ priv fn flex_places(mut f: Flow, id: u32, g: FlexWork) -> Flowed {
     // The line that is on top gives the baseline.
     let chief: u64 = if back { g.lines.len() - std.num.min(g.lines.len(), 1) } else { 0 }
     let led: bool = false
+    let tops: Vec<f64> = []
     for l in 0..g.lines.len() {
         let top: f64 = if back { g.cross - at - g.thick[l] } else { at }
+        tops.push(top)
         // Items that share a baseline give it to the container.
         let shared: f64 = NO_BASE
         let (a, b): (u64, u64) = g.lines[l]
@@ -3187,6 +3212,11 @@ priv fn flex_places(mut f: Flow, id: u32, g: FlexWork) -> Flowed {
         }
         if row && l == chief && shared > NO_BASE { out.first = shared; out.last = shared }
         at += g.thick[l] + g.cross_gap + g.between
+    }
+    if has_rules(f.look(id)) {
+        let runs: Vec<GapRun> = []
+        for l in 0..g.lines.len() { let (a, b): (u64, u64) = g.lines[l]; runs.push(GapRun { kids: [g.items[i].id for i in a..b], from: tops[l], to: tops[l] + g.thick[l] }) }
+        rule_flex(d, mut f, id, runs, row, e, g.main)
     }
     // Boxes out of the flow start where they would be as the only item.
     let (along, _) = spread_out(match justify { "space-between" => "flex-start", "space-around" | "space-evenly" => "center", _ => justify.clone() }, 1.0, 1, flip)

@@ -25,7 +25,7 @@ no page runs scripts yet: binding it to the tree comes next. Where a choice cost
 - **Modern only.** Standards mode, today's CSS as Tailwind 4 writes it. No quirks, no legacy layout.
 - First targets: under 15 MB of binary, under 50 ms cold start, under 30 MB of memory per page.
 
-## Where it stands (24 December 2026)
+## Where it stands (25 December 2026)
 
 Done:
 - `font.blood`: cmap 4 and 12, hmtx, `glyf`, CFF and CFF2 outlines, also of fonts in parts, as the large Chinese and Japanese ones are (`cff_part`). A letter may take 200,000 steps, no more.
@@ -93,7 +93,10 @@ Done:
 - `wrap.blood`: `shape-outside`: shapes, boxes, pictures and gradients, `shape-margin` and `shape-image-threshold`. The outline of a float becomes straight pieces (`Outline`), and `edge_beside` says how far they reach
   along a line. A page gets 100,000 steps of a pixel for lines along shapes (`slides`), then a report. Only lines go by it: other floats and boxes that keep floats out go by the margin box, as in Chromium. Where a line does not fit it tries again one pixel down.
 - `columns.blood`: `columns`, `column-fill`, `column-span`, `column-rule`, `break-*`, `orphans` and `widows`. All is laid out as one column first, then cut to height
-  and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are not parted, with a report where that shows.
+  and moved. A box over two columns is painted once per piece. Flex, grid, tables and floats are parted too: between their lines, rows and items, and the head of a table with `break-inside: avoid`
+  stands on top of every column (`Frame.again`). `column-height` and `column-wrap` let columns go on in a row below (`RowPlan`).
+- `gap.blood`: lines in the gaps of columns, grids and flex boxes: `column-rule`, `row-rule`, `rule`, `rule-break`, `rule-overlap`. `rule-inset` and `-visibility-items` only with their first value.
+- An inline element with an effect (`filter`, `mask`, `clip-path`, `opacity`, `mix-blend-mode`, `z-index` ..) is drawn as one thing over all its lines, out of the block that holds them: `paint_apart` in `clip.blood`, `drawn_by` in `paint.blood`.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
   to the pixel). Those through the text go over the letters. `-webkit-text-stroke` is there too. `:in-range`, `:out-of-range` and `:default` are worked out from the page; a number field
   without limits is in neither range, as the standard says, where Chromium has it in range.
@@ -205,7 +208,7 @@ Done:
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao
 lines that break between words, `hyphens: auto` in other languages than English,
-vertical or underlined text inside an SVG, `<use>` from another file, inline boxes with a filter. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
+vertical text inside an SVG, `<use>` from another file, `intersection` for lines in the gaps of a flex box. `sizes: auto` on a lazy picture (the size is right, the file is chosen by
 what follows `auto`). Without a report: a rule that shows a `<style>` or `<script>` shows no text, and `lang` does not choose other letterforms.
 
 Computed styles agree with Chromium on all ten pages: about 45,000 values, none different. Not
@@ -278,6 +281,10 @@ Of columns: 160 random ones of nested blocks, lists and inline boxes: 3 are off.
 1,600 paragraphs with `text-wrap: pretty`, 5 break elsewhere. After that, 21,000 damaged layouts with columns: no failures. With masks, shapes
 and inline elements in pieces, 24,000 more damaged pages: none either; with shadows of text, counters, `contain` and animations 14,000, after one that hung
 on a blur of a billion pixels.
+
+Of flex boxes, grids and tables in columns, on 25 December 2026: of 1,080 random pages of columns 152 have a box off by more than half a pixel. Those looked at first have items with margins at the end of a column, which Chromium counts in
+the height of the columns. Of 432 random paragraphs with effects on inline elements one has more than 60 of its 20,000 pixels off by a third of the scale, allowing a shift of one pixel; of 432 boxes with lines in their gaps none, and of 420
+drawings with lines under, over and through text 4.
 
 Of lines along shapes: 1,200 random boxes with a float of 21 shapes, half with a margin, borders and round corners too: 69 are off, most of them by a pixel or less, as Chromium takes `path()` and `shape()` by
 whole pixels and this does not. Of `corner-shape`: 80 random boxes looked at beside Chromium's; the dashes on bent borders start somewhere else.

@@ -31,6 +31,13 @@ priv struct Painter {
     priv crop: Option<Rect> = .None,
     /// A box that is drawn without those that share its space, and how many boxes seen askew are around.
     priv solo: u32 = NO_NODE,
+    /// The letters of inline elements that are drawn apart: from which to which in the block with their lines.
+    priv spans: Map<u32, (u64, u64)> = Map.new(),
+    /// Where the pieces of inline boxes of each line start, for the block that was looked at last.
+    priv rows_in: u32 = NO_NODE,
+    priv rows: Vec<u64> = [],
+    /// The stacking contexts with something in them that is mixed with what is behind it.
+    priv mixed: Option<Map<u32, bool>> = .None,
     priv level: u8 = 0,
 }
 
@@ -96,6 +103,8 @@ priv fn has_background(s: Style) -> bool { s.background.a > 0.0 || s.back.pics.l
 
 /// One lifted or whole box, with the effects that work on all of it.
 priv fn paint_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
+    // Transforms do nothing on inline elements.
+    if f.frames[id.to_u64()].what == .Inline { paint_group(mut p, d, mut f, id, own); return }
     if stands_deep(f, id) { paint_deep(mut p, d, mut f, id, own); return }
     if f.look(id).one_sided && moved(f.look(id)) && turned_away(f, id) { return }
     let before: svg.Transform = p.tf
@@ -176,6 +185,22 @@ priv fn too_many(p: Painter) -> bool { p.under.len() >= 16 && p.under.len() * p.
 @derive(Copy)
 priv enum Way { Nothing, Plain, Apart(Area) }
 
+/// Whether something right in this stacking context is mixed with what is behind it, which then goes no further than the context.
+@inline(never)
+priv fn holds_blend(mut p: Painter, f: Flow, id: u32) -> bool {
+    if p.mixed is .None {
+        let all: Map<u32, bool> = Map.new()
+        for i in 0..f.frames.len() {
+            if f.frames[i].what is .Text | .Break || f.look(i.to_u32()).blend == "normal" { continue }
+            let k: u32 = above(f, i.to_u32())
+            while k != NO_NODE && !is_context(f, k) { k = above(f, k) }
+            if k != NO_NODE { all.insert(k, true) }
+        }
+        p.mixed = .Some(move all)
+    }
+    match p.mixed { .Some(all) => all.contains(id), .None => false }
+}
+
 @inline(never)
 priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
     let s: Style = f.look(id).to_owned()
@@ -196,7 +221,7 @@ priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
             hand_back(mut p, move old, a)
         }
     }
-    let group: bool = s.opacity < 1.0 || s.filters.len() > 0 || s.mask.len() > 0 || s.clip.len() > 0 || s.old_clip.len() > 0 || s.blend != "normal"
+    let group: bool = holds_blend(mut p, f, id) || s.opacity < 1.0 || s.filters.len() > 0 || s.mask.len() > 0 || s.clip.len() > 0 || s.old_clip.len() > 0 || s.blend != "normal"
     if !group { return .Plain }
     if s.blend != "normal" && !is_blend(s.blend) { report(mut f, d, id, "`mix-blend-mode: ${s.blend}` is drawn as `normal`") }
     let ink: Rect = ink_of(f, id, p.tf, false, false, NO_NODE)
@@ -254,7 +279,7 @@ priv fn paint_front(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> bool {
         paint_medium(mut p, d, f, id)
         if f.frames[i].control != "" { paint_control(mut p, d, mut f, id) }
     }
-    if f.frames[i].lines.len() > 0 { paint_lines(mut p, d, mut f, id) }
+    if f.frames[i].lines.len() > 0 { paint_lines(mut p, d, mut f, id, id) }
     if f.frames[i].mark != NO_NODE && shown { if f.frames[i].mark_box != NO_NODE && f.frames[i].mark_text == "" { paint_mark_picture(mut p, d, mut f, id) } else { paint_marker(mut p, f, id) } }
     true
 }
@@ -399,10 +424,13 @@ priv fn ink_own(f: Flow, id: u32, t: svg.Transform, inside: bool, still: bool, m
             out = bounds(t, grown(r, more))
         }
         for l in one.lines { let size: f64 = s.text.size * 0.5 + text_reach(f, id); out = around_both(out, bounds(t, grown(Rect { x: one.x + l.x, y: one.y + l.y, w: l.w, h: l.h }, size))) }
+        if one.what == .Inline { out = around_both(out, bounds(t, grown(r, s.text.size * 0.5 + text_reach(f, id)))) }
         let beside: f64 = if one.mark_box != NO_NODE && one.mark_text == "" { std.f64.max(4.0 * s.text.size, 7.0 + f.frames[f.frames[one.mark_box.to_u64()].kids[0].to_u64()].w) } else { 4.0 * s.text.size }
         if one.mark != NO_NODE { out = around_both(out, bounds(t, if one.marks_itself { Rect { x: one.x, y: one.y - 2.0 * s.text.size, w: one.w, h: 2.0 * s.text.size } } else { Rect { x: if s.text.rtl { one.x + one.w } else { one.x - beside }, y: one.y, w: beside, h: std.f64.max(1.0, one.h) } })) }
         if clips(s) && !inside { if !still && f.outs > 0 { for k in loose_in(f, id, id) { out = around_both(out, ink_whole(f, k, t, NO_NODE)) } }; return true }
         if one.replaced && inside { out = around_both(out, bounds(t, r)) }
+        // How far a drawing goes that is not cut off at its box is only known once it is drawn.
+        if one.replaced && !clips(s) { out = around_both(out, bounds(t, grown(r, 10_000.0))) }
     }
     false
 }
@@ -1015,14 +1043,6 @@ priv fn trace_text(p: Painter, f: Flow, id: u32, only: u32, mut out: svg.PathBuf
     for k in one.kids { if f.frames[k.to_u64()].what is .Block | .Atom && only == NO_NODE { trace_text(p, f, k, NO_NODE, mut out) } }
 }
 
-/// How see-through an inline box and those around it make their text.
-priv fn inline_opacity(f: Flow, id: u32, home: u32) -> f64 {
-    let out: f64 = 1.0
-    let k: u32 = id
-    while k != home && k != NO_NODE { if f.frames[k.to_u64()].what == .Inline { out *= f.look(k).opacity }; k = f.frames[k.to_u64()].up }
-    out
-}
-
 /// The colour letters are filled with.
 priv fn ink_of_text(s: Style) -> Color { ink_color(s.text.letters, s.text.color) }
 
@@ -1076,36 +1096,145 @@ priv fn cast_text(mut p: Painter, path: svg.PathBuf, x: Shadow, see: f64) {
 
 priv fn fill_text(mut p: Painter, path: svg.PathBuf, c: Color) { svg.raster_fill_solid(mut p.cv, path, svg.tf_identity(), .NonZero, packed(c), mut p.sc) }
 
-priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
-    let i: u64 = id.to_u64()
+/// What draws a frame in the lines of `home`: that block, or the inline element around it that is drawn as one thing.
+priv fn drawn_by(f: Flow, id: u32, home: u32) -> u32 {
+    let k: u32 = id
+    while k != home && k != NO_NODE { if f.frames[k.to_u64()].what == .Inline && is_context(f, k) { return k }; k = f.frames[k.to_u64()].up }
+    home
+}
+
+/// The boxes of an inline element, one per line, and whether each is the first and the last.
+@inline(never)
+priv fn pieces_of(f: Flow, id: u32) -> Vec<(Rect, bool, bool)> {
+    let home: u32 = f.frames[id.to_u64()].up
+    while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
+    if home == NO_NODE { return [] }
+    let one: view Frame = f.frames[home.to_u64()]
+    [(Rect { x: one.x + q.x, y: one.y + q.y, w: q.w, h: q.h }, q.first, q.last) for q in one.parts if q.frame == id]
+}
+
+/// Which letters are in inline elements that are drawn apart, for all of them in the lines of `home`.
+@inline(never)
+priv fn find_spans(mut p: Painter, f: Flow, home: u32) {
+    let cells: view Vec<Cell> = f.frames[home.to_u64()].cells
+    let last: u32 = NO_NODE
+    let around: Vec<u32> = []
+    for n in 0..cells.len() {
+        if cells[n].frame != last {
+            last = cells[n].frame
+            around.clear()
+            let k: u32 = last
+            while k != home && k != NO_NODE { if f.frames[k.to_u64()].what == .Inline && is_context(f, k) { around.push(k) }; k = f.frames[k.to_u64()].up }
+        }
+        for k in around { let (from, _): (u64, u64) = p.spans.get(k) ?? (n, n); p.spans.insert(k, (from, n + 1)) }
+    }
+}
+
+/// The number of the first piece in every line, and how many there are.
+priv fn rows_from(parts: Vec<Part>, lines: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for k in 0..lines { while at < parts.len() && parts[at].row < k { at += 1 }; out.push(at) }
+    out.push(parts.len())
+    out
+}
+
+/// The lines of block `home`, as far as `me` draws them: the block itself, or an inline element in them that is drawn as one thing.
+@inline(never)
+priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, home: u32, me: u32) {
+    let i: u64 = home.to_u64()
+    if me != home && !p.spans.contains(me) { find_spans(mut p, f, home) }
+    let (low, high): (u64, u64) = if me == home { (0, f.frames[i].cells.len()) } else { p.spans.get(me) ?? (0, 0) }
     let cells: Vec<Cell> = std.mem.take(mut f.frames[i].cells)
     let parts: Vec<Part> = std.mem.take(mut f.frames[i].parts)
     let lines: Vec<LineBox> = std.mem.take(mut f.frames[i].lines)
-    paint_parts(mut p, d, mut f, id, cells, parts)
-    let marked: Vec<Part> = marked_parts(p, f, id, parts)
-    for k in 0..lines.len() {
-        if line_passed(p, f, id, lines[k]) { continue }
-        paint_line_marks(mut p, d, mut f, id, cells, marked, lines[k], false)
-        let n: u64 = lines[k].from
-        while n < lines[k].to {
-            n = paint_run(mut p, f, id, cells, lines[k], n)
-            if n < lines[k].to { if !lifted(f, cells[n].frame) { paint_box(mut p, d, mut f, cells[n].frame, false) }; n += 1 }
-        }
-        paint_dots(mut p, f, id, lines[k])
-        paint_line_marks(mut p, d, mut f, id, cells, marked, lines[k], true)
+    if p.rows_in != home { p.rows_in = home; p.rows = rows_from(parts, lines.len()) }
+    let apart: bool = me != home
+    let first: u64 = 0
+    let last: u64 = lines.len()
+    if apart {
+        // Only the lines it is in.
+        let hi: u64 = last
+        while first < hi { let mid: u64 = (first + hi) / 2; if lines[mid].to <= low { first = mid + 1 } else { hi = mid } }
+        last = first
+        while last < lines.len() && lines[last].from < high { last += 1 }
     }
-    outline_parts(mut p, d, mut f, id, parts)
+    if !apart { for q in parts { if is_context(f, q.frame) { apart = true; break } } }
+    // Its own, as a box in the lines can have lines too.
+    let rows: Vec<u64> = p.rows[first..=last].to_vec()
+    let near: Vec<Part> = if me == home { [] } else { parts[rows[0]..rows[last - first]].to_vec() }
+    paint_parts(mut p, d, mut f, home, cells, if me == home { parts } else { near }, me, apart)
+    for k in first..last {
+        if line_passed(p, f, home, lines[k]) { continue }
+        paint_line_marks(mut p, d, mut f, home, cells, parts, lines[k], k, (rows[k - first], rows[k - first + 1]), false, me, apart)
+        let line: LineBox = lines[k]
+        line.from = std.num.max(line.from, low)
+        line.to = std.num.min(line.to, high)
+        let n: u64 = line.from
+        while n < line.to {
+            n = paint_run(mut p, f, home, cells, line, n, me, apart)
+            if n < line.to { if !lifted(f, cells[n].frame) && (!apart || drawn_by(f, cells[n].frame, home) == me) { paint_box(mut p, d, mut f, cells[n].frame, false) }; n += 1 }
+        }
+        if me == home { paint_dots(mut p, f, home, lines[k]) }
+        paint_line_marks(mut p, d, mut f, home, cells, parts, lines[k], k, (rows[k - first], rows[k - first + 1]), true, me, apart)
+    }
+    outline_parts(mut p, d, mut f, home, if me == home { parts } else { near }, me, apart)
     f.frames[i].cells = move cells
     f.frames[i].parts = move parts
     f.frames[i].lines = move lines
 }
 
-/// Whether an inline element draws outside of its box, or has something to report.
-priv fn draws_apart(f: Flow, id: u32) -> bool { let s: view Style = f.look(id); s.shadows.len() > 0 || s.edging.len() > 0 || s.filters.len() > 0 || s.mask.len() > 0 || s.blend != "normal" }
+/// Whether a block, or one around it that hands it on, has lines with its text.
+priv fn marked_around(f: Flow, id: u32) -> bool {
+    let k: u32 = id
+    loop {
+        if f.look(k).decoration != "none" { return true }
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.out || one.what == .Atom || one.up == NO_NODE || f.look(k).float != "none" { return false }
+        k = one.up
+    }
+}
+
+/// A stretch of text in a line, and how far it is moved down by `position`.
+@derive(Copy)
+priv struct InkRun { priv from: f64, priv to: f64, priv down: f64 }
+
+/// Where in a line there is text that `me` draws, from left to right.
+@inline(never)
+priv fn seen_in(f: Flow, home: u32, me: u32, cells: Vec<Cell>, line: LineBox, apart: bool, moves: bool) -> Vec<InkRun> {
+    let all: Vec<InkRun> = []
+    let (last, mine, down): (u32, bool, f64) = (NO_NODE, true, 0.0)
+    let room: f64 = if moves { let one: view Frame = f.frames[home.to_u64()]; let e: Edges = edges(f.look(home), one.w); one.w - e.l - e.r } else { 0.0 }
+    let known: Map<u32, (f64, f64)> = Map.new()
+    for n in line.from..line.to {
+        let c: Cell = cells[n]
+        if c.gone || !(c.kind is .Glyph | .Space | .Tab) || c.w <= 0.0 { continue }
+        if c.frame != last { last = c.frame; if apart { mine = drawn_by(f, last, home) == me }; if moves { let (_, y) = far_moved(f, last, home, room, mut known); down = y } }
+        if !mine { continue }
+        let end: f64 = c.x + c.w
+        // Spaces are wider in lines that are filled out.
+        if c.kind == .Space && !line.both && n + 1 < line.to { end = std.f64.max(end, cells[n + 1].x) }
+        add_stretch(mut all, InkRun { from: c.x, to: end, down })
+    }
+    if !line.both { return all }
+    all.sort_by { (a: InkRun, b: InkRun) -> Ordering => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    let out: Vec<InkRun> = []
+    for t in all { add_stretch(mut out, t) }
+    out
+}
+
+/// Joins a stretch to the last one when they meet.
+priv fn add_stretch(mut all: Vec<InkRun>, t: InkRun) {
+    let m: u64 = all.len()
+    if m > 0 && all[m - 1].down == t.down && t.from >= all[m - 1].from && t.from <= all[m - 1].to + 0.1 { all[m - 1].to = std.f64.max(t.to, all[m - 1].to) } else { all.push(t) }
+}
+
+/// Whether an inline element draws outside of its box.
+priv fn draws_apart(f: Flow, id: u32) -> bool { let s: view Style = f.look(id); s.shadows.len() > 0 || s.edging.len() > 0 }
 
 /// The boxes of inline elements, behind their text.
 @inline(never)
-priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>) {
+priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>, me: u32, apart: bool) {
     let i: u64 = id.to_u64()
     let x: f64 = f.frames[i].x
     let y: f64 = f.frames[i].y
@@ -1119,10 +1248,9 @@ priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cel
         if n == 0 || parts[order[n - 1]].frame != q.frame { past = 0.0; whole = q.w; let m: u64 = n + 1; while m < order.len() && parts[order[m]].frame == q.frame { whole += parts[order[m]].w; m += 1 } }
         let before: f64 = if f.look(q.frame).text.rtl { whole - past - q.w } else { past }
         past += q.w
+        if apart && drawn_by(f, q.frame, id) != me { continue }
         if !draws_apart(f, q.frame) && !near_canvas(p, Rect { x: x + q.x - 2.0, y: y + q.y - 2.0, w: q.w + 4.0, h: q.h + 4.0 }) { continue }
         let s: Style = f.look(q.frame).to_owned()
-        if s.filters.len() > 0 || s.mask.len() > 0 || s.blend != "normal" { report(mut f, d, q.frame, "`filter`, `mask` and `mix-blend-mode` do nothing on inline text yet") }
-        if s.opacity < 1.0 { s.background.a = s.background.a * inline_opacity(f, q.frame, id) }
         let at: Rect = snapped(Rect { x: x + q.x, y: y + q.y, w: q.w, h: q.h })
         let long: Rect = if s.repeats || whole == q.w || s.back.pics.len() == 0 { at } else { Rect { x: at.x - before, w: whole, ..at } }
         if s.back.clips.contains("text") {
@@ -1138,16 +1266,16 @@ priv fn paint_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cel
 
 /// The outlines of inline elements. One in pieces on several lines gets a single line around all of them.
 @inline(never)
-priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<Part>) {
+priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<Part>, me: u32, apart: bool) {
     let (x, y): (f64, f64) = (f.frames[id.to_u64()].x, f.frames[id.to_u64()].y)
     let done: Map<u32, bool> = Map.new()
     for q in parts {
         if f.look(q.frame).outline_style == "none" || done.contains(q.frame) { continue }
         done.insert(q.frame, true)
+        if apart && drawn_by(f, q.frame, id) != me { continue }
         let own: Vec<Rect> = [snapped(Rect { x: x + z.x, y: y + z.y, w: z.w, h: z.h }) for z in parts if z.frame == q.frame]
         let s: Style = f.look(q.frame).to_owned()
         let color: Color = ink_color(s.outline_color, s.text.color)
-        color.a = color.a * inline_opacity(f, q.frame, id)
         s.outline_color = .Is(color)
         if own.len() == 1 { outline(mut p, d, mut f, q.frame, s, own[0]); continue }
         if s.outline <= 0.0 || s.text.visibility != "visible" { continue }
@@ -1180,18 +1308,49 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
 
 /// Lines under and over the text of one line, or those through it, which go over the letters.
 @inline(never)
-priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>, line: LineBox, through: bool) {
+priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>, line: LineBox, row: u64, span: (u64, u64), through: bool, me: u32, apart: bool) {
+    // Lines go under text and the spaces in it, and not under the edges of boxes or other things in the line.
+    let (any, moves): (bool, bool) = (marked_around(f, id), false)
+    let (from, to): (u64, u64) = span
+    for q in parts[from..to] { if q.row == row { if f.look(q.frame).decoration != "none" { any = true }; if f.look(q.frame).position == "relative" { moves = true } } }
+    if !any { return }
+    let seen: Vec<InkRun> = seen_in(f, id, me, cells, line, apart, moves)
+    if seen.len() == 0 { return }
     let x: f64 = f.frames[id.to_u64()].x
-    let y: f64 = f.frames[id.to_u64()].y
     // From the outermost element inwards.
     let k: u32 = id
     loop {
-        if f.look(k).decoration != "none" { for (from, to) in text_stretches(cells, line, line_start(cells, line), line_end(cells, line)) { underline(mut p, d, mut f, id, k, cells, line, through, x, y, x + from, x + to) } }
+        if f.look(k).decoration != "none" { underline_at(mut p, d, mut f, k, id, cells, line, through, seen, x + line_start(cells, line), x + line_end(cells, line)) }
         let one: view Frame = f.frames[k.to_u64()]
         if one.out || one.what == .Atom || one.up == NO_NODE || f.look(k).float != "none" { break }
         k = one.up
     }
-    for q in parts { if q.y < line.y + line.h && q.y + q.h > line.y && f.look(q.frame).decoration != "none" && (line.base - q.y) > 0.0 && (line.base - q.y) < q.h { let e: Edges = edges(f.look(q.frame), 0.0); for (from, to) in text_stretches(cells, line, q.x + (if q.first { e.l } else { 0.0 }), q.x + q.w - (if q.last { e.r } else { 0.0 })) { underline(mut p, d, mut f, id, q.frame, cells, line, through, x, y, x + from, x + to) } } }
+    for q in parts[from..to] {
+        if q.row != row || f.look(q.frame).decoration == "none" { continue }
+        // What is around an element that is drawn apart puts its lines under it too.
+        if apart && drawn_by(f, q.frame, id) != me && !goes_around(f, me, q.frame) { continue }
+        let e: Edges = edges(f.look(q.frame), 0.0)
+        underline_at(mut p, d, mut f, q.frame, id, cells, line, through, seen, x + q.x + (if q.first { e.l } else { 0.0 }), x + q.x + q.w - (if q.last { e.r } else { 0.0 }))
+    }
+}
+
+/// The lines of element `k` where there is text between `x0` and `x1`.
+priv fn underline_at(mut p: Painter, d: Dom, mut f: Flow, k: u32, home: u32, cells: Vec<Cell>, line: LineBox, through: bool, seen: Vec<InkRun>, x0: f64, x1: f64) {
+    let (x, y): (f64, f64) = (f.frames[home.to_u64()].x, f.frames[home.to_u64()].y)
+    for t in seen {
+        let (from, to): (f64, f64) = (std.f64.max(x0, x + t.from), std.f64.min(x1, x + t.to))
+        if to <= from { continue }
+        let at: LineBox = line
+        at.base += t.down
+        underline(mut p, d, mut f, home, k, cells, at, through, x, y, from, to)
+    }
+}
+
+/// Whether inline element `id` is in `around`, or is it.
+priv fn goes_around(f: Flow, id: u32, around: u32) -> bool {
+    let k: u32 = id
+    while k != NO_NODE { if k == around { return true }; if f.frames[k.to_u64()].what != .Inline { return false }; k = f.frames[k.to_u64()].up }
+    false
 }
 
 /// Whether any of `r` can be on the canvas.
@@ -1219,32 +1378,33 @@ priv fn has_box(f: Flow, id: u32) -> bool {
 
 /// The letters of a line from `from` on, up to a box among them. Answers where that is, or the line's end.
 @inline(never)
-priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: LineBox, from: u64) -> u64 {
+priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: LineBox, from: u64, me: u32, apart: bool) -> u64 {
     let x: f64 = f.frames[id.to_u64()].x
     let y: f64 = f.frames[id.to_u64()].y
     let path: svg.PathBuf = svg.path_buf_new(1024)
     let now: (u32, u32) = (NO_NODE, 0)
     let color: Color = Color { a: 0.0 }
     let casts: Vec<Shadow> = []
-    let see: f64 = 1.0
+
     let rim: Rim = Rim {}
     // How far this text goes to stand on whole pixels.
     let by: f64 = 0.0
+    let (last, mine): (u32, bool) = (NO_NODE, true)
     for n in from..line.to {
         let c: Cell = cells[n]
         if c.gone { continue }
-        if c.kind == .Atom { write_rimmed(mut p, path, color, casts, see, rim); return n }
+        if apart && c.frame != last { last = c.frame; mine = drawn_by(f, last, id) == me }
+        if !mine { continue }
+        if c.kind == .Atom { write_rimmed(mut p, path, color, casts, 1.0, rim); return n }
         if c.kind != .Glyph { continue }
         if now.0 != c.frame || now.1 != c.font {
-            write_rimmed(mut p, path, color, casts, see, rim)
+            write_rimmed(mut p, path, color, casts, 1.0, rim)
             path.clear()
             if now.0 != c.frame { by = settled(f, id, f.frames[c.frame.to_u64()].up, line, c.y) - y - c.y }
             now = (c.frame, c.font)
             let s: view Style = f.look(c.frame)
             color = if s.text.visibility == "visible" { ink_of_text(s) } else { Color { a: 0.0 } }
-            see = inline_opacity(f, c.frame, id)
-            color.a = color.a * see
-            rim = rim_of(s, see)
+            rim = rim_of(s, 1.0)
             casts = if s.text.visibility == "visible" { s.text.shadows.clone() } else { [] }
         }
         // Clear of where a line through the text goes.
@@ -1255,7 +1415,7 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
         if casts.len() == 0 { let far: f64 = s.text.size * 4.0 + rim.wide; if !near_canvas(p, Rect { x: x + c.x + c.dx - far, y: y + c.y - c.dy - far, w: c.w + 2.0 * far, h: 2.0 * far }) { continue } }
         add_glyph(p, f, c, x + c.x, y + c.y + by, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path)
     }
-    write_rimmed(mut p, path, color, casts, see, rim)
+    write_rimmed(mut p, path, color, casts, 1.0, rim)
     line.to
 }
 
@@ -1267,19 +1427,6 @@ priv fn paint_dots(mut p: Painter, f: Flow, id: u32, line: LineBox) {
     let path: svg.PathBuf = svg.path_buf_new(64)
     add_glyph(p, f, c, one.x + c.x, settled(f, id, id, line, c.y), f.look(id).text.size, false, extra_weight(f, c, f.look(id)), mut path)
     write_text(mut p, path, ink_of_text(f.look(id)), f.look(id).text.shadows, 1.0)
-}
-
-/// What of a line from `from` to `to` is text, as only that gets a line under it: not the boxes in it and the edges of inline ones.
-priv fn text_stretches(cells: Vec<Cell>, l: LineBox, from: f64, to: f64) -> Vec<(f64, f64)> {
-    let holes: Vec<(f64, f64)> = []
-    for n in l.from..l.to { let c: Cell = cells[n]; if !c.gone && c.w > 0.0 && c.kind is .Atom | .Open | .Close && c.x < to && c.x + c.w > from { holes.push((c.x, c.x + c.w)) } }
-    if holes.len() == 0 { return [(from, to)] }
-    holes.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
-    let out: Vec<(f64, f64)> = []
-    let at: f64 = from
-    for (a, b) in holes { if a > at + 0.01 { out.push((at, a)) }; at = std.f64.max(at, b) }
-    if to > at + 0.01 { out.push((at, to)) }
-    out
 }
 
 /// The left end of what shows of a line.
@@ -1297,13 +1444,6 @@ priv fn line_end(cells: Vec<Cell>, l: LineBox) -> f64 {
     if l.both { let out: f64 = l.x; for n in l.from..text_end(cells, l) { if !cells[n].gone && cells[n].kind is .Glyph | .Space | .Atom | .Tab { out = std.f64.max(out, cells[n].x + cells[n].w) } }; return out }
      let n: u64 = l.to; while n > l.from && (cells[n - 1].kind is .Space | .Newline || cells[n - 1].gone) { n -= 1 }; if n > l.from { cells[n - 1].x + cells[n - 1].w } else { l.x } }
 
-/// The pieces of inline boxes with a line to them that can be on the canvas: every line of text goes past all of these.
-@inline(never)
-priv fn marked_parts(p: Painter, f: Flow, id: u32, parts: Vec<Part>) -> Vec<Part> {
-    let (x, y): (f64, f64) = (f.frames[id.to_u64()].x, f.frames[id.to_u64()].y)
-    [q for q in parts if f.look(q.frame).decoration != "none" && marks_canvas(p, f, q.frame, x - 1e7, x + 1e7, y + q.y, q.h)]
-}
-
 /// Whether nothing a box draws itself can be on the canvas. Only for a page that was painted before, as nothing is reported for it.
 priv fn far_off(p: Painter, f: Flow, id: u32) -> bool {
     let far: f64 = own_reach(f, id)
@@ -1314,7 +1454,7 @@ priv fn far_off(p: Painter, f: Flow, id: u32) -> bool {
 priv fn own_reach(f: Flow, id: u32) -> f64 {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.look(id)
-    if one.pieces.count > 1.0 || one.rules[3] > 1.0 || s.edging.len() > 0 || one.strokes.len() > 0 || one.guests.len() > 0 || one.mark_box != NO_NODE { return 1e30 }
+    if one.pieces > 0 || one.rules > 0 || one.again.len() > 0 || s.edging.len() > 0 || one.strokes.len() > 0 || one.guests.len() > 0 || one.mark_box != NO_NODE { return 1e30 }
     let far: f64 = 4.0 + std.f64.max(0.0, s.outline + s.outline_offset)
     for x in s.shadows { far = std.f64.max(far, 4.0 + x.blur * 3.0 + std.f64.max(0.0, x.spread) + std.f64.max(x.x.abs(), x.y.abs())) }
     far
@@ -1363,7 +1503,7 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, id: u32, cells
         if (kind == "line-through") != through { continue }
         // The one under the text is rounded by itself, the others go along with the letters.
         let base: f64 = if kind == "underline" { std.f64.round(oy + y) } else { settled(f, home, if inline { id } else { home }, l, y) }
-        let y: f64 = match kind { "underline" => if s.text.under { base + std.f64.round(below) + (px_of(s.underline_offset, .Some(s.text.size)) ?? 0.0) } else { base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)) }, "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style is "dotted" | "dashed" { std.f64.floor(at) } else { std.f64.round(at) } }, "overline" => base - up - thick, _ => continue }
+        let .Some(y) = line_top(s, kind, base, raw, up, below) else { continue }
         if kind == "underline" && s.decoration_style is "solid" | "double" { y = std.f64.round(y) }
         let gaps: Vec<(f64, f64)> = []
         // The second line of a double one, and the middle of a wave, are this much further out.
@@ -1371,7 +1511,7 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, id: u32, cells
         let shape: str = s.decoration_style.clone()
         let high: f64 = match shape { "double" => thick * 2.0 + 1.0, "wavy" => thick * 3.0 + 1.0, _ => thick }
         if s.text.shadows.len() == 0 && !near_canvas(p, Rect { x: x0 - 2.0, y: y - high * 3.0 - 2.0, w: x1 - x0 + 4.0, h: high * 7.0 + 4.0 }) { continue }
-        if kind == "underline" && !s.text.through { crossed(mut p, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+        if kind == "underline" && !s.text.through { crossed(mut p.bands, 1.0, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
         gaps.push((x1 + 1e6, x1 + 1e6))
         let at: f64 = x0
         let all: svg.PathBuf = svg.path_buf_new(8)
@@ -1390,6 +1530,11 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, id: u32, cells
     }
 }
 
+/// Where a line of `text-decoration` has its top, for text on `base` that reaches `up` above that, when it is `raw` thick.
+priv fn line_top(s: Style, kind: str, base: f64, raw: f64, up: f64, below: f64) -> Option<f64> {
+    match kind { "underline" => .Some(if s.text.under { base + std.f64.round(below) + (px_of(s.underline_offset, .Some(s.text.size)) ?? 0.0) } else { base + (px_of(s.underline_offset, .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)) }), "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style is "dotted" | "dashed" { .Some(std.f64.floor(at)) } else { .Some(std.f64.round(at)) } }, "overline" => .Some(base - up - std.f64.floor(raw)), _ => .None }
+}
+
 /// A dotted, dashed or wavy line from `x0` to `x1`, as Chromium draws them.
 priv fn drawn_line(shape: str, x0: f64, x1: f64, y: f64, thick: f64, next: f64) -> svg.PathBuf {
     let out: svg.PathBuf = svg.path_buf_new(64)
@@ -1406,18 +1551,25 @@ priv fn drawn_line(shape: str, x0: f64, x1: f64, y: f64, thick: f64, next: f64) 
         return out
     }
     let dot: bool = shape == "dotted"
+    let (dash, step): (f64, f64) = dash_steps(dot, long, thick)
+    let round: f64 = if dot && thick > 3.0 { thick / 2.0 } else { 0.0 }
+    for k in 0..20_000 {
+        let x: f64 = x0 + k.to_f64() * step
+        if x >= x1 - 1e-9 { break }
+        add_box(mut out, Rect { x, y, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
+    }
+    out
+}
+
+/// How long the dashes or dots of a line are, and how far it is from one to the next.
+priv fn dash_steps(dot: bool, long: f64, thick: f64) -> (f64, f64) {
     let dash: f64 = if dot { thick } else if thick >= 3.0 { thick * 2.0 } else { thick * 3.0 }
     let gap: f64 = if dot || thick >= 3.0 { thick } else { thick * 2.0 }
     // One more dash or one less, by which leaves the gaps nearest to that.
     let n: f64 = std.f64.max(1.0, std.f64.floor((long + gap) / (dash + gap)))
     let (wide, tight): (f64, f64) = (if n > 1.0 { (long - n * dash) / (n - 1.0) } else { 0.0 }, (long - (n + 1.0) * dash) / n)
     if tight > 0.0 && (n <= 1.0 || (tight - gap).abs() < (wide - gap).abs()) { n += 1.0; wide = tight }
-    let round: f64 = if dot && thick > 3.0 { thick / 2.0 } else { 0.0 }
-    for k in 0..std.f64.min(n, 20_000.0).to_u64() {
-        let x: f64 = x0 + k.to_f64() * (dash + wide)
-        add_box(mut out, Rect { x, y, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
-    }
-    out
+    (dash, dash + wide)
 }
 
 /// Fills `line` where `inside` lets it.
@@ -1439,20 +1591,20 @@ priv struct Band { font: u32, glyph: u32, size: u64, y: u64, high: u64 }
 
 /// Where glyphs come through the band from `y` to `y + high`, with a line's thickness to spare. Those that stand far outside of `x0` to `x1`
 /// are passed over: a line under every word would unpack the whole row each time.
-priv fn crossed(mut p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, x0: f64, x1: f64, mut out: Vec<(f64, f64)>) {
+priv fn crossed(mut bands: Map<Band, (f64, f64)>, k: f64, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, oy: f64, y: f64, high: f64, thick: f64, x0: f64, x1: f64, mut out: Vec<(f64, f64)>) {
     let flat: svg.PathBuf = svg.path_buf_new(64)
     let base: f64 = std.f64.round(oy + l.base)
     for n in l.from..l.to {
         let c: Cell = cells[n]
         if c.kind != .Glyph || c.gone || f.fonts.len() == 0 { continue }
-        let near: f64 = f.look(c.frame).text.size * 3.0 + thick
+        let near: f64 = f.look(c.frame).text.size * k * 3.0 + thick
         if ox + c.x + c.dx + c.w < x0 - near || ox + c.x + c.dx > x1 + near { continue }
-        let size: f64 = f.look(c.frame).text.size
+        let size: f64 = f.look(c.frame).text.size * k
         // The line as seen from the glyph.
         let y: f64 = y - (base - c.dy)
         let at: f64 = ox + c.x + c.dx
         let key: Band = Band { font: c.font, glyph: c.glyph.to_u32(), size: size.to_bits(), y: y.to_bits(), high: high.to_bits() }
-        let known: Option<(f64, f64)> = try p.bands.get(key)
+        let known: Option<(f64, f64)> = try bands.get(key)
         if known is .Some(b) { if b.1 >= b.0 { out.push((at + b.0 - thick, at + b.1 + thick)) }; continue }
         let one: view Font = f.fonts[c.font.to_u64()]
         flat.clear()
@@ -1481,7 +1633,7 @@ priv fn crossed(mut p: Painter, f: Flow, cells: Vec<Cell>, l: LineBox, ox: f64, 
             py = q
         }
         if hi >= lo { out.push((at + lo - thick, at + hi + thick)) }
-        p.bands.insert(key, (lo, hi))
+        bands.insert(key, (lo, hi))
     }
 }
 
