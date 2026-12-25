@@ -143,6 +143,52 @@ pub fn list_from<H: Host>(mut e: Engine<H>, v: Val) -> Vec<Val> fails { Halt } {
     out
 }
 
+/// Goes over something and does one thing with each: what `how` says, into `to`. Whatever goes wrong with one ends the going over.
+fn each_into<H: Host>(mut e: Engine<H>, v: Val, how: u8, to: Val, f: Val, this: Val) fails { Halt } {
+    let i: u64 = e.stack.len()
+    for _ in 0..4 { e.stack.push(.Undef) }
+    iter_start(mut e, i, v)?
+    let k: u64 = 0
+    let mark: u64 = e.heap.born.len()
+    loop {
+        let got: Option<Val> = iter_next(mut e, i)?
+        let .Some(w) = got else { break }
+        e.stack.push(w)
+        one_into(mut e, w, how, to, (f, this), k) catch {
+            Halt.Thrown(why) => { let _ = held(mut e, why); let _ = iter_close(mut e, i) catch { Halt.Thrown(_) => .Undef, Halt.Stopped => fail Halt.Stopped }; fail Halt.Thrown(why) },
+            Halt.Stopped => fail Halt.Stopped,
+        }
+        let _ = top(mut e)
+        e.heap.born.truncate(mark)
+        k += 1
+    }
+    e.stack.truncate(i)
+}
+
+/// 0: `f` of it, in a list. 1: a pair, in an object. 2: a pair, in a table, by `f` when that is one of the page's. 3: the thing itself, in a table.
+/// 4: `f` of it and the thing itself, in a list; 5: the same as the name of a property.
+fn one_into<H: Host>(mut e: Engine<H>, w: Val, how: u8, to: Val, by: (Val, Val), k: u64) fails { Halt } {
+    let .Obj(o) = to else { return }
+    let (f, this): (Val, Val) = by
+    if how is 0 | 4 | 5 {
+        let out: Val = call(mut e, f, this, [w, .Num(k.to_f64())])?
+        if how == 5 { let key: u32 = to_key(mut e, out)?; out = e.heap.key_value(key) }
+        e.heap.things[o.to_u64()].items.push(out)
+        if how != 0 { e.heap.things[o.to_u64()].items.push(w) }
+        e.heap.things[o.to_u64()].len = e.heap.things[o.to_u64()].items.len().to_u32()
+        e.heap.fresh += 32
+        return
+    }
+    let (a, b): (Val, Val) = (w, w)
+    if how != 3 {
+        let .Obj(one) = w else { fail e.type_error("a pair has to be an object") }
+        a = held(mut e, item(mut e, one, 0)?)
+        b = held(mut e, item(mut e, one, 1)?)
+    }
+    if how == 1 { let key: u32 = to_key(mut e, a)?; e.put(o, key, b); return }
+    if f == .Undef { table_put(mut e, o, a, b)? } else { let _ = (if how == 2 { call(mut e, f, to, [a, b])? } else { call(mut e, f, to, [a])? }) }
+}
+
 // ── functions that stop half way ───────────────────────────────────────────────────────────
 
 fn new_paused<H: Host>(mut e: Engine<H>, func: u32, flag: u32) -> u32 fails { Halt } {
@@ -512,6 +558,7 @@ fn promise_in<H>(e: Engine<H>, v: Val) -> Val { if e.kind(v) == .Array && v is .
 /// js: %keep_two 2
 fn keep_two<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (a, b): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    if c.a is .Obj(box) && (e.heap.things[box.to_u64()].items[1] != .Undef || e.heap.things[box.to_u64()].items[2] != .Undef) { fail e.type_error("a class of promises that hands over its functions twice") }
     if c.a is .Obj(box) { e.heap.things[box.to_u64()].items[1] = a; e.heap.things[box.to_u64()].items[2] = b }
     .Undef
 }
@@ -543,8 +590,9 @@ fn promise_finally<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let f: Val = e.arg(c, 0)
     let then: Val = get_of(mut e, c.this, e.k.then)?
     if !e.is_callable(f) { return call(mut e, then, c.this, [f, f])? }
-    let yes: Val = held(mut e, .Obj(e.native("", 1, N_AFTER_YES, f, .Undef, false)))
-    let no: Val = held(mut e, .Obj(e.native("", 1, N_AFTER_NO, f, .Undef, false)))
+    let maker: Val = species(mut e, c.this, .Obj(e.core_id(.PromiseMaker)))?
+    let yes: Val = held(mut e, .Obj(e.native("", 1, N_AFTER_YES, f, maker, false)))
+    let no: Val = held(mut e, .Obj(e.native("", 1, N_AFTER_NO, f, maker, false)))
     call(mut e, then, c.this, [yes, no])?
 }
 
@@ -552,7 +600,7 @@ fn promise_finally<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// js: %after_no 1
 fn after_all<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let got: Val = call(mut e, c.a, .Undef, [])?
-    let p: Val = as_promise(mut e, got)?
+    let p: Val = resolve_with(mut e, c.b, got)?
     let back: Val = held(mut e, .Obj(e.native("", 0, if e.native_id(c.me) == N_AFTER_YES { N_GIVE } else { N_THROW }, e.arg(c, 0), .Undef, false)))
     let then: Val = get_of(mut e, p, e.k.then)?
     call(mut e, then, p, [back])?
@@ -581,8 +629,7 @@ fn promise_try<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let to: Val = new_like(mut e, c.this)?
     let args: Vec<Val> = [e.arg(c, k) for k in 1..std.num.max(1u64, c.n)]
     let out: Val = call(mut e, e.arg(c, 0), .Undef, args) catch { Halt.Thrown(v) => { pass_on(mut e, to, false, v)?; return promise_in(e, to) }, Halt.Stopped => fail Halt.Stopped }
-    pass_on(mut e, to, true, out)?
-    promise_in(e, to)
+    resolve_with(mut e, c.this, out)?
 }
 
 /// js: Promise.withResolvers 0
@@ -611,22 +658,48 @@ fn promise_all<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 fn all_of<H: Host>(mut e: Engine<H>, c: Call, how: Val, to: Val) fails { Halt } {
     let step: Val = get_str(mut e, c.this, "resolve")?
     if !e.is_callable(step) { fail e.type_error("a class of promises without `resolve`") }
-    let list: Vec<Val> = list_from(mut e, e.arg(c, 0))?
-    let n: u64 = list.len()
-    let out: Val = e.array(Vec.filled<Val>(n, .Undef))
+    let i: u64 = e.stack.len()
+    for _ in 0..4 { e.stack.push(.Undef) }
+    iter_start(mut e, i, e.arg(c, 0))?
+    let out: Val = e.array([])
     let _ = held(mut e, out)
     // [what is there so far, how many still to come, who to tell, how]
-    let state: Val = e.array([out, .Num(n.to_f64()), to, how])
+    let state: Val = e.array([out, .Num(1.0), to, how])
     let _ = held(mut e, state)
     let (yes, no): (Val, Val) = if to is .Obj(b) && e.heap.things[b.to_u64()].kind == .Array { (e.heap.things[b.to_u64()].items[1], e.heap.things[b.to_u64()].items[2]) } else { deciders(mut e, to) }
-    for k in 0..n {
-        let p: Val = call(mut e, step, c.this, [list[k]])?
+    let k: u64 = 0
+    loop {
+        let got: Option<Val> = iter_next(mut e, i)?
+        let .Some(v) = got else { break }
+        // The next one is taken only when this one is listened to, and whatever goes wrong with it ends the going over.
+        one_more(mut e, c, step, how, state, (yes, no), (k, v)) catch {
+            Halt.Thrown(w) => { let _ = held(mut e, w); let _ = iter_close(mut e, i) catch { Halt.Thrown(_) => .Undef, Halt.Stopped => fail Halt.Stopped }; fail Halt.Thrown(w) },
+            Halt.Stopped => fail Halt.Stopped,
+        }
+        k += 1
+    }
+    e.stack.truncate(i)
+    one_less(mut e, state)?
+}
+
+fn one_more<H: Host>(mut e: Engine<H>, c: Call, step: Val, how: Val, state: Val, tell: (Val, Val), next: (u64, Val)) fails { Halt } {
+        let ((yes, no), (k, v)): ((Val, Val), (u64, Val)) = (tell, next)
+        if state is .Obj(s) {
+            if e.heap.things[s.to_u64()].items[0] is .Obj(o) { e.heap.things[o.to_u64()].items.push(.Undef); e.heap.things[o.to_u64()].len += 1 }
+            if e.heap.things[s.to_u64()].items[1] is .Num(n) { e.heap.things[s.to_u64()].items[1] = .Num(n + 1.0) }
+        }
+        let p: Val = held(mut e, call(mut e, step, c.this, [v])?)
         let good: Val = if how is .Num(h) && h < 2.0 { held(mut e, .Obj(e.native("", 1, N_ONE_GOOD, state, .Num(k.to_f64()), false))) } else { yes }
         let bad: Val = if how == .Num(1.0) || how == .Num(2.0) { held(mut e, .Obj(e.native("", 1, N_ONE_BAD, state, .Num(k.to_f64()), false))) } else { no }
         let then: Val = get_of(mut e, p, e.k.then)?
         let _ = call(mut e, then, p, [good, bad])?
-    }
-    if n == 0 { all_there(mut e, state)? }
+}
+
+fn one_less<H: Host>(mut e: Engine<H>, state: Val) fails { Halt } {
+    let .Obj(s) = state else { return }
+    let .Num(n) = e.heap.things[s.to_u64()].items[1] else { return }
+    e.heap.things[s.to_u64()].items[1] = .Num(n - 1.0)
+    if n == 1.0 && e.heap.things[s.to_u64()].items[3] != .Num(3.0) { all_there(mut e, state)? }
 }
 
 /// js: %one_good 1
@@ -646,7 +719,7 @@ fn one_there<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         v = .Obj(o)
     }
     if e.heap.things[s.to_u64()].items[0] is .Obj(out) { e.heap.things[out.to_u64()].items[k.to_u64()] = v }
-    if e.heap.things[s.to_u64()].items[1] is .Num(n) { e.heap.things[s.to_u64()].items[1] = .Num(n - 1.0); if n == 1.0 { all_there(mut e, c.a)? } }
+    one_less(mut e, c.a)?
     .Undef
 }
 
