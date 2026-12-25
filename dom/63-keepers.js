@@ -4,7 +4,7 @@ let keepers = null;
 const inKeepers = () => keepers ??= makeKeepers();
 lazily(inKeepers, 'LockManager Lock Cache CacheStorage Clipboard ClipboardItem Permissions PermissionStatus StorageManager UserActivation');
 define(G, 'caches', { get: () => inKeepers().caches, enumerable: true, configurable: true });
-// later: n S refuse bad define listed tagged handlers make later asJob fetch address actedOf ask savedOf inPacker onAbort AbortSignal EventTarget DOMException Request Response Headers Blob Event OF NOW WAIT
+// later: n S refuse bad define listed tagged handlers make later asJob fetch address isActing hasActed takeHanded ask savedOf inPacker onAbort AbortSignal EventTarget DOMException Request Response Headers Blob Event OF NOW WAIT
 function makeKeepers() {
   const secret = v => { if (v !== WAIT) refuse('Illegal constructor'); }, need = (a, k) => { if (a.length < k) refuse('something is missing here'); }, some = (C, s) => { const x = new C(WAIT); x[OF] = s; return x; };
   const options = o => { if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') refuse('this takes an object with options'); return o ?? {}; };
@@ -83,7 +83,8 @@ function makeKeepers() {
   }
 
   // ── the clipboard ──
-  // What is put on it goes to the host with the errand `copy`, and to read it the host is asked with `paste`: whether that may be is up to the host.
+  // It is with the host. What is put on it goes there with the errand `copy`, as when someone copies. To read it the host is asked with `paste`: whether that may be
+  // is up to the host, which hands over what there is as when someone pastes, and then answers.
   const KINDS = ['text/plain', 'text/html', 'image/png', 'text/uri-list'], isKind = t => KINDS.includes(t) || t === 'image/svg+xml' || /^web [\w.+-]+\/[\w.+-]+$/.test(t), denied = s => new DOMException(s, 'NotAllowedError');
   class ClipboardItem {
     constructor(items, o) {
@@ -97,17 +98,17 @@ function makeKeepers() {
     async getType(t) { need(arguments, 1); if (!/^(web )?[^\s\/;]+\/[^\s\/;]+(;.*)?$/.test(t)) refuse(`\`${t}\` is no type`); const p = this[OF].all.get(String(t)); if (!p) bad(`there is no \`${t}\` in it`, 'NotFoundError'); const v = await p; return v instanceof Blob ? v : new Blob([String(v)], { type: String(t) }); }
     static supports(t) { return isKind(String(t)); }
   }
-  const pasted = () => new Promise((ok, no) => ask('paste', 'about:clipboard', 'GET', '', null, (status, _, body) => { if (status === 200) ok(n.decode(body, false)); else no(denied('the clipboard may not be read')); }));
+  const pasted = () => new Promise((ok, no) => ask('paste', 'about:clipboard', 'GET', '', null, status => { if (status === 200) ok(takeHanded()); else no(denied('the clipboard may not be read')); }));
   class Clipboard extends EventTarget {
     constructor(k) { secret(k); super(); }
-    async readText() { return pasted(); }
-    async read(o) { options(o); const s = await pasted(); return s === '' ? [] : [new ClipboardItem({ 'text/plain': new Blob([s], { type: 'text/plain' }) })]; }
+    async readText() { return (await pasted()).getData('text/plain'); }
+    async read(o) { options(o); const all = {}; for (const x of (await pasted())[OF].list) if (isKind(x.type)) all[x.type] ??= x[OF].kind === 'file' ? x[OF].what : new Blob([x[OF].what], { type: x.type }); return Object.keys(all).length ? [new ClipboardItem(all)] : []; }
     async writeText(s) { need(arguments, 1); n.go(String(s), 'copy', ''); }
     async write(list) {
       need(arguments, 1); const l = [...list]; for (const x of l) if (!(x instanceof ClipboardItem)) refuse('this takes a list of `ClipboardItem`s'); if (!l.length) return; if (l.length > 1) throw denied('one thing at a time');
       const all = []; for (const t of l[0].types) { if (!isKind(t)) throw denied(`\`${t}\` cannot be put on the clipboard`); const v = await l[0][OF].all.get(t); if (v instanceof Blob && v.type && v.type.split(';')[0] !== t.split(';')[0]) throw denied(`what is said to be \`${t}\` is \`${v.type}\``); all.push([t, v]); }
-      for (const [t] of all) if (t !== 'text/plain') n.missing(`\`${t}\` on the clipboard: only text is handed over`);
-      const s = all.find(e => e[0] === 'text/plain'); if (!s) throw denied('there is no plain text in it'); n.go(s[1] instanceof Blob ? await s[1].text() : String(s[1]), 'copy', '');
+      for (const [t] of all) if (t !== 'text/plain' && t !== 'text/html') n.missing(`\`${t}\` on the clipboard: only text and markup are handed over`);
+      const of = async t => { const e = all.find(e => e[0] === t); return !e ? '' : e[1] instanceof Blob ? await e[1].text() : String(e[1]); }; if (!all.some(e => /^text\/(plain|html)$/.test(e[0]))) throw denied('there is neither text nor markup in it'); n.go(await of('text/plain'), 'copy', await of('text/html'));
     }
   }
 
@@ -130,7 +131,7 @@ function makeKeepers() {
     async getDirectory() { n.missing('files of the site (`navigator.storage.getDirectory`)'); bad('there are no files here', 'SecurityError'); }
   }
   class UserActivation { constructor(k) { secret(k); } }
-  reads(UserActivation, { hasBeenActive: () => actedOf() >= 0, isActive: () => actedOf() >= 0 && n.clock() - actedOf() <= 5000 });
+  reads(UserActivation, { hasBeenActive: hasActed, isActive: isActing });
 
   // What this window had is free again for others.
   function letGo() { for (const o of S.locks?.values() ?? []) { const mine = o.held.some(x => x.me === me) || o.waits.some(x => x.me === me); o.held = o.held.filter(x => x.me !== me); o.waits = o.waits.filter(x => x.me !== me); if (mine) settle(o); } }

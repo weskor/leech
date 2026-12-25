@@ -96,10 +96,19 @@ pub struct Live {
     windows: u32 = 0,
     /// Which one has the keys, the button that is held down, and the pointer.
     typed_in: u16 = 0,
+    /// What is being dragged, what a script put in for the next one, and how many there were.
+    drag: Option<Drag> = .None,
+    lifted: Vec<Offer> = [],
+    drags: u64 = 0,
     pressed_in: Option<u16> = .None,
     over_in: u16 = 0,
+    /// Which window each finger went down in, and whether the host may show a menu: see `live_hands.blood`.
+    fingers: Map<u32, u16> = Map.new(),
+    menu_asked: bool = false,
     /// What goes to which window: errands of its scripts, but for those of the page itself.
     sent: Vec<(u32, u16)> = [],
+    /// The errands of scripts that want to read the clipboard.
+    reads: Vec<u32> = [],
     /// What all of them share, and the keys for what nobody gets to see, by their names.
     shared: leech.js.Val = .Undef,
     keys: Map<str, u32> = Map.new(),
@@ -114,6 +123,10 @@ pub struct Live {
     kept: str = "",
     /// The list of a `<select>` that is open.
     menu: Option<Menu> = .None,
+    /// What is open at a field for a date, time or colour.
+    card: Option<Card> = .None,
+    /// The steps through what is being edited, as they were last.
+    trail: Option<Hike> = .None,
     /// Pictures with `loading="lazy"` that were near the window once.
     near: Set<u32> = Set.new(),
     wasm: Wasm = Wasm {},
@@ -140,6 +153,7 @@ impl leech.js.Host for Live {
     }
     /// A tree that is not on the page stays whole as long as something points at any part of it.
     fn host_more(mut e: leech.js.Engine<Self>, mut m: leech.js.Marker) -> bool {
+        if mark_more_wasm(mut e, mut m) { return true }
         if e.host.panes.len() > 1 && mark_closed(mut e, mut m) { return true }
         let live: Set<u32> = Set.new()
         let rest: Vec<(u32, leech.js.Val)> = []
@@ -159,6 +173,7 @@ impl leech.js.Host for Live {
             for (top, _) in rest { let _ = live.insert(top) }
             for top in loose { if !live.contains(top) { e.host.doc.forget(top) } }
         }
+        sweep_wasm(mut e)
         // What is left has nobody.
         let gone: Set<u32> = Set.new()
         for k in 0..e.host.wraps.len() {
@@ -172,7 +187,8 @@ impl leech.js.Host for Live {
         let old: Vec<u32> = []
         for k in e.host.carets.keys() { if e.host.doc.knots[k.to_u64()].sort == .Free { old.push(k) } }
         for k in e.host.inner.keys() { if e.host.doc.knots[k.to_u64()].sort == .Free { old.push(k) } }
-        for k in old { let _ = e.host.carets.remove(k); let _ = e.host.inner.remove(k) }
+        for k in e.host.doc.parts.keys() { if e.host.doc.knots[k.to_u64()].sort == .Free { old.push(k) } }
+        for k in old { let _ = e.host.doc.parts.remove(k); let _ = e.host.carets.remove(k); let _ = e.host.inner.remove(k) }
         if e.host.panes.len() > 1 { drop_closed(mut e) }
         false
     }
@@ -322,7 +338,9 @@ fn told_changes(mut e: leech.js.Engine<Live>, came: Vec<u32>, went: Vec<u32>, se
 
 // ── getting ready ───────────────────────────────────────────────────────────────────────────
 
-pub struct App { e: leech.js.Engine<Live>, stuck: bool = false }
+/// What the host handed over for the next `paste` or `drag`.
+struct Offer { kind: str, name: str, data: Vec<u8> }
+pub struct App { e: leech.js.Engine<Live>, stuck: bool = false, priv given: Vec<Offer> = [] }
 
 /// Until `load` it is a page without anything on it and without a size.
 pub fn App.new() -> App { App { e: leech.js.Engine.new(Live { doc: doc_of("") }) } }
@@ -600,6 +618,16 @@ priv fn App.ask_files(mut me: App) {
         let known: bool = false
         for (_, had) in me.e.host.files { if had == name { known = true } }
         if known { continue }
+        // What a script made itself is at hand, unless it was taken back.
+        if name.starts_with("blob:") {
+            me.e.host.files.push((u32.MAX, name.clone()))
+            let (w, key): (u16, leech.js.Val) = (me.e.host.pane, me.e.heap.text(name))
+            let got: leech.js.Val = me.act_in(w, "blobAtHand", [key])
+            let data: Vec<u8> = leech.js.bytes_in(me.e, got) ?? []
+            if !me.e.host.page.add_file(name, move data) { let _ = me.e.host.page.add_file(name, []) }
+            let _ = me.act_in(w, "filesCame", [])
+            continue
+        }
         let at: str = match read_url(name, .Some(me.e.host.near())) { .Some(u) => u.text(), .None => name.clone() }
         let id: u32 = errand(mut me.e.host, "file", at, "GET", "", [])
         me.e.host.files.push((id, name.clone()))
@@ -612,8 +640,11 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
     turn_to(mut me.e.host, 0)
     let (w, there): (u16, bool) = (0, true)
     for k in 0..me.e.host.sent.len() { if me.e.host.sent[k].0 == id { w = me.e.host.sent[k].1; there = me.e.host.panes[w.to_u64()].open; let _ = try me.e.host.sent.remove(k); break } }
+    let reads: bool = false
+    for k in 0..me.e.host.reads.len() { if me.e.host.reads[k] == id { reads = true; let _ = try me.e.host.reads.remove(k); break } }
     // Who asked is gone.
-    if !there { return }
+    if !there { if reads { me.given = [] }; return }
+    if reads && status == 200 { me.hand_to(w) }
     turn_to(mut me.e.host, w)
     let name: Option<str> = .None
     for (k, had) in me.e.host.files { if k == id { name = .Some(had.clone()) } }
@@ -638,8 +669,11 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
 /// The pointer: `kind` is `move`, `down`, `up` or `leave`, the place is in the window, `button` is 0 for the left one, 1 for the middle, 2 for the
 /// right, and `mods` adds up 1 for control, 2 for shift, 4 for alt and 8 for the key with the logo.
 pub fn App.pointer(mut me: App, kind: str, x: f64, y: f64, button: u32, mods: u32) {
-    if me.e.host.panes.len() > 1 { me.pointer_in(kind, x, y, button, mods); return }
-    me.point(0, kind, [x, y], button, mods)
+    if me.drags() { me.drag_pointer(kind, x, y, mods); return }
+    if kind == "down" { me.e.host.menu_asked = false }
+    if me.e.host.panes.len() > 1 { me.pointer_in(kind, x, y, button, mods) } else { me.point(0, kind, [x, y], button, mods) }
+    // It went far enough to take something along.
+    if me.drags() { me.e.host.pressed_in = .None; me.drag_over(x, y, mods) }
 }
 priv fn App.point(mut me: App, w: u16, kind: str, at: [f64; 2], button: u32, mods: u32) {
     let k: leech.js.Val = me.e.heap.text(kind)
@@ -680,7 +714,7 @@ priv fn App.pointer_in(mut me: App, kind: str, x: f64, y: f64, button: u32, mods
     turn_to(mut me.e.host, 0)
 }
 /// Has window `w` ready to hear something: false when it was closed meanwhile.
-priv fn App.wakes(mut me: App, w: u16) -> bool {
+fn App.wakes(mut me: App, w: u16) -> bool {
     if !me.e.host.panes[w.to_u64()].open { return false }
     me.e.fuel = me.e.host.most
     me.e.host.since = me.e.host.now
@@ -713,6 +747,8 @@ pub fn App.wheel(mut me: App, x: f64, y: f64, dx: f64, dy: f64, mods: u32) {
 
 /// A key: `kind` is `down` or `up`, `key` and `code` as in `KeyboardEvent`. True when the page did something with it.
 pub fn App.key(mut me: App, kind: str, key: str, code: str, mods: u32, again: bool) -> bool {
+    if me.drags() { return me.drag_key(kind, key, mods) }
+    if kind == "down" { me.e.host.menu_asked = false }
     let (a, b, c): (leech.js.Val, leech.js.Val, leech.js.Val) = (me.e.heap.text(kind), me.e.heap.text(key), me.e.heap.text(code))
     let w: u16 = me.typed_in()
     let did: bool = me.act_in(w, "key", [a, b, c, .Num(mods.to_f64()), .Bool(again)]) == .Bool(true)
@@ -722,12 +758,29 @@ pub fn App.key(mut me: App, kind: str, key: str, code: str, mods: u32, again: bo
 /// Text that is put in at once where someone types: pasted, or put together from more than one key.
 pub fn App.text(mut me: App, s: str) -> bool { let v: leech.js.Val = me.e.heap.text(s); let w: u16 = me.typed_in(); let did: bool = me.act_in(w, "text", [v]) == .Bool(true); turn_to(mut me.e.host, 0); did }
 /// The window that has the keys.
-priv fn App.typed_in(me: App) -> u16 { let w: u16 = me.e.host.typed_in; if w != 0 && me.e.host.panes[w.to_u64()].open && me.e.host.panes[w.to_u64()].runs { w } else { 0 } }
+fn App.typed_in(me: App) -> u16 { let w: u16 = me.e.host.typed_in; if w != 0 && me.e.host.panes[w.to_u64()].open && me.e.host.panes[w.to_u64()].runs { w } else { 0 } }
+
+/// Something for the next `paste` or `drag`, or for a script that wants to read the clipboard (the errand `paste`), before its `answer`: text of a kind such as `text/plain` or `text/html`, or with a name a file.
+pub fn App.hand(mut me: App, kind: str, name: str, move data: Vec<u8>) {
+    me.given.push(Offer { kind: kind.clone(), name: name.clone(), data: move data })
+}
+/// Window `w` gets what was handed over.
+priv fn App.hand_to(mut me: App, w: u16) {
+    for g in move std.mem.replace(mut me.given, []) {
+        let (a, b): (leech.js.Val, leech.js.Val) = (me.e.heap.text(g.kind), me.e.heap.text(g.name))
+        let v: leech.js.Val = leech.js.bytes_view(mut me.e, move g.data)
+        me.e.stack.push(v)
+        let _ = me.act_in(w, "hand", [a, b, v])
+        let _ = try me.e.stack.pop()
+    }
+}
+/// Pastes what was handed over, as control and V do: the page hears of it first. True when it did something with it.
+pub fn App.paste(mut me: App) -> bool { let w: u16 = me.typed_in(); me.hand_to(w); let did: bool = me.act_in(w, "paste", []) == .Bool(true); turn_to(mut me.e.host, 0); did }
 
 pub fn App.resize(mut me: App, w: f64, h: f64) -> bool {
     turn_to(mut me.e.host, 0)
     if !me.e.host.page.resize(w, h) { return false }
-    me.e.host.menu = .None
+    shut_menu(mut me.e.host)
     let _ = me.act("resized", [])
     true
 }
@@ -775,7 +828,7 @@ priv fn scripted(mut e: leech.js.Engine<Live>, src: str) -> str fails { leech.js
 }
 
 /// The page as it is now is laid out and scrolled; the rest is as with `Page`.
-priv fn App.ready(mut me: App) { me.ready_in(0) }
+fn App.ready(mut me: App) { me.ready_in(0) }
 /// The same for a window in a frame, which is at work after this.
 priv fn App.ready_in(mut me: App, w: u16) { turn_to(mut me.e.host, w); if is_owed(mut me.e.host) { me.write_sheets() }; laid(mut me.e.host); me.set_off() }
 /// Lets what became another one on the page of the window at work go there slowly.
@@ -819,9 +872,11 @@ pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.light([], []) } }
     me.e.host.page.light([], [])
     take_slates(mut me.e.host, first, hung)
-    if me.e.host.menu is .None { return move out }
+    if me.e.host.menu is .None && me.e.host.card is .None && me.e.host.drag is .None { return move out }
     let .Some(cv) = move out else { return .None }
-    draw_menu(mut me.e.host, mut cv, top.to_f64())
+    if me.e.host.menu is .Some(_) { draw_menu(mut me.e.host, mut cv, top.to_f64()) }
+    if me.e.host.card is .Some(_) { draw_card(mut me.e.host, mut cv, top.to_f64()) }
+    if me.e.host.drag is .Some(_) { draw_drag(mut me.e.host, mut cv, top.to_f64()) }
     .Some(move cv)
 }
 pub fn App.inspect(mut me: App) -> str { me.all_ready(); if me.e.host.panes.len() < 2 { me.e.host.page.inspect() } else { inspect_pane(mut me.e.host, 0) } }

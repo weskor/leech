@@ -32,7 +32,7 @@ class HTMLElement extends Element {
   set nonce(v) { (this[LISTS] || (this[LISTS] = make(null))).nonce = String(v); }
   get hidden() { return isUntilFound(this.getAttribute('hidden')) ? 'until-found' : this.hasAttribute('hidden'); }
   set hidden(v) { if (v) this.setAttribute('hidden', isUntilFound(v) ? 'until-found' : ''); else this.removeAttribute('hidden'); }
-  get draggable() { const v = this.getAttribute('draggable'); return v === 'true' || (v !== 'false' && (this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href')))); }
+  get draggable() { const v = lowered(this.getAttribute('draggable') ?? ''); return v === 'true' || (v !== 'false' && (this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href')))); }
   set draggable(v) { this.setAttribute('draggable', String(!!v)); }
   get spellcheck() { return this.getAttribute('spellcheck') !== 'false'; }
   set spellcheck(v) { this.setAttribute('spellcheck', String(!!v)); }

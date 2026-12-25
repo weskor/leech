@@ -93,6 +93,7 @@ function soonFrame() { looks = true; }
 let lastFrame = -100, lastSeen = -1;
 
 // Everything that is due now, and when there is something again: -1 for never.
+let restful = 0;
 function turn() {
   let left = 10000, run = 0;
   const t0 = n.clock();
@@ -116,7 +117,8 @@ function turn() {
     if (!soon.length) break;
   }
   const seen = n.seen(), wants = frames.length > 0 || stirs(t0) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
-  if (wants && t0 - lastFrame >= 16) {
+  // The same sum as below, or by its rounding the frame is due and never comes.
+  if (wants && t0 >= lastFrame + 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
     if (motion) motion.step(t0);
     const l = frames; frames = [];
@@ -124,12 +126,14 @@ function turn() {
     if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
   }
-  if (idle.length && !soon.length) { const l = idling = idle; idle = []; for (const x of l) if (!x.gone) out(x.f, G, new IdleDeadline(WAIT, false)); }
+  // One that asks for the next waits a little, or no time would ever go by.
+  if (idle.length && !soon.length && t0 >= restful) { restful = t0 + 4; const l = idling = idle; idle = []; for (const x of l) if (!x.gone) out(x.f, G, new IdleDeadline(WAIT, false)); }
   // What changed sets off, and gets its time.
   // What stands behind a script that has yet to come does not move before it did.
   if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); motion.settle(); }
-  if (soon.length || idle.length) return t0;
+  if (soon.length) return t0;
   let next = timers.length > first ? timers[first].at : -1;
+  if (idle.length) next = next < 0 ? restful : Math.min(next, restful);
   if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
   const move = motion ? motion.due() : -1;
   if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
@@ -208,6 +212,7 @@ function whenStyled(x, go) {
 }
 // Files come many at a time: one look for all of them.
 let came = false;
+const blobAtHand = url => { const near = atHand(url); return near[0] === 200 ? near[2] : null; };
 function filesCame() { if (!came) { came = true; later(() => { came = false; lookAtFiles(); lookAtFonts(); }); } }
 
 // Scripts look at when something of this happened to know whether it did, so it is never 0 after it.
@@ -317,4 +322,4 @@ G.origin = seenOrigin(n.origin());
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, wheel, key, text, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

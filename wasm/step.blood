@@ -14,6 +14,11 @@ const FAR_LAST: u32 = 4
 const BACK: u32 = 5
 const SLOW: u32 = 6
 /// From here on it went wrong: one of `WHYS`.
+/// There has to be room for so many cells more.
+const MORE: u32 = 7
+/// A call where the type has to be looked at more closely.
+const BELOW: u32 = 8
+const BELOW_LAST: u32 = 9
 const NOT_REACHED: u32 = 10
 const OUTSIDE: u32 = 11
 const BY_ZERO: u32 = 12
@@ -21,6 +26,9 @@ const TOO_LARGE: u32 = 13
 const NO_WHOLE: u32 = 14
 const NO_ENTRY: u32 = 15
 const NO_FUNC: u32 = 16
+const NO_REF: u32 = 18
+const NO_CAST: u32 = 19
+const PAST_ARRAY: u32 = 20
 
 const M: u64 = 0xFFFFFFFF
 /// Turns numbers with a sign into ones without that lie the same way.
@@ -37,6 +45,17 @@ fn thin(x: u64) -> f32 { std.f32.from_bits((x & 0xFFFFFFFF).to_u32()) }
 fn bits(x: f64) -> u64 { std.f64.to_bits(x) }
 @inline(always)
 fn bits_of(x: f32) -> u64 { std.f32.to_bits(x).to_u64() }
+/// What comes out of a calculation: every NaN is the same one, whatever the machine makes of it. They are rare, so in the loop they go another way.
+@inline(always)
+fn put_made(mut s: Vec<u64>, at: u64, x: f64) { s[at] = bits(x); if x != x { put_nan(mut s, at, 0x7FF8000000000000) } }
+@inline(always)
+fn put_thin(mut s: Vec<u64>, at: u64, x: f32) { s[at] = bits_of(x); if x != x { put_nan(mut s, at, 0x7FC00000) } }
+@cold
+fn put_nan(mut s: Vec<u64>, at: u64, x: u64) { s[at] = x }
+@inline(always)
+fn made(x: f64) -> u64 { if x == x { bits(x) } else { 0x7FF8000000000000 } }
+@inline(always)
+fn made_thin(x: f32) -> u64 { if x == x { bits_of(x) } else { 0x7FC00000 } }
 /// A number of 32 bits with its sign spread over 64.
 @overflow(wrap)
 @inline(always)
@@ -49,11 +68,11 @@ fn turned(how: u64, x: u64) -> (u64, u32) {
         0xB2 => (bits_of(std.u64.cast_signed(spread(x)).to_f32()), 0),
         0xB3 | 0xB5 => (bits_of(x.to_f32()), 0),
         0xB4 => (bits_of(std.u64.cast_signed(x).to_f32()), 0),
-        0xB6 => (bits_of(wide(x).to_f32()), 0),
+        0xB6 => (made_thin(wide(x).to_f32()), 0),
         0xB7 => (bits(std.u64.cast_signed(spread(x)).to_f64()), 0),
         0xB8 | 0xBA => (bits(x.to_f64()), 0),
         0xB9 => (bits(std.u64.cast_signed(x).to_f64()), 0),
-        0xBB => (bits(thin(x).to_f64()), 0),
+        0xBB => (made(thin(x).to_f64()), 0),
         _ => {
             let v: f64 = if how is 0xA8 | 0xA9 | 0xAE | 0xAF { thin(x).to_f64() } else { wide(x) }
             if v != v { return (0, NO_WHOLE) }
@@ -82,7 +101,7 @@ fn turned_or(how: u64, x: u64) -> u64 {
 
 @overflow(wrap)
 @inline(never)
-fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames: Vec<Frame>, all: [Ins], jumps: [u32], funcs: [Func], tables: Vec<Table>, inst: Inst, from: Left) -> Left {
+fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut frames: Vec<Frame>, mut pool: Pool, all: [Ins], jumps: [u32], funcs: [Func], tables: Vec<Table>, inst: Inst, from: Left) -> Left {
     let (at, base, fuel, v): (u64, u64, u64, u64) = (from.at, from.base, from.fuel, 0)
     let why: u32 = 0
     let mine: u32 = inst.id
@@ -121,24 +140,25 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
                 at = f.at.to_u64()
                 base = f.base.to_u64()
             },
-            .Call | .CallAt | .TailCall | .TailCallAt => {
+            .Call | .CallAt | .TailCall | .TailCallAt | .CallRef | .TailCallRef => {
                 let f: u64 = 0
-                if does is .Call | .TailCall { f = inst.funcs[b].to_u64() } else {
+                if does is .Call | .TailCall { f = inst.funcs[b].to_u64() } else if does is .CallRef | .TailCallRef { f = s[base + b]; if f == NULL { why = NO_REF; break } } else {
                     let t: view Table = tables[inst.tables[b].to_u64()]
                     let k: u64 = s[base + c]
                     if k >= t.items.len() { why = NO_ENTRY; break }
                     f = t.items[k]
-                    if f == NULL || funcs[f].sig != inst.sigs[all[at].a.to_u64()] { why = NO_FUNC; break }
+                    if f == NULL { why = NO_FUNC; break }
+                    if funcs[f].sig != inst.sigs[all[at].a.to_u64()] { at += 1; v = f | (a << 32); why = if does == .CallAt { BELOW } else { BELOW_LAST }; break }
                     at += 1
                 }
                 let one: Func = funcs[f]
-                let last: bool = does is .TailCall | .TailCallAt
+                let last: bool = does is .TailCall | .TailCallAt | .TailCallRef
                 let cost: u64 = 8 + one.code.places.to_u64()
-                if fuel < cost { at -= if does is .Call | .TailCall { 1 } else { 2 }; why = SPENT; break }
+                if fuel < cost { at -= if does is .CallAt | .TailCallAt { 2 } else { 1 }; why = SPENT; break }
                 fuel -= cost
                 if one.host != NOTHING || one.inst != mine { v = f | (a << 32); why = if last { FAR_LAST } else { FAR }; break }
                 let to: u64 = if last { base } else { base + a }
-                if to + one.code.places.to_u64() + 64 > s.len() || frames.len() >= DEEPEST { v = to + one.code.places.to_u64(); at -= if does is .Call | .TailCall { 1 } else { 2 }; why = ROOM; break }
+                if to + one.code.places.to_u64() + 64 > s.len() || frames.len() >= DEEPEST { v = to + one.code.places.to_u64(); at -= if does is .CallAt | .TailCallAt { 2 } else { 1 }; why = ROOM; break }
                 if last { for k in 0..one.code.takes.to_u64() { s[base + k] = s[base + a + k] } } else { frames.push(Frame { at: at.to_u32(), base: base.to_u32(), inst: mine }) }
                 base = to
                 for k in one.code.takes.to_u64()..one.code.locals.to_u64() { s[base + k] = 0 }
@@ -148,8 +168,8 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
             .Copy => s[base + a] = s[base + b],
             .Const => s[base + a] = b | (c << 32),
             .Select => { s[base + a] = if s[base + all[at].a.to_u64()] & M != 0 { s[base + b] } else { s[base + c] }; at += 1 },
-            .GlobalGet => s[base + a] = globals[inst.globals[b].to_u64()].v,
-            .GlobalSet => globals[inst.globals[b].to_u64()].v = s[base + a],
+            .GlobalGet => s[base + a] = pool.globals[inst.globals[b].to_u64()].v,
+            .GlobalSet => pool.globals[inst.globals[b].to_u64()].v = s[base + a],
             .FuncAt => s[base + a] = inst.funcs[b].to_u64(),
             .MemorySize => s[base + a] = mem.len() >> 16,
             .Reach => { let x: u64 = s[base + b]; if x > mem.len() || c > mem.len() - x { why = OUTSIDE; break }; s[base + a] = x + c },
@@ -240,12 +260,12 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
             .LessUL => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(x < y) },
             .UptoSL => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes((x ^ TOPL) <= (y ^ TOPL)) },
             .UptoUL => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(x <= y) },
-            .AddF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits(wide(x) + wide(y)) },
-            .SubF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits(wide(x) - wide(y)) },
-            .MulF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits(wide(x) * wide(y)) },
-            .DivF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits(wide(x) / wide(y)) },
-            .MinF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f64, f64) = (wide(x), wide(y)); s[base + a] = if p != p || q != q { bits(p + q) } else if p == q { x | y } else if p < q { x } else { y } },
-            .MaxF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f64, f64) = (wide(x), wide(y)); s[base + a] = if p != p || q != q { bits(p + q) } else if p == q { x & y } else if p > q { x } else { y } },
+            .AddF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_made(mut s, base + a, wide(x) + wide(y)) },
+            .SubF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_made(mut s, base + a, wide(x) - wide(y)) },
+            .MulF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_made(mut s, base + a, wide(x) * wide(y)) },
+            .DivF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_made(mut s, base + a, wide(x) / wide(y)) },
+            .MinF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f64, f64) = (wide(x), wide(y)); s[base + a] = if p != p || q != q { made(p + q) } else if p == q { x | y } else if p < q { x } else { y } },
+            .MaxF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f64, f64) = (wide(x), wide(y)); s[base + a] = if p != p || q != q { made(p + q) } else if p == q { x & y } else if p > q { x } else { y } },
             .SignF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = (x & 0x7FFFFFFFFFFFFFFF) | (y & TOPL) },
             .SameF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(wide(x) == wide(y)) },
             .OtherF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(wide(x) != wide(y)) },
@@ -253,17 +273,17 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
             .UptoF => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(wide(x) <= wide(y)) },
             .AbsF => { let x: u64 = s[base + b]; s[base + a] = x & 0x7FFFFFFFFFFFFFFF },
             .NegF => { let x: u64 = s[base + b]; s[base + a] = x ^ TOPL },
-            .CeilF => { let x: u64 = s[base + b]; s[base + a] = bits(std.f64.ceil(wide(x))) },
-            .FloorF => { let x: u64 = s[base + b]; s[base + a] = bits(std.f64.floor(wide(x))) },
-            .TruncF => { let x: u64 = s[base + b]; s[base + a] = bits(std.f64.trunc(wide(x))) },
-            .NearF => { let x: u64 = s[base + b]; s[base + a] = if wide(x) != wide(x) { bits(wide(x) + wide(x)) } else { bits(std.f64.round_ties_even(wide(x))) } },
-            .SqrtF => { let x: u64 = s[base + b]; s[base + a] = bits(std.f64.sqrt(wide(x))) },
-            .AddFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits_of(thin(x) + thin(y)) },
-            .SubFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits_of(thin(x) - thin(y)) },
-            .MulFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits_of(thin(x) * thin(y)) },
-            .DivFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = bits_of(thin(x) / thin(y)) },
-            .MinFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f32, f32) = (thin(x), thin(y)); s[base + a] = if p != p || q != q { bits_of(p + q) } else if p == q { x | y } else if p < q { x } else { y } },
-            .MaxFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f32, f32) = (thin(x), thin(y)); s[base + a] = if p != p || q != q { bits_of(p + q) } else if p == q { x & y } else if p > q { x } else { y } },
+            .CeilF => { let x: u64 = s[base + b]; put_made(mut s, base + a, std.f64.ceil(wide(x))) },
+            .FloorF => { let x: u64 = s[base + b]; put_made(mut s, base + a, std.f64.floor(wide(x))) },
+            .TruncF => { let x: u64 = s[base + b]; put_made(mut s, base + a, std.f64.trunc(wide(x))) },
+            .NearF => { let x: u64 = s[base + b]; put_made(mut s, base + a, std.f64.round_ties_even(wide(x))) },
+            .SqrtF => { let x: u64 = s[base + b]; put_made(mut s, base + a, std.f64.sqrt(wide(x))) },
+            .AddFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_thin(mut s, base + a, thin(x) + thin(y)) },
+            .SubFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_thin(mut s, base + a, thin(x) - thin(y)) },
+            .MulFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_thin(mut s, base + a, thin(x) * thin(y)) },
+            .DivFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); put_thin(mut s, base + a, thin(x) / thin(y)) },
+            .MinFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f32, f32) = (thin(x), thin(y)); s[base + a] = if p != p || q != q { made_thin(p + q) } else if p == q { x | y } else if p < q { x } else { y } },
+            .MaxFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); let (p, q): (f32, f32) = (thin(x), thin(y)); s[base + a] = if p != p || q != q { made_thin(p + q) } else if p == q { x & y } else if p > q { x } else { y } },
             .SignFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = (x & 0x7FFFFFFF) | (y & TOP) },
             .SameFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(thin(x) == thin(y)) },
             .OtherFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(thin(x) != thin(y)) },
@@ -271,13 +291,22 @@ fn steps(mut s: Vec<u64>, mut mem: Vec<u8>, mut globals: Vec<Global>, mut frames
             .UptoFS => { let (x, y): (u64, u64) = (s[base + b], s[base + c]); s[base + a] = yes(thin(x) <= thin(y)) },
             .AbsFS => { let x: u64 = s[base + b]; s[base + a] = x & 0x7FFFFFFF },
             .NegFS => { let x: u64 = s[base + b]; s[base + a] = x ^ TOP },
-            .CeilFS => { let x: u64 = s[base + b]; s[base + a] = bits_of(std.f32.ceil(thin(x))) },
-            .FloorFS => { let x: u64 = s[base + b]; s[base + a] = bits_of(std.f32.floor(thin(x))) },
-            .TruncFS => { let x: u64 = s[base + b]; s[base + a] = bits_of(std.f32.trunc(thin(x))) },
-            .NearFS => { let x: u64 = s[base + b]; s[base + a] = if thin(x) != thin(x) { bits_of(thin(x) + thin(x)) } else { bits_of(std.f32.round_ties_even(thin(x))) } },
-            .SqrtFS => { let x: u64 = s[base + b]; s[base + a] = bits_of(std.f32.sqrt(thin(x))) },
+            .CeilFS => { let x: u64 = s[base + b]; put_thin(mut s, base + a, std.f32.ceil(thin(x))) },
+            .FloorFS => { let x: u64 = s[base + b]; put_thin(mut s, base + a, std.f32.floor(thin(x))) },
+            .TruncFS => { let x: u64 = s[base + b]; put_thin(mut s, base + a, std.f32.trunc(thin(x))) },
+            .NearFS => { let x: u64 = s[base + b]; put_thin(mut s, base + a, std.f32.round_ties_even(thin(x))) },
+            .SqrtFS => { let x: u64 = s[base + b]; put_thin(mut s, base + a, std.f32.sqrt(thin(x))) },
             .Turn => { let (x, bad): (u64, u32) = turned(c, s[base + b]); if bad != 0 { why = bad; break }; s[base + a] = x },
             .TurnOr => s[base + a] = turned_or(c, s[base + b]),
+            .CopyV => { let (x, y): (u64, u64) = (s[base + b], s[base + b + 1]); put_two(mut s, base + a, x, y) },
+            .SelectV => { let from: u64 = base + if s[base + all[at].a.to_u64()] & M != 0 { b } else { c }; let (x, y): (u64, u64) = (s[from], s[from + 1]); put_two(mut s, base + a, x, y); at += 1 },
+            .ConstV => { put_two(mut s, base + a, b | (c << 32), all[at].a.to_u64() | (all[at].b.to_u64() << 32)); at += 1 },
+            .LoadV => { let k: u64 = (s[base + b] & M) + c; if k + 16 > mem.len() { why = OUTSIDE; break }; let (x, y): (u64, u64) = (std.bytes.load_u64_le(mem, k), std.bytes.load_u64_le(mem, k + 8)); put_two(mut s, base + a, x, y) },
+            .StoreV => { let k: u64 = (s[base + a] & M) + c; if k + 16 > mem.len() { why = OUTSIDE; break }; let (x, y): (u64, u64) = (s[base + b], s[base + b + 1]); mem.put_u64_le(k, x); mem.put_u64_le(k + 8, y) },
+            .GlobalGetV => { let g: u64 = inst.globals[b].to_u64(); s[base + a] = pool.globals[g].v; s[base + a + 1] = pool.globals[g].more },
+            .GlobalSetV => { let g: u64 = inst.globals[b].to_u64(); pool.globals[g].v = s[base + a]; pool.globals[g].more = s[base + a + 1] },
+            .OneV | .TwoV | .ThreeV | .ShiftV | .SumV | .ShuffleV | .FillV | .LaneOut | .LaneIn | .LoadHow | .LoadLane | .StoreLane => { let to: u64 = side(mut s, mut mem, all, base, at - 1); if to == 0 { why = OUTSIDE; break }; at = to },
+            .Thing => { let r: u32 = thing_step(mut s, mut pool, inst, funcs, all[at - 1], all[at], base); if r != 0 { at -= 1; v = c; why = r; break } },
             _ => { at -= 1; why = SLOW; break },
         }
     }

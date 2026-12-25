@@ -71,7 +71,7 @@ function faultsOf(at) {
   if (type === 'hidden' || type === 'submit' || type === 'image' || type === 'reset' || type === 'button') return o;
   const v = at.value;
   if (type !== 'range' && type !== 'color') o.valueMissing = asks && v === '' && !n.off(at) && !at.hasAttribute('readonly');
-  if (v === '') return o;
+  if (v === '') { if (dater && isDated(at)) o.badInput = dater.partly(at); return o; }
   if (type === 'email') o.typeMismatch = !(at.hasAttribute('multiple') ? v.split(',') : [v]).every(x => EMAIL.test(x));
   if (type === 'url') o.typeMismatch = !URL.canParse(v);
   if (type === 'textarea' || TEXTS[type]) {
@@ -139,7 +139,7 @@ function picked(at, a, b, way) {
   b = Math.min(b, len); a = Math.min(a, b);
   way = way === 'forward' || way === 'backward' ? way : 'none';
   if (way === 'none') aimless(at); else at[QUIET] = way;
-  n.setCaret(at, a, b); n.redraw(); upper = false;
+  n.setCaret(at, a, b); n.redraw(); line.upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
   later(() => fire(at, 'select', { bubbles: true }));
   pickedSoon(at);
@@ -202,6 +202,7 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
     v = clean(this, t, v);
     const old = this.value;
     n.setValue(this, v);
+    if (dater && isDated(this)) dater.forget(this);
     if (old !== v) { n.setCaret(this, v.length, v.length); aimless(this); }
   }
   get checked() { return n.ticked(this); }
@@ -217,7 +218,12 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
   set valueAsDate(d) { const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) bad('this field holds no day', 'InvalidStateError'); if (d !== null && !(d instanceof Date)) refuse('`valueAsDate` takes a `Date`'); this.value = d === null || Number.isNaN(+d) ? '' : t === 'month' ? fromNumber(t, (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : t === 'time' ? fromNumber(t, ((+d % DAY) + DAY) % DAY) : fromNumber(t, +d); }
   get width() { return sideOf(this, 'width'); } set width(v) { this.setAttribute('width', toInt(v, 32) >>> 0); } get height() { return sideOf(this, 'height'); } set height(v) { this.setAttribute('height', toInt(v, 32) >>> 0); }
   stepUp(k = 1) { stepBy(this, k); } stepDown(k = 1) { stepBy(this, -k); }
-  showPicker() { n.missing('`showPicker`'); }
+  showPicker() {
+    const t = n.type(this);
+    if (n.off(this) || (this.readOnly && (TEXTS[t] || t === 'number' || isDated(this)))) bad('this field cannot be used', 'InvalidStateError');
+    spendAct();
+    if (picksFrom(this)) dates().open(this); else if (t === 'file') this.click(); else if (this.list) n.missing('the list of a `<datalist>`');
+  }
   get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { setRef(this, 'popovertarget', x); }
 });
 const sideOf = (at, k) => n.type(at) !== 'image' ? 0 : n.measure(at, 6) ? n.measure(at, k === 'width' ? 2 : 3) : Math.max(0, wholeIn(at.getAttribute(k)) || 0);
@@ -225,7 +231,7 @@ const sideOf = (at, k) => n.type(at) !== 'image' ? 0 : n.measure(at, 6) ? n.meas
 class DataTransferItem {
   constructor(key, kind, type, what) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = { kind, type, what }; }
   get kind() { return this[OF].kind; } get type() { return this[OF].type; }
-  getAsFile() { return this[OF].kind === 'file' ? this[OF].what : null; }
+  getAsFile() { return this[OF].kind === 'file' && !this[OF].shut ? this[OF].what : null; }
   getAsString(f) { if (this[OF].kind === 'string' && f) later(() => f(this[OF].what)); }
   webkitGetAsEntry() { return null; }
 }
@@ -234,14 +240,15 @@ class DataTransferItemList {
   get length() { return this[OF].list.length; }
   add(x, type) {
     const all = this[OF];
+    if (all.shut) return null;
     if (x instanceof File) { const i = new DataTransferItem(WAIT, 'file', x.type, x); all.list.push(i); restocked(all); return i; }
     if (arguments.length < 2) refuse('`add` takes a file, or a text and its type');
     type = lowered(String(type));
     if (all.list.some(i => i.kind === 'string' && i.type === type)) bad('there is text of that type already', 'NotSupportedError');
     const i = new DataTransferItem(WAIT, 'string', type, String(x)); all.list.push(i); restocked(all); return i;
   }
-  remove(k) { if ((k >>>= 0) >= this.length) return; this[OF].list.splice(k, 1); restocked(this[OF]); }
-  clear() { if (!this.length) return; this[OF].list.length = 0; restocked(this[OF]); }
+  remove(k) { if (this[OF].shut) bad('this data cannot be changed', 'InvalidStateError'); if ((k >>>= 0) >= this.length) return; this[OF].list.splice(k, 1); restocked(this[OF]); }
+  clear() { if (this[OF].shut || !this.length) return; this[OF].list.length = 0; restocked(this[OF]); }
 }
 define(DataTransferItemList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 function restocked(all) { const { items, list } = all; for (const k of Object.keys(items)) { if (!list.includes(items[k])) items[k][OF] = { kind: '', type: '', what: null }; delete items[k]; } list.forEach((x, k) => define(items, k, { value: x, enumerable: true, configurable: true })); all.files = null; all.types = null; }
@@ -250,13 +257,13 @@ class DataTransfer {
   constructor() { const all = { list: [], files: null, types: null, drop: 'none', may: 'none' }; all.items = new DataTransferItemList(WAIT, all); this[OF] = all; }
   get items() { return this[OF].items; }
   get dropEffect() { return this[OF].drop; } set dropEffect(v) { if (['none', 'copy', 'link', 'move'].includes(v = String(v))) this[OF].drop = v; }
-  get effectAllowed() { return this[OF].may; } set effectAllowed(v) { if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v = String(v))) this[OF].may = v; }
-  get files() { return this[OF].files ??= fixed(this[OF].list.filter(x => x.kind === 'file').map(x => x[OF].what), FileList); }
+  get effectAllowed() { return this[OF].may; } set effectAllowed(v) { if (!this[OF].shut && ['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v = String(v))) this[OF].may = v; }
+  get files() { return this[OF].files ??= fixed(this[OF].shut === 'hidden' ? [] : this[OF].list.filter(x => x.kind === 'file').map(x => x[OF].what), FileList); }
   get types() { const l = this[OF].list; return this[OF].types ??= Object.freeze([...l.filter(x => x.kind === 'string').map(x => x.type), ...(l.some(x => x.kind === 'file') ? ['Files'] : [])]); }
-  getData(type) { if (!arguments.length) refuse('`getData` takes a type'); const to = MIME(type), x = this[OF].list.find(i => i.kind === 'string' && i.type === to), s = x ? x[OF].what : ''; return lowered(strip(String(type))) === 'url' ? s.split(/\r?\n/).find(l => l && l[0] !== '#') ?? '' : s; }
-  setData(type, s) { if (arguments.length < 2) refuse('`setData` takes a type and a text'); type = MIME(type); const l = this[OF].list, k = l.findIndex(i => i.kind === 'string' && i.type === type); if (k >= 0) l.splice(k, 1); l.push(new DataTransferItem(WAIT, 'string', type, String(s))); restocked(this[OF]); }
-  clearData(type) { const all = this[OF]; if (type !== undefined) type = MIME(type); all.list = all.list.filter(i => i.kind !== 'string' || (type !== undefined && i.type !== type)); restocked(all); }
-  setDragImage() {}
+  getData(type) { if (!arguments.length) refuse('`getData` takes a type'); if (this[OF].shut === 'hidden') return ''; const to = MIME(type), x = this[OF].list.find(i => i.kind === 'string' && i.type === to), s = x ? x[OF].what : ''; return lowered(strip(String(type))) === 'url' ? s.split(/\r?\n/).find(l => l && l[0] !== '#') ?? '' : s; }
+  setData(type, s) { if (arguments.length < 2) refuse('`setData` takes a type and a text'); if (this[OF].shut) return; type = MIME(type); const l = this[OF].list, k = l.findIndex(i => i.kind === 'string' && i.type === type); if (k >= 0) l.splice(k, 1); l.push(new DataTransferItem(WAIT, 'string', type, String(s))); restocked(this[OF]); }
+  clearData(type) { const all = this[OF]; if (all.shut) return; if (type !== undefined) type = MIME(type); all.list = all.list.filter(i => i.kind !== 'string' || (type !== undefined && i.type !== type)); restocked(all); }
+  setDragImage(x, dx, dy) { if (!(x instanceof Element)) refuse('`setDragImage` takes an element'); if (!this[OF].shut) this[OF].shown = [x, wholeIn(dx) || 0, wholeIn(dy) || 0]; }
 }
 class FileList { item(k) { return this[k >>> 0] ?? null; } }
 define(FileList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
@@ -322,7 +329,7 @@ element('Select', 'select', 'disabled? multiple? name required? size#+0', class 
   namedItem(s) { s = String(s); return (s && n.options(this).find(x => x.id === s || x.getAttribute('name') === s)) || null; }
   add(x, before = null) { const at = typeof before === 'number' ? n.options(this)[before] ?? null : before; (at ? at.parentNode : this).insertBefore(x, at); }
   remove(k) { if (arguments.length === 0) { this.parentNode?.removeChild(this); return; } n.options(this)[k]?.remove(); }
-  showPicker() { if (n.off(this)) bad('this list cannot be used', 'InvalidStateError'); if (n.clock() - actedAt > 5000) bad('only what someone does can open a list', 'NotAllowedError'); if (!this.multiple && !(this.size > 1)) n.openMenu(this); }
+  showPicker() { if (n.off(this)) bad('this list cannot be used', 'InvalidStateError'); spendAct(); if (!this.multiple && !(this.size > 1)) n.openMenu(this); }
   [Symbol.iterator]() { return n.options(this).values(); }
 });
 // `options[k] = x`, `options.length = k` and `select[k] = x`; Blood sends them here, with -1 for the length.
@@ -373,7 +380,7 @@ const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocompl
       for (const x of n.controls(this)) {
         n.setBit(x, 2048, false);
         if (x[FACE] !== undefined || x[MAKES]) { faces.push(x); continue; }
-        if (x.localName === 'select') { n.setTicked(x, undefined); for (const o of n.options(x)) n.setTicked(o, undefined); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); n.setTicked(x, undefined); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
+        if (x.localName === 'select') { n.setTicked(x, undefined); for (const o of n.options(x)) n.setTicked(o, undefined); } else if (x.localName === 'output') { if (x[OF] !== undefined) { x.textContent = x[OF]; x[OF] = undefined; } } else { n.setValue(x, null); if (dater && isDated(x)) dater.forget(x); n.setTicked(x, undefined); if (x.localName === 'input' && n.type(x) === 'file') x[OF] = undefined; }
         x[IN] = undefined;
       }
       for (const x of faces) react(x, 'formResetCallback');
