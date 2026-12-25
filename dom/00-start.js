@@ -5,7 +5,7 @@
 const G = globalThis;
 const hidden = n.hidden;
 // What belongs to an object and nobody gets to see.
-const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
+const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
 const make = Object.create, define = Object.defineProperty;
 
 // ── calling scripts ──
@@ -13,7 +13,9 @@ const make = Object.create, define = Object.defineProperty;
 // How many scripts are at work around this one. After the last the promises get their turn.
 let busy = 0;
 const asJob = queueMicrotask;
-function checkpoint() { if (busy === 0) { busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { busy = 0; } } }
+// What wants to run when the promises have had their turn.
+const tidy = { f: null };
+function checkpoint() { if (busy === 0) { busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { busy = 0; } if (tidy.f) tidy.f(); } }
 // Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
 function afterJobs() {
   if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 2) if (lonely(l[i + 1], l[i])) n.sayLonely(l[i + 1]); }
@@ -26,8 +28,13 @@ function out(f, self, ...args) {
   try { return f.apply(self, args); } catch (e) { complain(e); } finally { busy--; checkpoint(); }
 }
 
+// Runs something as if no script were at work, so that promises get their turn after every listener.
+function freely(f) { const was = busy; busy = 0; try { f(); checkpoint(); } finally { busy = was; } }
+
 let complaining = false;
+const troubles = { n: 0 };
 function complain(e) {
+  troubles.n++;
   let quiet = false;
   if (!complaining) {
     complaining = true;

@@ -200,6 +200,8 @@ function wayOf(target, ev) {
       list.push(up); others.push(related); doors.push(door); at = up;
     }
   }
+  // What a request belongs to hears of it as well.
+  else for (let up = target[OVER]; up; up = up[OVER]) { list.push(up); aims.push(null); others.push(null); doors.push(0); }
   // Afterwards what stands in a shadow is not to be found in the event.
   let last = aims.length - 1;
   while (!aims[last]) last--;
