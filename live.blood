@@ -50,7 +50,7 @@ pub struct Live {
     loud: u64 = 0,
     thin: bool = false,
     /// What `<script type=importmap>` says: names, and what they stand for.
-    imports: Vec<(str, str)> = [],
+    imports: Vec<Mapped> = [],
     /// Scripts put rules in sheets that are not written to the tree yet.
     owes: bool = false,
     /// `Doc.seen` when scripts last said which fields are wrong.
@@ -135,8 +135,12 @@ pub struct Live {
     card: Option<Card> = .None,
     /// The steps through what is being edited, as they were last.
     trail: Option<Hike> = .None,
-    /// Pictures with `loading="lazy"` that were near the window once.
-    near: Set<u32> = Set.new(),
+    /// The boxes with `content-visibility: auto` that came near the window since a script last heard of it.
+    neared: Vec<u32> = [],
+    /// Some page here had boxes that do not show what is in them.
+    skips: bool = false,
+    /// Nothing was laid out so far.
+    fresh: bool = true,
     wasm: Wasm = Wasm {},
 }
 
@@ -203,17 +207,31 @@ impl leech.js.Host for Live {
     fn host_says(mut e: leech.js.Engine<Self>, kind: str, text: str) { e.host.lines.push(Said { kind: kind.clone(), text: text.clone() }) }
     fn host_file(mut e: leech.js.Engine<Self>, name: str, from: str) -> str {
         if e.host.panes.len() > 1 { let w: u16 = e.realm(); turn_to(mut e.host, w) }
-        for (word, to) in e.host.imports {
-            if word == name { return to.clone() }
-            if word.ends_with("/") && name.starts_with(word) { return "$to${name[word.len()..name.len()]}" }
-        }
         // A bare name has to be in the map.
-        let base: Option<Url> = read_url(from, .Some(e.host.near()))
-        match read_url(name, base) { .Some(u) => u.text(), .None => name.clone() }
+        let found: Option<Url> = if is_bare_name(name) { read_url(name, .None) } else { let base: Option<Url> = read_url(from, .Some(e.host.near())); read_url(name, base) }
+        let whole: str = match found { .Some(u) => u.text(), .None => name.clone() }
+        // Names with a scheme of their own that is not one of the web have to be there as a whole.
+        let parts: bool = match found { .Some(u) => is_special(u.scheme), .None => true }
+        for m in e.host.imports {
+            if m.scope != "" && m.scope != from && !(m.scope.ends_with("/") && from.starts_with(m.scope)) { continue }
+            if m.word == whole { return if m.to == "" { "invalid:$name" } else { m.to.clone() } }
+            if !parts || !m.word.ends_with("/") || !whole.starts_with(m.word) { continue }
+            let base: Option<Url> = read_url(m.to, .None)
+            let rest: str = whole[m.word.len()..whole.len()].clone()
+            if base is .Some(_) { if read_url(rest, base) is .Some(u) { let to: str = u.text(); if to.starts_with(m.to) { return to } } }
+            return "invalid:$name"
+        }
+        whole
     }
     fn host_now(mut e: leech.js.Engine<Self>) -> f64 { e.host.born + std.f64.floor(time_now(mut e)) }
     fn host_random(mut e: leech.js.Engine<Self>) -> f64 { let x: u64 = e.host.turns; x ^= x << 13; x ^= x >> 7; x ^= x << 17; e.host.turns = x; (x >> 11).to_f64() / 9007199254740992.0 }
 }
+
+/// A line of an import map: where `word` leads to for scripts below `scope`, or for all when that is empty. Without `to` it leads nowhere.
+priv struct Mapped { priv scope: str, priv word: str, priv to: str }
+
+/// Whether the name of a module is not that of a file next to the one that asks.
+priv fn is_bare_name(s: str) -> bool { !(s.starts_with("/") || s.starts_with("./") || s.starts_with("../")) }
 
 /// How heavy the tree of a page may get, about: 600,000 elements, or 10 million letters.
 priv const HEAVIEST: u64 = 1_000_000_000
@@ -672,7 +690,8 @@ pub fn App.asks(mut me: App) -> Vec<Errand> {
 }
 /// Of the window at work.
 priv fn App.ask_files(mut me: App) {
-    put_off(mut me.e.host)
+    if me.e.host.page.flow is .Some(_) { bring_near(mut me.e.host) }
+    if put_off(mut me.e.host) { let w: u16 = me.e.host.pane; let _ = me.act_in(w, "filesCame", []) }
     if me.e.host.page.may_need() { laid(mut me.e.host) }
     let names: Vec<str> = me.e.host.page.wanted()
     for x in me.e.host.loose { if !me.e.host.page.has(x) && !names.contains(x) { names.push(x.clone()) } }
@@ -911,7 +930,7 @@ priv fn scripted(mut e: leech.js.Engine<Live>, src: str) -> str fails { leech.js
 /// The page as it is now is laid out and scrolled; the rest is as with `Page`.
 fn App.ready(mut me: App) { me.ready_in(0) }
 /// The same for a window in a frame, which is at work after this.
-priv fn App.ready_in(mut me: App, w: u16) { turn_to(mut me.e.host, w); if is_owed(mut me.e.host) { me.write_sheets() }; laid(mut me.e.host); me.set_off() }
+priv fn App.ready_in(mut me: App, w: u16) { turn_to(mut me.e.host, w); if is_owed(mut me.e.host) { me.write_sheets() }; laid(mut me.e.host); me.set_off(); bring_near(mut me.e.host) }
 /// Lets what became another one on the page of the window at work go there slowly.
 priv fn App.set_off(mut me: App) {
     let w: u16 = me.e.host.pane
@@ -966,10 +985,10 @@ pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     if me.e.host.drag is .Some(_) { draw_drag(mut me.e.host, mut cv, top.to_f64()) }
     .Some(move cv)
 }
-pub fn App.inspect(mut me: App) -> str { me.all_ready(); if me.e.host.panes.len() < 2 { me.e.host.page.inspect() } else { inspect_pane(mut me.e.host, 0) } }
+pub fn App.inspect(mut me: App) -> str { me.all_ready(); open_all(mut me.e.host); if me.e.host.panes.len() < 2 { me.e.host.page.inspect() } else { inspect_pane(mut me.e.host, 0) } }
 /// The page by role and name, a line for each, as `Page.names`. The number behind an `@` stays with its element for as long as that is there,
 /// and `find_point` says where to press for it. Pages in frames are told by the `<iframe>` only.
-pub fn App.names(mut me: App) -> str { me.all_ready(); me.e.host.page.names() }
+pub fn App.names(mut me: App) -> str { me.all_ready(); open_all(mut me.e.host); me.e.host.page.names() }
 /// The middle of an element by the number that `names` gave it, after scrolling it into sight.
 pub fn App.find_point(mut me: App, k: u32) -> Option<(f64, f64)> {
     turn_to(mut me.e.host, 0)

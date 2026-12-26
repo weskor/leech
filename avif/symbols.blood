@@ -1,0 +1,165 @@
+/// The arithmetic code of AV1, and the chances it goes by, which move with what was read.
+namespace leech.avif
+
+/// One tile on its way: its bytes, and the chances (`AT_..`). The chance of a symbol is kept as what is left above it, so that a list falls
+/// from below 32768 to 0; behind each list stands how often it was used.
+struct Symbols {
+    d: Vec<u8> = [], at: u64 = 0,
+    /// What is compared is in the highest 16 bits; `left` says how many good bits there are below those.
+    value: u64 = 0, range: u64 = 32768, left: i64 = 0,
+    chances: Vec<u16> = [], fixed: bool = false,
+}
+
+@overflow(wrap)
+priv fn unpacked(text: str, long: u64) -> Vec<u8> {
+    let packed: Option<Vec<u8>> = try std.enc.base64_decode_vec(text, .Standard)
+    let .Some(p) = packed else { return [] }
+    let out: Option<Vec<u8>> = try std.compress.deflate.inflate_raw(p, long)
+    out ?? []
+}
+
+/// All chances as every picture starts with them, and the sizes of steps (`dc`, then `ac`, 256 for each depth).
+@overflow(wrap)
+priv fn chances() -> (Vec<u16>, Vec<u16>) {
+    let d: Vec<u8> = unpacked(CHANCES, CHANCES_LONG)
+    let at: u64 = 0
+    while d[at] != 0 { at += 3 }
+    let (k, high): (u64, u64) = (at + 1, at + 1 + CHANCES_MANY)
+    let out: Vec<u16> = Vec.with_capacity<u16>(ALL_CHANCES + 3 * (ALL_CHANCES - CODED))
+    let i: u64 = 0
+    while i < at {
+        let n: u64 = d[i].to_u64()
+        for _ in 0..d[i + 1].to_u64() | (d[i + 2].to_u64() << 8) {
+            let left: u16 = 32768
+            for _ in 1..n { left = left.wrapping_sub(d[k].to_u16() | (d[high].to_u16() << 8)); out.push(left); k += 1; high += 1 }
+            out.push(0)
+            out.push(0)
+        }
+        i += 3
+    }
+    let steps: Vec<u16> = Vec.with_capacity<u16>(1536)
+    let v: u16 = 0
+    for j in 0..1536 {
+        if j & 255 == 0 { v = 0 }
+        v = v.wrapping_add(d[k].to_u16() | (d[high].to_u16() << 8))
+        steps.push(v)
+        k += 1
+        high += 1
+    }
+    (out, steps)
+}
+
+/// The chances a tile starts with, when the steps of its picture are as coarse as `q`.
+@overflow(wrap)
+priv fn first_chances(all: Vec<u16>, q: i64) -> Vec<u16> {
+    let which: u64 = if q <= 20 { 0 } else if q <= 60 { 1 } else if q <= 120 { 2 } else { 3 }
+    let long: u64 = ALL_CHANCES - CODED
+    let out: Vec<u16> = Vec.with_capacity<u16>(ALL_CHANCES)
+    for c in all[0..CODED] { out.push(c) }
+    for c in all[CODED + which * long..CODED + (which + 1) * long] { out.push(c) }
+    out
+}
+
+@overflow(wrap)
+fn Symbols.start(mut s: Symbols, d: [u8]) {
+    s.d = d.to_vec()
+    s.at = 0
+    s.value = 0
+    s.range = 32768
+    s.left = -15
+    s.fill()
+}
+
+/// More bytes, turned over; past the end zeros go on.
+@inline(never) @overflow(wrap)
+fn Symbols.fill(mut s: Symbols) {
+    while s.left <= 40 {
+        let b: u8 = if s.at < s.d.len() { s.d[s.at] } else { 0 }
+        s.at += 1
+        s.value |= (b ^ 255).to_u64() << (40 - s.left).to_u64()
+        s.left += 8
+    }
+}
+
+@inline @overflow(wrap)
+fn Symbols.keep(mut s: Symbols, low: u64, high: u64) {
+    let range: u64 = high - low
+    let by: u64 = range.leading_zeros() - 48
+    s.value = (s.value - (low << 48)) << by
+    s.range = range << by
+    s.left -= by.to_i64()
+    if s.left < 0 { s.fill() }
+}
+
+/// The next symbol out of `n`, by the chances at `at`.
+@overflow(wrap)
+fn Symbols.next(mut s: Symbols, at: u64, n: u64) -> u64 {
+    let c = s.chances.slice_mut(at, at + n + 1)
+    let (value, r): (u64, u64) = (s.value >> 48, s.range >> 8)
+    let (low, high, k): (u64, u64, u64) = (0, s.range, 0)
+    let least: u64 = 4 * n - 4
+    while k < n {
+        low = ((r * (c[k] >> 6).to_u64()) >> 1) + least
+        if value >= low { break }
+        high = low
+        least -= 4
+        k += 1
+    }
+    if !s.fixed {
+        let used: u16 = c[n]
+        let by: u16 = 3 + (used >> 4) + (if n > 3 { 2 } else { 1 })
+        for i in 0..n - 1 { if i < k { c[i] += (32768 - c[i]) >> by } else { c[i] -= c[i] >> by } }
+        if used < 32 { c[n] = used + 1 }
+    }
+    s.keep(low, high)
+    k
+}
+
+@inline @overflow(wrap)
+fn Symbols.yes(mut s: Symbols, at: u64) -> bool { s.next(at, 2) == 1 }
+
+/// A bit that is as likely 0 as 1.
+@inline @overflow(wrap)
+fn Symbols.bit(mut s: Symbols) -> u64 {
+    let low: u64 = ((s.range >> 8) << 7) + 4
+    if (s.value >> 48) >= low { s.keep(low, s.range); 0 } else { s.keep(0, low); 1 }
+}
+
+/// A yes with the chance that is given, which does not move.
+@overflow(wrap)
+fn Symbols.once(mut s: Symbols, chance: u64) -> bool {
+    let low: u64 = (((s.range >> 8) * (chance >> 6)) >> 1) + 4
+    if (s.value >> 48) >= low { s.keep(low, s.range); false } else { s.keep(0, low); true }
+}
+
+@inline(never) @overflow(wrap)
+fn Symbols.bits(mut s: Symbols, n: u64) -> u64 { let v: u64 = 0; for _ in 0..n { v = (v << 1) | s.bit() }; v }
+
+/// A number below `n`, all as likely.
+@inline(never) @overflow(wrap)
+fn Symbols.below(mut s: Symbols, n: u64) -> u64 {
+    let w: u64 = log2(n) + 1
+    let m: u64 = (1u64 << w) - n
+    let v: u64 = s.bits(w - 1)
+    if v < m { v } else { (v << 1) - m + s.bit() }
+}
+
+/// A number from `low` to `high`, near `r` more often than not; `k` says how near.
+@inline(never) @overflow(wrap)
+fn Symbols.near(mut s: Symbols, low: i64, high: i64, k: u64, r: i64) -> i64 {
+    let (many, about): (i64, i64) = (high - low + 1, r - low)
+    let (i, from): (u64, i64) = (0, 0)
+    let v: i64 = loop (go: bool = true) {
+        let b: u64 = if i > 0 { k + i - 1 } else { k }
+        let a: i64 = 1i64 << b.to_i64()
+        if many <= from + 3 * a { break s.below((many - from).to_u64()).to_i64() + from }
+        if s.bit() == 0 { break s.bits(b).to_i64() + from }
+        i += 1
+        from += a
+        continue(go)
+    }
+    if about * 2 <= many { low + around(about, v) } else { low + many - 1 - around(many - 1 - about, v) }
+}
+
+@overflow(wrap)
+priv fn around(r: i64, v: i64) -> i64 { if v > 2 * r { v } else if v & 1 == 1 { r - ((v + 1) >> 1) } else { r + (v >> 1) } }

@@ -1,0 +1,341 @@
+/// The file around the pictures: boxes in boxes (ISO/IEC 14496-12 and 23008-12), and which of the pictures in them is shown.
+namespace leech.avif
+
+/// What a file says of its picture before that is decoded.
+pub struct Head {
+    /// The size as it is stored; `size` gives that as it is shown.
+    pub width: u64 = 0, pub height: u64 = 0, pub alpha: bool = false, pub depth: u64 = 8,
+    /// First cut to `crop`, then turned to the left `turns` times by 90 degrees, then turned over.
+    pub crop: Option<Crop> = .None, pub turns: u64 = 0, pub flip: Flip = .No,
+    /// What its colours mean; each is 2 when the file does not tell. A profile goes before that.
+    pub colour: Colour = Colour {}, pub icc: Vec<u8> = [],
+}
+
+@derive(Copy, Eq, Show)
+pub struct Crop { pub x: u64 = 0, pub y: u64 = 0, pub width: u64 = 0, pub height: u64 = 0 }
+
+/// `Down`: top and bottom are exchanged; `Across`: left and right.
+@derive(Copy, Eq, Show)
+pub enum Flip { No, Down, Across }
+
+/// Width and height as the picture is shown, cut and turned.
+pub fn Head.size(h: Head) -> (u64, u64) {
+    let (w, l): (u64, u64) = if h.crop is .Some(c) { (c.width, c.height) } else { (h.width, h.height) }
+    if h.turns & 1 == 1 { (l, w) } else { (w, l) }
+}
+
+/// More parts than any picture has, and more that is said of them; these keep looking for something short in a damaged file.
+priv const MOST_ITEMS: u64 = 4000
+priv const MOST_LINKS: u64 = 20000
+priv const MOST_TRAITS: u64 = 64
+/// How many bytes the parts of a picture may have beyond those of the file, as parts may share them.
+priv const MOST_SHARED: u64 = 1 << 26
+
+/// A picture in the file, or a part of one, at place `at` among the items: `helps` when it is the alpha of another, `odd` when it asks for
+/// something that is not known here. `veil` is the item that is its alpha, and with `less` its colours were multiplied by that.
+struct Item {
+    at: u64 = 0, kind: u64 = 0, inside: bool = false, track: bool = false, veil: Option<u64> = .None, less: bool = false, sides: (u64, u64), pieces: Vec<(u64, u64)> = [], traits: Vec<u64> = [], odd: bool = false, helps: bool = false,
+}
+
+/// What was found in the file. `places` says where the item of a number is, `traits` are the boxes that say something of items, `links` which
+/// item points at which and why, by their places.
+struct Parts {
+    first: u64 = 0, items: Vec<Item> = [], traits: Vec<Box> = [], links: Vec<(u64, u64, u64)> = [], data: Box = Box {}, known: bool = false,
+    tracks: Vec<Item> = [], places: Map<u64, u64> = Map.new(),
+}
+
+@derive(Copy)
+struct Box { kind: u64 = 0, from: u64 = 0, to: u64 = 0 }
+
+/// The four letters of a kind as a number.
+@inline(never)
+priv fn code(s: str) -> u64 { let v: u64 = 0; for i in 0..4u64 { v = (v << 8) | s.byte(i).to_u64() }; v }
+
+/// `n` bytes as a number; 0 past the end.
+@inline(never)
+priv fn big(d: [u8], at: u64, n: u64) -> u64 { let v: u64 = 0; for i in at..at + n { v = (v << 8) | (if i < d.len { d[i].to_u64() } else { 0 }) }; v }
+
+/// The box at `at`, which moves on behind it. One that goes past `end` is cut there.
+@inline(never)
+priv fn next_box(d: [u8], mut at: u64, end: u64) -> Option<Box> {
+    if at + 8 > end { return .None }
+    let (size, from): (u64, u64) = (big(d, at, 4), at + 8)
+    let kind: u64 = big(d, at + 4, 4)
+    if size == 1 { if at + 16 > end { return .None }; size = big(d, at + 8, 8); from += 8 }
+    if size == 0 { size = end - at }
+    if size < from - at { return .None }
+    let to: u64 = if size > end - at { end } else { at + size }
+    at = to
+    .Some(Box { kind: kind, from: from, to: to })
+}
+
+/// The first box of a kind in a box.
+@inline(never)
+priv fn box_in(d: [u8], from: u64, to: u64, kind: str) -> Option<Box> {
+    let (at, want): (u64, u64) = (from, code(kind))
+    while next_box(d, mut at, to) is .Some(b) { if b.kind == want { return .Some(b) } }
+    .None
+}
+
+@cold
+priv fn read_parts(d: [u8]) -> Parts fails { Refused } {
+    let p: Parts = Parts {}
+    let (at, fits): (u64, bool) = (0, false)
+    while next_box(d, mut at, d.len) is .Some(b) {
+        if b.kind == code("ftyp") {
+            let i: u64 = b.from
+            while i + 4 <= b.to { let v: u64 = big(d, i, 4); fits = fits || v == code("avif") || v == code("avis") || v == code("mif1"); i += if i == b.from { 8 } else { 4 } }
+            if !fits { break }
+        } else if b.kind == code("meta") && !p.known { p.known = true; read_meta(d, b, mut p)? }
+        else if b.kind == code("moov") && p.tracks.is_empty() { read_tracks(d, b, mut p) }
+    }
+    if !fits { fail Refused { why: "it is not an AVIF file" } }
+    pair_up(d, mut p)
+    p
+}
+
+@cold
+priv fn read_meta(d: [u8], meta: Box, mut p: Parts) fails { Refused } {
+    let at: u64 = meta.from + 4
+    // Where things stand can come before what they are, so names go first.
+    if box_in(d, at, meta.to, "iinf") is .Some(b) {
+        let i: u64 = b.from + (if big(d, b.from, 1) == 0 { 6 } else { 8 })
+        while next_box(d, mut i, b.to) is .Some(e) {
+            let wide: u64 = if big(d, e.from, 1) > 2 { 4 } else { 2 }
+            if big(d, e.from, 1) < 2 || e.to < e.from + 10 + wide { continue }
+            if p.items.len() == MOST_ITEMS { fail Refused { why: "it has more parts than this reads" } }
+            let id: u64 = big(d, e.from + 4, wide)
+            if p.places.contains(id) { continue }
+            p.places.insert(id, p.items.len())
+            p.items.push(Item { at: p.items.len(), kind: big(d, e.from + 6 + wide, 4), sides: (0, 0) })
+        }
+    }
+    while next_box(d, mut at, meta.to) is .Some(b) {
+        let version: u64 = big(d, b.from, 1)
+        if b.kind == code("pitm") { p.first = big(d, b.from + 4, if version == 0 { 2 } else { 4 }) }
+        else if b.kind == code("idat") { p.data = b }
+        else if b.kind == code("iloc") { read_places(d, b, mut p)? }
+        else if b.kind == code("iprp") {
+            let i: u64 = b.from
+            while next_box(d, mut i, b.to) is .Some(e) {
+                if e.kind == code("ipco") { let k: u64 = e.from; while next_box(d, mut k, e.to) is .Some(t) { p.traits.push(t) } }
+                if e.kind == code("ipma") { read_traits(d, e, mut p) }
+            }
+        } else if b.kind == code("iref") {
+            let (i, wide): (u64, u64) = (b.from + 4, if version == 0 { 2 } else { 4 })
+            while next_box(d, mut i, b.to) is .Some(e) {
+                let .Some(from) = p.places.get_cloned(big(d, e.from, wide)) else { continue }
+                for k in 0..big(d, e.from + wide, 2) {
+                    let to: u64 = e.from + wide + 2 + k * wide
+                    if to + wide > e.to || p.links.len() == MOST_LINKS { break }
+                    if p.places.get_cloned(big(d, to, wide)) is .Some(k) { p.links.push((e.kind, from, k)) }
+                }
+            }
+        }
+    }
+}
+
+/// Where the bytes of every item are.
+@cold
+priv fn read_places(d: [u8], b: Box, mut p: Parts) fails { Refused } {
+    let version: u64 = big(d, b.from, 1)
+    let sizes: u64 = big(d, b.from + 4, 2)
+    let (offset, length, base, index): (u64, u64, u64, u64) = (sizes >> 12, (sizes >> 8) & 15, (sizes >> 4) & 15, if version > 0 { sizes & 15 } else { 0 })
+    if offset > 8 || length > 8 || base > 8 || index > 8 { fail Refused { why: "it does not say well where its parts are" } }
+    let wide: u64 = if version < 2 { 2 } else { 4 }
+    let at: u64 = b.from + 6 + wide
+    for _ in 0..std.num.min(big(d, b.from + 6, wide), MOST_ITEMS) {
+        if at >= b.to { break }
+        let id: u64 = big(d, at, wide)
+        at += wide
+        let inside: u64 = if version > 0 { big(d, at, 2) & 15 } else { 0 }
+        at += if version > 0 { 4 } else { 2 }
+        let start: u64 = big(d, at, base)
+        let many: u64 = big(d, at + base, 2)
+        at += base + 2
+        let one: u64 = index + offset + length
+        // Pieces that take no room in the list are all the same.
+        if one == 0 { many = std.num.min(many, 1u64) }
+        many = std.num.min(many, (b.to - std.num.min(at, b.to)) / std.num.max(one, 1u64))
+        if p.places.get_cloned(id) is .Some(n) && p.items[n].pieces.is_empty() {
+            p.items[n].inside = inside == 1
+            p.items[n].odd = p.items[n].odd || inside > 1
+            for k in 0..many {
+                let from: u64 = big(d, at + k * one + index, offset)
+                p.items[n].pieces.push((start.wrapping_add(from), big(d, at + k * one + index + offset, length)))
+            }
+        }
+        at += many * one
+    }
+}
+
+/// Which boxes say something of which item.
+@cold
+priv fn read_traits(d: [u8], b: Box, mut p: Parts) {
+    let (version, wide): (u64, u64) = (big(d, b.from, 1), if big(d, b.from + 3, 1) & 1 == 1 { 2 } else { 1 })
+    let (at, of): (u64, u64) = (b.from + 8, if version == 0 { 2 } else { 4 })
+    for _ in 0..std.num.min(big(d, b.from + 4, 4), MOST_ITEMS) {
+        if at >= b.to { break }
+        let (id, many): (u64, u64) = (big(d, at, of), big(d, at + of, 1))
+        at += of + 1
+        if p.places.get_cloned(id) is .Some(n) {
+            for k in 0..many {
+                let v: u64 = big(d, at + k * wide, wide)
+                let (must, which): (bool, u64) = (v >> (wide * 8 - 1) == 1, v & ((1u64 << (wide * 8 - 1)) - 1))
+                if which == 0 || which > p.traits.len() || p.items[n].traits.len() == MOST_TRAITS { continue }
+                p.items[n].traits.push(which - 1)
+                let known: bool = false
+                for name in ["av1C", "ispe", "pixi", "colr", "auxC", "irot", "imir", "clap", "pasp", "a1op", "lsel", "a1lx", "clli", "mdcv"] { known = known || code(name) == p.traits[which - 1].kind }
+                p.items[n].odd = p.items[n].odd || (must && !known)
+            }
+        }
+        at += many * wide
+    }
+}
+
+/// Tracks with pictures: for each the place of its first one, and the boxes in its description.
+@cold
+priv fn read_tracks(d: [u8], moov: Box, mut p: Parts) {
+    let at: u64 = moov.from
+    while next_box(d, mut at, moov.to) is .Some(track) {
+        if track.kind != code("trak") || p.tracks.len() == 8 { continue }
+        let .Some(media) = box_in(d, track.from, track.to, "mdia") else { continue }
+        let .Some(about) = box_in(d, media.from, media.to, "hdlr") else { continue }
+        let .Some(more) = box_in(d, media.from, media.to, "minf") else { continue }
+        let .Some(table) = box_in(d, more.from, more.to, "stbl") else { continue }
+        let .Some(looks) = box_in(d, table.from, table.to, "stsd") else { continue }
+        let .Some(sizes) = box_in(d, table.from, table.to, "stsz") else { continue }
+        let .Some(entry) = box_in(d, looks.from + 8, looks.to, "av01") else { continue }
+        let long: bool = box_in(d, table.from, table.to, "co64") is .Some(_)
+        let .Some(places) = box_in(d, table.from, table.to, if long { "co64" } else { "stco" }) else { continue }
+        let all: u64 = big(d, sizes.from + 4, 4)
+        let i: Item = Item { track: true, sides: (big(d, entry.from + 24, 2), big(d, entry.from + 26, 2)), kind: code("av01"), helps: big(d, about.from + 8, 4) == code("auxv") }
+        i.pieces.push((big(d, places.from + 8, if long { 8 } else { 4 }), if all > 0 { all } else { big(d, sizes.from + 12, 4) }))
+        let k: u64 = entry.from + 78
+        while i.traits.len() < MOST_TRAITS && next_box(d, mut k, entry.to) is .Some(t) { i.traits.push(p.traits.len()); p.traits.push(t) }
+        p.tracks.push(i)
+    }
+}
+
+/// The box of a kind that says something of an item.
+@inline(never)
+fn Parts.trait_of(p: Parts, i: Item, kind: str) -> Option<Box> {
+    let want: u64 = code(kind)
+    for k in i.traits { if p.traits[k].kind == want { return .Some(p.traits[k]) } }
+    .None
+}
+
+/// Finds for every item the one that is its alpha, once all is read.
+priv fn pair_up(d: [u8], mut p: Parts) {
+    for (kind, from, to) in p.links.clone() {
+        if kind != code("auxl") || p.items[to].veil is .Some(_) { continue }
+        let .Some(b) = p.trait_of(p.items[from], "auxC") else { continue }
+        if is_alpha(d, b) { p.items[to].veil = .Some(from) }
+    }
+    for (kind, from, to) in p.links.clone() { if kind == code("prem") && p.items[from].veil == .Some(to) { p.items[from].less = true } }
+}
+
+/// The items a grid is made of, in rows.
+fn Parts.tiles(p: Parts, grid: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (kind, from, to) in p.links { if kind == code("dimg") && from == grid { out.push(to) } }
+    out
+}
+
+priv fn is_alpha(d: [u8], b: Box) -> bool {
+    for name in ["urn:mpeg:mpegB:cicp:systems:auxiliary:alpha", "urn:mpeg:hevc:2015:auxid:1"] {
+        let want: [u8] = name
+        if b.to >= b.from + 4 + want.len && d[b.from + 4..b.from + 4 + want.len] == want { return true }
+    }
+    false
+}
+
+/// The bytes of an item, put together.
+fn Parts.bytes(p: Parts, d: [u8], i: Item) -> Vec<u8> fails { Refused } {
+    let out: Vec<u8> = []
+    let (from, to): (u64, u64) = if i.inside { (p.data.from, p.data.to) } else { (0, d.len) }
+    for (at, long) in i.pieces {
+        if at > to - from { fail Refused { why: "it is cut short" } }
+        let rest: u64 = to - from - at
+        let n: u64 = if long == 0 { rest } else { long }
+        if n > rest || out.len() + n > d.len { fail Refused { why: "it is cut short" } }
+        for v in d[from + at..from + at + n] { out.push(v) }
+    }
+    if out.is_empty() { fail Refused { why: "it says nothing of where its picture is" } }
+    out
+}
+
+/// Whether a file says what the colours of an item mean, or leaves that to the picture itself.
+fn Parts.tells(p: Parts, d: [u8], i: Item) -> bool {
+    for k in i.traits { if p.traits[k].kind == code("colr") && big(d, p.traits[k].from, 4) == code("nclx") { return true } }
+    false
+}
+
+/// What the boxes of an item say.
+@cold
+fn Parts.head_of(p: Parts, d: [u8], i: Item) -> Head {
+    let h: Head = Head {}
+    if p.trait_of(i, "ispe") is .Some(b) { h.width = big(d, b.from + 4, 4); h.height = big(d, b.from + 8, 4) } else { h.width = i.sides.0; h.height = i.sides.1 }
+    if p.trait_of(i, "irot") is .Some(b) { h.turns = big(d, b.from, 1) & 3 }
+    if p.trait_of(i, "imir") is .Some(b) { h.flip = if big(d, b.from, 1) & 1 == 1 { .Across } else { .Down } }
+    if p.trait_of(i, "clap") is .Some(b) { h.crop = crop_of(d, b, h.width, h.height) }
+    if p.trait_of(i, "av1C") is .Some(b) { let v: u64 = big(d, b.from + 2, 1); h.depth = if v & 64 == 0 { 8 } else if v & 32 == 0 { 10 } else { 12 } }
+    for k in i.traits {
+        let b: Box = p.traits[k]
+        if b.kind != code("colr") { continue }
+        let kind: u64 = big(d, b.from, 4)
+        if kind == code("nclx") { h.colour = Colour { primaries: big(d, b.from + 4, 2).to_u32(), transfer: big(d, b.from + 6, 2).to_u32(), matrix: big(d, b.from + 8, 2).to_u32(), full: big(d, b.from + 10, 1) >> 7 == 1 } }
+        else if (kind == code("prof") || kind == code("rICC")) && b.to > b.from + 4 { h.icc = d[b.from + 4..b.to].to_vec() }
+    }
+    h
+}
+
+/// Reads `clap`: a size and how far its middle is from that of the picture, all as fractions. None when it does not come to whole pixels.
+priv fn crop_of(d: [u8], b: Box, width: u64, height: u64) -> Option<Crop> {
+    let out: [i64; 4] = [0i64; 4]
+    for i in 0..2 {
+        let side: i64 = (if i == 0 { width } else { height }).to_i64()
+        let (n, m): (i64, i64) = (big(d, b.from + i * 8, 4).to_i32().to_i64(), big(d, b.from + i * 8 + 4, 4).to_i64())
+        let (o, q): (i64, i64) = (big(d, b.from + 16 + i * 8, 4).to_i32().to_i64(), big(d, b.from + 20 + i * 8, 4).to_i64())
+        if m <= 0 || q <= 0 || n <= 0 || n % m != 0 || side > 1i64 << 31 { return .None }
+        // Twice the way from the left edge: side - size + 2 * offset.
+        if (2 * o) % q != 0 { return .None }
+        let twice: i64 = side - n / m + 2 * o / q
+        if twice < 0 || twice & 1 == 1 || twice / 2 + n / m > side { return .None }
+        out[i] = twice / 2
+        out[i + 2] = n / m
+    }
+    .Some(Crop { x: out[0].to_u64(), y: out[1].to_u64(), width: out[2].to_u64(), height: out[3].to_u64() })
+}
+
+/// The item that is shown, or else a track with pictures.
+fn Parts.main(p: Parts) -> Option<Item> {
+    if p.places.get_cloned(p.first) is .Some(k) { return .Some(p.items[k].clone()) }
+    for t in p.tracks { if !t.helps { return .Some(t.clone()) } }
+    .None
+}
+
+/// How see-through it is: an item or a track. A grid of which the tiles have alpha of their own is that grid once more, as one that helps.
+fn Parts.main_alpha(p: Parts, main: Item) -> Option<Item> {
+    if main.track { for t in p.tracks { if t.helps { return .Some(t.clone()) } }; return .None }
+    if main.veil is .Some(k) { return .Some(p.items[k].clone()) }
+    if main.kind != code("grid") { return .None }
+    let tiles: Vec<u64> = p.tiles(main.at)
+    if tiles.is_empty() || p.items[tiles[0]].veil is .None { return .None }
+    let twin: Item = main.clone()
+    twin.helps = true
+    .Some(twin)
+}
+
+/// Reads what the file says of its picture, without decoding anything. None when it is no AVIF or says no size.
+pub fn read_head(data: [u8]) -> Option<Head> {
+    let found: Option<Parts> = try read_parts(data)
+    let .Some(p) = found else { return .None }
+    let .Some(main) = p.main() else { return .None }
+    let h: Head = p.head_of(data, main)
+    if h.width == 0 || h.height == 0 { return .None }
+    h.alpha = p.main_alpha(main) is .Some(_)
+    // A grid has its depth from its tiles.
+    if main.kind == code("grid") { let tiles: Vec<u64> = p.tiles(main.at); if !tiles.is_empty() { h.depth = p.head_of(data, p.items[tiles[0]]).depth } }
+    .Some(h)
+}

@@ -140,6 +140,8 @@ pub struct Cell {
 
 /// How large small capitals are that are made from large ones, as in Chromium.
 priv const SMALL_CAPS: f64 = 0.7
+/// The size of small capitals that are made from large ones, in whole pixels as in Chromium.
+fn small_size(size: f64) -> f64 { std.f64.round(size * SMALL_CAPS) }
 
 @derive(Copy)
 pub struct LineBox {
@@ -206,6 +208,8 @@ struct Lit { home: u32, line: u64, lo: f64, hi: f64, y: f64, h: f64, back: Color
 pub struct Flow {
     /// On a live page the files that will not come: an image whose file is neither here nor there is waited for.
     gone: Option<Set<str>> = .None,
+    /// The boxes whose inside is not shown.
+    skipping: Vec<u32> = [],
     /// What the rules in files come to that a `<use>` draws from, by the number of the picture.
     sprites: Vec<(u32, Cascade)> = [],
     lit: Vec<Lit> = [],
@@ -879,7 +883,7 @@ priv fn blank(s: str) -> bool { let b: [u8] = s; for c in b { if !is_space(c) { 
 priv fn add_kids(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container: Option<u32>, mut kids: Vec<u32>) {
     marker_inside(mut f, id, mut kids)
     // Nothing in it is laid out, and its box is as if it were empty.
-    if f.styles[style.to_u64()].reveal() == "hidden" && f.frames[id.to_u64()].what is .Block | .Atom && f.frames[id.to_u64()].style == style { return }
+    if is_skipped(f.styles[style.to_u64()]) && f.frames[id.to_u64()].what is .Block | .Atom && f.frames[id.to_u64()].style == style && (node == NO_NODE || d.nodes[node.to_u64()].bits & ASKED == 0) { return }
     add_pseudo(d, mut f, id, node, style, "before", container, mut kids)
     let n: view Node = d.nodes[node.to_u64()]
     if n.tag == "input" && lower(n.attr("type") ?? "") == "file" {
@@ -997,7 +1001,7 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     if !brings && s.display.starts_with("table") && s.display != "table-caption" { if s.reveal() != "visible" { s.holds |= 28; s.rest[0].reveal = "visible" } }
     if s.reveal() != "visible" { s.holds |= 28 }
     // An inline element has no width of its own to ask for.
-    if s.display == "inline" && s.rest.len() > 0 { s.rest[0].container = "normal" }
+    if s.display == "inline" && s.rest.len() > 0 && n.tag != "svg" { s.rest[0].container = "normal" }
     // Nor has a part of a table a size apart from the rest.
     if s.display.starts_with("table-") && s.display != "table-caption" || s.display is "table" | "inline-table" { if s.rest.len() > 0 { s.rest[0].container = "normal" }; s.holds &= if s.display is "table" | "inline-table" | "table-cell" || brings { 28 } else { 16 } }
     let waits: bool = s.container() != "normal"
@@ -1007,12 +1011,16 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     if n.tag == "button" && s.display == "inline" { s.display = "inline-block" }
     let what: What = if n.tag == "br" { .Break } else { match s.display { "inline" => .Inline, "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => .Atom, _ => .Block } }
     let kind: str = control_kind(n)
+    // A tick box without its looks is a box as any other, with its `::before` and `::after`.
+    if kind == "tick" && s.appearance() == "none" { kind = "" }
     let (shows, scaled): (u32, Scaled) = put_by_rule(d, mut f, k, s)
     if shows == NO_NODE && (n.tag == "img" || is_image_button(n)) { let (a, b) = shown_by(d, mut f, k, s.text.as_shot()); shows = a; scaled = b }
     let own_box: bool = false
     if shows == NO_NODE && (is_medium(n.tag) || n.tag == "object") { let (a, b) = medium_of(d, mut f, k); shows = a; own_box = b }
     let replaced: bool = n.tag == "svg" || own_box || (kind != "" && !(kind == "area" && s.field() == "content")) || shows != NO_NODE
     if what == .Inline && !replaced && kind == "" { s.holds &= if s.reveal() == "visible" { 16 } else { 0 }; if s.rest.len() > 0 { s.rest[0].reveal = "visible" } }
+    // On a live page what is far from the window is left out until it comes near.
+    if s.reveal() == "auto" && f.gone is .Some(_) && n.bits & (NEAR | FOCUS_IN) == 0 { s.rest[0].reveal = "skipped" }
     // Without its picture an image is a sign for that with the text that stands in for it, in a line whatever size was asked for.
     // As a box it keeps its size and the shape its attributes tell, as in Chromium.
     let lost: bool = (n.tag == "img" || is_image_button(n)) && !replaced
@@ -1029,7 +1037,7 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     if lost && !hollow {
         sign = 1
         if what == .Block { if s.ratio <= 0.0 && asks_shape(s) { s.ratio = own_ratio(d, k, f.css.around) }; s.display = "block"; s.overflow = ["hidden", "hidden"] }
-        else { if what == .Inline { s.width = .Auto; s.height = .Auto; s.ratio = 0.0; what = .Atom }; s.display = "inline-block"; s.overflow = ["clip", "clip"] }
+        else { if what == .Inline { s.width = .Auto; s.height = .Auto; s.ratio = 0.0; what = .Atom } else { s.display = "inline-block" }; s.overflow = ["clip", "clip"] }
     }
     // Whether its height comes from its width: then it stands on the line that words would be on.
     let hung: bool = false
@@ -1042,7 +1050,6 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
             // Without words it is as large as it is told, when that says something of both sides, and else as the sign.
             if !both && !hung { s.width = .Len { px: if sign > 0 { 16.0 * s.text.zoom } else { 0.0 }, pct: 0.0 }; s.height = s.width; s.ratio = 0.0; s.sizing = "content-box" }
             what = .Atom
-            s.display = "inline-block"
         }
         if !hung { s.overflow = ["hidden", "hidden"] }
     }
@@ -1054,7 +1061,7 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
             for i in 0..4 { if s.padding[i] is .Len { px, pct } { s.padding[i] = .Len { px: px + (if i % 2 == 0 { 1.0 } else if i == end { 16.0 } else { 4.0 }) * s.text.zoom, pct } } }
         }
     }
-    if kind == "push" && is_native(kind, s) || n.tag is "option" | "optgroup" { s.text.line = .Normal }
+    if kind == "push" && is_native(kind, s) && s.appearance() != "button" || n.tag is "option" | "optgroup" { s.text.line = .Normal }
     if kind is "text" | "date" | "select" { s.text.nowrap = true; s.text.space = "preserve" }
     let field: bool = kind == "text"
     let listed: bool = s.display == "list-item" && (s.text.list_type != "none" || s.text.list_image() != "" || f.css.speaks_of(d, k, "marker", container))
@@ -1087,12 +1094,14 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     f.frames[kid.to_u64()].shows = shows
     if shows != NO_NODE && (scaled.auto || scaled.dense != 1.0) { let _ = f.scaled.insert(kid, scaled) }
     if lost {
+        if !hollow { let kids: Vec<u32> = []; add_pseudo(d, mut f, kid, k, own, "before", container, mut kids); f.frames[kid.to_u64()].kids.append_move(move kids) }
         if sign > 0 { add_sign(mut f, kid, own, sign == 2) }
         if hung || !hollow {
             let words: u32 = add_frame(mut f, NO_NODE, .Text, own, kid)
             f.frames[words.to_u64()].text = if hung { "\u{200B}" } else { move said }
             f.frames[kid.to_u64()].kids.push(words)
         }
+        if !hollow { let kids: Vec<u32> = []; add_pseudo(d, mut f, kid, k, own, "after", container, mut kids); f.frames[kid.to_u64()].kids.append_move(move kids) }
         return .Done(kid)
     }
     f.frames[kid.to_u64()].set_control(move kind.clone())
@@ -1237,9 +1246,13 @@ priv fn shown_by(d: Dom, mut f: Flow, node: u32, as_shot: bool) -> (u32, Scaled)
     for t in odd.view_of() { let (line, text): (u32, str) = t; f.css.say(line, text) }
     let n: view Node = d.nodes[node.to_u64()]
     if got.name == "" { f.css.say(n.line, "`<img>` has no `src`"); return (NO_NODE, Scaled {}) }
+    if f.gone is .Some(_) && waits_far(n) && !is_data(got.name) { return (NO_NODE, Scaled {}) }
     let auto: bool = sized_auto(n)
     (find_shot(mut f, resolved(d.base, got.name), n.line, as_shot), Scaled { dense: got.dense, auto, ratio: if auto { told_ratio(d, node, got.source) } else { 0.0 } })
 }
+
+/// Whether an image on a live page waits until it comes near the window, whatever is there already.
+fn waits_far(n: Node) -> bool { n.bits & NEAR == 0 && n.tag == "img" && lower(n.attr("loading") ?? "") == "lazy" }
 
 /// Whether the file of an image may still come: on a live page, until the host says that there is none.
 @inline(never)
@@ -1250,6 +1263,7 @@ priv fn is_awaited(d: Dom, f: Flow, k: u32) -> bool {
     if got.name == "" { return false }
     let name: str = resolved(d.base, got.name)
     if is_data(name) || gone.contains(name) { return false }
+    if waits_far(d.nodes[k.to_u64()]) { return true }
     for x in f.pictures { if x.name == name { return false } }
     true
 }
@@ -1758,7 +1772,7 @@ priv fn natural(d: Dom, f: Flow, id: u32) -> (f64, f64, f64) {
     // A file has its `zoom` already.
     let one: view Frame = f.frames[id.to_u64()]
     // With `contain: size` only what the style and the attributes say counts, not the file.
-    if ((f.look(id).holds & 1) != 0 || f.look(id).reveal() == "hidden") && one.control() == "" { let own: [f64; 2] = f.look(id).intrinsic(); let k: Scaled = f.scaled.get(id) ?? Scaled {}; return (own[0], own[1], if one.shows == NO_NODE || one.node == NO_NODE { 0.0 } else if k.auto { k.ratio } else { own_ratio(d, one.node, f.css.around) }) }
+    if ((f.look(id).holds & 1) != 0 || is_skipped(f.look(id))) && one.control() == "" { let own: [f64; 2] = f.look(id).intrinsic(); let k: Scaled = f.scaled.get(id) ?? Scaled {}; return (own[0], own[1], if one.node == NO_NODE || (one.shows == NO_NODE && d.nodes[one.node.to_u64()].tag != "img") { 0.0 } else if k.auto { k.ratio } else { own_ratio(d, one.node, f.css.around) }) }
     let by: f64 = if one.shows != NO_NODE { 1.0 } else { f.look(id).text.zoom }
     let (w, h, ratio): (f64, f64, f64) = unzoomed(d, f, id)
     (w * by, h * by, ratio)
@@ -2535,14 +2549,16 @@ priv fn place_legend(d: Dom, mut f: Flow, id: u32, e: Edges, w: f64) {
     f.floats = move held
     f.low = low
     let m: Edges = edges(f.look(found), cw)
-    let high: f64 = m.mt + f.frames[k].h + m.mb
+    // Its upper margin says nothing.
+    let high: f64 = f.frames[k].h
     let line: f64 = f.look(id).border[0]
     let free: f64 = std.f64.max(0.0, cw - m.ml - m.mr - f.frames[k].w)
     let (left, right): (bool, bool) = (f.look(found).margin[3] == .Auto, f.look(found).margin[1] == .Auto)
     f.frames[k].x = (if starts_right(f, id) { e.r } else { e.l }) + m.ml + (if left && right { free / 2.0 } else if left { free } else { 0.0 })
-    f.frames[k].y = m.mt + std.f64.max(0.0, (line - high) / 2.0)
-    f.frames[i].set_drop(std.f64.max(0.0, high - line))
-    f.frames[i].set_over(f.frames[i].drop() / 2.0)
+    let top: f64 = std.f64.max(0.0, (line - high) / 2.0)
+    f.frames[k].y = top
+    f.frames[i].set_drop(std.f64.max(0.0, top + high + m.mb - line))
+    f.frames[i].set_over(std.f64.max(0.0, (high - line) / 2.0))
 }
 
 @inline(never)
@@ -2586,7 +2602,7 @@ priv fn lay_inside(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
 }
 
 /// Whether a box has a legend, or keeps its size from what is in it.
-priv fn is_odd(f: Flow, id: u32) -> bool { let s: view Style = f.look(id); f.frames[id.to_u64()].legend() != NO_NODE || s.holds != 0 || s.container() == "size" || s.reveal() == "hidden" }
+priv fn is_odd(f: Flow, id: u32) -> bool { let s: view Style = f.look(id); f.frames[id.to_u64()].legend() != NO_NODE || s.holds != 0 || s.container() == "size" || is_skipped(s) }
 
 @inline(never)
 priv fn lay_odd(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
@@ -2602,10 +2618,13 @@ priv fn lay_odd(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
 }
 
 /// Whether what is in a box says nothing about its height.
-priv fn holds_size(s: Style) -> bool { (s.holds & 1) != 0 || s.container() == "size" || s.reveal() == "hidden" }
+priv fn holds_size(s: Style) -> bool { (s.holds & 1) != 0 || s.container() == "size" || is_skipped(s) }
 
 /// Whether what is in a box says nothing about its width.
-priv fn alone(s: Style) -> bool { s.container() != "normal" || (s.holds & 3) != 0 || s.reveal() == "hidden" }
+priv fn alone(s: Style) -> bool { s.container() != "normal" || (s.holds & 3) != 0 || is_skipped(s) }
+
+/// Whether what is in it is not shown and says nothing of its size.
+fn is_skipped(s: Style) -> bool { s.reveal() is "hidden" | "skipped" }
 
 /// Whether a box has any kind of `contain`, asked for in whatever way. On `<html>` or `<body>` that keeps what the body asks for from the window.
 priv fn is_contained(s: Style) -> bool { s.holds != 0 || s.container() != "normal" || s.reveal() != "visible" }
@@ -2614,7 +2633,7 @@ priv fn lay_sort(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     let out: Flowed = lay_by_kind(d, mut f, id, at)
     let s: view Style = f.look(id)
     // An empty list still has the height of a line.
-    if ((s.holds & 1) != 0 && !(f.frames[id.to_u64()].replaced && f.frames[id.to_u64()].control() is "" | "select")) || s.container() == "size" || s.reveal() == "hidden" { out.h = bare_height(f, id) - f.frames[id.to_u64()].drop() }
+    if ((s.holds & 1) != 0 && !(f.frames[id.to_u64()].replaced && f.frames[id.to_u64()].control() is "" | "select")) || s.container() == "size" || is_skipped(s) { out.h = bare_height(f, id) - f.frames[id.to_u64()].drop() }
     if (s.holds & 4) != 0 { out.first = NO_BASE; out.last = NO_BASE }
     out
 }
@@ -2630,7 +2649,7 @@ priv fn lay_by_kind(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     if holds_text(f, id) { return lay_lines(d, mut f, id, at.e, at.cw, at.known) }
     if f.look(id).clamps { return lay_clamped(d, mut f, id, at) }
     let out: Flowed = lay_blocks(d, mut f, id, at.e, at.cw, at.known, at.top, at.bottom)
-    if f.marked { make_way(mut f, id, at.e.t, mut out) }
+    if f.frames[id.to_u64()].mark() != NO_NODE { make_way(mut f, id, at.e.t, mut out) }
     out
 }
 
@@ -4344,7 +4363,7 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
             }
         }
         out.base = match basis {
-            .Auto => own ?? (if hi_w < HUGE && !alone(f.look(k)) { let (_, b) = inner_spans(d, mut f, k); b + extra } else { most }),
+            .Auto => own ?? (if (hi_w < HUGE || lo_w > 0.0) && !alone(f.look(k)) { let (_, b) = inner_spans(d, mut f, k); b + extra } else { most }),
             .Len { .. } | .Bound { .. } | .Bent { .. } => outer(f.look(k), px_or(basis, cw, 0.0), extra),
             .MinContent => if f.look(k).count_sums() > 0 { most } else { least },
             _ => if shaped is .Some(v) { v } else if replaced || f.look(k).count_sums() > 0 || f.look(k).width == .Auto || alone(f.look(k)) { most } else { let (_, b) = inner_spans(d, mut f, k); b + extra },

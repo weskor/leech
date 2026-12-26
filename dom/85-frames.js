@@ -87,7 +87,7 @@ const plainly = s => s.replace(/[&<"]/g, c => ({ '&': '&amp;', '<': '&lt;', '"':
 // What came is a page, or a picture or text that gets one around it.
 function markupOf(headers, body, url) {
   const type = /^content-type:\s*([^;\r\n]*)/im.exec(headers)?.[1].trim().toLowerCase() ?? '';
-  if (type.startsWith('image/') || (type === '' && /\.(png|jpe?g|gif|webp|bmp|svg)([?#]|$)/i.test(url))) return `<!DOCTYPE html><body style="margin: 0"><img src="${plainly(url)}">`;
+  if (type.startsWith('image/') || (type === '' && /\.(png|jpe?g|gif|webp|avif|bmp|svg)([?#]|$)/i.test(url))) return `<!DOCTYPE html><body style="margin: 0"><img src="${plainly(url)}">`;
   const text = new TextDecoder().decode(body);
   if (type === '' || type === 'text/html' || type === 'application/xhtml+xml') return text;
   if (type.startsWith('text/') || /\b(json|javascript|xml)$/.test(type)) return `<!DOCTYPE html><body><pre style="white-space: pre-wrap">${plainly(text)}</pre>`;

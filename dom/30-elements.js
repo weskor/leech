@@ -200,17 +200,18 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   set height(v) { this.setAttribute('height', v >>> 0); }
   get x() { return n.measure(this, 12); }
   get y() { return n.measure(this, 13); }
-  get naturalWidth() { return natural(this, 0); }
-  get naturalHeight() { return natural(this, 1); }
+  get naturalWidth() { return Math.round(natural(this, 0)); }
+  get naturalHeight() { return Math.round(natural(this, 1)); }
   // Without a choice it is `src`. (A look at the choice brings the page up to the tree.)
-  get currentSrc() { if (!this.isConnected || !this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') return this.src; const u = n.fileName(this); return u && (address(u) ?? u); }
+  get currentSrc() { if (this.isConnected && this.loading === 'lazy' && !this.complete) return ''; if (!this.isConnected || !this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') return this.src; const u = n.fileName(this); return u && (address(u) ?? u); }
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }
   decode() { return this[WAIT] === 'error' ? Promise.reject(new DOMException('the picture cannot be read', 'EncodingError')) : this.complete ? Promise.resolve() : new Promise((ok, no) => { this.addEventListener('load', () => ok(), { once: true }); this.addEventListener('error', () => no(new DOMException('the picture cannot be read', 'EncodingError')), { once: true }); }); }
 });
 element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity referrerPolicy fetchPriority=auto,high,low charset', class extends HTMLElement {
   get text() { return this.textContent; }
   set text(v) { this.textContent = v; }
-  get async() { return this.hasAttribute('async') || !!this[IN]; }
+  // One that a script made is so until it is told otherwise.
+  get async() { return this.hasAttribute('async') || (this[IN] ?? n.line(this) === 0); }
   set async(v) { this[IN] = false; this.toggleAttribute('async', !!v); }
   static supports(t) { return t === 'classic' || t === 'module' || t === 'importmap'; }
 });

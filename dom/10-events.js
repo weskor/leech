@@ -124,6 +124,7 @@ kind('ProgressEvent', 'Event', { lengthComputable: false, loaded: 0, total: 0 })
 kind('SubmitEvent', 'Event', { submitter: null });
 kind('SecurityPolicyViolationEvent', 'Event', { documentURI: '', referrer: '', blockedURI: '', violatedDirective: '', effectiveDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 });
 kind('FormDataEvent', 'Event', { formData: null });
+kind('ContentVisibilityAutoStateChangeEvent', 'Event', { skipped: false });
 kind('ToggleEvent', 'Event', { oldState: '', newState: '', source: null });
 kind('CommandEvent', 'Event', { command: '', source: null });
 kind('CloseEvent', 'Event', { wasClean: false, code: 0, reason: '' });

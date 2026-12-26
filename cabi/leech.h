@@ -51,7 +51,7 @@ bool leech_load(uint64_t handle, const uint8_t *html, size_t len, double width, 
 bool leech_resize(uint64_t handle, double width, double height);
 
 /* The bytes of a file by the name the page uses, see LEECH_FILES: a style sheet, a font of the page, or a picture (PNG,
-   JPEG, GIF, WebP, BMP, QOI, SVG). With no bytes at all it says that there is no such file. False when they are nothing
+   JPEG, GIF, WebP, AVIF, BMP, QOI, SVG). With no bytes at all it says that there is no such file. False when they are nothing
    leech reads. */
 bool leech_add_file(uint64_t handle, const uint8_t *name, size_t name_len, const uint8_t *data, size_t len);
 

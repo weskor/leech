@@ -6,6 +6,7 @@ const G = globalThis;
 const hidden = n.hidden;
 // What belongs to an object and nobody gets to see.
 const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
+OWN_KEYS;
 const make = Object.create, define = Object.defineProperty;
 
 // ── calling scripts ──
@@ -20,7 +21,7 @@ const tidy = { f: null, after: null };
 function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } if (tidy.f) tidy.f(); if (tidy.after) { const f = tidy.after; tidy.after = null; f(); } } }
 // Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
 function afterJobs() {
-  if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 2) if (lonely(l[i + 1], l[i])) n.sayLonely(l[i + 1]); }
+  if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 3) if (l[i + 2] < 0 ? lonely(l[i + 1], l[i]) : n.tellFrame(l[i + 2], 'lonely', l[i + 1], l[i]) !== false) n.sayLonely(l[i + 1]); }
   if (n.hasJobs()) asJob(afterJobs);
 }
 

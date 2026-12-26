@@ -1,0 +1,229 @@
+/// From the numbers of a transform to pixels, by the steps of the specification, on eight rows or columns at a time.
+namespace leech.avif
+
+/// 4096 times the cosine of each 128th of a half turn.
+priv const COS: [i32; 65] = [
+    4096, 4095, 4091, 4085, 4076, 4065, 4052, 4036, 4017, 3996, 3973, 3948, 3920, 3889, 3857, 3822, 3784, 3745, 3703, 3659, 3612, 3564, 3513, 3461, 3406, 3349, 3290, 3229, 3166, 3102, 3035, 2967,
+    2896, 2824, 2751, 2675, 2598, 2520, 2440, 2359, 2276, 2191, 2106, 2019, 1931, 1842, 1751, 1660, 1567, 1474, 1380, 1285, 1189, 1092, 995, 897, 799, 700, 601, 501, 401, 301, 201, 101, 0,
+]
+/// How many bits go after the rows, by the size of the transform.
+priv const ROW_SHIFT: [u8; 19] = [0, 1, 2, 2, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2]
+
+@inline @overflow(wrap)
+priv fn cos(angle: u64) -> i32 {
+    let a: u64 = angle & 255
+    if a <= 64 { COS[a] } else if a <= 128 { -COS[128 - a] } else if a <= 192 { -COS[a - 128] } else { COS[256 - a] }
+}
+
+@inline
+@overflow(wrap)
+priv fn back(v: u64, bits: u64) -> u64 { let r: u64 = 0; for i in 0..bits { r |= ((v >> i) & 1) << (bits - 1 - i) }; r }
+
+/// Eight lines at a time, and the range that sums are kept in.
+struct Lines { t: [simd<i32, 8>; 64] = [std.simd.i32x8.splat(0); 64], low: simd<i32, 8> = std.simd.i32x8.splat(0), high: simd<i32, 8> = std.simd.i32x8.splat(0) }
+
+/// Turns two by an angle, and swaps them when asked.
+@inline(never) @overflow(wrap)
+fn Lines.turn(mut l: Lines, a: u64, b: u64, angle: u64, swaps: bool) {
+    let (c, s): (simd<i32, 8>, simd<i32, 8>) = (std.simd.i32x8.splat(cos(angle)), std.simd.i32x8.splat(cos(angle + 192)))
+    let (p, q, half): (simd<i32, 8>, simd<i32, 8>, simd<i32, 8>) = (l.t[a], l.t[b], std.simd.i32x8.splat(2048))
+    let (x, y): (simd<i32, 8>, simd<i32, 8>) = ((p * c - q * s + half) >> std.simd.i32x8.splat(12), (p * s + q * c + half) >> std.simd.i32x8.splat(12))
+    l.t[a] = if swaps { y } else { x }
+    l.t[b] = if swaps { x } else { y }
+}
+
+/// The sum of two in the place of the first, what they differ in in that of the second.
+@inline @overflow(wrap)
+fn Lines.join(mut l: Lines, a: u64, b: u64) {
+    let (p, q): (simd<i32, 8>, simd<i32, 8>) = (l.t[a], l.t[b])
+    l.t[a] = std.simd.i32x8.min(std.simd.i32x8.max(p + q, l.low), l.high)
+    l.t[b] = std.simd.i32x8.min(std.simd.i32x8.max(p - q, l.low), l.high)
+}
+
+/// Joins, in each of the pieces of `long` from `from` to `to`, the first with the last and so on; every other piece the other way around.
+@inline(never) @overflow(wrap)
+fn Lines.fold(mut l: Lines, from: u64, to: u64, long: u64) {
+    let (at, turned): (u64, bool) = (from, false)
+    while at < to {
+        for j in 0..long / 2 { if turned { l.join(at + long - 1 - j, at + j) } else { l.join(at + j, at + long - 1 - j) } }
+        at += long
+        turned = !turned
+    }
+}
+
+/// The cosine transform of `1 << n` numbers. The steps of the larger ones stand between those of the smaller; as they share no places,
+/// each half that a larger one adds is done by itself.
+@inline(never) @overflow(wrap)
+fn Lines.dct(mut l: Lines, n: u64) {
+    for i in 0..1u64 << n { let j: u64 = back(i, n); if i < j { let v: simd<i32, 8> = l.t[i]; l.t[i] = l.t[j]; l.t[j] = v } }
+    l.turn(0, 1, 32, true)
+    l.turn(2, 3, 48, false)
+    l.fold(0, 4, 4)
+    if n < 3 { return }
+    for i in 0..2 { l.turn(4 + i, 7 - i, 56 - 32 * i, false) }
+    l.fold(4, 8, 2)
+    l.turn(6, 5, 32, true)
+    l.fold(0, 8, 8)
+    if n < 4 { return }
+    for i in 0..4 { l.turn(8 + i, 15 - i, 12 + (back(3 - i, 2) << 4), false) }
+    l.fold(8, 16, 2)
+    for i in 0..2 { l.turn(14 - i, 9 + i, 48 + 64 * i, true) }
+    l.fold(8, 16, 4)
+    for i in 0..2 { l.turn(13 - i, 10 + i, 32, true) }
+    l.fold(0, 16, 16)
+    if n < 5 { return }
+    for i in 0..8 { l.turn(16 + i, 31 - i, 6 + (back(7 - i, 3) << 3), false) }
+    l.fold(16, 32, 2)
+    for i in 0..2 { for j in 0..2 { l.turn(30 - 4 * i - j, 17 + 4 * i + j, 24 + (j << 6) + ((1 - i) << 5), true) } }
+    l.fold(16, 32, 4)
+    for i in 0..4 { l.turn(29 - i, 18 + i, 48 + (i >> 1) * 64, true) }
+    l.fold(16, 32, 8)
+    for i in 0..4 { l.turn(27 - i, 20 + i, 32, true) }
+    l.fold(0, 32, 32)
+    if n < 6 { return }
+    for i in 0..16 { l.turn(32 + i, 63 - i, 63 - 4 * back(i, 4), false) }
+    l.fold(32, 64, 2)
+    for i in 0..4 { for j in 0..2 { l.turn(62 - i * 4 - j, 33 + i * 4 + j, 60 - 16 * back(i, 2) + 64 * j, true) } }
+    l.fold(32, 64, 4)
+    for i in 0..2 { for j in 0..4 { l.turn(61 - i * 8 - j, 34 + i * 8 + j, 56 - i * 32 + (j >> 1) * 64, true) } }
+    l.fold(32, 64, 8)
+    for i in 0..8 { l.turn(59 - i, 36 + i, if i < 4 { 48 } else { 112 }, true) }
+    l.fold(32, 64, 16)
+    for i in 0..8 { l.turn(55 - i, 40 + i, 32, true) }
+    l.fold(0, 64, 64)
+}
+
+/// The sine transform of 4.
+@inline(never) @overflow(wrap)
+fn Lines.adst4(mut l: Lines) {
+    let (a, b, c, d): (simd<i32, 8>, simd<i32, 8>, simd<i32, 8>, simd<i32, 8>) = (l.t[0], l.t[1], l.t[2], l.t[3])
+    let (s1, s2, s3, s4): (simd<i32, 8>, simd<i32, 8>, simd<i32, 8>, simd<i32, 8>) = (std.simd.i32x8.splat(1321), std.simd.i32x8.splat(2482), std.simd.i32x8.splat(3344), std.simd.i32x8.splat(3803))
+    let (x, y, z): (simd<i32, 8>, simd<i32, 8>, simd<i32, 8>) = (a * s1 + c * s4 + d * s2, a * s2 - c * s1 - d * s4, b * s3)
+    let (half, by): (simd<i32, 8>, simd<i32, 8>) = (std.simd.i32x8.splat(2048), std.simd.i32x8.splat(12))
+    l.t[0] = (x + z + half) >> by
+    l.t[1] = (y + z + half) >> by
+    l.t[2] = ((a - c + d) * s3 + half) >> by
+    l.t[3] = (x + y - z + half) >> by
+}
+
+/// The sine transform of 8 or 16.
+@inline(never) @overflow(wrap)
+fn Lines.adst(mut l: Lines, n: u64) {
+    let long: u64 = 1u64 << n
+    let was: [simd<i32, 8>; 16] = [std.simd.i32x8.splat(0); 16]
+    for i in 0..long { was[i] = l.t[i] }
+    for i in 0..long { l.t[i] = was[if i & 1 == 1 { i - 1 } else { long - i - 1 }] }
+    if n == 3 { for i in 0..4 { l.turn(2 * i, 2 * i + 1, 60 - 16 * i, true) } } else {
+        for i in 0..8 { l.turn(2 * i, 2 * i + 1, 62 - 8 * i, true) }
+        for i in 0..8 { l.join(i, 8 + i) }
+        for i in 0..2 { l.turn(8 + 2 * i, 9 + 2 * i, 56 - 32 * i, true); l.turn(13 + 2 * i, 12 + 2 * i, 8 + 32 * i, true) }
+    }
+    let at: u64 = 0
+    while at < long {
+        for i in 0..4 { l.join(at + i, at + 4 + i) }
+        for i in 0..2 { l.turn(at + 4 + 3 * i, at + 5 + i, 48 - 32 * i, true) }
+        for j in 0..2 { for i in 0..2 { l.join(at + 4 * j + i, at + 2 + 4 * j + i) } }
+        for i in 0..2 { l.turn(at + 2 + 4 * i, at + 3 + 4 * i, 32, true) }
+        at += 8
+    }
+    for i in 0..long { was[i] = l.t[i] }
+    let zero: simd<i32, 8> = std.simd.i32x8.splat(0)
+    for i in 0..long {
+        let g: u64 = i ^ (i >> 1)
+        let from: u64 = back((g & 7) | (i & 8), 4) >> (4 - n)
+        l.t[i] = if i & 1 == 1 { zero - was[from] } else { was[from] }
+    }
+}
+
+/// Only makes the numbers larger.
+@inline(never) @overflow(wrap)
+fn Lines.scale(mut l: Lines, n: u64) {
+    let long: u64 = 1u64 << n
+    if n & 1 == 1 { let by: simd<i32, 8> = std.simd.i32x8.splat(if n == 3 { 1 } else { 2 }); for i in 0..long { l.t[i] = l.t[i] << by }; return }
+    let by: simd<i32, 8> = std.simd.i32x8.splat(if n == 2 { 5793 } else { 11586 })
+    for i in 0..long { l.t[i] = (l.t[i] * by + std.simd.i32x8.splat(2048)) >> std.simd.i32x8.splat(12) }
+}
+
+/// `kind` is 0 for cosines, 1 for sines, 2 for sines the other way around, 3 for none.
+@inline @overflow(wrap)
+fn Lines.run(mut l: Lines, kind: u64, n: u64) { if kind == 0 { l.dct(n) } else if kind == 3 { l.scale(n) } else if n == 2 { l.adst4() } else { l.adst(n) } }
+
+/// Adds the transform of the numbers in the first `cols` columns and `rows` rows to the pixels from `to` on.
+@inline(never) @overflow(wrap)
+fn Tile.add_back(mut t: Tile, k: u64, lw: u64, lh: u64, kind: u64, to: u64, cols: u64, rows: u64, only: bool) {
+    if t.exact { t.add_exact(k, to); return }
+    let (w, h, wide): (u64, u64, u64) = (1u64 << lw, 1u64 << lh, t.wide[k])
+    let shift: i32 = ROW_SHIFT[tx_of(lw, lh)].to_i32()
+    let slanted: bool = lw + 1 == lh || lh + 1 == lw
+    let depth: i32 = t.q.depth.to_i32()
+    let most: i32 = 1i32 << (std.num.max(depth + 6, 16) - 1)
+    if only && kind == 0 {
+        // One number: the same for all pixels.
+        let v: i32 = t.co[0]
+        if slanted { v = (v * 2896 + 2048) >> 12 }
+        v = (((v * 2896 + 2048) >> 12) + ((1i32 << shift) >> 1)) >> shift
+        v = (std.num.clamp(v, -most, most - 1) * 2896 + 2048) >> 12
+        v = (v + 8) >> 4
+        let bright: i32 = t.most
+        for y in 0..h { let row = t.px.slice_mut(to + y * wide, to + y * wide + w); for x in 0..w { row[x] = std.num.clamp(row[x].to_i32() + v, 0, bright).to_u16() } }
+        return
+    }
+    let zero: simd<i32, 8> = std.simd.i32x8.splat(0)
+    let (down, along): (u64, u64) = (DOWN_KIND[kind].to_u64(), ALONG_KIND[kind].to_u64())
+    let l: Lines = Lines { low: std.simd.i32x8.splat(-(128i32 << depth)), high: std.simd.i32x8.splat((128i32 << depth) - 1) }
+    let (low, high): (simd<i32, 8>, simd<i32, 8>) = (std.simd.i32x8.splat(-most), std.simd.i32x8.splat(most - 1))
+    let half: simd<i32, 8> = std.simd.i32x8.splat((1i32 << shift) >> 1)
+    let r: u64 = 0
+    while r < rows {
+        for j in 0..cols { l.t[j] = std.simd.i32x8.load_slice(t.co, j * APART + r) }
+        if slanted { for j in 0..cols { l.t[j] = (l.t[j] * std.simd.i32x8.splat(2896) + std.simd.i32x8.splat(2048)) >> std.simd.i32x8.splat(12) } }
+        for j in cols..w { l.t[j] = zero }
+        l.run(along, lw)
+        for j in 0..w { l.t[j] = std.simd.i32x8.min(std.simd.i32x8.max((l.t[j] + half) >> std.simd.i32x8.splat(shift), low), high) }
+        if along == 2 { for j in 0..w / 2 { let v: simd<i32, 8> = l.t[j]; l.t[j] = l.t[w - 1 - j]; l.t[w - 1 - j] = v } }
+        // Turned over, so that a line holds eight pixels of a row.
+        let j: u64 = 0
+        while j < w {
+            let part: [[i32; 8]; 8] = [[0i32; 8]; 8]
+            for i in 0..8 { part[i] = if j + i < w { std.simd.i32x8.to_array(l.t[j + i]) } else { [0i32; 8] } }
+            for i in 0..8 { t.lanes[j * 8 + r + i] = std.simd.i32x8.from_array([part[0][i], part[1][i], part[2][i], part[3][i], part[4][i], part[5][i], part[6][i], part[7][i]]) }
+            j += 8
+        }
+        r += 8
+    }
+    l.low = low
+    l.high = high
+    let bright: i32 = t.most
+    let j: u64 = 0
+    while j < w {
+        for i in 0..h { l.t[i] = if i < r { t.lanes[j * 8 + i] } else { zero } }
+        l.run(down, lh)
+        let n: u64 = std.num.min(w - j, 8u64)
+        for y in 0..h {
+            let v: [i32; 8] = std.simd.i32x8.to_array((l.t[if down == 2 { h - 1 - y } else { y }] + std.simd.i32x8.splat(8)) >> std.simd.i32x8.splat(4))
+            let row = t.px.slice_mut(to + y * wide + j, to + y * wide + j + n)
+            if n == 8 { for x in 0..8 { row[x] = std.num.clamp(row[x].to_i32() + v[x], 0, bright).to_u16() } }
+            else { for x in 0..n { row[x] = std.num.clamp(row[x].to_i32() + v[x], 0, bright).to_u16() } }
+        }
+        j += 8
+    }
+}
+
+@overflow(wrap)
+priv fn walsh(a: i32, c: i32, d: i32, b: i32) -> [i32; 4] {
+    let (p, q): (i32, i32) = (a + c, d - b)
+    let e: i32 = (p - q) >> 1
+    let (x, y): (i32, i32) = (e - b, e - c)
+    [p - x, x, y, q + y]
+}
+
+/// Without loss: 4 by 4, by sums alone.
+@inline(never) @overflow(wrap)
+fn Tile.add_exact(mut t: Tile, k: u64, to: u64) {
+    let v: [[i32; 4]; 4] = [[0i32; 4]; 4]
+    for r in 0..4 { v[r] = walsh(t.co[r] >> 2, t.co[r + APART] >> 2, t.co[r + 2 * APART] >> 2, t.co[r + 3 * APART] >> 2) }
+    for c in 0..4 {
+        let x: [i32; 4] = walsh(v[0][c], v[1][c], v[2][c], v[3][c])
+        for r in 0..4 { let at: u64 = to + r * t.wide[k] + c; t.px[at] = std.num.clamp(t.px[at].to_i32() + x[r], 0, t.most).to_u16() }
+    }
+}

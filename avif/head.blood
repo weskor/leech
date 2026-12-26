@@ -1,0 +1,353 @@
+/// The headers of AV1: what stands in front of the blocks of a picture. The names of the parts are those of the specification where a
+/// plain word would only hide them.
+namespace leech.avif
+
+/// Why a picture cannot be shown, in words for whoever made the page.
+pub struct Refused { pub why: str }
+
+/// Bits from the highest of each byte down. Past the end come zeros, and `bad` says so.
+struct BitsIn { at: u64 = 0, end: u64 = 0, bad: bool = false }
+
+@inline(never) @overflow(wrap)
+fn BitsIn.take(mut b: BitsIn, d: [u8], n: u64) -> u64 {
+    let v: u64 = 0
+    for _ in 0..n {
+        let bit: u64 = if b.at < b.end { (d[b.at >> 3] >> (7 - (b.at & 7)).to_u8()).to_u64() & 1 } else { b.bad = true; 0 }
+        v = (v << 1) | bit
+        b.at += 1
+    }
+    v
+}
+
+@inline(never) @overflow(wrap)
+fn BitsIn.flag(mut b: BitsIn, d: [u8]) -> bool { b.take(d, 1) == 1 }
+
+/// A number of `n` bits with a sign.
+@inline(never) @overflow(wrap)
+fn BitsIn.signed(mut b: BitsIn, d: [u8], n: u64) -> i64 {
+    let v: i64 = b.take(d, n).to_i64()
+    if v >= 1i64 << (n - 1).to_i64() { v - (1i64 << n.to_i64()) } else { v }
+}
+
+/// A number below `n`, which need not be a power of two.
+@inline(never) @overflow(wrap)
+fn BitsIn.below(mut b: BitsIn, d: [u8], n: u64) -> u64 {
+    let w: u64 = log2(n) + 1
+    let m: u64 = (1u64 << w) - n
+    let v: u64 = b.take(d, w - 1)
+    if v < m { return v }
+    (v << 1) - m + b.take(d, 1)
+}
+
+@overflow(wrap)
+fn BitsIn.uvlc(mut b: BitsIn, d: [u8]) -> u64 {
+    let zeros: u64 = 0
+    while !b.bad && !b.flag(d) { zeros += 1 }
+    if zeros >= 32 { return 0xFFFF_FFFF }
+    b.take(d, zeros) + (1u64 << zeros) - 1
+}
+
+/// The largest power of two in `n`; 0 for 0.
+@inline @overflow(wrap)
+priv fn log2(n: u64) -> u64 { let v: u64 = n; let k: u64 = 0; while v > 1 { v >>= 1; k += 1 }; k }
+
+@inline @overflow(wrap)
+priv fn held(v: i64, low: i64, high: i64) -> i64 { if v < low { low } else if v > high { high } else { v } }
+
+/// What holds for all frames of a stream.
+@derive(Copy)
+struct Seq {
+    reduced: bool = false, width_bits: u64 = 0, height_bits: u64 = 0, width: u64 = 0, height: u64 = 0,
+    id_short: u64 = 0, id_long: u64 = 0, big: bool = false, filters: bool = false, edges: bool = false,
+    order: bool = false, order_bits: u64 = 0, screen: u64 = 2, whole: u64 = 2,
+    squeezes: bool = false, cdef: bool = false, restores: bool = false, grain: bool = false,
+    depth: u64 = 8, mono: bool = false, sx: u64 = 0, sy: u64 = 0, uv_apart: bool = false,
+    colour: Colour = Colour {},
+    // Which layers the first way to play the stream has, and what is only read to get past it.
+    layers: u64 = 0, timed: bool = false, even: bool = false, delay_bits: u64 = 0, removal_bits: u64 = 0, shown_bits: u64 = 0,
+    points: u64 = 0, point_layers: [u16; 32] = [0u16; 32], point_timed: u64 = 0,
+}
+
+/// How colours are written: by the numbers of ISO/IEC 23091-2 (2 is not told).
+@derive(Copy, Eq, Show)
+pub struct Colour { pub primaries: u32 = 2, pub transfer: u32 = 2, pub matrix: u32 = 2, pub full: bool = false }
+
+@cold @overflow(wrap)
+priv fn read_seq(d: [u8], from: u64, to: u64) -> Seq fails { Refused } {
+    let b: BitsIn = BitsIn { at: from * 8, end: to * 8 }
+    let s: Seq = Seq {}
+    let profile: u64 = b.take(d, 3)
+    if profile > 2 { fail Refused { why: "its AV1 is of a profile that is not known" } }
+    let _ = b.flag(d)
+    s.reduced = b.flag(d)
+    if s.reduced { let _ = b.take(d, 5) } else {
+        if b.flag(d) {
+            let _ = b.take(d, 64)
+            s.even = b.flag(d)
+            if s.even { let _ = b.uvlc(d) }
+            s.timed = b.flag(d)
+            if s.timed { s.delay_bits = b.take(d, 5) + 1; let _ = b.take(d, 32); s.removal_bits = b.take(d, 5) + 1; s.shown_bits = b.take(d, 5) + 1 }
+        }
+        let delays: bool = b.flag(d)
+        s.points = b.take(d, 5) + 1
+        for i in 0..s.points {
+            s.point_layers[i] = b.take(d, 12).to_u16()
+            if b.take(d, 5) > 7 { let _ = b.flag(d) }
+            if s.timed && b.flag(d) { s.point_timed |= 1u64 << i; let _ = b.take(d, s.delay_bits * 2 + 1) }
+            if delays && b.flag(d) { let _ = b.take(d, 4) }
+        }
+        s.layers = s.point_layers[0].to_u64()
+    }
+    s.width_bits = b.take(d, 4) + 1
+    s.height_bits = b.take(d, 4) + 1
+    s.width = b.take(d, s.width_bits) + 1
+    s.height = b.take(d, s.height_bits) + 1
+    if !s.reduced && b.flag(d) { s.id_short = b.take(d, 4) + 2; s.id_long = b.take(d, 3) + 1 + s.id_short }
+    s.big = b.flag(d)
+    s.filters = b.flag(d)
+    s.edges = b.flag(d)
+    if !s.reduced {
+        let _ = b.take(d, 4)
+        s.order = b.flag(d)
+        if s.order { let _ = b.take(d, 2) }
+        if !b.flag(d) { s.screen = b.take(d, 1) }
+        if s.screen > 0 && !b.flag(d) { s.whole = b.take(d, 1) }
+        if s.order { s.order_bits = b.take(d, 3) + 1 }
+    }
+    s.squeezes = b.flag(d)
+    s.cdef = b.flag(d)
+    s.restores = b.flag(d)
+    if b.flag(d) { s.depth = if profile == 2 && b.flag(d) { 12 } else { 10 } }
+    s.mono = profile != 1 && b.flag(d)
+    if b.flag(d) { s.colour = Colour { primaries: b.take(d, 8).to_u32(), transfer: b.take(d, 8).to_u32(), matrix: b.take(d, 8).to_u32(), full: false } }
+    if s.mono { s.colour.full = b.flag(d); s.sx = 1; s.sy = 1 } else {
+        if s.colour.primaries == 1 && s.colour.transfer == 13 && s.colour.matrix == 0 { s.colour.full = true } else {
+            s.colour.full = b.flag(d)
+            if profile == 0 { s.sx = 1; s.sy = 1 }
+            if profile == 2 { if s.depth == 12 { s.sx = b.take(d, 1); if s.sx == 1 { s.sy = b.take(d, 1) } } else { s.sx = 1 } }
+            if s.sx == 1 && s.sy == 1 { let _ = b.take(d, 2) }
+        }
+        s.uv_apart = b.flag(d)
+    }
+    s.grain = b.flag(d)
+    if b.bad { fail Refused { why: "its AV1 header is cut short" } }
+    s
+}
+
+/// How film grain is made (`grain.blood`).
+struct Grain {
+    on: bool = false, seed: u64 = 0, points: [Vec<(i64, i64)>; 3] = [[], [], []], by_light: bool = false,
+    shift: i64 = 8, lag: u64 = 0, pulls: [Vec<i64>; 3] = [[], [], []], pull_shift: i64 = 6, less: i64 = 0,
+    mult: [i64; 3] = [0i64; 3], light_mult: [i64; 3] = [0i64; 3], offset: [i64; 3] = [0i64; 3], overlap: bool = false, limited: bool = false,
+}
+
+/// The header of a frame.
+struct Pic {
+    again: Option<u64> = .None, shown: bool = true, kept: u64 = 0, kind: u64 = 0,
+    /// Width before it was squeezed, and as it is coded; height; both counted in blocks of 4 as well, always an even number.
+    width: u64 = 0, narrow: u64 = 0, height: u64 = 0, cols: u64 = 0, rows: u64 = 0, squeeze: u64 = 8,
+    still: bool = false, screen: bool = false, copies: bool = false,
+    col_starts: Vec<u64> = [], row_starts: Vec<u64> = [], col_log: u64 = 0, row_log: u64 = 0, size_bytes: u64 = 1,
+    q: i64 = 0, dc_more: [i64; 3] = [0i64; 3], ac_more: [i64; 3] = [0i64; 3], weighs: bool = false, weight: [u64; 3] = [15u64; 3],
+    parts: bool = false, has: [[bool; 8]; 8] = [[false; 8]; 8], data: [[i64; 8]; 8] = [[0i64; 8]; 8], parts_first: bool = false, last_part: u64 = 0,
+    q_moves: bool = false, q_shift: i64 = 0, lf_moves: bool = false, lf_shift: i64 = 0, lf_apart: bool = false,
+    lossless: [bool; 8] = [false; 8], all_lossless: bool = false,
+    level: [i64; 4] = [0i64; 4], sharp: i64 = 0, intra_more: i64 = 0,
+    cdef: bool = false, damping: i64 = 3, cdef_bits: u64 = 0, strengths: [[i64; 4]; 8] = [[0i64; 4]; 8],
+    restore: [u64; 3] = [0u64; 3], unit: [u64; 3] = [64u64; 3],
+    chooses: bool = false, few: bool = false, grain: Grain = Grain {},
+}
+
+priv const NO_RESTORE: u64 = 0
+priv const WIENER: u64 = 1
+priv const GUIDED: u64 = 2
+priv const EITHER: u64 = 3
+
+/// How often `size` has to be doubled to be at least `target`.
+@overflow(wrap)
+priv fn doublings(size: u64, target: u64) -> u64 { let k: u64 = 0; while (size << k) < target { k += 1 }; k }
+
+@overflow(wrap)
+priv fn more_q(mut b: BitsIn, d: [u8]) -> i64 { if b.flag(d) { b.signed(d, 7) } else { 0 } }
+
+/// Reads the header of a frame, from bit `b.at` on. `layer` is the number of its layer in time and in size.
+@cold @overflow(wrap)
+priv fn read_pic(mut b: BitsIn, d: [u8], s: Seq, layer: (u64, u64)) -> Pic fails { Refused } {
+    let p: Pic = Pic { kept: 255 }
+    // Whether a later header may show it, and whether it does without what came before (then it says more).
+    let (later, alone): (bool, bool) = (false, true)
+    if !s.reduced {
+        if b.flag(d) { p.again = .Some(b.take(d, 3)); return p }
+        p.kind = b.take(d, 2)
+        if p.kind & 1 == 1 { fail Refused { why: "it is made from another picture, and only those that stand by themselves are read" } }
+        p.shown = b.flag(d)
+        if p.shown { if s.timed && !s.even { let _ = b.take(d, s.shown_bits) } } else { later = b.flag(d) }
+        if p.kind != 0 || !p.shown { alone = b.flag(d) }
+    }
+    p.still = b.flag(d)
+    p.screen = if s.screen == 2 { b.flag(d) } else { s.screen == 1 }
+    if p.screen && s.whole == 2 { let _ = b.flag(d) }
+    let _ = b.take(d, s.id_long)
+    let sized: bool = !s.reduced && b.flag(d)
+    let _ = b.take(d, s.order_bits)
+    if s.timed && b.flag(d) {
+        for i in 0..s.points {
+            let l: u64 = s.point_layers[i].to_u64()
+            if (s.point_timed >> i) & 1 == 1 && (l == 0 || ((l >> layer.0) & 1 == 1 && (l >> (layer.1 + 8)) & 1 == 1)) { let _ = b.take(d, s.removal_bits) }
+        }
+    }
+    if p.kind != 0 || !p.shown {
+        p.kept = b.take(d, 8)
+        if p.kept != 255 && alone && s.order { let _ = b.take(d, 8 * s.order_bits) }
+    }
+    p.width = if sized { b.take(d, s.width_bits) + 1 } else { s.width }
+    p.height = if sized { b.take(d, s.height_bits) + 1 } else { s.height }
+    if s.squeezes && b.flag(d) { p.squeeze = b.take(d, 3) + 9 }
+    // The standard says nothing of a least width, but every decoder squeezes to 16 at most.
+    p.narrow = std.num.max((p.width * 8 + p.squeeze / 2) / p.squeeze, std.num.min(p.width, 16u64))
+    if p.narrow == p.width { p.squeeze = 8 }
+    p.cols = 2 * ((p.narrow + 7) >> 3)
+    p.rows = 2 * ((p.height + 7) >> 3)
+    if b.flag(d) { let _ = b.take(d, 32) }
+    p.copies = p.screen && p.width == p.narrow && b.flag(d)
+    if !s.reduced && !p.still { let _ = b.flag(d) }
+    read_tiles(mut b, d, s, mut p)?
+    p.q = b.take(d, 8).to_i64()
+    p.dc_more[0] = more_q(mut b, d)
+    if !s.mono {
+        let apart: bool = s.uv_apart && b.flag(d)
+        for k in 1..3 { if k == 1 || apart { p.dc_more[k] = more_q(mut b, d); p.ac_more[k] = more_q(mut b, d) } else { p.dc_more[2] = p.dc_more[1]; p.ac_more[2] = p.ac_more[1] } }
+    }
+    p.weighs = b.flag(d)
+    if p.weighs { p.weight[0] = b.take(d, 4); p.weight[1] = b.take(d, 4); p.weight[2] = if s.uv_apart { b.take(d, 4) } else { p.weight[1] } }
+    p.parts = b.flag(d)
+    if p.parts {
+        for i in 0..8 {
+            for j in 0..8 {
+                if !b.flag(d) { continue }
+                p.has[i][j] = true
+                p.last_part = i
+                if j >= 5 { p.parts_first = true }
+                p.data[i][j] = if j == 0 { b.signed(d, 9) } else if j < 5 { held(b.signed(d, 7), -63, 63) } else if j == 5 { b.take(d, 3).to_i64() } else { 0 }
+            }
+        }
+    }
+    p.q_moves = p.q > 0 && b.flag(d)
+    if p.q_moves {
+        p.q_shift = b.take(d, 2).to_i64()
+        p.lf_moves = !p.copies && b.flag(d)
+        if p.lf_moves { p.lf_shift = b.take(d, 2).to_i64(); p.lf_apart = b.flag(d) }
+    }
+    let exact: bool = true
+    for i in 0..8 {
+        p.lossless[i] = p.step_of(i, p.q) == 0 && p.dc_more[0] == 0 && p.dc_more[1] == 0 && p.dc_more[2] == 0 && p.ac_more[1] == 0 && p.ac_more[2] == 0
+        exact = exact && p.lossless[i]
+    }
+    p.all_lossless = exact
+    p.intra_more = 1
+    if !exact && !p.copies {
+        p.level[0] = b.take(d, 6).to_i64()
+        p.level[1] = b.take(d, 6).to_i64()
+        if !s.mono && (p.level[0] != 0 || p.level[1] != 0) { p.level[2] = b.take(d, 6).to_i64(); p.level[3] = b.take(d, 6).to_i64() }
+        p.sharp = b.take(d, 3).to_i64()
+        let moves: bool = b.flag(d)
+        if moves && b.flag(d) { for i in 0..10 { if b.flag(d) { let v: i64 = b.signed(d, 7); if i == 0 { p.intra_more = v } } } }
+        if !moves { p.intra_more = 0 }
+        if s.cdef {
+            p.cdef = true
+            p.damping = b.take(d, 2).to_i64() + 3
+            p.cdef_bits = b.take(d, 2)
+            for i in 0..1u64 << p.cdef_bits {
+                for k in 0..(if s.mono { 1u64 } else { 2 }) {
+                    p.strengths[i][k * 2] = b.take(d, 4).to_i64()
+                    let v: i64 = b.take(d, 2).to_i64()
+                    p.strengths[i][k * 2 + 1] = if v == 3 { 4 } else { v }
+                }
+            }
+        }
+    }
+    if s.restores && !p.copies && !(exact && p.narrow == p.width) {
+        let (any, tint): (bool, bool) = (false, false)
+        for k in 0..(if s.mono { 1u64 } else { 3 }) {
+            p.restore[k] = match b.take(d, 2) { 0 => NO_RESTORE, 1 => EITHER, 2 => WIENER, _ => GUIDED }
+            if p.restore[k] != NO_RESTORE { any = true; tint = tint || k > 0 }
+        }
+        if any {
+            let up: u64 = b.take(d, 1)
+            if s.big { up += 1 } else if up == 1 { up += b.take(d, 1) }
+            p.unit[0] = 64 << up
+            let less: u64 = if s.sx == 1 && s.sy == 1 && tint { b.take(d, 1) } else { 0 }
+            p.unit[1] = p.unit[0] >> less
+            p.unit[2] = p.unit[1]
+        }
+    }
+    p.chooses = !exact && b.flag(d)
+    p.few = b.flag(d)
+    if s.grain && (p.shown || later) && b.flag(d) { read_grain(mut b, d, s, mut p.grain) }
+    if b.bad { fail Refused { why: "the header of its picture is cut short" } }
+    p
+}
+
+/// How coarse the steps are in part `part`, where `q` says how coarse they are elsewhere.
+@inline @overflow(wrap)
+fn Pic.step_of(p: Pic, part: u64, q: i64) -> i64 { if p.parts && p.has[part][0] { held(q + p.data[part][0], 0, 255) } else { q } }
+
+/// How the picture is cut into tiles.
+@overflow(wrap)
+priv fn read_tiles(mut b: BitsIn, d: [u8], s: Seq, mut p: Pic) fails { Refused } {
+    let shift: u64 = if s.big { 5 } else { 4 }
+    let (cols, rows): (u64, u64) = ((p.cols + (1u64 << shift) - 1) >> shift, (p.rows + (1u64 << shift) - 1) >> shift)
+    let widest: u64 = 4096u64 >> (shift + 2)
+    let largest: u64 = (4096u64 * 2304) >> (2 * (shift + 2))
+    let least: u64 = doublings(widest, cols)
+    let least_all: u64 = std.num.max(least, doublings(largest, rows * cols))
+    if b.flag(d) {
+        let most: u64 = doublings(1, std.num.min(cols, 64u64))
+        p.col_log = least
+        while p.col_log < most && b.flag(d) { p.col_log += 1 }
+        let wide: u64 = (cols + (1u64 << p.col_log) - 1) >> p.col_log
+        let at: u64 = 0
+        while at < cols { p.col_starts.push(at << shift); at += wide }
+        most = doublings(1, std.num.min(rows, 64u64))
+        p.row_log = if least_all > p.col_log { least_all - p.col_log } else { 0 }
+        while p.row_log < most && b.flag(d) { p.row_log += 1 }
+        let high: u64 = (rows + (1u64 << p.row_log) - 1) >> p.row_log
+        at = 0
+        while at < rows { p.row_starts.push(at << shift); at += high }
+    } else {
+        let (at, most): (u64, u64) = (0, 1)
+        while at < cols && !b.bad { p.col_starts.push(at << shift); let n: u64 = b.below(d, std.num.min(cols - at, widest)) + 1; most = std.num.max(most, n); at += n }
+        p.col_log = doublings(1, p.col_starts.len())
+        let room: u64 = if least_all > 0 { (rows * cols) >> (least_all + 1) } else { rows * cols }
+        let high: u64 = std.num.max(room / most, 1u64)
+        at = 0
+        while at < rows && !b.bad { p.row_starts.push(at << shift); at += b.below(d, std.num.min(rows - at, high)) + 1 }
+        p.row_log = doublings(1, p.row_starts.len())
+    }
+    if p.col_starts.len() > 64 || p.row_starts.len() > 64 { fail Refused { why: "it is cut into more tiles than AV1 allows" } }
+    p.col_starts.push(p.cols)
+    p.row_starts.push(p.rows)
+    if p.col_log + p.row_log > 0 { let _ = b.take(d, p.col_log + p.row_log); p.size_bytes = b.take(d, 2) + 1 }
+}
+
+@overflow(wrap)
+priv fn read_grain(mut b: BitsIn, d: [u8], s: Seq, mut g: Grain) {
+    g.on = true
+    g.seed = b.take(d, 16)
+    for _ in 0..b.take(d, 4) { g.points[0].push((b.take(d, 8).to_i64(), b.take(d, 8).to_i64())) }
+    g.by_light = !s.mono && b.flag(d)
+    if !s.mono && !g.by_light && !(s.sx == 1 && s.sy == 1 && g.points[0].is_empty()) {
+        for k in 1..3 { for _ in 0..b.take(d, 4) { g.points[k].push((b.take(d, 8).to_i64(), b.take(d, 8).to_i64())) } }
+    }
+    g.shift = b.take(d, 2).to_i64() + 8
+    g.lag = b.take(d, 2)
+    let n: u64 = 2 * g.lag * (g.lag + 1)
+    let light: bool = !g.points[0].is_empty()
+    if light { for _ in 0..n { g.pulls[0].push(b.take(d, 8).to_i64() - 128) } }
+    for k in 1..3 { if g.by_light || !g.points[k].is_empty() { for _ in 0..(if light { n + 1 } else { n }) { g.pulls[k].push(b.take(d, 8).to_i64() - 128) } } }
+    g.pull_shift = b.take(d, 2).to_i64() + 6
+    g.less = b.take(d, 2).to_i64()
+    for k in 1..3 { if !g.points[k].is_empty() { g.mult[k] = b.take(d, 8).to_i64(); g.light_mult[k] = b.take(d, 8).to_i64(); g.offset[k] = b.take(d, 9).to_i64() } }
+    g.overlap = b.flag(d)
+    g.limited = b.flag(d)
+}

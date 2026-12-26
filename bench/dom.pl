@@ -77,6 +77,9 @@ for (@calls) { my $ids = join ' | ', @{ $arm{$_} }; print "        $ids => { $_ 
 print "        _ => .Undef,\n    }\n}\n\n";
 my $src = '';
 my (@late, @wants);
+# A page may put functions of its own in the place of these, which then ask leech for the same again. So the scripts here call them by a name nobody else has.
+my @own = qw(getAttribute setAttribute removeAttribute hasAttribute toggleAttribute appendChild insertBefore removeChild cloneNode compareDocumentPosition closest querySelector querySelectorAll getElementById getBoundingClientRect);
+my $own = join '|', @own;
 for my $file (sort glob 'dom/*.js') {
   open my $f, '<', $file or die $file;
   # Comments that have a line for themselves and the space before a line do nothing for a machine.
@@ -85,9 +88,12 @@ for my $file (sort glob 'dom/*.js') {
   while (<$f>) {
     if (m{^// later: (.+)$}) { $later = $1; next }
     if (defined $later && !defined $body && /^function (\w+)\(\) \{$/) { $src .= "function $1() { return new Later("; $body = ''; next }
-    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; push @wants, $later; undef $later; undef $body; next }
+    if (defined $body && /^\}$/) { my %with = map { $_ => 1 } $body =~ /\b(OWN_\w+)/g; $later = join ' ', $later, sort keys %with if %with; my $names = join ', ', split / /, $later; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; push @wants, $later; undef $later; undef $body; next }
     next if m{^\s*//} || /^\s*$/;
     s/^\s+//;
+    s/\?\.($own)\(/?.[OWN_$1](/g; s/(?<=[\w)\]])\.($own)\(/[OWN_$1](/g;
+    s/^OWN_NAMES\((.*)\);$/$1(@{[join ', ', map { "['$_', OWN_$_]" } @own]});/;
+    s/^OWN_KEYS;$/const @{[join ', ', map { "OWN_$_ = hidden('=$_')" } @own]};/;
     if (defined $body) { $body .= $_ } else { $src .= $_ }
   }
   die "$file: what comes later has no end" if defined $later;

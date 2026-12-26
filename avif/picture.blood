@@ -1,0 +1,241 @@
+/// From a file to pixels.
+namespace leech.avif
+
+/// Rows of red, green, blue and alpha, a byte each, from the top; colours are not multiplied by alpha. They lie as they are stored: `upright`
+/// cuts and turns them. `colour` says what the numbers mean, as nothing was done about that.
+pub struct Picture { pub width: u64 = 0, pub height: u64 = 0, pub rgba: Vec<u8> = [], pub colour: Colour = Colour {} }
+
+/// Decodes the picture in an AVIF file. More than `most` pixels are refused before there is memory taken for them.
+@overflow(wrap)
+pub fn decode(data: [u8], most: u64) -> Picture fails { Refused } {
+    let p: Parts = read_parts(data)?
+    let .Some(main) = p.main() else { fail Refused { why: "it says nothing of which picture to show" } }
+    let light: Planes = p.planes_of(data, main, most)?
+    if p.tells(data, main) { light.colour = p.head_of(data, main).colour }
+    let out: Picture = to_rgb(light)?
+    light.px = []
+    if p.main_alpha(main) is .Some(item) {
+        let a: Planes = p.planes_of(data, item, most)?
+        if a.width != out.width || a.height != out.height { fail Refused { why: "its alpha has another size than its colours" } }
+        put_alpha(mut out, a)
+        if main.less { undo_alpha(mut out) }
+    }
+    out
+}
+
+/// The planes of an item, put together when it is a grid of others.
+@cold @overflow(wrap)
+fn Parts.planes_of(p: Parts, d: [u8], i: Item, most: u64) -> Planes fails { Refused } {
+    if i.odd { fail Refused { why: "it needs something of its file that is not known here" } }
+    let bytes: Vec<u8> = p.bytes(d, i)?
+    let out: Planes = Planes {}
+    if i.kind == code("grid") {
+        if bytes.len() < 8 { fail Refused { why: "its grid is cut short" } }
+        let wide: u64 = if bytes[1] & 1 == 1 { 4 } else { 2 }
+        let (rows, cols, w, l): (u64, u64, u64, u64) = (bytes[2].to_u64() + 1, bytes[3].to_u64() + 1, big(bytes, 4, wide), big(bytes, 4 + wide, wide))
+        if w == 0 || l == 0 || w * l > most { fail Refused { why: "it is larger than what is allowed" } }
+        let tiles: Vec<u64> = p.tiles(i.at)
+        if tiles.len() != rows * cols { fail Refused { why: "its grid lacks a tile" } }
+        let (size, spent): ((u64, u64), u64) = ((0, 0), 0)
+        for n in 0..tiles.len() {
+            let k: u64 = tiles[n]
+            if i.helps {
+                let .Some(a) = p.items[k].veil else { fail Refused { why: "a tile of its grid has no alpha and others have" } }
+                k = a
+            }
+            let tile: Item = p.items[k].clone()
+            for (_, long) in tile.pieces { spent += std.num.min(if long == 0 { d.len } else { long }, d.len) }
+            if spent > d.len + MOST_SHARED { fail Refused { why: "the tiles of its grid are too long" } }
+            if tile.kind != code("av01") { fail Refused { why: "its grid is made of something else than AV1" } }
+            let t: Planes = p.planes_of(d, tile, if n == 0 { most } else { size.0 * size.1 })?
+            if n == 0 {
+                if t.width * cols < w || t.height * rows < l || t.width * (cols - 1) >= w || t.height * (rows - 1) >= l { fail Refused { why: "the tiles of its grid do not cover it" } }
+                out = Planes { width: w, height: l, depth: t.depth, mono: t.mono, sx: t.sx, sy: t.sy, colour: t.colour }
+                let all: u64 = 0
+                for k in 0..(if t.mono { 1u64 } else { 3 }) {
+                    let (sx, sy): (u64, u64) = if k > 0 { (t.sx, t.sy) } else { (0, 0) }
+                    out.base[k] = all
+                    out.wide[k] = (w + sx) >> sx
+                    all += out.wide[k] * ((l + sy) >> sy)
+                }
+                out.px = Vec.filled<u16>(all, 0)
+                size = (t.width, t.height)
+            }
+            if size != (t.width, t.height) || t.depth != out.depth || t.mono != out.mono || t.sx != out.sx || t.sy != out.sy { fail Refused { why: "the tiles of its grid differ in kind" } }
+            out.lay(t, n % cols * t.width, n / cols * t.height)
+        }
+    } else {
+        if i.kind == code("av01") {
+            let point: u64 = if p.trait_of(i, "a1op") is .Some(b) { big(d, b.from, 1) } else { 0 }
+            let layer: u64 = if p.trait_of(i, "lsel") is .Some(b) { big(d, b.from, 2) } else { 0xFFFF }
+            out = read_stream(bytes, most, point, if layer < 4 { .Some(layer) } else { .None })?
+        } else { fail Refused { why: "its picture is not coded as AV1" } }
+    }
+    out
+}
+
+/// Puts a tile of a grid in its place.
+@overflow(wrap)
+fn Planes.lay(mut p: Planes, t: Planes, x: u64, y: u64) {
+    for k in 0..(if p.mono { 1u64 } else { 3 }) {
+        let (sx, sy): (u64, u64) = if k > 0 { (p.sx, p.sy) } else { (0, 0) }
+        let (w, h): (u64, u64) = ((std.num.min(t.width, p.width - x) + sx) >> sx, (std.num.min(t.height, p.height - y) + sy) >> sy)
+        for r in 0..h {
+            let (to, from): (u64, u64) = (p.base[k] + ((y >> sy) + r) * p.wide[k] + (x >> sx), t.base[k] + r * t.wide[k])
+            let row = p.px.slice_mut(to, to + w)
+            std.slice.copy_from(mut row, t.px[from..from + w])
+        }
+    }
+}
+
+/// How much red and blue count in light, by the number of the matrix; for 12 it goes by the primaries. None for one that is not known.
+@overflow(wrap)
+priv fn shares_of(c: Colour) -> Option<(f64, f64)> {
+    match c.matrix {
+        1 => .Some((0.2126, 0.0722)),
+        2 => .Some((0.299, 0.114)),
+        4 => .Some((0.30, 0.11)),
+        5 => .Some((0.299, 0.114)),
+        6 => .Some((0.299, 0.114)),
+        7 => .Some((0.212, 0.087)),
+        9 => .Some((0.2627, 0.0593)),
+        12 => match c.primaries {
+            1 => .Some((0.2126, 0.0722)),
+            4 => .Some((0.299, 0.1146)),
+            5 => .Some((0.222, 0.0713)),
+            6 => .Some((0.2124, 0.0866)),
+            7 => .Some((0.2124, 0.0866)),
+            8 => .Some((0.2536, 0.0681)),
+            9 => .Some((0.2627, 0.0593)),
+            11 => .Some((0.2095, 0.0689)),
+            12 => .Some((0.229, 0.0793)),
+            _ => .Some((0.299, 0.114)),
+        },
+        _ => .None,
+    }
+}
+
+/// Light and colour to red, green and blue. Colour that is halved lies between the pixels of light, and is taken from the nearest four,
+/// as browsers do.
+@overflow(wrap)
+priv fn to_rgb(p: Planes) -> Picture fails { Refused } {
+    let (w, h, most): (u64, u64, f64) = (p.width, p.height, ((1u64 << p.depth) - 1).to_f64())
+    let full: bool = p.colour.full
+    let one: f64 = (1u64 << (p.depth - 8)).to_f64()
+    let low: i32 = if full { 0 } else { 16i32 << (p.depth.to_i32() - 8) }
+    let (by, by_uv): (f64, f64) = (262144.0 * 255.0 / (if full { most } else { 219.0 * one }), 262144.0 * 255.0 / (if full { most } else { 224.0 * one }) / 16.0)
+    let half: i32 = 128i32 << (p.depth.to_i32() - 4)
+    let m: u32 = p.colour.matrix
+    // What red, green and blue take of light and of the two colours.
+    let k: [f64; 9] = [by, 0.0, 0.0, by, 0.0, 0.0, by, 0.0, 0.0]
+    if p.mono {}
+    else if m == 0 {
+        // The planes are green, blue and red themselves.
+        if p.sx + p.sy > 0 { fail Refused { why: "its colours are red, green and blue, but not all of the same size" } }
+        half = low * 16
+        k = [0.0, 0.0, by / 16.0, by, 0.0, 0.0, 0.0, by / 16.0, 0.0]
+    } else if m == 8 { k = [by, -by_uv, by_uv, by, by_uv, 0.0, by, -by_uv, -by_uv] }
+    else {
+        let .Some((red, blue)) = shares_of(p.colour) else { fail Refused { why: "its colours are written in a way that is not known here" } }
+        let green: f64 = 1.0 - red - blue
+        k = [by, 0.0, 2.0 * (1.0 - red) * by_uv, by, -(2.0 * blue * (1.0 - blue) / green * by_uv), -(2.0 * red * (1.0 - red) / green * by_uv), by, 2.0 * (1.0 - blue) * by_uv, 0.0]
+    }
+    let parts: [i32; 9] = [0i32; 9]
+    for i in 0..9 { parts[i] = whole(k[i]) }
+    let out: Picture = Picture { width: w, height: h, rgba: Vec.filled<u8>(w * h * 4, 255), colour: p.colour }
+    // A row of each, less what stands for nothing, with room to read 8 at a time.
+    let (ls, us, vs): (Vec<i32>, Vec<i32>, Vec<i32>) = (Vec.filled<i32>(w + 8, 0), Vec.filled<i32>(w + 8, half), Vec.filled<i32>(w + 8, half))
+    for y in 0..h {
+        let at: u64 = p.base[0] + y * p.wide[0]
+        let (row, to) = (p.px[at..at + w], ls.slice_mut(0, w))
+        for x in 0..w { to[x] = row[x].to_i32() - low }
+        if !p.mono { p.stretch(mut us, 1, y); p.stretch(mut vs, 2, y) }
+        mix(mut out.rgba, y * w * 4, w, ls, us, vs, half, parts)
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn whole(v: f64) -> i32 { if v < 0.0 { -((0.5 - v).to_i32()) } else { (v + 0.5).to_i32() } }
+
+/// A row of `n` pixels, 8 at a time, from light and the two colours by the nine numbers in `k`, to the bytes from `at` on.
+@inline(never) @overflow(wrap)
+priv fn mix(mut out: Vec<u8>, at: u64, n: u64, ls: Vec<i32>, us: Vec<i32>, vs: Vec<i32>, half: i32, k: [i32; 9]) {
+    let (none, most, round, middle) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(255), std.simd.i32x8.splat(131072), std.simd.i32x8.splat(half))
+    let to = out.slice_mut(at, at + n * 4)
+    let x: u64 = 0
+    while x < n {
+        let l = std.simd.i32x8.load_slice(ls, x)
+        let u = std.simd.i32x8.load_slice(us, x) - middle
+        let v = std.simd.i32x8.load_slice(vs, x) - middle
+        let all = std.simd.i32x8.splat(-16777216)
+        for i in 0..3 {
+            let c = (l * std.simd.i32x8.splat(k[i * 3]) + u * std.simd.i32x8.splat(k[i * 3 + 1]) + v * std.simd.i32x8.splat(k[i * 3 + 2]) + round) >> std.simd.i32x8.splat(18)
+            all = all + (std.simd.i32x8.min(std.simd.i32x8.max(c, none), most) << std.simd.i32x8.splat((i * 8).to_i32()))
+        }
+        if x + 8 <= n { std.simd.i32x8.store(all, mut to, x * 4) } else {
+            let rest: [i32; 8] = std.simd.i32x8.to_array(all)
+            for i in 0..n - x { for j in 0..4 { to[(x + i) * 4 + j] = ((rest[i] >> (j * 8).to_i32()) & 255i32).to_u8() } }
+        }
+        x += 8
+    }
+}
+
+/// A row of colour as wide as the light, in 16ths: three parts of the nearest and one of the next, both ways.
+@inline(never) @overflow(wrap)
+fn Planes.stretch(p: Planes, mut out: Vec<i32>, k: u64, y: u64) {
+    let (w, h): (u64, u64) = ((p.width + p.sx) >> p.sx, (p.height + p.sy) >> p.sy)
+    let near: u64 = y >> p.sy
+    let next: u64 = if p.sy == 0 { near } else if y & 1 == 1 { std.num.min(near + 1, h - 1) } else if near > 0 { near - 1 } else { 0 }
+    let (a, b) = (p.px[p.base[k] + near * p.wide[k]..p.base[k] + near * p.wide[k] + w], p.px[p.base[k] + next * p.wide[k]..p.base[k] + next * p.wide[k] + w])
+    if p.sx == 0 { for x in 0..w { out[x] = a[x].to_i32() * 16 }; return }
+    let was: i32 = a[0].to_i32() * 3 + b[0].to_i32()
+    let to = out.slice_mut(0, 2 * w)
+    for x in 0..w {
+        let v: i32 = a[x].to_i32() * 3 + b[x].to_i32()
+        // The pair between this one and the one before.
+        if x > 0 { to[x * 2 - 1] = was * 3 + v }
+        to[x * 2] = v * 3 + was
+        was = v
+    }
+    // The last pixel goes by its own colour alone, also when it is the first of a pair.
+    to[p.width - 1] = was * 4
+}
+
+@overflow(wrap)
+priv fn put_alpha(mut out: Picture, a: Planes) {
+    let shift: i32 = a.depth.to_i32() - 8
+    let (low, long): (i32, i32) = if a.colour.full { (0, (256i32 << shift) - 1) } else { (16i32 << shift, 219i32 << shift) }
+    for y in 0..a.height {
+        let row = a.px[a.base[0] + y * a.wide[0]..a.base[0] + y * a.wide[0] + a.width]
+        let to = out.rgba.slice_mut(y * a.width * 4, (y + 1) * a.width * 4)
+        for x in 0..a.width { to[x * 4 + 3] = std.num.clamp(((row[x].to_i32() - low) * 255 + long / 2) / long, 0, 255).to_u8() }
+    }
+}
+
+/// Takes alpha out of colours that were multiplied by it.
+@overflow(wrap)
+priv fn undo_alpha(mut out: Picture) {
+    for i in 0..out.width * out.height {
+        let a: u32 = out.rgba[i * 4 + 3].to_u32()
+        if a == 255 { continue }
+        for k in 0..3 { let v: u32 = out.rgba[i * 4 + k].to_u32(); out.rgba[i * 4 + k] = if a == 0 { 0 } else { std.num.min((v * 255 + a / 2) / a, 255u32).to_u8() } }
+    }
+}
+
+/// The picture as it is shown: cut, turned and turned over as the file asks.
+@overflow(wrap)
+pub fn upright(h: Head, move p: Picture) -> Picture {
+    let c: Crop = h.crop ?? Crop { x: 0, y: 0, width: p.width, height: p.height }
+    if (h.turns == 0 && h.flip == .No && h.crop is .None) || c.x + c.width > p.width || c.y + c.height > p.height { return p }
+    let (w, l): (u64, u64) = if h.turns & 1 == 1 { (c.height, c.width) } else { (c.width, c.height) }
+    let out: Picture = Picture { width: w, height: l, rgba: Vec.with_capacity<u8>(w * l * 4), colour: p.colour }
+    for y in 0..l { for x in 0..w {
+        let (i, j): (u64, u64) = (if h.flip == .Across { w - 1 - x } else { x }, if h.flip == .Down { l - 1 - y } else { y })
+        // Where it was before it was turned to the left.
+        let (a, b): (u64, u64) = match h.turns { 0 => (i, j), 1 => (c.width - 1 - j, i), 2 => (c.width - 1 - i, c.height - 1 - j), _ => (j, c.height - 1 - i) }
+        let at: u64 = ((c.y + b) * p.width + c.x + a) * 4
+        for k in 0..4 { out.rgba.push(p.rgba[at + k]) }
+    } }
+    out
+}

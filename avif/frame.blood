@@ -1,0 +1,236 @@
+/// A stream of AV1, up to the picture that is to be shown.
+namespace leech.avif
+
+/// A decoded picture: rows of plane `k` start at `base[k]` and are `wide[k]` apart. Light is `width` by `height`; the two planes of colour
+/// are halved by `sx` and `sy`, rounded up.
+struct Planes {
+    px: Vec<u16> = [], base: [u64; 3] = [0u64; 3], wide: [u64; 3] = [0u64; 3], width: u64 = 0, height: u64 = 0,
+    depth: u64 = 8, mono: bool = false, sx: u64 = 0, sy: u64 = 0, colour: Colour = Colour {}, grain: Grain = Grain {},
+}
+
+/// Decodes the picture a stream shows. `most` is how many pixels it may have. Of one that comes in layers it is the last of the way to
+/// play it that `point` says, or the layer `pick`.
+@cold @overflow(wrap)
+priv fn read_stream(d: [u8], most: u64, point: u64, pick: Option<u64>) -> Planes fails { Refused } {
+    let seq: Option<Seq> = .None
+    let (all, steps): (Vec<u16>, Vec<u16>) = chances()
+    let t: Tile = Tile { steps: steps }
+    t.prepare()
+    // Pictures that are not shown yet, with the places they are kept in.
+    let hidden: Vec<(u64, Planes)> = []
+    let shown: Option<Planes> = .None
+    let (at, tiles, open, layers, many, spent): (u64, u64, bool, u64, u64, u64) = (0, 0, false, 0, 0, 0)
+    while at < d.len {
+        let head: u8 = d[at]
+        let (kind, more, sized): (u64, bool, bool) = ((head >> 3).to_u64() & 15, head & 4 != 0, head & 2 != 0)
+        at += 1
+        let layer: (u64, u64) = (0, 0)
+        if more { if at >= d.len { break }; layer = ((d[at] >> 5).to_u64(), (d[at] >> 3).to_u64() & 3); at += 1 }
+        let size: u64 = d.len - at
+        if sized {
+            let (v, shift): (u64, u64) = (0, 0)
+            loop (go: bool = true) {
+                if at >= d.len || shift > 28 { fail Refused { why: "its AV1 is cut short" } }
+                v |= (d[at] & 127).to_u64() << shift
+                shift += 7
+                at += 1
+                if d[at - 1] < 128 { break }
+                continue(go)
+            }
+            size = v
+        }
+        if size > d.len - at { fail Refused { why: "its AV1 is cut short" } }
+        let (from, to): (u64, u64) = (at, at + size)
+        at = to
+        if kind == 1 {
+            let s: Seq = read_seq(d, from, to)?
+            if point < s.points { s.layers = s.point_layers[point].to_u64() }
+            seq = .Some(s)
+            layers = 0
+            for i in 0..4 { layers += (s.layers >> (8 + i)) & 1 }
+            continue
+        }
+        if kind != 3 && kind != 4 && kind != 6 { continue }
+        let .Some(s) = seq else { fail Refused { why: "its AV1 does not start with a header" } }
+        if more && s.layers != 0 && ((s.layers >> layer.0) & 1 == 0 || (s.layers >> (8 + layer.1)) & 1 == 0) { continue }
+        let b: BitsIn = BitsIn { at: from * 8, end: to * 8 }
+        if kind != 4 {
+            // A header that is said twice.
+            if open { continue }
+            let p: Pic = read_pic(mut b, d, s, layer)?
+            if p.again is .Some(k) {
+                shown = .None
+                for h in mut hidden { if (h.0 >> k) & 1 == 1 { shown = .Some(std.mem.replace(mut h.1, Planes {})) } }
+                if shown is .None { fail Refused { why: "it shows a picture that is not there" } }
+                if layers < 2 || pick == .Some(layer.1) { break }
+                continue
+            }
+            if p.width * p.height > most { fail Refused { why: "it is larger than what is allowed" } }
+            many += 1
+            spent += p.width * p.height
+            if many > 8 || (!p.shown && spent > 2 * most) { fail Refused { why: "too many pictures come before the one it shows" } }
+            t.q = s
+            t.p = p
+            t.begin()
+            open = true
+            tiles = 0
+            if kind == 3 { continue }
+            b.at = (b.at + 7) & ~7u64
+        }
+        if !open { fail Refused { why: "its AV1 has blocks without a header" } }
+        t.read_group(mut b, d, mut tiles, first_chances(all, t.p.q))?
+        if tiles == (t.p.col_starts.len() - 1) * (t.p.row_starts.len() - 1) {
+            open = false
+            let out: Planes = t.finish()
+            if t.p.shown { shown = .Some(out); if layers < 2 || pick == .Some(layer.1) { break } } else {
+                for h in mut hidden { h.0 &= ~t.p.kept; if h.0 == 0 { h.1 = Planes {} } }
+                hidden.push((t.p.kept, out))
+            }
+        }
+    }
+    let .Some(out) = shown else { fail Refused { why: "it holds no whole picture" } }
+    if out.grain.on { out.add_grain()? }
+    out
+}
+
+/// Reads the tiles in a part of the stream; `tiles` is how many there were before.
+@overflow(wrap)
+fn Tile.read_group(mut t: Tile, mut b: BitsIn, d: [u8], mut tiles: u64, first: Vec<u16>) fails { Refused } {
+    let (cols, rows): (u64, u64) = (t.p.col_starts.len() - 1, t.p.row_starts.len() - 1)
+    let end: u64 = cols * rows
+    if end > 1 && b.flag(d) {
+        let bits: u64 = t.p.col_log + t.p.row_log
+        if b.take(d, bits) != tiles { fail Refused { why: "its tiles are out of order" } }
+        end = std.num.min(b.take(d, bits) + 1, end)
+    }
+    let (at, to): (u64, u64) = ((b.at + 7) >> 3, b.end >> 3)
+    while tiles < end {
+        let size: u64 = if at < to { to - at } else { 0 }
+        if tiles + 1 < end && size >= t.p.size_bytes {
+            let v: u64 = 1
+            for i in 0..t.p.size_bytes { v += d[at + i].to_u64() << (8 * i) }
+            at += t.p.size_bytes
+            size -= t.p.size_bytes
+            if v > size { fail Refused { why: "a tile of it is cut short" } }
+            size = v
+        }
+        if size == 0 { fail Refused { why: "a tile of it is cut short" } }
+        let (r, c): (u64, u64) = (tiles / cols, tiles % cols)
+        t.read_tile(d[at..at + size], first, (t.p.row_starts[r], t.p.row_starts[r + 1]), (t.p.col_starts[c], t.p.col_starts[c + 1]))
+        if t.bad { fail Refused { why: "a tile of it is damaged" } }
+        at += size
+        tiles += 1
+    }
+}
+
+/// Makes room for a picture, by its header.
+@cold @overflow(wrap)
+fn Tile.begin(mut t: Tile) {
+    let (cols, rows): (u64, u64) = (t.p.cols, t.p.rows)
+    let square: u64 = if t.q.big { 128 } else { 64 }
+    t.planes = if t.q.mono { 1 } else { 3 }
+    t.most = (1i32 << t.q.depth.to_i32()) - 1
+    t.bad = false
+    t.used_q = -1
+    let all: u64 = 0
+    for k in 0..t.planes {
+        let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+        t.wide[k] = ((cols * 4 + square - 1) & ~(square - 1)) >> sx
+        t.high[k] = ((rows * 4 + square - 1) & ~(square - 1)) >> sy
+        t.base[k] = all
+        all += t.wide[k] * t.high[k]
+    }
+    t.px = Vec.filled<u16>(all, 0)
+    let across: u64 = cols + 64
+    t.up_wl = Vec.filled<u8>(across, 0)
+    t.up_skip = Vec.filled<u8>(across, 0)
+    t.up_mode = Vec.filled<u8>(across, 0)
+    t.up_uv = Vec.filled<u8>(across, 0)
+    t.up_tx = Vec.filled<u8>(across, 0)
+    t.up_in = Vec.filled<u8>(across, 0)
+    t.up_pal = Vec.filled<u8>(across * 2, 0)
+    t.up_num = Vec.filled<u8>(across * 3, 0)
+    if t.p.screen {
+        t.up_colours = Vec.filled<u16>(across * 16, 0)
+        t.left_colours = Vec.filled<u16>(64 * 8, 0)
+        t.maps = Vec.filled<u8>(8192, 0)
+    }
+    t.cuts = Vec.filled<u8>(1024, 0)
+    t.kinds = Vec.filled<u8>(1024, 0)
+    t.co = Vec.filled<i32>(APART * 32, 0)
+    t.lv = Vec.filled<u8>(APART * 37, 0)
+    t.low = Vec.filled<u8>(APART * 37, 0)
+    t.light = Vec.filled<i32>(1024, 0)
+    t.lanes = Vec.filled<simd<i32, 8>>(512, std.simd.i32x8.splat(0))
+    let places: u64 = cols * rows
+    if t.p.copies { t.moves = Vec.filled<(i16, i16)>(places, (0, 0)); t.sizes = Vec.filled<u8>(places, 0) }
+    t.parts = Vec.filled<u8>(if t.p.parts { places } else { 0 }, 0)
+    let smooths: bool = t.p.level[0] + t.p.level[1] > 0
+    t.tx_light = Vec.filled<u8>(if smooths { places } else { 0 }, 0)
+    t.tx_tint = Vec.filled<u8>(if smooths { places } else { 0 }, 0)
+    let varies: bool = t.p.lf_moves
+    if t.p.parts { for i in 0..8 { for j in 1..5 { varies = varies || t.p.has[i][j] } } }
+    t.levels = Vec.filled<[u8; 4]>(if smooths && varies { places } else { 0 }, [0u8; 4])
+    t.coded = Vec.filled<u8>(if t.p.cdef { places / 4 } else { 0 }, 0)
+    t.cdef = Vec.filled<u8>(if t.p.cdef { ((cols + 15) >> 4) * ((rows + 15) >> 4) } else { 0 }, 255)
+    t.make_units()
+    t.weights = if t.p.weighs { weights_of(t.p.weight) } else { [] }
+}
+
+/// The matrices of the levels a picture asks for: for each plane 32 by 32, then 16 rows of 32.
+@cold @overflow(wrap)
+priv fn weights_of(level: [u64; 3]) -> Vec<u8> {
+    let packed: Vec<u8> = unpacked(WEIGHTS, 31200)
+    let out: Vec<u8> = Vec.filled<u8>(3 * 1536, 32)
+    for k in 0..3 {
+        if level[k] > 14 { continue }
+        let which: u64 = level[k] + (if k > 0 { 15 } else { 0 })
+        let to: u64 = k * 1536
+        let at: u64 = which * 528
+        for y in 0..48 {
+            if y == 32 { at = 30 * 528 + which * 512 }
+            for x in 0..(if y < 32 { y + 1 } else { 32 }) {
+                let i: u64 = to + y * 32 + x
+                let (top, first): (bool, bool) = (y == 0 || y == 32, x == 0)
+                // Above the diagonal the half that is not written down has the same numbers.
+                let above: u8 = if top { 0 } else if y < 32 && x == y { out[to + x * 32 + y - 32] } else { out[i - 32] }
+                let guess: u8 = if top && first { 32 } else if top { out[i - 1] } else if first { above } else { out[i - 1].wrapping_add(above).wrapping_sub(out[i - 33]) }
+                out[i] = guess.wrapping_add(packed[at])
+                if y < 32 { out[to + x * 32 + y] = out[i] }
+                at += 1
+            }
+        }
+    }
+    out
+}
+
+/// What is done once all blocks are there. The room for the picture goes along with the answer.
+@overflow(wrap)
+fn Tile.finish(mut t: Tile) -> Planes {
+    if !t.tx_light.is_empty() { t.smooth_edges() }
+    t.tx_light = []
+    t.tx_tint = []
+    t.levels = []
+    let seams: Vec<Vec<u16>> = []
+    for k in 0..t.planes { seams.push(if t.p.restore[k] != NO_RESTORE { t.keep_seams(k) } else { [] }) }
+    let busy: bool = false
+    for s in t.p.strengths { busy = busy || s[0] + s[1] + s[2] + s[3] > 0 }
+    if t.p.cdef && busy { t.calm() }
+    if t.p.width != t.p.narrow {
+        let (base, wide): ([u64; 3], [u64; 3]) = (t.base, t.wide)
+        let out: Vec<u16> = []
+        for k in 0..t.planes {
+            t.base[k] = out.len()
+            t.wide[k] = if k > 0 { (t.p.width + t.q.sx) >> t.q.sx } else { t.p.width }
+            t.widen(mut out, k, t.px, base[k], wide[k], t.high[k], t.wide[k])
+            let narrow: Vec<u16> = std.mem.replace(mut seams[k], [])
+            t.widen(mut seams[k], k, narrow, 0, wide[k], narrow.len() / wide[k], t.wide[k])
+        }
+        t.px = out
+    }
+    for k in 0..t.planes { if t.p.restore[k] != NO_RESTORE { t.restore(k, seams[k]) } }
+    Planes {
+        px: std.mem.replace(mut t.px, []), base: t.base, wide: t.wide, width: t.p.width, height: t.p.height, depth: t.q.depth, mono: t.q.mono,
+        sx: t.q.sx, sy: t.q.sy, colour: t.q.colour, grain: std.mem.replace(mut t.p.grain, Grain {}),
+    }
+}

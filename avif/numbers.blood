@@ -1,0 +1,210 @@
+/// The numbers of a transform: how large they are, their signs, and from there to pixels.
+namespace leech.avif
+
+/// Numbers lie by columns, 64 apart, so that eight rows can be worked on at once and what is asked of the neighbours never runs over.
+priv const APART: u64 = 64
+priv const DOWN_KIND: [u8; 16] = [0, 1, 0, 1, 2, 0, 2, 1, 2, 3, 0, 3, 1, 3, 2, 3]
+priv const ALONG_KIND: [u8; 16] = [0, 0, 1, 1, 0, 2, 2, 2, 1, 3, 3, 0, 3, 1, 3, 2]
+/// Kinds of transforms in the order their numbers are read, for blocks that are guessed (all of them, a few) and for those that are copied.
+priv const KINDS: [u8; 7] = [9, 0, 10, 11, 3, 1, 2]
+priv const FEW_KINDS: [u8; 5] = [9, 0, 3, 1, 2]
+priv const COPY_KINDS: [u8; 16] = [9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 4, 5, 3, 6, 7, 8]
+priv const COPY_KINDS_16: [u8; 12] = [9, 10, 11, 0, 1, 2, 4, 5, 3, 6, 7, 8]
+priv const KIND_OF_MODE: [u8; 14] = [0, 1, 2, 0, 3, 1, 2, 2, 1, 3, 1, 2, 3, 0]
+priv const KIND_BY_FILTER: [u8; 5] = [0, 1, 2, 6, 0]
+/// What a place adds to the count of its neighbours, by row and column up to 4: square, higher than wide, wider than high.
+priv const PLACES: [[[u8; 5]; 5]; 3] = [
+    [[0, 1, 6, 6, 21], [1, 6, 6, 21, 21], [6, 6, 21, 21, 21], [6, 21, 21, 21, 21], [21, 21, 21, 21, 21]],
+    [[0, 11, 11, 11, 11], [11, 11, 11, 11, 11], [6, 6, 21, 21, 21], [6, 21, 21, 21, 21], [21, 21, 21, 21, 21]],
+    [[0, 16, 6, 6, 21], [16, 16, 6, 21, 21], [16, 16, 21, 21, 21], [16, 16, 21, 21, 21], [16, 16, 21, 21, 21]],
+]
+
+/// Makes the lists that say in which order numbers are read, and which chances go with each place.
+@overflow(wrap)
+fn Tile.prepare(mut t: Tile) {
+    for shape in 0..5u64 {
+        for more in 0..2 { for col in 0..32u64 { for row in 0..APART {
+            let v: u64 = if shape < 3 {
+                if more == 0 { PLACES[shape][std.num.min(row, 4u64)][std.num.min(col, 4u64)].to_u64() } else if row + col == 0 { 0 } else if row < 2 && col < 2 { 7 } else { 14 }
+            } else {
+                let far: u64 = if shape == 3 { col } else { row }
+                if more == 0 { 26 + 5 * std.num.min(far, 2u64) } else if row + col == 0 { 0 } else if far == 0 { 7 } else { 14 }
+            }
+            t.spots.push(v.to_u8())
+        } } }
+    }
+    for tx in 0..19 {
+        let (w, h): (u64, u64) = (1u64 << TX_W[tx].to_u64(), 1u64 << TX_H[tx].to_u64())
+        if w > 32 || h > 32 { continue }
+        t.scan_at[tx * 3] = t.scans.len()
+        for d in 0..w + h - 1 {
+            // Along each diagonal; squares go to and fro.
+            let falls: bool = w < h || (w == h && d & 1 == 1)
+            for i in 0..d + 1 {
+                let (row, col): (u64, u64) = if falls { (i, d - i) } else { (d - i, i) }
+                if row < h && col < w { t.scans.push((col * APART + row).to_u16()) }
+            }
+        }
+        if w > 16 || h > 16 { continue }
+        t.scan_at[tx * 3 + 1] = t.scans.len()
+        for c in 0..w * h { t.scans.push(((c / h) * APART + c % h).to_u16()) }
+        t.scan_at[tx * 3 + 2] = t.scans.len()
+        for c in 0..w * h { t.scans.push(((c % w) * APART + c / w).to_u16()) }
+    }
+}
+
+/// The kind of a transform in plane `k`.
+@overflow(wrap)
+fn Tile.kind_of(mut t: Tile, k: u64, w: u64, h: u64, r: u64, c: u64) -> u64 {
+    let (most, least): (u64, u64) = (std.num.max(w, h), std.num.min(w, h))
+    if t.exact { if k > 0 || t.p.step_of(t.part, t.p.q) == 0 { return 0 } }
+    if k > 0 {
+        if most > 5 { return 0 }
+        if t.copies {
+            let kind: u64 = t.kinds[(std.num.max(t.row, r << t.q.sy) & 31) * 32 + (std.num.max(t.col, c << t.q.sx) & 31)].to_u64()
+            let fits: bool = if t.p.few || most == 5 { kind == 0 || kind == 9 } else { least < 4 || kind < 12 }
+            return if fits { kind } else { 0 }
+        }
+        let kind: u64 = KIND_OF_MODE[t.uv].to_u64()
+        return if most == 5 { 0 } else { kind }
+    }
+    if most > 5 || (most == 5 && !t.copies) || (if t.p.parts { t.p.step_of(t.part, t.p.q) } else { t.p.q }) == 0 { return 0 }
+    let square: u64 = least - 2
+    if t.copies {
+        if t.p.few || most == 5 { return if t.s.next(AT_TX_INTER_3 + square * 3, 2) == 1 { 0 } else { 9 } }
+        if least == 4 { return COPY_KINDS_16[t.s.next(AT_TX_INTER_2, 12)].to_u64() }
+        return COPY_KINDS[t.s.next(AT_TX_INTER_1 + square * 17, 16)].to_u64()
+    }
+    let mode: u64 = if t.filter < 5 { KIND_BY_FILTER[t.filter].to_u64() } else { t.mode }
+    if t.p.few || least == 4 { return FEW_KINDS[t.s.next(AT_TX_INTRA_2 + (square * 13 + mode) * 6, 5)].to_u64() }
+    KINDS[t.s.next(AT_TX_INTRA_1 + (square * 13 + mode) * 8, 7)].to_u64()
+}
+
+/// Reads the numbers of a transform and adds what they stand for to the picture.
+@inline(never) @overflow(wrap)
+fn Tile.numbers(mut t: Tile, k: u64, tx: u64, r: u64, c: u64) {
+    let (lw, lh): (u64, u64) = (TX_W[tx].to_u64(), TX_H[tx].to_u64())
+    let (w4, h4): (u64, u64) = (1u64 << (lw - 2), 1u64 << (lh - 2))
+    let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+    let (up_at, left_at): (u64, u64) = (k * (t.p.cols + 64) + c, k * 32 + (r & (31 >> sy)))
+    let size: u64 = (std.num.min(lw, lh) + std.num.max(lw, lh) - 3) >> 1
+    let pair: u64 = size * 2 + (if k > 0 { 1 } else { 0 })
+    // What the numbers around it were like.
+    let (up, left, sign): (u64, u64, i64) = (0, 0, 0)
+    for i in 0..w4 { let v: u64 = t.up_num[up_at + i].to_u64(); sign += (v >> 7).to_i64() - ((v >> 6) & 1).to_i64(); if k > 0 { up |= v } else { up = std.num.max(up, v & 63) } }
+    for i in 0..h4 { let v: u64 = t.left_num[left_at + i].to_u64(); sign += (v >> 7).to_i64() - ((v >> 6) & 1).to_i64(); if k > 0 { left |= v } else { left = std.num.max(left, v & 63) } }
+    let ctx: u64 = if k > 0 {
+        let whole: bool = std.num.max(t.wl + 2 - sx, 2u64) + std.num.max(t.hl + 2 - sy, 2u64) == lw + lh
+        (if up != 0 { 8 } else { 7 }) + (if left != 0 { 1 } else { 0 }) + (if whole { 0 } else { 3 })
+    } else if t.wl + 2 == lw && t.hl + 2 == lh { 0 } else {
+        let (most, least): (u64, u64) = (std.num.max(up, left), std.num.min(up, left))
+        if most == 0 { 1 } else if least == 0 { if most > 3 { 3 } else { 2 } } else if most <= 3 { 4 } else if least <= 3 { 5 } else { 6 }
+    }
+    let none: bool = t.s.yes(AT_ALL_ZERO + (size * 13 + ctx) * 3)
+    let kind: u64 = if none { 0 } else { t.kind_of(k, lw, lh, r, c) }
+    if t.copies && k == 0 { for y in 0..h4 { put(mut t.kinds, ((r + y) & 31) * 32 + (c & 31), w4, kind) } }
+    let sum: u64 = if none { 0 } else { t.read_numbers(k, tx, kind, pair, if sign < 0 { 1 } else if sign > 0 { 2 } else { 0 }, t.px_at(k, r, c)) }
+    let (cols, rows): (u64, u64) = (t.p.cols >> sx, t.p.rows >> sy)
+    for i in 0..w4 { t.up_num[up_at + i] = if c + i < cols { sum.to_u8() } else { 0 } }
+    for i in 0..h4 { t.left_num[left_at + i] = if r + i < rows { sum.to_u8() } else { 0 } }
+}
+
+@inline @overflow(wrap)
+fn Tile.px_at(t: Tile, k: u64, r: u64, c: u64) -> u64 { t.base[k] + r * 4 * t.wide[k] + c * 4 }
+
+/// Answers with the sum of the numbers, up to 63, and what the first one is on top of that: 64 when it is below 0, 128 above.
+@inline(never) @overflow(wrap)
+fn Tile.read_numbers(mut t: Tile, k: u64, tx: u64, kind: u64, pair: u64, sign: u64, to: u64) -> u64 {
+    let (lw, lh): (u64, u64) = (TX_W[tx].to_u64(), TX_H[tx].to_u64())
+    let (cw, ch): (u64, u64) = (std.num.min(lw, 5u64), std.num.min(lh, 5u64))
+    let class: u64 = if kind < 10 { 0 } else { 2 - (kind & 1) }
+    // How many there are: a power of two, then the bits below that.
+    let many: u64 = cw + ch - 4
+    let ends: [u64; 7] = [AT_END_16, AT_END_32, AT_END_64, AT_END_128, AT_END_256, AT_END_512, AT_END_1024]
+    let which: u64 = if many > 4 { pair & 1 } else { (pair & 1) * 2 + (if class == 0 { 0 } else { 1 }) }
+    let end: u64 = t.s.next(ends[many] + which * (many + 6), many + 5)
+    if end > 1 {
+        let bits: u64 = end - 1
+        let v: u64 = if t.s.yes(AT_END_MORE + (pair * 9 + end - 2) * 3) { 1 } else { 0 }
+        for _ in 1..bits { v = (v << 1) | t.s.bit() }
+        end = (1u64 << bits) + v
+    }
+    // `end` is the place of the last one now.
+    let scan: u64 = t.scan_at[tx_of(cw, ch) * 3 + (if class == 0 { 0 } else { class })]
+    let shape: u64 = if class == 0 { if lw == lh { 0 } else if lw < lh { 1 } else { 2 } } else { class + 2 }
+    let places: u64 = shape * 4096
+    let (base, more): (u64, u64) = (AT_BASE + pair * 210, AT_MORE + (std.num.min(pair, 6 + (pair & 1))) * 105)
+    let (far, d, e): (u64, u64, u64) = if class == 0 { (APART + 1, 2 * APART, 2) } else if class == 1 { (2 * APART, 3 * APART, 4 * APART) } else { (2, 3, 4) }
+    let (used_col, used_row): (u64, u64) = (0, 0)
+    let i: u64 = end
+    let wh: u64 = 1u64 << (cw + ch)
+    loop (first: bool = true) {
+        let at: u64 = t.scans[scan + i].to_u64()
+        used_col |= at >> 6
+        used_row |= at & 63
+        let v: u64 = if first {
+            let ctx: u64 = if i == 0 { 0 } else if i <= wh / 8 { 1 } else if i <= wh / 4 { 2 } else { 3 }
+            t.s.next(AT_BASE_END + (pair * 4 + ctx) * 4, 3) + 1
+        } else {
+            let near: u64 = (t.low[at + 1] + t.low[at + APART] + t.low[at + far] + t.low[at + d] + t.low[at + e]).to_u64()
+            let ctx: u64 = if at == 0 && class == 0 { 0 } else { t.spots[places + at].to_u64() + std.num.min((near + 1) >> 1, 4u64) }
+            t.s.next(base + ctx * 5, 4)
+        }
+        if v > 0 {
+            t.low[at] = std.num.min(v, 3u64).to_u8()
+            if v > 2 {
+                let near: u64 = (t.lv[at + 1] + t.lv[at + APART] + t.lv[at + far]).to_u64()
+                let ctx: u64 = more + (t.spots[places + 2048 + at].to_u64() + std.num.min((near + 1) >> 1, 6u64)) * 5
+                for _ in 0..4 { let n: u64 = t.s.next(ctx, 4); v += n; if n < 3 { break } }
+            }
+            t.lv[at] = v.to_u8()
+        }
+        if i == 0 { break }
+        i -= 1
+        continue(false)
+    }
+    // Signs, what is above 14, and the size of the steps.
+    let (sum, first): (u64, u64) = (0, 0)
+    let less: i64 = if lw + lh > 10 { 2 } else if lw + lh > 8 { 1 } else { 0 }
+    let (low, high): (i64, i64) = (-(128i64 << t.q.depth.to_i64()), (128i64 << t.q.depth.to_i64()) - 1)
+    let weighs: bool = !t.weights.is_empty() && kind < 9 && !t.exact && t.p.weight[k] < 15
+    for i in 0..end + 1 {
+        let at: u64 = t.scans[scan + i].to_u64()
+        let v: u64 = t.lv[at].to_u64()
+        if v == 0 { continue }
+        let below: bool = if i == 0 { t.s.yes(AT_DC_SIGN + ((pair & 1) * 3 + sign) * 3) } else { t.s.bit() == 1 }
+        if v > 14 {
+            let long: u64 = 1
+            while t.s.bit() == 0 { long += 1; if long > 20 { t.bad = true; return 0 } }
+            let x: u64 = 1
+            for _ in 1..long { x = (x << 1) | t.s.bit() }
+            v = (x + 14) & 0xF_FFFF
+        }
+        if at == 0 { first = if below { 64 } else { 128 } }
+        sum += v
+        let q: i64 = if at == 0 { t.dc[k] } else { t.ac[k] }
+        if weighs { q = (q * t.weight_at(k, lw, lh, at & 63, at >> 6) + 16) >> 5 }
+        let x: i64 = ((v.to_i64() * q) & 0xFF_FFFF) >> less
+        t.co[at] = held(if below { -x } else { x }, low, high).to_i32()
+    }
+    let (cols, rows): (u64, u64) = (2u64 << log2(used_col), 2u64 << log2(used_row))
+    t.add_back(k, lw, lh, kind, to, std.num.min(cols, 32u64), std.num.min(rows, 32u64), end == 0)
+    for x in 0..std.num.min(cols, 32u64) {
+        let (a, b): (u64, u64) = (x * APART, x * APART + std.num.min(rows, 32u64))
+        for y in a..b { t.co[y] = 0 }
+        for y in a..b { t.lv[y] = 0 }
+        for y in a..b { t.low[y] = 0 }
+    }
+    std.num.min(sum, 63u64) | first
+}
+
+/// How much a step counts at a place, in 32nds, out of the matrices of this picture (`weights`: for each plane 32 by 32, then 16 rows of 32).
+@overflow(wrap)
+fn Tile.weight_at(t: Tile, k: u64, lw: u64, lh: u64, row: u64, col: u64) -> i64 {
+    // Lying ones have their matrix; of standing ones it is turned over.
+    let (w, h, y, x): (u64, u64, u64, u64) = if lw < lh { (std.num.min(lh, 5u64), std.num.min(lw, 5u64), col, row) } else { (std.num.min(lw, 5u64), std.num.min(lh, 5u64), row, col) }
+    let (by_x, by_y): (u64, u64) = (5 - w, (if w == h { 5 } else { 4 }) - h)
+    let (from_x, from_y): (u64, u64) = (std.num.max((1u64 << by_x) >> 1, 1u64) - 1, std.num.max((1u64 << by_y) >> 1, 1u64) - 1)
+    let at: u64 = k * 1536 + (if w == h { 0 } else { 1024 }) + (from_y + (y << by_y)) * 32 + from_x + (x << by_x)
+    t.weights[at].to_i64()
+}

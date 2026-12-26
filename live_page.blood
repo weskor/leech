@@ -7,12 +7,12 @@ namespace leech
 /// Whether something waits for its turn, or for somebody to hear that it went wrong. With `true` only the first.
 /// app: .hasJobs
 fn app_has_jobs(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { .Bool(e.jobs.len() > 0 || (e.arg(c, 0) != .Bool(true) && e.lonely.len() > 0)) }
-/// The promises that went wrong unseen, each with why. From here on they count as told.
+/// The promises that went wrong unseen, each with why and the window that is to hear of it, -1 for the one at work. From here on they count as told.
 /// app: .lonely
 fn app_lonely(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let _ = c.n
     let out: Vec<leech.js.Val> = []
-    for id in std.mem.take(mut e.lonely) { let (_, v): (u8, leech.js.Val) = e.promise_state(.Obj(id)); out.push(.Obj(id)); out.push(v) }
+    for id in std.mem.take(mut e.lonely) { let (_, v): (u8, leech.js.Val) = e.promise_state(.Obj(id)); let r: u16 = e.heap.things[id.to_u64()].realm; out.push(.Obj(id)); out.push(v); out.push(.Num(if r == e.realm() || r.to_u64() >= e.host.panes.len() { -1.0 } else { e.host.panes[r.to_u64()].id.to_f64() })) }
     e.array(move out)
 }
 /// app: .sayLonely
@@ -100,17 +100,23 @@ fn app_answer_imports(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.j
 /// Whether some `import(..)` has no answer yet.
 /// app: .importsWait
 fn app_imports_wait(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; .Bool(leech.js.imports_wait(e)) }
-/// Takes names and addresses in turn.
+/// Takes a scope, a name and an address in turn, each address `""` when it leads nowhere. What an earlier map said stays.
 /// app: .importMap
 fn app_import_map(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let list: Vec<leech.js.Val> = leech.js.list_from(mut e, e.arg(c, 0))?
-    for k in 0..list.len() / 2 {
-        let (word, to): (str, str) = (text_arg(mut e, list[k * 2])?, text_arg(mut e, list[k * 2 + 1])?)
-        let at: str = match read_url(to, .Some(e.host.near())) { .Some(u) => u.text(), .None => to }
-        e.host.imports.push((word, at))
+    let old: u64 = e.host.imports.len()
+    for k in 0..list.len() / 3 {
+        let (scope, word, to): (str, str, str) = (text_arg(mut e, list[k * 3])?, text_arg(mut e, list[k * 3 + 1])?, text_arg(mut e, list[k * 3 + 2])?)
+        if scope != "" { let .Some(u) = read_url(scope, .Some(e.host.near())) else { continue }; scope = u.text() }
+        if !is_bare_name(word) { if read_url(word, .Some(e.host.near())) is .Some(u) { word = u.text() } } else if read_url(word, .None) is .Some(u) { word = u.text() }
+        let at: str = if is_bare_name(to) { match read_url(to, .None) { .Some(u) => u.text(), .None => "" } } else { match read_url(to, .Some(e.host.near())) { .Some(u) => u.text(), .None => "" } }
+        if word.ends_with("/") && !at.ends_with("/") { at = "" }
+        let known: bool = false
+        for i in 0..old { if e.host.imports[i].word == word && e.host.imports[i].scope == scope { known = true } }
+        if !known { e.host.imports.push(Mapped { scope, word, to: at }) }
     }
-    // The longest name counts.
-    leech.js.arrange(mut e.host.imports) { (a: (str, str), b: (str, str)) -> Ordering => b.0.len().cmp(a.0.len()) }
+    // The innermost scope counts, then the longest name.
+    leech.js.arrange(mut e.host.imports) { (a: Mapped, b: Mapped) -> Ordering => if a.scope == b.scope { b.word.cmp(a.word) } else { b.scope.cmp(a.scope) } }
     .Undef
 }
 
@@ -542,6 +548,95 @@ fn settle_page(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
     if e.host.page.aged { watch_moves(mut e)? }
 }
 
+/// The same before something is asked of the box of one element. What is in a box that skips it is laid out for that, as in browsers.
+fn settle_box(mut e: leech.js.Engine<Live>, k: u32) fails { leech.js.Halt } {
+    settle_page(mut e)?
+    while asks_inside(mut e.host, k) { settle_page(mut e)? }
+}
+
+/// Whether `k` stands in a box whose inside is not laid out. If so that is done from the next layout on.
+priv fn asks_inside(mut l: Live, k: u32) -> bool {
+    let .Some(f) = l.page.flow else { return false }
+    if f.skipping.len() == 0 || k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { return false }
+    let up: u32 = l.page.dom.nodes[l.to[k.to_u64()].to_u64()].parent
+    let found: u32 = NO_NODE
+    while up != NO_NODE {
+        let id: u32 = l.frame_of[up.to_u64()]
+        if id != NO_NODE && is_skipped(f.look(id)) && l.page.dom.nodes[up.to_u64()].bits & ASKED == 0 && up.to_u64() < l.from.len() { found = l.from[up.to_u64()] }
+        up = l.page.dom.nodes[up.to_u64()].parent
+    }
+    if found == NO_NODE || l.doc.knots[found.to_u64()].bits & ASKED != 0 { return false }
+    mark_box(mut l, found, ASKED)
+    true
+}
+
+priv fn mark_box(mut l: Live, k: u32, bit: u16) { l.doc.knots[k.to_u64()].bits |= bit; l.doc.saw(k) }
+
+/// How many windows further on boxes with `content-visibility: auto` are shown, as in Chromium.
+priv const SHOWN_AHEAD: f64 = 1.5
+
+/// Has the boxes with `content-visibility: auto` that came near the window laid out from the inside. What did so goes in `Live.neared`.
+fn bring_near(mut l: Live) {
+    for _ in 0..8 {
+        laid(mut l)
+        let .Some(f) = l.page.flow else { return }
+        if f.skipping.len() == 0 { return }
+        let all: Vec<u32> = [id for id in f.skipping if f.look(id).reveal() == "skipped"]
+        let came: Vec<u32> = []
+        for id in all {
+            let r: Rect = seen_rect(mut l, id)
+            let (w, h): (f64, f64) = (l.page.w * SHOWN_AHEAD, l.page.h * SHOWN_AHEAD)
+            if r.x + r.w <= -w || r.x >= l.page.w + w || r.y + r.h <= -h || r.y >= l.page.h + h { continue }
+            let node: u64 = match l.page.flow { .Some(g) => g.frames[id.to_u64()].node.to_u64(), .None => continue }
+            if node < l.from.len() { came.push(l.from[node]) }
+        }
+        if came.len() == 0 { return }
+        for k in came { mark_box(mut l, k, NEAR); l.neared.push(k) }
+    }
+}
+
+/// Lays out all that `content-visibility: auto` leaves out, for who wants to know the whole page.
+fn open_all(mut l: Live) {
+    for _ in 0..100 {
+        laid(mut l)
+        let .Some(f) = l.page.flow else { return }
+        let all: Vec<u32> = [f.frames[id.to_u64()].node for id in f.skipping if f.look(id).reveal() == "skipped"]
+        let more: bool = false
+        for n in all { if n.to_u64() < l.from.len() && l.page.dom.nodes[n.to_u64()].bits & ASKED == 0 { let k: u32 = l.from[n.to_u64()]; mark_box(mut l, k, ASKED); more = true } }
+        if !more { return }
+    }
+}
+
+/// The elements whose inside is shown since the last time, as they came near the window. A page that was never laid out is for that when `c` says that it is whole.
+/// app: .neared
+fn app_neared(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    if !e.host.skips && !(e.host.fresh && leech.js.truthy(e.heap, e.arg(c, 0))) { return .Null }
+    bring_near(mut e.host)
+    let mine: u16 = e.host.pane
+    let out: Vec<leech.js.Val> = []
+    for k in std.mem.take(mut e.host.neared) { if e.host.doc.knots[k.to_u64()].home == mine { out.push(node_value_of(mut e, k)) } }
+    if out.len() == 0 { return .Null }
+    e.array(move out)
+}
+
+/// Whether an element is in a box that does not show what is in it, with those that are only far away too when asked.
+/// app: .isSkipped
+fn app_is_skipped(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let far: bool = leech.js.truthy(e.heap, e.arg(c, 1))
+    settle_page(mut e)?
+    let l: view Live = e.host
+    let .Some(f) = l.page.flow else { return .Bool(false) }
+    if f.skipping.len() == 0 || k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { return .Bool(false) }
+    let up: u32 = l.page.dom.nodes[l.to[k.to_u64()].to_u64()].parent
+    while up != NO_NODE {
+        let id: u32 = l.frame_of[up.to_u64()]
+        if id != NO_NODE { let how: str = f.look(id).reveal().to_owned(); if how == "hidden" || (far && how == "skipped") { return .Bool(true) } }
+        up = l.page.dom.nodes[up.to_u64()].parent
+    }
+    .Bool(false)
+}
+
 /// Brings the page up to the tree without a layout.
 fn rooted(mut l: Live) {
     if l.doc.dabs.len() > 0 { settle_dabs(mut l) }
@@ -571,10 +666,15 @@ fn laid(mut l: Live) {
     // A layout takes some time also when there is next to nothing on the page.
     l.doc.work += 5000 + 60 * f.frames.len()
     for one in l.page.dom.nodes { l.doc.work += 4 * one.text.len() }
+    let skipping: Vec<u32> = []
     for k in 0..f.frames.len() {
         let one: view Frame = f.frames[k]
         if one.node != NO_NODE && one.share_of() == NO_NODE && one.what != .Text && l.frame_of[one.node.to_u64()] == NO_NODE { l.frame_of[one.node.to_u64()] = k.to_u32() }
+        if one.node != NO_NODE && is_skipped(f.look(k.to_u32())) && one.share_of() == NO_NODE { skipping.push(k.to_u32()) }
     }
+    f.skipping = move skipping
+    l.fresh = false
+    if f.skipping.len() > 0 { l.skips = true }
     let list: Vec<(u32, [f64; 2])> = []
     l.inner.for_each { k, v => list.push((k, v)) }
     // What rests elsewhere than at its beginning goes on from there.
@@ -619,7 +719,7 @@ fn number_list(mut e: leech.js.Engine<Live>, list: [f64]) -> leech.js.Val { let 
 /// app: .rect
 fn app_rect(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     if is_boxless(mut e.host) { return .Null }
     if e.host.doc.sort(k) == .Text {
         let all: Vec<Rect> = text_rects(e.host, k)
@@ -647,11 +747,15 @@ priv fn joined_pieces(l: Live, id: u32) -> Option<Rect> {
     let h: view Frame = f.frames[home.to_u64()]
     let many: u64 = 0
     for q in h.parts { if own_of(f, q.frame) == id { many += 1 } }
+    let within: Vec<u32> = []
+    if is_shell(f, id) { take_within(f, id, mut within, 0) }
+    if within.len() > 0 { for q in h.parts { if within.contains(own_of(f, q.frame)) { many = 2; break } } }
     if many < 2 { return .None }
     let .Some(t) = stance_of(f, home) else { return .None }
     let r: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     for q in h.parts {
-        if own_of(f, q.frame) != id { continue }
+        let whose: u32 = own_of(f, q.frame)
+        if whose != id && !within.contains(whose) { continue }
         let one: Rect = bounds(t, Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h })
         if r.w == 0.0 || r.h == 0.0 { r = one; continue }
         if one.w == 0.0 || one.h == 0.0 { continue }
@@ -662,6 +766,35 @@ priv fn joined_pieces(l: Live, id: u32) -> Option<Rect> {
     .Some(r)
 }
 
+/// Whether an inline element has no box of its own in Chromium: nothing of it shows, and all in it is as high as it is. Then it is seen as large as what is in it.
+priv fn is_shell(f: Flow, id: u32) -> bool {
+    let s: view Style = f.look(id)
+    if s.position != "static" || s.background.a > 0.0 || s.ground.len() > 0 || s.ring.len() > 0 || is_context(f, id) || has_edges(s) { return false }
+    let own: (f64, f64, f64) = font_reach(f, f.frames[id.to_u64()].style)
+    let some: bool = false
+    for k in f.frames[id.to_u64()].kids {
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.what == .Text || one.out { continue }
+        let to: view Style = f.look(k)
+        if one.what == .Block && to.float != "none" { continue }
+        if one.what != .Inline || to.vertical != "baseline" || to.text.line != s.text.line || font_reach(f, one.style) != own { return false }
+        some = true
+    }
+    some
+}
+
+priv fn has_edges(s: Style) -> bool { let e: Edges = edges(s, 100.0); e.t != 0.0 || e.r != 0.0 || e.b != 0.0 || e.l != 0.0 || e.ml != 0.0 || e.mr != 0.0 }
+
+/// The inline elements in a bare one that make up its size.
+priv fn take_within(f: Flow, id: u32, mut out: Vec<u32>, deep: u32) {
+    if deep > 100 { return }
+    for k in f.frames[id.to_u64()].kids {
+        if f.frames[k.to_u64()].what != .Inline { continue }
+        out.push(k)
+        if is_shell(f, k) { take_within(f, k, mut out, deep + 1) }
+    }
+}
+
 /// What of the box of a node is not cut off by those around it, up to the box of `root`, up to the window of a document, or without either up to that of the
 /// page itself, also out of a frame. After that come the margins by which scrolled boxes count as larger, four numbers and whether each is a percentage. Gives twelve
 /// numbers, as seen in the window of the node: what is left, less than 0 wide when that is nothing, the window it was held against, 0 wide for one of another origin, and the box itself.
@@ -670,7 +803,7 @@ priv fn joined_pieces(l: Live, id: u32) -> Option<Rect> {
 fn app_uncut(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let root: u32 = if e.arg(c, 1) is .Obj(_) { node_arg(mut e, e.arg(c, 1))? } else { NO_NODE }
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let more: Vec<f64> = []
     for i in 0u64..8 { let v: f64 = if c.n > 2 + i { num_at(mut e, c, 2 + i)? } else { 0.0 }; more.push(v) }
     match uncut_by(mut e, k, root, more) { .Some(v) => number_list(mut e, v), .None => .Null }
@@ -854,7 +987,7 @@ priv fn spot_rect(mut l: Live, k: u32) -> Option<Rect> {
 /// app: .drawnWay
 fn app_drawn_way(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let .Some(s) = spot_for(mut e.host, k) else { return .Null }
     let t: svg.Transform = s.tf
     if !(t.a + t.b + t.c + t.d + t.e + t.f).is_finite() { return .Null }
@@ -915,7 +1048,7 @@ priv fn is_unseen(c: u32) -> bool { c == 0xAD || (c >= 0x200B && c <= 0x200F) ||
 fn app_letter_rects(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let (.Num(from), .Num(to)): (leech.js.Val, leech.js.Val) = (e.arg(c, 1), e.arg(c, 2)) else { return number_list(mut e, []) }
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let out: Vec<f64> = []
     for r in letter_rects(e.host, k, std.f64.max(from, 0.0).to_u64(), std.f64.max(to, 0.0).to_u64()) { for v in [r.x, r.y, r.w, r.h] { out.push(v) } }
     number_list(mut e, out)
@@ -924,7 +1057,7 @@ fn app_letter_rects(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.
 /// app: .rects
 fn app_rects(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let out: Vec<f64> = []
     let id: u32 = frame_for(e.host, k)
     if e.host.doc.sort(k) == .Text { for r in text_rects(e.host, k) { for v in [r.x, r.y, r.w, r.h] { out.push(v) } }; return number_list(mut e, out) }
@@ -944,7 +1077,7 @@ fn app_rects(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fai
 fn app_measure(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let .Num(which) = e.arg(c, 1) else { return .Num(0.0) }
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let plain: bool = e.arg(c, 2) == .Bool(true)
     .Num(box_measure(mut e.host, k, which.to_u32(), plain))
 }
@@ -1027,7 +1160,7 @@ priv fn offset_parent(l: Live, k: u32) -> u32 {
 }
 
 /// app: .offsetParent
-fn app_offset_parent(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let k: u32 = node_arg(mut e, e.arg(c, 0))?; settle_page(mut e)?; let up: u32 = offset_parent(e.host, k); node_value_of(mut e, up) }
+fn app_offset_parent(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let k: u32 = node_arg(mut e, e.arg(c, 0))?; settle_box(mut e, k)?; let up: u32 = offset_parent(e.host, k); node_value_of(mut e, up) }
 
 /// app: .scrolled
 fn app_scrolled(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
@@ -1045,7 +1178,7 @@ fn app_scrolled(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val 
 fn app_scroll_box(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let (x, y): (f64, f64) = (leech.js.to_number(mut e, e.arg(c, 1))?, leech.js.to_number(mut e, e.arg(c, 2))?)
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let id: u32 = frame_for(e.host, k)
     if id == NO_NODE { return .Bool(false) }
     .Bool(scroll_inside(mut e.host, k, id, x, y))
@@ -1077,7 +1210,7 @@ fn scroll_inside(mut l: Live, k: u32, id: u32, x: f64, y: f64) -> bool {
 /// app: .contentSize
 fn app_content_size(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let id: u32 = frame_for(e.host, k)
     let out: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     if id != NO_NODE && e.host.page.flow is .Some(f) && f.frames[id.to_u64()].what != .Inline {
@@ -1255,6 +1388,7 @@ fn shown_text(l: Live, top: u32, only: Option<Map<u32, (u64, u64)>>) -> str {
         if n == top { ends = 0 }
         if ends > 0 { due = std.num.max(due, ends); space = false; todo.push((n, ends + 1)) }
         if show == "table-cell" && n != top { let row: view Node = l.page.dom.nodes[x.parent.to_u64()]; if row.kids.len() > 0 && row.kids[0] != n && due == 0 { out.push("\t"); space = false } }
+        if id != NO_NODE && is_skipped(f.look(id)) { continue }
         let i: u64 = x.kids.len()
         while i > 0 { i -= 1; todo.push((x.kids[i], 0)) }
     }
@@ -1298,23 +1432,36 @@ priv fn size_of_file(l: Live, name: str) -> Option<[f64; 2]> {
 priv const FAR_OFF: f64 = 1250.0
 
 /// Finds the pictures with `loading="lazy"` that are far from the window or have no box. Their files wait.
-fn put_off(mut l: Live) {
+/// Whether one came near whose file is there already: nothing else will say so to the scripts.
+fn put_off(mut l: Live) -> bool {
+    let shows: bool = false
     let out: Vec<u32> = []
     for k in 0..l.page.dom.nodes.len() {
         let n: view Node = l.page.dom.nodes[k]
-        if n.tag == "img" && lower(n.attr("loading") ?? "") == "lazy" && k < l.from.len() && !l.near.contains(l.from[k]) { out.push(k.to_u32()) }
+        if n.tag == "img" && lower(n.attr("loading") ?? "") == "lazy" && k < l.from.len() && l.doc.knots[l.from[k].to_u64()].bits & NEAR == 0 { out.push(k.to_u32()) }
     }
     if out.len() > 0 {
         laid(mut l)
         let far: Vec<u32> = []
+        // Where things are says nothing before the sheets are there.
+        let bare: bool = false
+        if l.page.flow is .Some(f) { for name in f.css.sheet.wants { if !l.page.gone.contains(name) { bare = true } } }
         for k in out {
+            if bare { far.push(k); continue }
             let (knot, id): (u32, u32) = (l.from[k.to_u64()], if k.to_u64() < l.frame_of.len() { l.frame_of[k.to_u64()] } else { NO_NODE })
             let r: Rect = if id == NO_NODE { Rect { x: 1e9, y: 0.0, w: 0.0, h: 0.0 } } else { seen_rect(mut l, id) }
-            if r.x <= l.page.w + FAR_OFF && r.x + r.w >= -FAR_OFF && r.y <= l.page.h + FAR_OFF && r.y + r.h >= -FAR_OFF { let _ = l.near.insert(knot) } else { far.push(k) }
+            if r.x <= l.page.w + FAR_OFF && r.x + r.w >= -FAR_OFF && r.y <= l.page.h + FAR_OFF && r.y + r.h >= -FAR_OFF {
+                // The layout only has to know when the file is there already, as it comes in otherwise.
+                l.page.dom.nodes[k.to_u64()].bits |= NEAR
+                l.doc.knots[knot.to_u64()].bits |= NEAR
+                let name: str = file_of(l, knot)
+                if name != "" && size_of_file(l, name) is .Some(_) { l.doc.saw(knot); shows = true }
+            } else { far.push(k) }
         }
         out = move far
     }
     if out != l.page.later { l.page.later = move out; l.page.needs = .None }
+    shows
 }
 
 /// 0 while the host still has to give the file of a picture or a sheet, 1 when it is there, and 2 when there is none.
@@ -1326,6 +1473,7 @@ fn app_file_state(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     let name: str = file_of(e.host, k)
     if name == "" { return .Num(2.0) }
     if e.host.page.gone.contains(name) { return .Num(2.0) }
+    if !is_data(name) && is_far_off(e.host, k) { return .Num(0.0) }
     if e.host.page.has(name) || size_of_file(e.host, name) is .Some(_) { return .Num(1.0) }
     if is_data(name) {
         if e.host.doc.is(k, "link") { return .Num(if data_bytes(name) is .Some(_) { 1.0 } else { 2.0 }) }
@@ -1337,6 +1485,12 @@ fn app_file_state(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     let waits: bool = e.host.doc.is(k, "img") && lower(e.host.doc.attr(k, "loading") ?? "") == "lazy"
     if !waits && !e.host.loose.contains(name) { e.host.loose.push(name.clone()) }
     .Num(0.0)
+}
+
+/// Whether a picture on the page with `loading="lazy"` was never near the window.
+priv fn is_far_off(l: Live, k: u32) -> bool {
+    let n: view Knot = l.doc.knots[k.to_u64()]
+    n.bits & NEAR == 0 && n.tag == "img" && lower(l.doc.attr(k, "loading") ?? "") == "lazy" && k.to_u64() < l.to.len() && l.to[k.to_u64()] != NO_NODE
 }
 
 /// The text of the sheet that is called `name` in the sheet `base`, empty for the page itself, and what that is seen from the page.
@@ -1364,7 +1518,7 @@ fn app_waits_for(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 fn app_picture_size(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let name: str = file_of(e.host, k)
-    let got: Option<[f64; 2]> = size_of_file(e.host, name)
+    let got: Option<[f64; 2]> = if !is_data(name) && is_far_off(e.host, k) { .None } else { size_of_file(e.host, name) }
     if got is .None && is_data(name) { let data: Vec<u8> = data_bytes(name) ?? []; if data.len() > 0 { if read_picture(name, move data) is .Some(p) { got = .Some([p.w, p.h]) } } }
     let .Some(s) = got else { return .Null }
     number_list(mut e, s)
@@ -1383,7 +1537,7 @@ priv fn drawn_outline(d: Doc, k: u32) -> Option<svg.PathBuf> {
 /// app: .drawnBox
 fn app_drawn_box(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     if spot_for(mut e.host, k) is .Some(s) { return number_list(mut e, [s.box.x, s.box.y, s.box.w, s.box.h]) }
     let (lo, hi, odd): ([f64; 2], [f64; 2], bool) = ([1e30, 1e30], [-1e30, -1e30], false)
     let at: u32 = k
@@ -1507,7 +1661,7 @@ fn app_in_shape(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val 
 /// app: .drawnLetters
 fn app_drawn_letters(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    settle_page(mut e)?
+    settle_box(mut e, k)?
     let top: u32 = k
     while top != NO_NODE && !is_svg_tag(e.host.doc, top, "text") { top = e.host.doc.knots[top.to_u64()].up }
     if top == NO_NODE || top.to_u64() >= e.host.to.len() || e.host.to[top.to_u64()] == NO_NODE || e.host.to[k.to_u64()] == NO_NODE { return number_list(mut e, []) }

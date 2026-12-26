@@ -1,0 +1,260 @@
+/// What pictures of screens use: blocks of a few colours, and blocks copied from what is there already.
+namespace leech.avif
+
+/// The colours of a block, when it has only a few.
+@overflow(wrap)
+fn Tile.read_palettes(mut t: Tile) {
+    let (c, r): (u64, u64) = (t.col, t.row & 31)
+    let size: u64 = t.wl + t.hl - 2
+    if t.mode == DC {
+        let ctx: u64 = (if t.has_up && t.up_pal[c] > 0 { 1 } else { 0 }) + (if t.has_left && t.left_pal[r] > 0 { 1 } else { 0 })
+        if t.s.yes(AT_HAS_PAL_Y + (size * 3 + ctx) * 3) { t.pal[0] = t.s.next(AT_PAL_SIZE_Y + size * 8, 7) + 2; t.read_colours(0, t.pal[0]) }
+    }
+    if t.tint && t.uv == DC && t.s.yes(AT_HAS_PAL_UV + (if t.pal[0] > 0 { 3 } else { 0 })) {
+        let n: u64 = t.s.next(AT_PAL_SIZE_UV + size * 8, 7) + 2
+        t.pal[1] = n
+        t.read_colours(1, n)
+        let depth: u64 = t.q.depth
+        if t.s.bit() == 1 {
+            let bits: u64 = depth - 4 + t.s.bits(2)
+            let v: i64 = t.s.bits(depth).to_i64()
+            t.colours[2][0] = v.to_u16()
+            for i in 1..n {
+                let more: i64 = t.s.bits(bits).to_i64()
+                if more != 0 && t.s.bit() == 1 { more = -more }
+                v = (v + more) & t.most.to_i64()
+                t.colours[2][i] = v.to_u16()
+            }
+        } else { for i in 0..n { t.colours[2][i] = t.s.bits(depth).to_u16() } }
+    }
+    let at: u64 = t.p.cols + 64
+    for k in 0..2 {
+        if t.pal[k] == 0 { continue }
+        repeat(mut t.up_colours, k * at + c, t.bw, t.colours[k])
+        repeat(mut t.left_colours, k * 32 + r, t.bh, t.colours[k])
+    }
+}
+
+/// `n` colours of light (`k` 0) or blue: some of those of the blocks around it, then others, each from the one before it.
+@overflow(wrap)
+fn Tile.read_colours(mut t: Tile, k: u64, n: u64) {
+    let (c, r): (u64, u64) = (k * (t.p.cols + 64) + t.col, k * 32 + (t.row & 31))
+    let known: Vec<u16> = []
+    let (a, b): (u64, u64) = (0, 0)
+    let up: u64 = if t.has_up && t.row & 15 != 0 { t.up_pal[c].to_u64() } else { 0 }
+    let left: u64 = if t.has_left { t.left_pal[r].to_u64() } else { 0 }
+    while a < up || b < left {
+        let v: u16 = if b >= left || (a < up && t.up_colours[c * 8 + a] <= t.left_colours[r * 8 + b]) { a += 1; t.up_colours[c * 8 + a - 1] } else { b += 1; t.left_colours[r * 8 + b - 1] }
+        if known.is_empty() || known[known.len() - 1] != v { known.push(v) }
+    }
+    let list: Vec<u16> = []
+    for v in known { if list.len() < n && t.s.bit() == 1 { list.push(v) } }
+    let depth: u64 = t.q.depth
+    if list.len() < n {
+        let last: u64 = t.s.bits(depth)
+        list.push(last.to_u16())
+        if list.len() < n {
+            let bits: u64 = depth - 3 + t.s.bits(2)
+            let step: u64 = 1 - k
+            while list.len() < n {
+                last = std.num.min(last + t.s.bits(bits) + step, t.most.to_u64())
+                list.push(last.to_u16())
+                bits = std.num.min(bits, doublings(1, (1u64 << depth) - last - step))
+            }
+        }
+    }
+    // Each goes in its place among those before it, as there are 8 at most.
+    for i in 0..n {
+        let to: u64 = i
+        while to > 0 && t.colours[k][to - 1] > list[i] { t.colours[k][to] = t.colours[k][to - 1]; to -= 1 }
+        t.colours[k][to] = list[i]
+    }
+}
+
+/// Says the colours of a block for `n` places from `at` on.
+@inline(never) @overflow(wrap)
+priv fn repeat(mut list: Vec<u16>, at: u64, n: u64, v: [u16; 8]) { for i in at * 8..(at + n) * 8 { list[i] = v[i & 7] } }
+
+/// Which of the colours each pixel has: from corner to corner, each by the three pixels around it.
+@overflow(wrap)
+fn Tile.read_map(mut t: Tile, k: u64) {
+    let n: u64 = t.pal[k]
+    let (w, h): (u64, u64) = (t.bw * 4, t.bh * 4)
+    let (seen_w, seen_h): (u64, u64) = (std.num.min(w, (t.p.cols - t.col) * 4), std.num.min(h, (t.p.rows - t.row) * 4))
+    if k == 1 {
+        w >>= t.q.sx
+        seen_w >>= t.q.sx
+        h >>= t.q.sy
+        seen_h >>= t.q.sy
+        if w < 4 { w += 2; seen_w += 2 }
+        if h < 4 { h += 2; seen_h += 2 }
+    }
+    let from: u64 = k * 4096
+    let chances: u64 = (if k == 0 { AT_PAL_Y } else { AT_PAL_UV }) + 5 * (n * (n + 1) / 2 - 3)
+    t.maps[from] = t.s.below(n).to_u8()
+    for i in 1..seen_h + seen_w - 1 {
+        let j: u64 = std.num.min(i, seen_w - 1)
+        let last: u64 = if i + 1 > seen_h { i + 1 - seen_h } else { 0 }
+        loop (j: u64 = j) {
+            let at: u64 = from + (i - j) * 64 + j
+            // The likeliest ones first: those around it, by how often; then all others in order.
+            let (a, b, c, near, ctx): (u8, u8, u8, u64, u64) = (0, 0, 0, 1, 0)
+            if i == j { a = t.maps[at - 1] } else if j == 0 { a = t.maps[at - 64] } else {
+                let (left, corner, up): (u8, u8, u8) = (t.maps[at - 1], t.maps[at - 65], t.maps[at - 64])
+                if left == up { a = left; if left == corner { ctx = 4 } else { b = corner; near = 2; ctx = 3 } }
+                else if left == corner { a = left; b = up; near = 2; ctx = 2 }
+                else if up == corner { a = up; b = left; near = 2; ctx = 2 }
+                else { a = std.num.min(left, up); b = std.num.max(left, up); c = corner; near = 3; ctx = 1 }
+            }
+            let got: u64 = t.s.next(chances + ctx * (n + 1), n)
+            t.maps[at] = if got == 0 { a } else if near > 1 && got == 1 { b } else if near > 2 && got == 2 { c } else {
+                let v: u8 = (got - near).to_u8()
+                let (x, y, z): (u8, u8, u8) = (a, if near > 1 { b } else { 255 }, if near > 2 { c } else { 255 })
+                let (low, high): (u8, u8) = (std.num.min(x, std.num.min(y, z)), std.num.max(x, std.num.max(y, z)))
+                let mid: u8 = x ^ y ^ z ^ low ^ high
+                if v >= low { v += 1 }
+                if near > 1 && v >= mid { v += 1 }
+                if near > 2 && v >= high { v += 1 }
+                v
+            }
+            if j == last { break }
+            continue(j - 1)
+        }
+    }
+    for y in 0..seen_h { let v: u8 = t.maps[from + y * 64 + seen_w - 1]; for x in seen_w..w { t.maps[from + y * 64 + x] = v } }
+    for y in seen_h..h { t.maps.copy_within(from + y * 64, from + (seen_h - 1) * 64, w) }
+}
+
+/// Where a copied block comes from, by where those around it came from.
+@overflow(wrap)
+fn Tile.find_source(mut t: Tile) {
+    let found: Vec<(i64, i64, u64)> = []
+    let (r, c, bw, bh): (i64, i64, i64, i64) = (t.row.to_i64(), t.col.to_i64(), t.bw.to_i64(), t.bh.to_i64())
+    t.along_row(mut found, -1)
+    t.along_col(mut found, -1)
+    if t.bw <= 16 && t.bh <= 16 { t.weigh(mut found, r - 1, c + bw, 4) }
+    for f in mut found { f.2 += 640 }
+    let near: u64 = found.len()
+    t.weigh(mut found, r - 1, c - 1, 4)
+    t.along_row(mut found, -3)
+    t.along_col(mut found, -3)
+    if t.bh > 1 { t.along_row(mut found, -5) }
+    if t.bw > 1 { t.along_col(mut found, -5) }
+    // The heaviest first, those right around it before the others.
+    for i in 1..found.len() { let k: u64 = i; while k > 0 && k != near && found[k - 1].2 < found[k].2 { let f: (i64, i64, u64) = found[k]; found[k] = found[k - 1]; found[k - 1] = f; k -= 1 } }
+    let (down, along): (i64, i64) = (0, 0)
+    for i in 0..std.num.min(found.len(), 2u64) {
+        if down != 0 || along != 0 { break }
+        down = held(found[i].0, -(r * 32) - 128 - bh * 32, (t.p.rows.to_i64() - bh - r) * 32 + 128 + bh * 32)
+        along = held(found[i].1, -(c * 32) - 128 - bw * 32, (t.p.cols.to_i64() - bw - c) * 32 + 128 + bw * 32)
+    }
+    let square: i64 = if t.q.big { 32 } else { 16 }
+    if down == 0 && along == 0 { if r - square < t.row0.to_i64() { along = -(square * 4 + 256) * 8 } else { down = -(square * 32) } }
+    let which: u64 = t.s.next(AT_MV_JOINT, 4)
+    if which >= 2 { down += t.read_step(0) }
+    if which & 1 == 1 { along += t.read_step(1) }
+    t.down = down
+    t.along = along
+    // It has to lie in this tile, and far enough back.
+    if down <= -16384 || down >= 16384 || along <= -16384 || along >= 16384 || (down | along) & 7 != 0 { t.bad = true; return }
+    let (top, left): (i64, i64) = (r * 4 + (down >> 3), c * 4 + (along >> 3))
+    let (bottom, right): (i64, i64) = (top + bh * 4, left + bw * 4)
+    if t.tint && bw == 1 && t.q.sx == 1 { left -= 4 }
+    if t.tint && bh == 1 && t.q.sy == 1 { top -= 4 }
+    if top < t.row0.to_i64() * 4 || left < t.col0.to_i64() * 4 || bottom > t.row1.to_i64() * 4 || right > t.col1.to_i64() * 4 { t.bad = true; return }
+    let (now_row, now_col): (i64, i64) = (r / square, c >> 4)
+    let (from_row, from_col): (i64, i64) = ((bottom - 1) / (square * 4), (right - 1) >> 6)
+    let across: i64 = ((t.col1 - t.col0 - 1) >> 4).to_i64() + 1
+    let slope: i64 = if t.q.big { 6 } else { 5 }
+    if from_row * across + from_col >= now_row * across + now_col - 4 || from_row > now_row || from_col >= now_col - 4 + slope * (now_row - from_row) { t.bad = true }
+}
+
+@overflow(wrap)
+fn Tile.read_step(mut t: Tile, k: u64) -> i64 {
+    let back: bool = t.s.yes(AT_MV_SIGN + k * 3)
+    let class: u64 = t.s.next(AT_MV_CLASS + k * 12, 11)
+    let v: u64 = 0
+    if class == 0 { v = t.s.next(AT_MV_FIRST + k * 3, 2) * 8 + 8 } else {
+        for i in 0..class { v |= t.s.next(AT_MV_BIT + (k * 10 + i) * 3, 2) << i }
+        v = (8u64 << class) + v * 8 + 8
+    }
+    if back { -v.to_i64() } else { v.to_i64() }
+}
+
+/// Looks at the blocks in a row above, `d` fours up, or in a column to the left.
+@overflow(wrap)
+fn Tile.along_row(t: Tile, mut found: Vec<(i64, i64, u64)>, d: i64) {
+    let (r, c): (i64, i64) = if d == -1 { (t.row.to_i64() - 1, t.col.to_i64()) } else { (t.row.to_i64() + d + (t.row & 1).to_i64(), t.col.to_i64() + 1 - (t.col & 1).to_i64()) }
+    let least: u64 = if t.bw >= 16 { 4 } else if d == -1 { 1 } else { 2 }
+    let (i, end): (u64, u64) = (0, std.num.min(std.num.min(t.bw, t.p.cols - t.col), 16u64))
+    while i < end {
+        let .Some(size) = t.size_at(r, c + i.to_i64()) else { break }
+        let long: u64 = std.num.max(std.num.min(t.bw, 1u64 << BLOCK_W[size].to_u64()), least)
+        t.weigh(mut found, r, c + i.to_i64(), long * 2)
+        i += long
+    }
+}
+
+@overflow(wrap)
+fn Tile.along_col(t: Tile, mut found: Vec<(i64, i64, u64)>, d: i64) {
+    let (r, c): (i64, i64) = if d == -1 { (t.row.to_i64(), t.col.to_i64() - 1) } else { (t.row.to_i64() + 1 - (t.row & 1).to_i64(), t.col.to_i64() + d + (t.col & 1).to_i64()) }
+    let least: u64 = if t.bh >= 16 { 4 } else if d == -1 { 1 } else { 2 }
+    let (i, end): (u64, u64) = (0, std.num.min(std.num.min(t.bh, t.p.rows - t.row), 16u64))
+    while i < end {
+        let .Some(size) = t.size_at(r + i.to_i64(), c) else { break }
+        let long: u64 = std.num.max(std.num.min(t.bh, 1u64 << BLOCK_H[size].to_u64()), least)
+        t.weigh(mut found, r + i.to_i64(), c, long * 2)
+        i += long
+    }
+}
+
+/// The number of the block at a place of this tile.
+@overflow(wrap)
+fn Tile.size_at(t: Tile, r: i64, c: i64) -> Option<u64> {
+    if r < t.row0.to_i64() || c < t.col0.to_i64() || r >= t.row1.to_i64() || c >= t.col1.to_i64() { return .None }
+    .Some(t.sizes[r.to_u64() * t.p.cols + c.to_u64()].to_u64() & 31)
+}
+
+/// Adds where the block at a place came from, if that is there and was copied.
+@overflow(wrap)
+fn Tile.weigh(t: Tile, mut found: Vec<(i64, i64, u64)>, r: i64, c: i64, weight: u64) {
+    if t.size_at(r, c) is .None { return }
+    let at: u64 = r.to_u64() * t.p.cols + c.to_u64()
+    if t.sizes[at] & 64 == 0 { return }
+    let (down, along): (i64, i64) = (t.moves[at].0.to_i64(), t.moves[at].1.to_i64())
+    let k: u64 = 0
+    while k < found.len() && (found[k].0 != down || found[k].1 != along) { k += 1 }
+    if k < found.len() { found[k].2 += weight } else if k < 8 { found.push((down, along, weight)) }
+}
+
+/// The log2 of the sides of a block in fours, by its number.
+priv const BLOCK_W: [u8; 22] = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4]
+priv const BLOCK_H: [u8; 22] = [0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2]
+
+/// Copies the pixels of a block; where colour falls between two of them it is the middle of both.
+@overflow(wrap)
+fn Tile.copy_all(mut t: Tile) {
+    for k in 0..(if t.tint { 3u64 } else { 1 }) {
+        let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+        let (w, h): (u64, u64) = (std.num.max(t.bw * 4 >> sx, 4u64), std.num.max(t.bh * 4 >> sy, 4u64))
+        let (x, y): (u64, u64) = ((t.col >> sx) * 4, (t.row >> sy) * 4)
+        let (down, along): (i64, i64) = (t.down >> 3, t.along >> 3)
+        let (from_x, from_y): (u64, u64) = ((x.to_i64() + (along >> sx.to_i64())).to_u64(), (y.to_i64() + (down >> sy.to_i64())).to_u64())
+        let (half_x, half_y): (bool, bool) = (sx == 1 && along & 1 == 1, sy == 1 && down & 1 == 1)
+        let (last_x, last_y): (u64, u64) = ((t.p.cols * 4 >> sx) - 1, (t.p.rows * 4 >> sy) - 1)
+        // What hangs over the edge of the picture is there in memory, but nobody asks for it.
+        let (base, wide): (u64, u64) = (t.base[k], t.wide[k])
+        w = std.num.min(w, wide - x)
+        for i in 0..std.num.min(h, t.high[k] - y) {
+            let to: u64 = base + (y + i) * wide + x
+            let a: u64 = base + std.num.min(from_y + i, last_y) * wide
+            if !half_x && !half_y { t.px.copy_within(to, a + from_x, w); continue }
+            let b: u64 = if half_y { base + std.num.min(from_y + i + 1, last_y) * wide } else { a }
+            for j in 0..w {
+                let (p, q): (u64, u64) = (std.num.min(from_x + j, last_x), std.num.min(from_x + j + (if half_x { 1 } else { 0 }), last_x))
+                let all: u32 = t.px[a + p].to_u32() + t.px[a + q].to_u32() + t.px[b + p].to_u32() + t.px[b + q].to_u32()
+                t.px[to + j] = ((all + 2) >> 2).to_u16()
+            }
+        }
+    }
+}

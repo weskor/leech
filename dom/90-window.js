@@ -110,7 +110,7 @@ function turn() {
     checkpoint();
     // Also those of scripts that are no modules, and on a page that has none.
     if (n.importsWait()) moreModules();
-    if (soon.length) { const l = soon; soon = []; for (const f of l) { S.busy++; try { f(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); } } if (--left < 0) break; if (++run < 20) continue; }
+    if (soon.length) { const l = soon; soon = []; for (const f of l) { try { f(); } catch (e) { complain(e); } checkpoint(); } if (--left < 0) break; if (++run < 20) continue; }
     // Tasks that go on for ever leave room for what waits for the clock.
     run = 0;
     if (timers.length > first && timers[first].at <= t0) {
@@ -125,6 +125,7 @@ function turn() {
   }
   // While a view transition has the page changed there are no frames.
   const held = !!swaps && swaps.held;
+  for (const x of n.neared(state === 'complete') ?? []) if (n.heard('contentvisibilityautostatechange')) later(() => fire(x, 'contentvisibilityautostatechange', { bubbles: true, skipped: false }, kinds.ContentVisibilityAutoStateChangeEvent));
   const seen = n.seen(), wants = !held && (frames.length > 0 || stirs(t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
   // The same sum as below, or by its rounding the frame is due and never comes.
   if (wants && t0 >= lastFrame + 16) {
@@ -160,6 +161,11 @@ function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAtt
 // What came for a request belongs to whoever asked, and has an address; what `atHand` gives has none, and may be asked for again.
 function runText(x, name, src, mine) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src, mine); } catch (e) { complain(e); } finally { S.busy--; const w = penned.get(x); if (w && w.text !== '') { try { readWritten(x, w, true); } catch (e) { complain(e); } } checkpoint(); current = was; } }
 let inline = 0;
+// Where the reading of the page would be: the scripts that hold it up, and those with `async` behind one of them. Their files are fetched right away, but they run only once
+// the page was read that far.
+const holdsUp = new Set(), behindOf = new Map(), heldBack = new Map();
+function whenRead(x, go) { const y = behindOf.get(x); if (!y || !holdsUp.has(y)) return go(); if (!heldBack.has(y)) heldBack.set(y, []); heldBack.get(y).push(go); }
+function readPast(x) { holdsUp.delete(x); const l = heldBack.get(x); if (l) { heldBack.delete(x); for (const go of l) later(go); } }
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
   const kind = kindOf(x);
@@ -167,7 +173,7 @@ function start(x, next) {
   const src = x.getAttribute('src'), text = x.textContent;
   if (src === null && text === '') return next && next();
   n.setRan(x, true);
-  if (kind === 'importmap') { try { imports = JSON.parse(text); n.importMap(Object.entries(imports.imports ?? {}).flat()); if (imports.scopes) n.missing('`scopes` of an import map'); } catch (e) { complain(e); } return next && next(); }
+  if (kind === 'importmap') { try { imports = JSON.parse(text); const o = [], add = (scope, m) => { for (const k of Object.keys(m ?? {})) if (k !== '') o.push(scope, k, typeof m[k] === 'string' ? m[k] : ''); }; add('', imports.imports); for (const k of Object.keys(imports.scopes ?? {})) if (k !== '') add(k, imports.scopes[k]); n.importMap(o); if (imports.integrity) n.missing('`integrity` of an import map'); } catch (e) { complain(e); } return next && next(); }
   const gone = () => { fire(x, 'error'); if (next) next(); };
   if (kind === 'module') {
     const name = src !== null ? address(src) : `${n.address()}#module${++inline}`;
@@ -181,7 +187,7 @@ function start(x, next) {
   const url = address(src);
   if (!url) return gone();
   holds++;
-  const done = (status, _, body, from) => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body, from !== undefined); fire(x, 'load'); if (next) next(); };
+  const done = (status, _, body, from) => whenRead(x, () => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body, from !== undefined); fire(x, 'load'); if (next) next(); });
   const near = atHand(url);
   if (near) done(...near); else ask('script', url, 'GET', '', null, done);
 }
@@ -197,12 +203,14 @@ function moreModules() {
   fetchModules();
 }
 function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body, from) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, body, from !== undefined); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
+// Those that stand on the page as it came: each has its turn, however it is moved about before that. Not known before `begin`, when all of them do.
+let standing = null;
 // One that a script put on the page.
 // Those it wrote run right away, but for files and what comes after them: they go before all else that is still to be read.
 let ahead = [];
 const isLate = x => x.hasAttribute('src') && !x.hasAttribute('async') && !x.hasAttribute('defer') && kindOf(x) === 'classic';
 function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; whenStyled(x, () => start(x, () => { ahead = [...ahead, ...rest]; runAhead(next); })); }
-function runWritten(x) { if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
+function runWritten(x) { if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, null); }
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
@@ -221,7 +229,16 @@ function watchFile(x) {
 // Many pictures at once need one look.
 let asksFiles = false;
 function soonFiles() { if (!asksFiles) { asksFiles = true; later(() => { asksFiles = false; lookAtFiles(); }); } }
-function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if (x.localName === 'iframe' && !x.isConnected) { files.delete(x); continue; } const s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; coming.delete(x); fire(x, x[WAIT]); } if (unstyled) unstyled(); atEnd(); }
+// A picture that a script sets to the same lost file at every `error` would never let go. Asking for it again takes time in a browser, and so it does here.
+const lostBefore = new WeakMap();
+function lostAgain(x) {
+  const to = `${x.getAttribute('src')} ${x.getAttribute('srcset')}`, was = lostBefore.get(x);
+  lostBefore.set(x, to);
+  if (was !== to) return false;
+  setTimeout(() => { if (files.has(x) || `${x.getAttribute('src')} ${x.getAttribute('srcset')}` !== to) return; x[WAIT] = 'error'; coming.delete(x); fire(x, 'error'); atEnd(); }, 100);
+  return true;
+}
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if (x.localName === 'iframe' && !x.isConnected) { files.delete(x); continue; } const s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; x[WAIT] = s === 1 ? 'load' : 'error'; coming.delete(x); fire(x, x[WAIT]); } if (unstyled) unstyled(); atEnd(); }
 // A script waits for the sheets that stand before it, and one that runs at the end for all of them.
 let unstyled = null;
 function whenStyled(x, go) {
@@ -252,13 +269,16 @@ function begin(still) {
   seeShades(document, true);
   // A page in a frame that had nothing to run was there before anyone looked into it.
   if (still) { loaded = true; state = 'complete'; return; }
-  const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [];
+  const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [], quick = [];
+  standing = new Set(list);
   for (const x of n.find(document, 'img, link')) watchFile(x);
-  for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) start(x, atEnd); else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
+  for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { if (first.length) behindOf.set(x, first[first.length - 1]); quick.push(x); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
+  for (const x of first) holdsUp.add(x);
+  for (const x of quick) if (kindOf(x) === 'module') whenRead(x, () => start(x, atEnd)); else start(x, atEnd);
   // A frame starts when the scripts before it are done, as if the page were still being read.
   const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
   const framed = to => { while (inner.length && inner[0] !== to) { const x = inner.shift(); if (unread.delete(x) && x.isConnected) frameCame(x); } inner.shift(); if (!to) unread.clear(); };
-  const run = (l, end) => { const x = l.shift(); if (l === first) framed(x); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => runAhead(() => run(l, end)))); };
+  const run = (l, end) => { const x = l.shift(); if (l === first) framed(x); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => { readPast(x); runAhead(() => run(l, end)); })); };
   run(first, () => { setState('interactive'); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
@@ -306,6 +326,8 @@ Image.prototype = classes.HTMLImageElement.prototype; Option.prototype = classes
 for (const C of [DOMException, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, HTMLDocument, Element, HTMLElement, Node]) tagged(C);
 for (const [name, C] of Object.entries(classes)) if (!Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(listed(C), name);
 n.install(classes);
+const keepOwn = (...all) => { for (const C of [Node, Element, Document, DocumentFragment, Range, HTMLCanvasElement]) for (const [name, key] of all) if (Object.hasOwn(C.prototype, name)) define(C.prototype, key, { value: C.prototype[name] }); };
+OWN_NAMES(keepOwn);
 const document = n.documentNode();
 const history = new History(WAIT);
 // Every class a page can reach says its own name.
@@ -357,4 +379,4 @@ function middleOf(x) {
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { feed, over: () => { for (const id of openLines.keys()) n.tell(id, 'shut', '', '', null); databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), pointIn: x => middleOf(x), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { feed, over: () => { for (const id of openLines.keys()) n.tell(id, 'shut', '', '', null); databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, lonely, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), pointIn: x => middleOf(x), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

@@ -1,0 +1,388 @@
+/// The blocks of a tile: how a picture is parted, and what is said of each block before its numbers come.
+namespace leech.avif
+
+/// The log2 of width and height of each size of transform, in pixels.
+priv const TX_W: [u8; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6]
+priv const TX_H: [u8; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4]
+/// The number of a transform by those, less 2, and that of a block by the log2 of its sides in fours.
+priv const TX_OF: [u8; 25] = [0, 5, 13, 0, 0, 6, 1, 7, 15, 0, 14, 8, 2, 9, 17, 0, 16, 10, 3, 11, 0, 0, 18, 12, 4]
+priv const BLOCK_OF: [u8; 36] = [0, 1, 16, 0, 0, 0, 2, 3, 4, 18, 0, 0, 17, 5, 6, 7, 20, 0, 0, 19, 8, 9, 10, 0, 0, 0, 21, 11, 12, 13, 0, 0, 0, 0, 14, 15]
+/// How often the transform of a block may be split until it is 4 by 4, by the number of the block.
+priv const MOST_DEPTH: [u8; 22] = [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4, 4, 4, 2, 2, 3, 3, 4, 4]
+priv const MODE_CLASS: [u8; 13] = [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0]
+
+priv const DC: u64 = 0
+priv const UP: u64 = 1
+priv const SMOOTH: u64 = 9
+priv const SMOOTH_DOWN: u64 = 10
+priv const PAETH: u64 = 12
+priv const BY_LIGHT: u64 = 13
+
+@inline @overflow(wrap)
+priv fn tx_of(w: u64, h: u64) -> u64 { TX_OF[(w - 2) * 5 + h - 2].to_u64() }
+
+/// A picture on its way, tile after tile. Places are counted in blocks of 4 by 4 pixels of light, unless told otherwise.
+/// `up_..` and `left_..` hold what was said of the blocks above and to the left; the left ones by the lowest five bits of the row.
+struct Tile {
+    s: Symbols = Symbols {}, q: Seq = Seq {}, p: Pic = Pic {}, steps: Vec<u16> = [], scans: Vec<u16> = [], scan_at: [u64; 57] = [0u64; 57],
+    spots: Vec<u8> = [], weights: Vec<u8> = [],
+    /// The pixels of all planes, where each starts and how far its rows are apart.
+    px: Vec<u16> = [], base: [u64; 3] = [0u64; 3], wide: [u64; 3] = [0u64; 3], high: [u64; 3] = [0u64; 3], planes: u64 = 3, most: i32 = 255,
+    bad: bool = false,
+    row0: u64 = 0, row1: u64 = 0, col0: u64 = 0, col1: u64 = 0,
+    /// The block at hand. `wl` and `hl` are the log2 of its sides, `size` its number.
+    row: u64 = 0, col: u64 = 0, wl: u64 = 0, hl: u64 = 0, bw: u64 = 1, bh: u64 = 1, size: u64 = 0,
+    tint: bool = false, has_up: bool = false, has_left: bool = false, skip: bool = false, part: u64 = 0, exact: bool = false,
+    copies: bool = false, down: i64 = 0, along: i64 = 0, mode: u64 = 0, uv: u64 = 0, turn: i64 = 0, turn_uv: i64 = 0,
+    /// 5 is none.
+    filter: u64 = 5, alpha: [i32; 3] = [0i32; 3], tx: u64 = 0, light_w: u64 = 0, light_h: u64 = 0,
+    pal: [u64; 2] = [0u64; 2], colours: [[u16; 8]; 3] = [[0u16; 8]; 3], maps: Vec<u8> = [],
+    now_q: i64 = 0, used_q: i64 = -1, dc: [i64; 3] = [0i64; 3], ac: [i64; 3] = [0i64; 3], fresh: bool = false, lf_now: [i64; 4] = [0i64; 4],
+    /// Which blocks of 4 by 4 are there already, by plane and row, from the one above and to the left of the superblock on.
+    there: [[u64; 36]; 3] = [[0u64; 36]; 3],
+    up_wl: Vec<u8> = [], up_skip: Vec<u8> = [], up_mode: Vec<u8> = [], up_uv: Vec<u8> = [], up_tx: Vec<u8> = [], up_in: Vec<u8> = [],
+    up_pal: Vec<u8> = [], up_colours: Vec<u16> = [], up_num: Vec<u8> = [],
+    left_hl: [u8; 32] = [0u8; 32], left_skip: [u8; 32] = [0u8; 32], left_mode: [u8; 32] = [0u8; 32], left_uv: [u8; 32] = [0u8; 32],
+    left_tx: [u8; 32] = [0u8; 32], left_in: [u8; 32] = [0u8; 32], left_pal: [u8; 64] = [0u8; 64], left_colours: Vec<u16> = [], left_num: [u8; 96] = [0u8; 96],
+    /// For copied blocks: the size and kind of transform at each place of the superblock, and for the whole picture where blocks came from
+    /// (`sizes` has the number of the block, 64 for one that is a copy and 128 for one that is there).
+    cuts: Vec<u8> = [], kinds: Vec<u8> = [], moves: Vec<(i16, i16)> = [], sizes: Vec<u8> = [],
+    /// What the filters after this need: parts of the picture, sizes of transforms in light and colour, how strong to smooth
+    /// (only where that is not the same everywhere), blocks of 8 with numbers in them, and the strength for each 64.
+    parts: Vec<u8> = [], tx_light: Vec<u8> = [], tx_tint: Vec<u8> = [], levels: Vec<[u8; 4]> = [], coded: Vec<u8> = [], cdef: Vec<u8> = [],
+    units: [Vec<Unit>; 3] = [[], [], []], unit_cols: [u64; 3] = [0u64; 3], unit_rows: [u64; 3] = [0u64; 3],
+    wiener: [[[i64; 3]; 2]; 3] = [[[3, -7, 15]; 2]; 3], guided: [[i64; 2]; 3] = [[-32, 31]; 3],
+    /// Room to work in: numbers by column and row, how large they are, and the transform.
+    co: Vec<i32> = [], lv: Vec<u8> = [], low: Vec<u8> = [], lanes: Vec<simd<i32, 8>> = [],
+    up: [u16; 304] = [0u16; 304], left: [u16; 304] = [0u16; 304], light: Vec<i32> = [],
+}
+
+/// How a square of the picture is restored: `kind` as `NO_RESTORE` and on, `set` for the guided one, `by` the weights.
+@derive(Copy)
+struct Unit { kind: u8 = 0, set: u8 = 0, by: [i16; 6] = [0i16; 6] }
+
+/// Reads one tile, from `d`.
+@overflow(wrap)
+fn Tile.read_tile(mut t: Tile, d: [u8], first: Vec<u16>, rows: (u64, u64), cols: (u64, u64)) {
+    t.s.chances = first.clone()
+    t.s.fixed = t.p.still
+    t.s.start(d)
+    t.row0 = rows.0
+    t.row1 = rows.1
+    t.col0 = cols.0
+    t.col1 = cols.1
+    t.now_q = t.p.q
+    t.lf_now = [0i64; 4]
+    t.wiener = [[[3, -7, 15]; 2]; 3]
+    t.guided = [[-32, 31]; 3]
+    let across: u64 = t.p.cols + 64
+    let n: u64 = t.col1 + 32 - t.col0
+    put(mut t.up_wl, t.col0, n, 255)
+    put(mut t.up_skip, t.col0, n, 0)
+    put(mut t.up_mode, t.col0, n, 0)
+    put(mut t.up_uv, t.col0, n, 0)
+    put(mut t.up_tx, t.col0, n, 0)
+    put(mut t.up_in, t.col0, n, 0)
+    put(mut t.up_pal, t.col0, n, 0)
+    put(mut t.up_pal, across + t.col0, n, 0)
+    for k in 0..t.planes { for c in t.col0..t.col1 + 32 { let v: u64 = if k > 0 { c >> t.q.sx } else { c }; t.up_num[k * across + v] = 0 } }
+    let (sl, side): (u64, u64) = if t.q.big { (5, 32) } else { (4, 16) }
+    let r: u64 = t.row0
+    while r < t.row1 && !t.bad {
+        t.left_hl = [255u8; 32]
+        t.left_skip = [0u8; 32]
+        t.left_mode = [0u8; 32]
+        t.left_uv = [0u8; 32]
+        t.left_tx = [0u8; 32]
+        t.left_in = [0u8; 32]
+        t.left_pal = [0u8; 64]
+        t.left_num = [0u8; 96]
+        let c: u64 = t.col0
+        while c < t.col1 && !t.bad {
+            t.fresh = t.p.q_moves
+            t.open(r, c, side)
+            t.read_units(r, c, side)
+            t.divide(r, c, sl)
+            c += side
+        }
+        r += side
+    }
+}
+
+/// Notes at the start of a superblock what is there around it.
+@overflow(wrap)
+fn Tile.open(mut t: Tile, r: u64, c: u64, n: u64) {
+    for k in 0..t.planes {
+        let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+        let (w, h): (u64, u64) = (std.num.min((t.col1 - c) >> sx, (n >> sx) + 1), std.num.min((t.row1 - r) >> sy, n >> sy))
+        t.there[k][0] = (1u64 << (w + 1)) - 1
+        for y in 1..36 { t.there[k][y] = if y <= h { 1 } else { 0 } }
+    }
+}
+
+/// Parts a square of `1 << l` fours until blocks are left.
+@overflow(wrap)
+fn Tile.divide(mut t: Tile, r: u64, c: u64, l: u64) {
+    if r >= t.p.rows || c >= t.p.cols || t.bad { return }
+    let half: u64 = (1u64 << l) >> 1
+    if l == 0 { t.block(r, c, 0, 0); return }
+    let (rows, cols): (bool, bool) = (r + half < t.p.rows, c + half < t.p.cols)
+    let ctx: u64 = (if t.left_hl[r & 31].to_u64() < l { 2 } else { 0 }) + (if t.up_wl[c].to_u64() < l { 1 } else { 0 })
+    let at: u64 = if l == 1 { AT_PART_8 + ctx * 5 } else if l == 5 { AT_PART_128 + ctx * 9 } else { AT_PART_16 + ((l - 2) * 4 + ctx) * 11 }
+    let how: u64 = if rows && cols { t.s.next(at, if l == 1 { 4 } else if l == 5 { 8 } else { 10 }) } else if !rows && !cols { 3 } else {
+        // Only one of two ways is open; its chance is that of all ways that part the block that way.
+                let chance: u64 = 0
+        for k in 1..(if l == 5 { 8u64 } else { 10 }) {
+            let counts: bool = if cols { k == 2 || k == 3 || k == 4 || k == 6 || k == 7 || k == 9 } else { k == 1 || k == 3 || k == 4 || k == 5 || k == 6 || k == 8 }
+            if counts { chance += t.s.chances[at + k - 1].wrapping_sub(t.s.chances[at + k]).to_u64() }
+        }
+        if t.s.once(chance) { 3 } else if cols { 1 } else { 2 }
+    }
+    let (s, q): (u64, u64) = (l - 1, half >> 1)
+    match how {
+        0 => t.block(r, c, l, l),
+        1 => { t.block(r, c, l, s); if rows { t.block(r + half, c, l, s) } },
+        2 => { t.block(r, c, s, l); if cols { t.block(r, c + half, s, l) } },
+        3 => { t.divide(r, c, s); t.divide(r, c + half, s); t.divide(r + half, c, s); t.divide(r + half, c + half, s) },
+        4 => { t.block(r, c, s, s); t.block(r, c + half, s, s); t.block(r + half, c, l, s) },
+        5 => { t.block(r, c, l, s); t.block(r + half, c, s, s); t.block(r + half, c + half, s, s) },
+        6 => { t.block(r, c, s, s); t.block(r + half, c, s, s); t.block(r, c + half, s, l) },
+        7 => { t.block(r, c, s, l); t.block(r, c + half, s, s); t.block(r + half, c + half, s, s) },
+        8 => for k in 0..4 { if r + k * q < t.p.rows { t.block(r + k * q, c, l, l - 2) } },
+        _ => for k in 0..4 { if c + k * q < t.p.cols { t.block(r, c + k * q, l - 2, l) } },
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn put(mut list: [u8], at: u64, n: u64, v: u64) { for i in at..at + n { list[i] = v.to_u8() } }
+
+/// Reads a block of `1 << wl` by `1 << hl` fours and puts it in the picture.
+@inline(never) @overflow(wrap)
+fn Tile.block(mut t: Tile, r: u64, c: u64, wl: u64, hl: u64) {
+    if t.bad { return }
+    let (bw, bh, sx, sy): (u64, u64, u64, u64) = (1u64 << wl, 1u64 << hl, t.q.sx, t.q.sy)
+    t.row = r
+    t.col = c
+    t.wl = wl
+    t.hl = hl
+    t.bw = bw
+    t.bh = bh
+    t.size = BLOCK_OF[wl * 6 + hl].to_u64()
+    t.tint = t.planes > 1 && !(bh == 1 && sy == 1 && r & 1 == 0) && !(bw == 1 && sx == 1 && c & 1 == 0)
+    if t.planes > 1 && sx > sy && wl < hl { t.bad = true; return }
+    t.has_up = r > t.row0
+    t.has_left = c > t.col0
+    t.say_mode()
+    if t.bad { return }
+    if t.pal[0] > 0 { t.read_map(0) }
+    if t.pal[1] > 0 { t.read_map(1) }
+    if t.copies && t.p.chooses && t.size > 0 && !t.skip && !t.exact {
+        let big: u64 = tx_of(std.num.min(wl + 2, 6u64), std.num.min(hl + 2, 6u64))
+        let y: u64 = 0
+        while y < bh {
+            let x: u64 = 0
+            while x < bw { t.split(r + y, c + x, big, 0); x += 1u64 << (TX_W[big].to_u64() - 2) }
+            y += 1u64 << (TX_H[big].to_u64() - 2)
+        }
+    } else {
+        t.read_tx()
+        if t.copies { for y in 0..bh { put(mut t.cuts, ((r + y) & 31) * 32 + (c & 31), bw, t.tx) } }
+        let (w, h): (u64, u64) = if t.copies && t.skip { (bw * 4, bh * 4) } else { (1u64 << TX_W[t.tx].to_u64(), 1u64 << TX_H[t.tx].to_u64()) }
+        put(mut t.up_tx, c, bw, w)
+        put(mut t.left_tx, r & 31, bh, h)
+    }
+    if t.skip {
+        let across: u64 = t.p.cols + 64
+        put(mut t.up_num, c, bw, 0)
+        put(mut t.left_num, r & 31, bh, 0)
+        if t.tint { for k in 1..3 { put(mut t.up_num, k * across + (c >> sx), (bw + sx) >> sx, 0); put(mut t.left_num, k * 32 + ((r & 31) >> sy), (bh + sy) >> sy, 0) } }
+    }
+    // What the blocks after this one ask of it.
+    put(mut t.up_wl, c, bw, wl)
+    put(mut t.left_hl, r & 31, bh, hl)
+    put(mut t.up_skip, c, bw, if t.skip { 1 } else { 0 })
+    put(mut t.left_skip, r & 31, bh, if t.skip { 1 } else { 0 })
+    if t.p.copies {
+        put(mut t.up_in, c, bw, if t.copies { bw * 4 } else { 0 })
+        put(mut t.left_in, r & 31, bh, if t.copies { bh * 4 } else { 0 })
+        let (w, h): (u64, u64) = (std.num.min(bw, t.p.cols - c), std.num.min(bh, t.p.rows - r))
+        for y in r..r + h {
+            put(mut t.sizes, y * t.p.cols + c, w, t.size | 128 | (if t.copies { 64 } else { 0 }))
+            if t.copies { for x in c..c + w { t.moves[y * t.p.cols + x] = (t.down.to_i16(), t.along.to_i16()) } }
+        }
+        if t.copies { t.copy_all() }
+    }
+    t.note()
+    t.fill_in()
+    put(mut t.up_mode, c, bw, t.mode)
+    put(mut t.left_mode, r & 31, bh, t.mode)
+    if t.tint { put(mut t.up_uv, c, bw, t.uv); put(mut t.left_uv, r & 31, bh, t.uv) }
+}
+
+/// Notes what the filters over the whole picture ask of a block.
+@overflow(wrap)
+fn Tile.note(mut t: Tile) {
+    let (r, c, cols): (u64, u64, u64) = (t.row, t.col, t.p.cols)
+    let (w, h): (u64, u64) = (std.num.min(t.bw, cols - c), std.num.min(t.bh, t.p.rows - r))
+    if t.p.parts { for y in r..r + h { put(mut t.parts, y * cols + c, w, t.part) } }
+    if t.p.cdef && !t.skip { for y in r >> 1..(r + h + 1) >> 1 { put(mut t.coded, y * (cols >> 1) + (c >> 1), ((c + w + 1) >> 1) - (c >> 1), 1) } }
+    if t.tx_light.is_empty() { return }
+    for y in r..r + h { put(mut t.tx_light, y * cols + c, w, t.tx) }
+    if t.tint {
+        let (sx, sy): (u64, u64) = (t.q.sx, t.q.sy)
+        let uv: u64 = t.tx_uv()
+        for y in r >> sy..(r + h + sy) >> sy { put(mut t.tx_tint, y * cols + (c >> sx), ((c + w + sx) >> sx) - (c >> sx), uv) }
+    }
+    if !t.levels.is_empty() { let l: [u8; 4] = t.level_of(); for y in r..r + h { for x in c..c + w { t.levels[y * cols + x] = l } } }
+}
+
+/// The transform in the planes of colour.
+@inline @overflow(wrap)
+fn Tile.tx_uv(t: Tile) -> u64 {
+    if t.exact { return 0 }
+    tx_of(std.num.clamp(t.wl + 2 - t.q.sx, 2u64, 5u64), std.num.clamp(t.hl + 2 - t.q.sy, 2u64, 5u64))
+}
+
+/// Which part of the picture the block belongs to.
+@overflow(wrap)
+fn Tile.read_part(mut t: Tile) {
+    t.part = 0
+    if t.p.parts {
+        let at: u64 = t.row * t.p.cols + t.col
+        let (corner, up, left): (i64, i64, i64) = (
+            if t.has_up && t.has_left { t.parts[at - t.p.cols - 1].to_i64() } else { -1 },
+            if t.has_up { t.parts[at - t.p.cols].to_i64() } else { -1 },
+            if t.has_left { t.parts[at - 1].to_i64() } else { -1 },
+        )
+        let guess: i64 = if up == -1 { std.num.max(left, 0i64) } else if left == -1 { up } else if corner == up { up } else { left }
+        if t.skip { t.part = guess.to_u64() } else {
+            let ctx: u64 = if corner < 0 { 0 } else if corner == up && corner == left { 2 } else if corner == up || corner == left || up == left { 1 } else { 0 }
+            let v: i64 = t.s.next(AT_SEGMENT + ctx * 9, 8).to_i64()
+            let many: i64 = t.p.last_part.to_i64() + 1
+            let near: i64 = if v & 1 == 1 { guess + ((v + 1) >> 1) } else { guess - (v >> 1) }
+            let part: i64 = if guess == 0 { v } else if guess >= many - 1 { many - v - 1 } else if 2 * guess < many { if v <= 2 * guess { near } else { v } } else if v <= 2 * (many - guess - 1) { near } else { many - v - 1 }
+            t.part = held(part, 0, many - 1).to_u64()
+        }
+    }
+    t.exact = t.p.lossless[t.part]
+}
+
+/// All that is said of a block before its transforms.
+@overflow(wrap)
+fn Tile.say_mode(mut t: Tile) {
+    let (r, c): (u64, u64) = (t.row, t.col)
+    t.skip = false
+    if t.p.parts_first { t.read_part() }
+    t.skip = if t.p.parts_first && t.p.has[t.part][6] { true } else { t.s.yes(AT_SKIP + (t.up_skip[c] + t.left_skip[r & 31]).to_u64() * 3) }
+    if !t.p.parts_first { t.read_part() }
+    if t.p.cdef && !t.skip { t.read_cdef() }
+    if t.fresh {
+        if !(t.skip && t.wl == t.hl && t.wl == (if t.q.big { 5 } else { 4 })) { t.read_moves() }
+        t.fresh = false
+    }
+    t.pal = [0, 0]
+    t.filter = 5
+    t.turn = 0
+    t.turn_uv = 0
+    t.copies = t.p.copies && t.s.yes(AT_COPIES)
+    if t.copies { t.mode = DC; t.uv = DC; t.note_palettes(); t.find_source(); return }
+    t.mode = t.s.next(AT_Y_MODE + (MODE_CLASS[t.up_mode[c].to_u64()].to_u64() * 5 + MODE_CLASS[t.left_mode[r & 31].to_u64()].to_u64()) * 14, 13)
+    if t.size >= 3 && t.mode >= UP && t.mode < SMOOTH { t.turn = t.s.next(AT_ANGLE + (t.mode - 1) * 8, 7).to_i64() - 3 }
+    if t.tint {
+        let light: bool = if t.exact { t.wl <= t.q.sx && t.hl <= t.q.sy } else { t.wl <= 3 && t.hl <= 3 }
+        t.uv = if light { t.s.next(AT_UV_MODE_CFL + t.mode * 15, 14) } else { t.s.next(AT_UV_MODE + t.mode * 14, 13) }
+        if t.uv == BY_LIGHT {
+            let signs: u64 = t.s.next(AT_CFL_SIGN, 8) + 1
+            let (u, v): (u64, u64) = (signs / 3, signs % 3)
+            t.alpha[1] = if u == 0 { 0 } else { let a: i32 = 1 + t.s.next(AT_CFL_ALPHA + ((u - 1) * 3 + v) * 17, 16).to_i32(); if u == 1 { -a } else { a } }
+            t.alpha[2] = if v == 0 { 0 } else { let a: i32 = 1 + t.s.next(AT_CFL_ALPHA + ((v - 1) * 3 + u) * 17, 16).to_i32(); if v == 1 { -a } else { a } }
+        }
+        if t.size >= 3 && t.uv >= UP && t.uv < SMOOTH { t.turn_uv = t.s.next(AT_ANGLE + (t.uv - 1) * 8, 7).to_i64() - 3 }
+    }
+    if t.p.screen {
+        if t.size >= 3 && t.wl <= 4 && t.hl <= 4 { t.read_palettes() }
+        t.note_palettes()
+    }
+    if t.q.filters && t.mode == DC && t.pal[0] == 0 && t.wl <= 3 && t.hl <= 3 && t.s.yes(AT_FILTER + t.size * 3) { t.filter = t.s.next(AT_FILTER_MODE, 5) }
+}
+
+/// How many colours the block has, for those after it.
+@overflow(wrap)
+fn Tile.note_palettes(mut t: Tile) { for k in 0..2 { put(mut t.up_pal, (t.p.cols + 64) * k + t.col, t.bw, t.pal[k]); put(mut t.left_pal, 32 * k + (t.row & 31), t.bh, t.pal[k]) } }
+
+/// How strongly CDEF works on the square of 64 around the block.
+@overflow(wrap)
+fn Tile.read_cdef(mut t: Tile) {
+    let across: u64 = (t.p.cols + 15) >> 4
+    let (y, x): (u64, u64) = (t.row >> 4, t.col >> 4)
+    if t.cdef[y * across + x] != 255 { return }
+    let v: u8 = t.s.bits(t.p.cdef_bits).to_u8()
+    for j in y..std.num.min(y + ((t.bh + 15) >> 4), (t.p.rows + 15) >> 4) { for i in x..std.num.min(x + ((t.bw + 15) >> 4), across) { t.cdef[j * across + i] = v } }
+}
+
+/// How the steps, and what smooths the edges, change from here on.
+@overflow(wrap)
+fn Tile.read_moves(mut t: Tile) {
+    let v: i64 = t.read_move(AT_DELTA_Q)
+    if v != 0 { t.now_q = held(t.now_q + (v << t.p.q_shift), 1, 255) }
+    if !t.p.lf_moves { return }
+    for i in 0..(if !t.p.lf_apart { 1u64 } else if t.planes > 1 { 4u64 } else { 2u64 }) {
+        let v: i64 = t.read_move(AT_DELTA_LF + (if t.p.lf_apart { (i + 1) * 5 } else { 0 }))
+        t.lf_now[i] = held(t.lf_now[i] + (v << t.p.lf_shift), -63, 63)
+    }
+}
+
+@overflow(wrap)
+fn Tile.read_move(mut t: Tile, at: u64) -> i64 {
+    let v: i64 = t.s.next(at, 4).to_i64()
+    if v == 3 { let n: u64 = t.s.bits(3) + 1; v = t.s.bits(n).to_i64() + (1i64 << n.to_i64()) + 1 }
+    if v != 0 && t.s.bit() == 1 { -v } else { v }
+}
+
+/// The size of the transforms of light in the block.
+@overflow(wrap)
+fn Tile.read_tx(mut t: Tile) {
+    if t.exact { t.tx = 0; return }
+    let (w, h): (u64, u64) = (std.num.min(t.wl + 2, 6u64), std.num.min(t.hl + 2, 6u64))
+    t.tx = tx_of(w, h)
+    if t.size == 0 || !t.p.chooses || (t.skip && t.copies) { return }
+    let (c, r): (u64, u64) = (t.col, t.row & 31)
+    let up: u8 = if !t.has_up { 0 } else if t.up_in[c] > 0 { t.up_in[c] } else { t.up_tx[c] }
+    let left: u8 = if !t.has_left { 0 } else if t.left_in[r] > 0 { t.left_in[r] } else { t.left_tx[r] }
+    let ctx: u64 = (if up.to_u64() >= 1u64 << w { 1 } else { 0 }) + (if left.to_u64() >= 1u64 << h { 1 } else { 0 })
+    let most: u64 = MOST_DEPTH[t.size].to_u64()
+    let depth: u64 = if most == 1 { t.s.next(AT_DEPTH_8 + ctx * 3, 2) } else { t.s.next(AT_DEPTH_16 + ((most - 2) * 3 + ctx) * 4, 3) }
+    for _ in 0..depth { t.tx = halved(t.tx) }
+}
+
+/// A transform split once: both sides when they are the same, else the longer one.
+@overflow(wrap)
+priv fn halved(tx: u64) -> u64 {
+    let (w, h): (u64, u64) = (TX_W[tx].to_u64(), TX_H[tx].to_u64())
+    if tx == 0 { 0 } else if w == h { tx_of(w - 1, h - 1) } else if w > h { tx_of(w - 1, h) } else { tx_of(w, h - 1) }
+}
+
+/// Copied blocks say for each transform whether it is split again.
+@overflow(wrap)
+fn Tile.split(mut t: Tile, r: u64, c: u64, tx: u64, depth: u64) {
+    if r >= t.p.rows || c >= t.p.cols { return }
+    let (w, h): (u64, u64) = (TX_W[tx].to_u64(), TX_H[tx].to_u64())
+    if tx != 0 && depth < 2 {
+        let up: bool = !(r == t.row && !t.has_up) && t.up_tx[c].to_u64() < 1u64 << w
+        let left: bool = !(c == t.col && !t.has_left) && t.left_tx[r & 31].to_u64() < 1u64 << h
+        let most: u64 = std.num.min(std.num.max(t.wl, t.hl), 4u64)
+        let ctx: u64 = (if std.num.max(w, h) - 2 != most { 3 } else { 0 }) + (4 - most) * 6 + (if up { 1 } else { 0 }) + (if left { 1 } else { 0 })
+        if t.s.yes(AT_SPLIT + ctx * 3) {
+            let less: u64 = halved(tx)
+            let (sw, sh): (u64, u64) = (1u64 << (TX_W[less].to_u64() - 2), 1u64 << (TX_H[less].to_u64() - 2))
+            let y: u64 = 0
+            while y < 1u64 << (h - 2) { let x: u64 = 0; while x < 1u64 << (w - 2) { t.split(r + y, c + x, less, depth + 1); x += sw }; y += sh }
+            return
+        }
+    }
+    t.tx = tx
+    let (n, m): (u64, u64) = (1u64 << (w - 2), 1u64 << (h - 2))
+    for y in 0..m { put(mut t.cuts, ((r + y) & 31) * 32 + (c & 31), n, tx) }
+    put(mut t.up_tx, c, n, 1u64 << w)
+    put(mut t.left_tx, r & 31, m, 1u64 << h)
+}

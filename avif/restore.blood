@@ -1,0 +1,270 @@
+/// What brings back what coding took away: squares of the picture restored by weights that were sent along (loop restoration), and rows
+/// made as wide as they were before the picture was squeezed.
+namespace leech.avif
+
+/// How far the pixels around go, and how smooth it gets, for each of the guided sets: over 5 by 5, then over 3 by 3; 0 is not at all.
+priv const SETS: [[u8; 2]; 16] = [[12, 4], [15, 6], [18, 8], [21, 9], [24, 10], [29, 11], [36, 12], [45, 13], [56, 14], [68, 15], [0, 5], [0, 8], [0, 11], [0, 14], [30, 0], [75, 0]]
+priv const LEAST: [i64; 3] = [-5, -23, -17]
+priv const MOST: [i64; 3] = [10, 8, 46]
+/// How a pixel between two others is made, at each 64th of the way up to the middle; from there on it is the other way around.
+priv const BETWEEN: [[i16; 8]; 33] = [
+    [0, 0, 0, 128, 0, 0, 0, 0], [0, 0, -1, 128, 2, -1, 0, 0], [0, 1, -3, 127, 4, -2, 1, 0], [0, 1, -4, 127, 6, -3, 1, 0],
+    [0, 2, -6, 126, 8, -3, 1, 0], [0, 2, -7, 125, 11, -4, 1, 0], [-1, 2, -8, 125, 13, -5, 2, 0], [-1, 3, -9, 124, 15, -6, 2, 0],
+    [-1, 3, -10, 123, 18, -6, 2, -1], [-1, 3, -11, 122, 20, -7, 3, -1], [-1, 4, -12, 121, 22, -8, 3, -1], [-1, 4, -13, 120, 25, -9, 3, -1],
+    [-1, 4, -14, 118, 28, -9, 3, -1], [-1, 4, -15, 117, 30, -10, 4, -1], [-1, 5, -16, 116, 32, -11, 4, -1], [-1, 5, -16, 114, 35, -12, 4, -1],
+    [-1, 5, -17, 112, 38, -12, 4, -1], [-1, 5, -18, 111, 40, -13, 5, -1], [-1, 5, -18, 109, 43, -14, 5, -1], [-1, 6, -19, 107, 45, -14, 5, -1],
+    [-1, 6, -19, 105, 48, -15, 5, -1], [-1, 6, -19, 103, 51, -16, 5, -1], [-1, 6, -20, 101, 53, -16, 6, -1], [-1, 6, -20, 99, 56, -17, 6, -1],
+    [-1, 6, -20, 97, 58, -17, 6, -1], [-1, 6, -20, 95, 61, -18, 6, -1], [-2, 7, -20, 93, 64, -18, 6, -2], [-2, 7, -20, 91, 66, -19, 6, -1],
+    [-2, 7, -20, 88, 69, -19, 6, -1], [-2, 7, -20, 86, 71, -19, 6, -1], [-2, 7, -20, 84, 74, -20, 7, -2], [-2, 7, -20, 81, 76, -20, 7, -1],
+    [-2, 7, -20, 79, 79, -20, 7, -2],
+]
+
+/// Into how many squares of `size` a plane of `long` pixels is cut: what is left over goes with the last one when it is less than half.
+@overflow(wrap)
+priv fn squares(size: u64, long: u64) -> u64 { std.num.max((long + size / 2) / size, 1u64) }
+
+/// Makes room for how each square is restored.
+@overflow(wrap)
+fn Tile.make_units(mut t: Tile) {
+    for k in 0..t.planes {
+        if t.p.restore[k] == NO_RESTORE { continue }
+        let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+        t.unit_rows[k] = squares(t.p.unit[k], (t.p.height + sy) >> sy)
+        t.unit_cols[k] = squares(t.p.unit[k], (t.p.width + sx) >> sx)
+        t.units[k] = Vec.filled<Unit>(t.unit_rows[k] * t.unit_cols[k], Unit {})
+    }
+}
+
+/// Reads how the squares that start in a superblock are restored.
+@overflow(wrap)
+fn Tile.read_units(mut t: Tile, r: u64, c: u64, n: u64) {
+    for k in 0..t.planes {
+        if t.p.restore[k] == NO_RESTORE { continue }
+        let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+        let size: u64 = t.p.unit[k]
+        let (high, wide, per): (u64, u64, u64) = (4u64 >> sy, (4u64 >> sx) * t.p.squeeze, size * 8)
+        for y in (r * high + size - 1) / size..std.num.min(t.unit_rows[k], ((r + n) * high + size - 1) / size) {
+            for x in (c * wide + per - 1) / per..std.num.min(t.unit_cols[k], ((c + n) * wide + per - 1) / per) { t.units[k][y * t.unit_cols[k] + x] = t.read_unit(k) }
+        }
+    }
+}
+
+@overflow(wrap)
+fn Tile.read_unit(mut t: Tile, k: u64) -> Unit {
+    let how: u64 = t.p.restore[k]
+    let kind: u64 = if how == EITHER { t.s.next(AT_RESTORE, 3) } else if t.s.yes(if how == WIENER { AT_USE_WIENER } else { AT_USE_GUIDED }) { how } else { NO_RESTORE }
+    let u: Unit = Unit { kind: kind.to_u8() }
+    if kind == WIENER {
+        for i in 0..2 { for j in (if k > 0 { 1u64 } else { 0 })..3 {
+            let v: i64 = t.s.near(LEAST[j], MOST[j], j + 1, t.wiener[k][i][j])
+            t.wiener[k][i][j] = v
+            u.by[i * 3 + j] = v.to_i16()
+        } }
+    } else if kind == GUIDED {
+        let set: u64 = t.s.bits(4)
+        u.set = set.to_u8()
+        for i in 0..2 {
+            let (low, high): (i64, i64) = if i == 0 { (-96, 31) } else { (-32, 95) }
+            let v: i64 = if SETS[set][i] > 0 { t.s.near(low, high, 4, t.guided[k][i]) } else if i == 1 { held(128 - t.guided[k][0], low, high) } else { 0 }
+            t.guided[k][i] = v
+            u.by[i] = v.to_i16()
+        }
+    }
+    u
+}
+
+/// The rows around the seams between strips of 64 as they are before CDEF, as restoring looks at those: two above and two below each.
+@overflow(wrap)
+fn Tile.keep_seams(t: Tile, k: u64) -> Vec<u16> {
+    let sy: u64 = if k > 0 { t.q.sy } else { 0 }
+    let (wide, last): (u64, u64) = (t.wide[k], ((t.p.height + sy) >> sy) - 1)
+    let out: Vec<u16> = []
+    for i in 1..(t.p.height + 7) / 64 + 1 {
+        for y in 0..4 { let row: u64 = std.num.min((((i * 64 - 8) >> sy) + y) - 2, last); for v in t.px[t.base[k] + row * wide..t.base[k] + (row + 1) * wide] { out.push(v) } }
+    }
+    out
+}
+
+/// Restores a plane, strip by strip.
+@overflow(wrap)
+fn Tile.restore(mut t: Tile, k: u64, seams: Vec<u16>) {
+    let (sx, sy): (u64, u64) = if k > 0 { (t.q.sx, t.q.sy) } else { (0, 0) }
+    let (w, h, wide): (u64, u64, u64) = ((t.p.width + sx) >> sx, (t.p.height + sy) >> sy, t.wide[k])
+    let long: u64 = w + 6
+    // The strip with three more pixels on every side.
+    let from: Vec<u16> = Vec.filled<u16>(long * ((64u64 >> sy) + 6), 0)
+    let room: Room = Room {}
+    let strips: u64 = (t.p.height + 7) / 64 + 1
+    for i in 0..strips {
+        let (top, end): (u64, u64) = (if i == 0 { 0 } else { (i * 64 - 8) >> sy }, std.num.min((i * 64 + 56) >> sy, h))
+        if top >= end { break }
+        for y in 0..end - top + 6 {
+            let line = from.slice_mut(y * long, (y + 1) * long)
+            let seam: Option<u64> = if y < 3 { if i > 0 { .Some((i - 1) * 4 + (if y == 2 { 1 } else { 0 })) } else { .None } }
+                else if y >= end - top + 3 && end < h { .Some(i * 4 + (if y == end - top + 3 { 2 } else { 3 })) } else { .None }
+            if seam is .Some(s) { for x in 0..w { line[x + 3] = seams[s * wide + x] } } else {
+                let at: u64 = t.base[k] + std.num.min(std.num.max(y + top, 3) - 3, h - 1) * wide
+                let row = t.px[at..at + w]
+                for x in 0..w { line[x + 3] = row[x] }
+            }
+            for x in 0..3 { line[x] = line[3]; line[w + 3 + x] = line[w + 2] }
+        }
+        let row: u64 = std.num.min(t.unit_rows[k] - 1, ((i * 64) >> sy) / t.p.unit[k])
+        for u in 0..t.unit_cols[k] {
+            let unit: Unit = t.units[k][row * t.unit_cols[k] + u]
+            let left: u64 = u * t.p.unit[k]
+            let right: u64 = if u + 1 == t.unit_cols[k] { w } else { left + t.p.unit[k] }
+            let to: u64 = t.base[k] + top * wide + left
+            if unit.kind.to_u64() == WIENER { t.weigh_out(mut room, from, left, long, right - left, end - top, to, wide, unit.by) }
+            if unit.kind.to_u64() == GUIDED { t.guide(mut room, from, left, long, right - left, end - top, to, wide, unit) }
+        }
+    }
+}
+
+/// What restoring works with, kept from square to square.
+struct Room { a: Vec<i32> = [], b: Vec<i32> = [], c: Vec<u32> = [], d: Vec<u32> = [], e: Vec<i32> = [], f: Vec<i32> = [], shares: Vec<u32> = [] }
+
+/// Each pixel by those up to three to the side, then up to three above and below.
+@inline(never) @overflow(wrap)
+fn Tile.weigh_out(mut t: Tile, mut o: Room, from: [u16], left: u64, long: u64, w: u64, h: u64, to: u64, wide: u64, by: [i16; 6]) {
+    let fine: bool = t.q.depth == 12
+    let (first, second): (i32, i32) = if fine { (5, 9) } else { (3, 11) }
+    let depth: i32 = t.q.depth.to_i32()
+    let low: i32 = -(1i32 << (depth + 6 - first))
+    let high: i32 = (1i32 << (depth + 8 - first)) - 1 + low
+    if o.a.len() < w * (h + 6) { o.a = Vec.filled<i32>(w * (h + 6), 0) }
+    let (d0, d1, d2): (i32, i32, i32) = (by[3].to_i32(), by[4].to_i32(), by[5].to_i32())
+    let d3: i32 = 128 - 2 * (d0 + d1 + d2)
+    for y in 0..h + 6 {
+        let s = from[y * long + left..y * long + left + w + 6]
+        let out = o.a.slice_mut(y * w, y * w + w)
+        let (s0, s1, s2, s3, s4, s5, s6) = (s[0..w], s[1..w + 1], s[2..w + 2], s[3..w + 3], s[4..w + 4], s[5..w + 5], s[6..w + 6])
+        for x in 0..w {
+            let v: i32 = (s0[x].to_i32() + s6[x].to_i32()) * d0 + (s1[x].to_i32() + s5[x].to_i32()) * d1 + (s2[x].to_i32() + s4[x].to_i32()) * d2 + s3[x].to_i32() * d3
+            out[x] = std.num.min(std.num.max((v + ((1i32 << first) >> 1)) >> first, low), high)
+        }
+    }
+    let (e0, e1, e2): (i32, i32, i32) = (by[0].to_i32(), by[1].to_i32(), by[2].to_i32())
+    let e3: i32 = 128 - 2 * (e0 + e1 + e2)
+    let most: i32 = t.most
+    for y in 0..h {
+        let s = o.a[y * w..(y + 7) * w]
+        let out = t.px.slice_mut(to + y * wide, to + y * wide + w)
+        let (s0, s1, s2, s3, s4, s5, s6) = (s[0..w], s[w..2 * w], s[2 * w..3 * w], s[3 * w..4 * w], s[4 * w..5 * w], s[5 * w..6 * w], s[6 * w..7 * w])
+        for x in 0..w {
+            let v: i32 = (s0[x] + s6[x]) * e0 + (s1[x] + s5[x]) * e1 + (s2[x] + s4[x]) * e2 + s3[x] * e3
+            out[x] = std.num.min(std.num.max((v + ((1i32 << second) >> 1)) >> second, 0), most).to_u16()
+        }
+    }
+}
+
+/// Each pixel by how even its surroundings are, over 5 by 5 and over 3 by 3.
+@overflow(wrap)
+fn Tile.guide(mut t: Tile, mut o: Room, from: [u16], left: u64, long: u64, w: u64, h: u64, to: u64, wide: u64, unit: Unit) {
+    if o.shares.is_empty() { for z in 0..256u32 { o.shares.push(if z == 255 { 256 } else if z == 0 { 1 } else { ((z << 8) + z / 2) / (z + 1) }) } }
+    let need: u64 = w * h
+    if o.e.len() < need { o.e = Vec.filled<i32>(need, 0); o.f = Vec.filled<i32>(need, 0) }
+    let set: [u8; 2] = SETS[unit.set.to_u64()]
+    if set[0] > 0 { even_out(mut o, from, left, long, w, h, 2, set[0].to_u32(), t.q.depth.to_u32() - 8) }
+    if set[1] > 0 { even_out(mut o, from, left, long, w, h, 1, set[1].to_u32(), t.q.depth.to_u32() - 8) }
+    let (w0, w1): (i32, i32) = (unit.by[0].to_i32(), unit.by[1].to_i32())
+    let w2: i32 = 128 - w0 - w1
+    let most: i32 = t.most
+    for y in 0..h {
+        let s = from[(y + 3) * long + left + 3..(y + 3) * long + left + 3 + w]
+        let out = t.px.slice_mut(to + y * wide, to + y * wide + w)
+        blend(mut out, s, o.e[y * w..(y + 1) * w], o.f[y * w..(y + 1) * w], if set[0] > 0 { w0 } else { 0 }, if set[1] > 0 { w2 } else { 0 }, most)
+    }
+}
+
+/// What is over 5 by 5 (`e`) and 3 by 3 (`f`) counts by its weight, and the pixel itself for the rest.
+@inline(never) @overflow(wrap)
+priv fn blend(mut out: [u16], s: [u16], e: [i32], f: [i32], w0: i32, w2: i32, most: i32) {
+    let n: u64 = out.len
+    let (s, e, f) = (s[0..n], e[0..n], f[0..n])
+    for x in 0..n {
+        let u: i32 = s[x].to_i32() << 4
+        let v: i32 = 128 * u + w0 * (e[x] - u) + w2 * (f[x] - u)
+        out[x] = std.num.min(std.num.max((v + 1024) >> 11, 0), most).to_u16()
+    }
+}
+
+/// Makes `e` (`r` 2) or `f` (`r` 1) of a square: `a` says how much a pixel counts, `b` holds what is around it for the rest.
+@inline(never) @overflow(wrap)
+priv fn even_out(mut o: Room, from: [u16], left: u64, long: u64, w: u64, h: u64, r: u64, soft: u32, deep: u32) {
+    let (n, wide): (u32, u64) = (((2 * r + 1) * (2 * r + 1)).to_u32(), w + 2)
+    if o.a.len() < wide * (h + 2) { o.a = Vec.filled<i32>(wide * (h + 2), 0) }
+    if o.b.len() < wide * (h + 2) { o.b = Vec.filled<i32>(wide * (h + 2), 0) }
+    if o.c.len() < w + 6 { o.c = Vec.filled<u32>(w + 6, 0); o.d = Vec.filled<u32>(w + 6, 0) }
+    let by: u32 = ((1u32 << 20) + n * n * soft / 2) / (n * n * soft)
+    let per: u32 = (4096 + n / 2) / n
+    let (half2, half1): (u32, u32) = ((1u32 << (2 * deep)) >> 1, (1u32 << deep) >> 1)
+    let y: u64 = 0
+    while y < h + 2 {
+        // Sums and squares of the columns, then over their neighbours.
+        let (c, d) = (o.c.slice_mut(0, w + 6), o.d.slice_mut(0, w + 6))
+        for x in 0..w + 6 { c[x] = 0; d[x] = 0 }
+        for i in y + 2 - r..y + 3 + r { let s = from[i * long + left..i * long + left + w + 6]; for x in 0..w + 6 { let v: u32 = s[x].to_u32(); c[x] += v; d[x] += v * v } }
+        let (a, b) = (o.a.slice_mut(y * wide, (y + 1) * wide), o.b.slice_mut(y * wide, (y + 1) * wide))
+        for x in 0..wide {
+            let (sum, squares): (u32, u32) = (c[x + 1] + c[x + 2] + c[x + 3], d[x + 1] + d[x + 2] + d[x + 3])
+            if r == 2 { sum += c[x] + c[x + 4]; squares += d[x] + d[x + 4] }
+            let (p, q): (u32, u32) = (((squares + half2) >> (2 * deep)) * n, (sum + half1) >> deep)
+            q = q * q
+            let varied: u32 = if p > q { p - q } else { 0 }
+            let share: u32 = o.shares[std.num.min((varied * by + (1u32 << 19)) >> 20, 255u32).to_u64()]
+            a[x] = share.to_i32()
+            b[x] = (((256 - share) * sum * per + 2048) >> 12).to_i32()
+        }
+        y += if r == 2 { 2 } else { 1 }
+    }
+    for y in 0..h {
+        let s = from[(y + 3) * long + left + 3..(y + 3) * long + left + 3 + w]
+        let (a, b) = (o.a[y * wide..(y + 3) * wide], o.b[y * wide..(y + 3) * wide])
+        let (a0, a1, a2, b0, b1, b2) = (a[0..wide], a[wide..2 * wide], a[2 * wide..3 * wide], b[0..wide], b[wide..2 * wide], b[2 * wide..3 * wide])
+        if r == 1 {
+            let out = o.f.slice_mut(y * w, (y + 1) * w)
+            for x in 0..w {
+                let p: i32 = (a1[x] + a1[x + 1] + a1[x + 2] + a0[x + 1] + a2[x + 1]) * 4 + (a0[x] + a0[x + 2] + a2[x] + a2[x + 2]) * 3
+                let q: i32 = (b1[x] + b1[x + 1] + b1[x + 2] + b0[x + 1] + b2[x + 1]) * 4 + (b0[x] + b0[x + 2] + b2[x] + b2[x + 2]) * 3
+                out[x] = (p * s[x].to_i32() + q + 256) >> 9
+            }
+        } else if y & 1 == 0 {
+            let out = o.e.slice_mut(y * w, (y + 1) * w)
+            for x in 0..w {
+                let p: i32 = (a0[x + 1] + a2[x + 1]) * 6 + (a0[x] + a0[x + 2] + a2[x] + a2[x + 2]) * 5
+                let q: i32 = (b0[x + 1] + b2[x + 1]) * 6 + (b0[x] + b0[x + 2] + b2[x] + b2[x + 2]) * 5
+                out[x] = (p * s[x].to_i32() + q + 256) >> 9
+            }
+        } else {
+            let out = o.e.slice_mut(y * w, (y + 1) * w)
+            for x in 0..w {
+                let p: i32 = a1[x + 1] * 6 + (a1[x] + a1[x + 2]) * 5
+                let q: i32 = b1[x + 1] * 6 + (b1[x] + b1[x + 2]) * 5
+                out[x] = (p * s[x].to_i32() + q + 128) >> 8
+            }
+        }
+    }
+}
+
+/// Adds `high` rows of plane `k`, which start at `from` in `px` and are `wide` apart, to `out`, as wide as they were before the picture was
+/// squeezed; there they are `to_wide` apart.
+@overflow(wrap)
+fn Tile.widen(t: Tile, mut out: Vec<u16>, k: u64, px: [u16], from: u64, wide: u64, high: u64, to_wide: u64) {
+    let sx: u64 = if k > 0 { t.q.sx } else { 0 }
+    let (old, new): (i64, i64) = (((t.p.narrow + sx) >> sx).to_i64(), ((t.p.width + sx) >> sx).to_i64())
+    let step: i64 = ((old << 14) + new / 2) / new
+    let first: i64 = ((-((new - old) << 13) + new / 2) / new + 128 - (new * step - (old << 14)) / 2) & 16383
+    let last: i64 = ((t.p.cols >> sx) * 4).to_i64() - 1
+    for y in 0..high {
+        let row = px[from + y * wide..from + (y + 1) * wide]
+        for x in 0i64..new {
+            let at: i64 = first + x * step - 16384
+            let part: u64 = ((at & 16383) >> 8).to_u64()
+            let sum: i32 = 64
+            for i in 0i64..8 { sum += row[held((at >> 14) + i - 3, 0, last).to_u64()].to_i32() * (if part > 32 { BETWEEN[64 - part][7 - i.to_u64()] } else { BETWEEN[part][i.to_u64()] }).to_i32() }
+            out.push(std.num.clamp(sum >> 7, 0, t.most).to_u16())
+        }
+        for _ in new.to_u64()..to_wide { out.push(0) }
+    }
+}

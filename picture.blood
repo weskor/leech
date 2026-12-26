@@ -15,6 +15,8 @@ pub struct Picture {
     told: [bool; 2] = [true, true],
     data: Vec<u8> = [],
     jpeg: bool = false,
+    /// An AVIF, which has a decoder of its own (`avif/`).
+    avif: bool = false,
     /// How a camera was held, as EXIF counts it: 1 is upright, 5 to 8 lie on their side.
     turn: u8 = 1,
     /// How its colours become those of sRGB, and what is not right about them or its frames.
@@ -39,7 +41,7 @@ const SWAPPED: str = "\u{1}swap"
 /// A picture too large to unpack still has a size to lay it out by.
 priv const SIZE_ONLY: image.Caps = image.Caps { max_pixels: 4_000_000_000 }
 
-/// Reads the header of a PNG, JPEG, GIF, WebP, BMP or QOI, or a whole SVG. `.None` if it is none of those.
+/// Reads the header of a PNG, JPEG, GIF, WebP, AVIF, BMP or QOI, or a whole SVG. `.None` if it is none of those.
 pub fn read_picture(name: str, move data: Vec<u8>) -> Option<Picture> {
     let got: Option<image.Header> = try image.inspect(data, SIZE_ONLY)
     if got is .Some(head) {
@@ -55,6 +57,15 @@ pub fn read_picture(name: str, move data: Vec<u8>) -> Option<Picture> {
         }
         let (w, h): (f64, f64) = if turn >= 5 { (head.h.to_f64(), head.w.to_f64()) } else { (head.w.to_f64(), head.h.to_f64()) }
         return .Some(Picture { name: name.clone(), w, h, ratio: w / h, data: move data, jpeg, turn, tint: move notes.tint, odd: move notes.odd })
+    }
+    if is_avif(data) {
+        let .Some(head) = leech.avif.read_head(data) else { return .None }
+        let (sw, sh): (u64, u64) = head.size()
+        let (w, h): (f64, f64) = (sw.to_f64(), sh.to_f64())
+        let notes: Notes = Notes {}
+        avif_notes(head, mut notes)
+        if data[11] == 's' { notes.odd.push(MOVES.clone()) }
+        return .Some(Picture { name: name.clone(), w, h, ratio: w / h, data: move data, avif: true, tint: move notes.tint, odd: move notes.odd })
     }
     let text: Option<str> = try std.text.from_utf8(data)
     let .Some(src) = move text else { return .None }
@@ -73,10 +84,13 @@ pub fn read_picture(name: str, move data: Vec<u8>) -> Option<Picture> {
     .Some(Picture { name: name.clone(), w, h, ratio, told, art: .Some(move d), bare })
 }
 
+/// Whether bytes begin as an AVIF does: `ftyp`, then `avif` or, with frames, `avis`.
+priv fn is_avif(data: Vec<u8>) -> bool { data.len() > 16 && name_at(data, 4, "ftyp") && (name_at(data, 8, "avif") || name_at(data, 8, "avis") || (name_at(data, 8, "mif1") && leech.avif.read_head(data) is .Some(_))) }
+
 /// Whether bytes begin as a picture does.
 priv fn is_picture(data: Vec<u8>) -> bool {
     let got: Option<image.Header> = try image.inspect(data, SIZE_ONLY)
-    if got is .Some(_) { return true }
+    if got is .Some(_) || is_avif(data) { return true }
     let i: u64 = 0
     while i < data.len() && (is_space(data[i]) || data[i] is 0xEF | 0xBB | 0xBF) { i += 1 }
     i < data.len() && data[i] == '<'
@@ -281,7 +295,7 @@ priv fn unpack(one: Picture, w: f64, h: f64) -> Option<svg.Canvas> {
     for _ in 0..halvings(one, w, h) { part /= 2.0 }
     let caps: image.Caps = image.Caps.default()
     // A JPEG can be unpacked at a half, a quarter or an eighth straight away.
-    let made: Option<image.Image> = if one.jpeg && part < 1.0 { try image.jpeg_decode_with(one.data, caps, image.JpegOptions { scale: std.f64.max(1.0, part * 8.0).to_u32() }) } else { try image.decode(one.data, caps) }
+    let made: Option<image.Image> = if one.jpeg && part < 1.0 { try image.jpeg_decode_with(one.data, caps, image.JpegOptions { scale: std.f64.max(1.0, part * 8.0).to_u32() }) } else if one.avif { avif_pixels(one.data, caps.max_pixels) } else { try image.decode(one.data, caps) }
     let .Some(img) = move made else { return .None }
     let to_w: u32 = std.f64.floor(full_w * part).to_u32()
     let to_h: u32 = std.f64.floor(full_h * part).to_u32()
@@ -293,6 +307,14 @@ priv fn unpack(one: Picture, w: f64, h: f64) -> Option<svg.Canvas> {
     for i in 0..n { let c: u32 = std.bytes.load_u32_le(row, i * 4); let a: u32 = c >> 24; if a != 255 { std.bytes.store_u32_le_slice(mut row, i * 4, (dim(c, a) & 0xFFFFFF) | (a << 24)) } }
     let out: svg.Canvas = svg.Canvas { width: iw.to_u64(), height: ih.to_u64(), pixels: move px }
     .Some(if one.turn == 1 { move out } else { upright(out, one.turn) })
+}
+
+priv fn avif_pixels(data: Vec<u8>, most: u64) -> Option<image.Image> {
+    let .Some(head) = leech.avif.read_head(data) else { return .None }
+    let got: Option<leech.avif.Picture> = try leech.avif.decode(data, most)
+    let .Some(p) = move got else { return .None }
+    let leech.avif.Picture { width, height, rgba, .. } = leech.avif.upright(head, move p)
+    .Some(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move rgba })
 }
 
 priv fn upright(c: svg.Canvas, turn: u8) -> svg.Canvas {

@@ -1,0 +1,140 @@
+/// Film grain: noise that is made anew, by a few numbers that came along in the place of the noise itself.
+namespace leech.avif
+
+/// Random numbers as everybody has to make them.
+@overflow(wrap)
+priv fn random(mut r: u64, bits: u64) -> u64 {
+    let bit: u64 = (r ^ (r >> 1) ^ (r >> 3) ^ (r >> 12)) & 1
+    r = (r >> 1) | (bit << 15)
+    (r >> (16 - bits)) & ((1u64 << bits) - 1)
+}
+
+/// The noise that squares are cut out of: 82 by 73 for light, less for colour that is halved.
+@overflow(wrap)
+fn Planes.make_noise(p: Planes, k: u64, light: Vec<i32>) -> Vec<i32> {
+    let (sx, sy): (u64, u64) = if k > 0 { (p.sx, p.sy) } else { (0, 0) }
+    let (w, h): (u64, u64) = (if sx == 1 { 44 } else { 82 }, if sy == 1 { 38 } else { 73 })
+    // Colour can have noise where light has none.
+    if k == 0 && p.grain.points[0].is_empty() { return Vec.filled<i32>(w * h, 0) }
+    let packed: Option<Vec<u8>> = try std.enc.base64_decode_vec(GRAINS, .Standard)
+    let table: Vec<u8> = packed ?? []
+    let shift: i32 = (12 - p.depth.to_i64() + p.grain.less).to_i32()
+    let half: i32 = (1i32 << shift) >> 1
+    let seed: u64 = p.grain.seed ^ (match k { 0 => 0u64, 1 => 0xb524, _ => 0x49d8 })
+    let out: Vec<i32> = Vec.with_capacity<i32>(w * h)
+    for _ in 0..w * h {
+        let i: u64 = random(mut seed, 11)
+        let at: u64 = i / 2 * 3
+        let v: i32 = if i & 1 == 0 { (table[at].to_i32() << 4) | (table[at + 1] >> 4).to_i32() } else { ((table[at + 1] & 15).to_i32() << 8) | table[at + 2].to_i32() }
+        out.push(((if v > 2047 { v - 4096 } else { v }) + half) >> shift)
+    }
+    let (lag, by): (u64, i32) = (p.grain.lag, p.grain.pull_shift.to_i32())
+    let most: i32 = (128i32 << (p.depth.to_i32() - 8)) - 1
+    let pulls: Vec<i64> = p.grain.pulls[k].clone()
+    for y in 3..h { for x in 3..w - 3 {
+        let (sum, n): (i32, u64) = (0, 0)
+        for i in 0..lag + 1 { for j in 0..2 * lag + 1 {
+            if i == lag && j == lag { break }
+            sum += out[(y + i - lag) * w + x + j - lag] * pulls[n].to_i32()
+            n += 1
+        } }
+        if k > 0 && n < pulls.len() {
+            let v: i32 = 0
+            for i in 0..sy + 1 { for j in 0..sx + 1 { v += light[(((y - 3) << sy) + 3 + i) * 82 + ((x - 3) << sx) + 3 + j] } }
+            sum += ((v + (((sx + sy) & 3).to_i32())) >> (sx + sy).to_i32()) * pulls[n].to_i32()
+        }
+        out[y * w + x] = std.num.clamp(out[y * w + x] + ((sum + (1i32 << (by - 1))) >> by), -most - 1, most)
+    } }
+    out
+}
+
+/// How strong the noise is by how bright a pixel is, along straight lines between the points.
+@overflow(wrap)
+priv fn curve(points: Vec<(i64, i64)>) -> Vec<i32> {
+    let out: Vec<i32> = Vec.filled<i32>(257, points[0].1.to_i32())
+    for i in 0..points.len() - 1 {
+        let (a, b): ((i64, i64), (i64, i64)) = (points[i], points[i + 1])
+        let step: i64 = (b.1 - a.1) * ((65536 + ((b.0 - a.0) >> 1)) / (b.0 - a.0))
+        for x in 0..b.0 - a.0 { out[(a.0 + x).to_u64()] = (a.1 + ((x * step + 32768) >> 16)).to_i32() }
+    }
+    let last: (i64, i64) = points[points.len() - 1]
+    for x in last.0.to_u64()..257 { out[x] = last.1.to_i32() }
+    out
+}
+
+/// One strip of noise as high as 32 rows of light and two more, out of squares that go over into each other.
+@overflow(wrap)
+fn Planes.strip(p: Planes, k: u64, number: u64, noise: Vec<i32>) -> Vec<i32> {
+    let (sx, sy): (u64, u64) = if k > 0 { (p.sx, p.sy) } else { (0, 0) }
+    let (w, h, from): (u64, u64, u64) = ((p.width + sx) >> sx, 34u64 >> sy, if sx == 1 { 44 } else { 82 })
+    let out: Vec<i32> = Vec.filled<i32>(w * h, 0)
+    let seed: u64 = p.grain.seed ^ (((number * 37 + 178) & 255) << 8) ^ ((number * 173 + 105) & 255)
+    let x: u64 = 0
+    while x < w {
+        let v: u64 = random(mut seed, 8)
+        let left: u64 = if sx == 1 { 6 + (v >> 4) } else { 9 + (v >> 4) * 2 }
+        let top: u64 = if sy == 1 { 6 + (v & 15) } else { 9 + (v & 15) * 2 }
+        for i in 0..h { for j in 0..std.num.min(34u64 >> sx, w - x) {
+            let g: i32 = noise[(top + i) * from + left + j]
+            out[i * w + x + j] = if x > 0 && j < 2 >> sx && p.grain.overlap { p.mixed(out[i * w + x + j], g, j, sx) } else { g }
+        } }
+        x += 32u64 >> sx
+    }
+    out
+}
+
+/// Where two squares of noise meet: `i` is how far into the second one.
+@inline @overflow(wrap)
+fn Planes.mixed(p: Planes, old: i32, new: i32, i: u64, halved: u64) -> i32 {
+    let (a, b): (i32, i32) = if halved == 1 { (23, 22) } else if i == 0 { (27, 17) } else { (17, 27) }
+    let most: i32 = (128i32 << (p.depth.to_i32() - 8)) - 1
+    std.num.clamp((old * a + new * b + 16) >> 5, -most - 1, most)
+}
+
+/// Adds the grain to the picture.
+@overflow(wrap)
+fn Planes.add_grain(mut p: Planes) fails { Refused } {
+    for k in 0..3 {
+        let list: Vec<(i64, i64)> = p.grain.points[k].clone()
+        if list.len() > (if k == 0 { 14 } else { 10 }) { fail Refused { why: "its film grain is damaged" } }
+        for i in 1..std.num.max(list.len(), 1u64) { if list[i].0 <= list[i - 1].0 { fail Refused { why: "its film grain is damaged" } } }
+    }
+    let light: Vec<i32> = p.make_noise(0, [])
+    let more: i32 = p.depth.to_i32() - 8
+    // Colour first, as it goes by the light without its noise.
+    for turn in 0..(if p.mono { 1u64 } else { 3 }) {
+        let k: u64 = if p.mono { 0 } else { (turn + 1) % 3 }
+        let by_light: bool = k > 0 && p.grain.by_light
+        let points: Vec<(i64, i64)> = p.grain.points[if by_light { 0 } else { k }].clone()
+        if points.is_empty() { continue }
+        let (sx, sy): (u64, u64) = if k > 0 { (p.sx, p.sy) } else { (0, 0) }
+        let (w, h): (u64, u64) = ((p.width + sx) >> sx, (p.height + sy) >> sy)
+        let noise: Vec<i32> = if k == 0 { light.clone() } else { p.make_noise(k, light) }
+        let strong: Vec<i32> = curve(points)
+        let shift: i32 = p.grain.shift.to_i32()
+        let (low, high): (i32, i32) = if !p.grain.limited { (0, (256i32 << more) - 1) } else { (16i32 << more, (if k == 0 || p.colour.matrix == 0 { 235i32 } else { 240 }) << more) }
+        let (own, other, offset): (i32, i32, i32) = (p.grain.mult[k].to_i32() - 128, p.grain.light_mult[k].to_i32() - 128, (p.grain.offset[k].to_i32() - 256) << more)
+        let (last, now): (Vec<i32>, Vec<i32>) = ([], [])
+        let rows: u64 = 32u64 >> sy
+        for y in 0..h {
+            let i: u64 = y % rows
+            if i == 0 { last = now; now = p.strip(k, y / rows, noise) }
+            let (at, over): (u64, u64) = (p.base[k] + y * p.wide[k], (y << sy) * p.wide[0])
+            for x in 0..w {
+                let g: i32 = now[i * w + x]
+                if i < 2 >> sy && y >= rows && p.grain.overlap { g = p.mixed(last[(i + rows) * w + x], g, i, sy) }
+                let v: i32 = p.px[at + x].to_i32()
+                let by: i32 = v
+                if k > 0 {
+                    let a: u64 = over + (x << sx)
+                    by = if sx == 1 { (p.px[a].to_i32() + p.px[over + std.num.min((x << 1) + 1, p.width - 1)].to_i32() + 1) >> 1 } else { p.px[a].to_i32() }
+                    if !by_light { by = std.num.clamp(((by * other + v * own) >> 6) + offset, 0, (256i32 << more) - 1) }
+                }
+                let j: u64 = (by >> more).to_u64()
+                let s: i32 = strong[j]
+                if more > 0 && j < 255 { s += ((strong[j + 1] - s) * (by & ((1i32 << more) - 1)) + ((1i32 << more) >> 1)) >> more }
+                p.px[at + x] = std.num.clamp(v + ((s * g + ((1i32 << shift) >> 1)) >> shift), low, high).to_u16()
+            }
+        }
+    }
+}
