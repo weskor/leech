@@ -34,7 +34,7 @@ function makeTrust() {
   }
   const is = (x, K) => typeof x === 'object' && x !== null && x instanceof K && !!x[OF];
   // `eval` runs a text only, and these stand for one.
-  const old = G.eval; define(G, 'eval', { value: { eval(x) { return old(is(x, C.TrustedScript) ? x[OF].s : x); } }.eval, writable: true, configurable: true });
+  const old = G.eval; define(G, 'eval', { value: { eval(x) { return old(is(x, C.TrustedScript) ? x[OF].s : x); } }.eval, writable: true, configurable: true }); n.standsForEval(G.eval);
   for (const K of [...Object.values(C), TrustedTypePolicy, TrustedTypePolicyFactory]) tagged(listed(K));
   return { ...C, TrustedTypePolicy, TrustedTypePolicyFactory, it: some(TrustedTypePolicyFactory, {}) };
 }

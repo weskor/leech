@@ -15,6 +15,7 @@ pub enum Do {
     Check, CheckThis, CheckNew,
     NewHole, NewCell, BoxUp, FreshCell,
     /// a: name, b: where it was found the last time.
+    /// For `DefineGlobal` b is 1 for a function, and 2 more from an `eval`, whose names can be deleted.
     Global, GlobalMaybe, SetGlobal, DefineGlobal, DefineLet, InitLet,
     This, Target, Callee,
     /// a: where to.
@@ -27,6 +28,8 @@ pub enum Do {
     IfOther,
     /// [o] -> [v], [o f] or [], and go to b when the object of a `with` has the name in a: read, call or give it the value under it. Else [o] -> [].
     WithGet, WithCall, WithSet, WithDelete, WithObject,
+    /// [f this args.. shell] -> [v], and go to b when `f` is `eval` and is given a text. Else [shell] -> []. a: how many arguments, c: the place in `Program.evals`, and one more.
+    Eval,
     // Properties. a: name, b: where it was found the last time.
     Get, GetKeep, Set, GetAt, GetAtKeep, SetAt, Method, MethodAt, Delete, DeleteAt,
     /// [this key] -> [v], [this key v] -> [v]
@@ -143,6 +146,7 @@ pub struct Program {
     pub found: Vec<Found> = [],
     pub sources: Vec<Source> = [],
     shared: Vec<Shared> = [],
+    evals: Vec<EvalSite> = [],
     shown: u32 = NOTHING,
     shown_text: str = "",
     /// How many steps may be open before `shut_again` shuts them, and how many of those that are were open before.
@@ -171,6 +175,12 @@ pub struct Site { pub texts: Vec<Val>, made: Vec<(u16, Val)> = [] }
 @derive(Copy)
 struct Shared { source: u32, code: u32, size: u64, by: u64 }
 
+/// Where an `eval` stands that is called by its name: its text sees the variables around it. `scopes` goes from the inside out. The cells of those
+/// variables are held by a function that is made for the call and that nobody calls, the `shell`; the numbers are places in that.
+struct EvalSite { strict: bool, flag: u32 = 0, in_function: bool = false, cells: u32 = 0, scopes: Vec<SeenScope> = [] }
+/// `object`: the cell with the object of a `with`, or, when it `holds`, with what `eval` declared by `var` in that function, once there is such a thing.
+struct SeenScope { names: Vec<(str, Way, u32)> = [], object: u32 = NOTHING, holds: bool = false }
+
 /// What a module takes from others and gives to them.
 pub struct Links {
     /// Names of files, in order.
@@ -185,6 +195,8 @@ pub struct Links {
     pub vars: Vec<u32> = [],
     /// Code that makes the functions of the module, which others may call before it runs.
     pub first: u32 = NOTHING,
+    /// What the text of an `eval` declares by `var` that the function around it does not have yet.
+    pub fresh: Vec<str> = [],
 }
 
 /// How a name came to be.
@@ -215,7 +227,9 @@ struct Scope { above: u32, func: u32, names: Map<u32, u32> = Map.new(),
     marks: u64 = 0,
     list: Vec<u32> = [], is_switch: bool = false, is_class: bool = false,
     /// The scope of a `with`: the name that holds its object.
-    object: u32 = NOTHING }
+    object: u32 = NOTHING,
+    /// That object is not of a `with`, but has what an `eval` in this function declares.
+    holds: bool = false }
 
 /// A function while it is worked on.
 struct Work {
@@ -267,6 +281,10 @@ pub struct Maker {
     value: u32 = NOTHING,
     /// There is a `with` somewhere.
     withs: bool = false,
+    /// This is the text of an `eval`.
+    evals: bool = false,
+    /// Code that is written as a part of a function, where `new.target` has a meaning.
+    has_target: bool = false,
 }
 
 // ── the first time through: what every name means ──────────────────────────────────────────
@@ -356,6 +374,7 @@ fn Maker.uses_own(mut m: Maker, scope: u32, word: u32) {
     loop {
         let f: u32 = m.scopes[at.to_u64()].func
         if word == W_ARGUMENTS && m.look(at, word) != NOTHING { let id: u32 = m.look(at, word); if m.names[id.to_u64()].way != .Hidden { m.uses(scope, word); return } }
+        if f == 0 && m.evals && m.look(at, word) != NOTHING { m.uses(scope, word); return }
         if m.works[f.to_u64()].flag & ARROW == 0 {
             let home: u32 = m.works[f.to_u64()].scope
             m.declare(home, word, .Hidden, 0)
@@ -544,6 +563,7 @@ fn Maker.walk_in(mut m: Maker, id: u32, scope: u32) {
         .Call => {
             if m.leaves[a.to_u64()].op == .Super { m.uses_own(scope, W_FUNC); m.uses_this(scope); m.uses_own(scope, W_TARGET); m.may_super(scope, true, line) } else { m.walk(a, scope) }
             for kid_k in m.first_kid(i)..m.past_kids(i) { let k: u32 = m.kids[kid_k]; m.walk(k, scope) }
+            if m.is_eval(id) { m.sees_all(scope) }
         },
         .ExportList => { for kid_k in m.first_kid(i)..m.past_kids(i) { let k: u32 = m.kids[kid_k]; let name: u32 = m.leaves[k.to_u64()].name; m.gives(scope, name, m.leaves[k.to_u64()].b, line) } },
         .ExportDecl => {
@@ -586,6 +606,45 @@ fn Maker.walk_in(mut m: Maker, id: u32, scope: u32) {
 }
 
 /// A statement that is no block: `if (a) function f() {}` gets one of its own.
+/// `eval(..)`, called by its name.
+fn Maker.is_eval(m: Maker, id: u32) -> bool {
+    let (a, i): (u64, u64) = (m.leaves[id.to_u64()].a.to_u64(), id.to_u64())
+    m.leaves[a].op == .Name && m.leaves[a].name == W_EVAL && m.leaves[i].flag.to_u32() & 1 == 0 && m.leaves[i].from != 0
+}
+
+/// The nearest function that is no arrow function.
+fn Maker.home_of(m: Maker, scope: u32) -> u64 {
+    let at: u32 = m.scopes[scope.to_u64()].func
+    while m.works[at.to_u64()].flag & ARROW != 0 { at = m.works[at.to_u64()].above }
+    at.to_u64()
+}
+
+/// An `eval` in `scope` can ask for everything that is seen from there, so all of it stays where others can reach it.
+@inline(never)
+fn Maker.sees_all(mut m: Maker, scope: u32) {
+    let home: u64 = m.home_of(scope)
+    let flag: u32 = m.works[home].flag
+    m.uses_this(scope)
+    m.uses_own(scope, W_TARGET)
+    if home != 0 && flag & (SHORT | METHOD) != SHORT | METHOD { m.uses_arguments(scope) }
+    if flag & METHOD != 0 { m.uses_own(scope, W_FUNC) }
+    let f: u64 = m.scopes[scope.to_u64()].func.to_u64()
+    if f != 0 && m.works[f].flag & STRICT == 0 {
+        let s: u32 = m.works[f].scope
+        if m.scopes[s.to_u64()].object == NOTHING {
+            m.declare(s, W_VARS, .Hidden, 0)
+            m.scopes[s.to_u64()].object = m.look(s, W_VARS)
+            m.scopes[s.to_u64()].holds = true
+            m.withs = true
+        }
+    }
+    let at: u32 = scope
+    while at != NOTHING {
+        for id in m.scopes[at.to_u64()].list.clone() { if !m.names[id.to_u64()].shared { m.names[id.to_u64()].boxed = true; m.names[id.to_u64()].early = true } }
+        at = m.scopes[at.to_u64()].above
+    }
+}
+
 fn Maker.walk_body(mut m: Maker, id: u32, scope: u32) {
     let at: u32 = id
     while m.leaves[at.to_u64()].op == .Label { at = m.leaves[at.to_u64()].a }
@@ -630,10 +689,9 @@ fn Maker.uses_hash(mut m: Maker, scope: u32, word: u32, line: u32) {
 
 /// `super` is for methods, `super()` for the constructor of a class with `extends`.
 fn Maker.may_super(mut m: Maker, scope: u32, call: bool, line: u32) {
-    let at: u32 = m.scopes[scope.to_u64()].func
-    while m.works[at.to_u64()].flag & ARROW != 0 { at = m.scopes[m.scopes[m.works[at.to_u64()].scope.to_u64()].above.to_u64()].func }
-    let flag: u32 = m.works[at.to_u64()].flag
-    if at == 0 || (if call { flag & DERIVED == 0 } else { flag & METHOD == 0 }) { m.wrong(line, if call { "`super()` outside the constructor of a class with `extends`" } else { "`super` outside a method" }) }
+    let at: u64 = m.home_of(scope)
+    let flag: u32 = m.works[at].flag
+    if (at == 0 && !m.evals) || (if call { flag & DERIVED == 0 } else { flag & METHOD == 0 }) { m.wrong(line, if call { "`super()` outside the constructor of a class with `extends`" } else { "`super` outside a method" }) }
 }
 
 /// The parts of a pattern that are worked out: standing values, computed names, and names it writes to.

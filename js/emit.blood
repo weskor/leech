@@ -2,19 +2,126 @@ namespace leech.js
 
 // The second time through: the code itself.
 
+/// `eval` is `NOTHING` for a script or module, the place in `Program.evals` for an `eval` that sees what is around it, and `FAR_EVAL` for one that does not.
 /// Turns a tree into code that can be run. Answers with the number of the code for the whole source.
-pub fn make_code(mut p: Program, mut h: Heap, move read: Parser, root: u32, source: u32, module: bool, mut links: Links, mut why: str, mut why_line: u32) -> u32 {
+pub fn make_code(mut p: Program, mut h: Heap, move read: Parser, root: u32, source: u32, module: bool, eval: u32, mut links: Links, mut why: str, mut why_line: u32) -> u32 {
     let m: Maker = Maker { leaves: std.mem.take(mut read.leaves), kids: std.mem.take(mut read.kids), units: std.mem.take(mut read.units), words: std.mem.replace(mut read.words, Words {}), source, module }
     m.scopes.push(Scope { above: NOTHING, func: 0 })
     m.works.push(Work { flag: (if module { ASYNC } else { 0 }) | m.leaves[root.to_u64()].flag.to_u32(), leaf: root })
     let list: Vec<u32> = m.kids_of(root.to_u64())
-    for k in list { m.hoist(k, 0) }
-    m.declare_list(list, 0, true)
-    for k in list { m.walk(k, 0) }
-    let out: u32 = if m.why == "" { m.write_script(mut p, mut h, list) } else { 0 }
+    let own: u32 = 0
+    if eval == NOTHING {
+        for k in list { m.hoist(k, 0) }
+        m.declare_list(list, 0, true)
+        for k in list { m.walk(k, 0) }
+    } else { own = m.settle_eval(p, eval, list) }
+    let out: u32 = if m.why == "" { m.write_script(mut p, mut h, list, own) } else { 0 }
     if m.why != "" { why = m.why.clone(); why_line = m.why_line; return 0 }
     links = std.mem.replace(mut m.links, Links {})
     out
+}
+
+/// An `eval` that is called by another name, or as a method: it sees only what is global.
+pub const FAR_EVAL: u32 = NOTHING - 1
+
+/// Goes through the text of an `eval`, with the scopes around it laid out again in front of it. What it declares by `let` and `const` is its own; what
+/// it declares by `var` belongs to the function around it, or to all scripts, but in strict code to itself. Answers with its own scope.
+fn Maker.settle_eval(mut m: Maker, p: Program, eval: u32, list: [u32]) -> u32 {
+    m.evals = true
+    let (inner, vars, outer): (u32, u32, u32) = (0, 0, NOTHING)
+    let strict: bool = m.works[0].flag & STRICT != 0
+    if eval != FAR_EVAL {
+        let site: view EvalSite = p.evals[eval.to_u64()]
+        m.works[0].flag |= site.flag
+        m.has_target = site.in_function
+        m.works[0].cells = Vec.filled<u32>(site.cells.to_u64(), 0)
+        for j in 0..site.scopes.len() {
+            let one: view SeenScope = site.scopes[site.scopes.len() - 1 - j]
+            m.scopes.push(Scope { above: inner, func: 0 })
+            inner = (m.scopes.len() - 1).to_u32()
+            for k in 0..one.names.len() { let word: str = one.names[k].0.clone(); let w: u32 = m.words.of(word); let _ = m.lay_out(inner, w, one.names[k].1, one.names[k].2) }
+            if one.object != NOTHING {
+                let k: u32 = m.lay_out(inner, if one.holds { W_VARS } else { W_WITH }, .Hidden, one.object)
+                m.scopes[inner.to_u64()].object = k
+                m.scopes[inner.to_u64()].holds = one.holds
+                m.withs = true
+                if one.holds { outer = inner }
+            }
+        }
+    }
+    let around: u32 = inner
+    m.scopes.push(Scope { above: around, func: 0 })
+    let own: u32 = (m.scopes.len() - 1).to_u32()
+    // Those of a function are only gathered here, in a scope that nothing sees.
+    if strict { vars = own } else if outer != NOTHING { m.scopes.push(Scope { above: NOTHING, func: 0 }); vars = (m.scopes.len() - 1).to_u32() }
+    m.works[0].scope = vars
+    for k in list { m.hoist(k, vars) }
+    let (functions, others): (Vec<u32>, Vec<u32>) = ([], [])
+    for k in list { let at: u32 = k; while m.leaves[at.to_u64()].op == .Label { at = m.leaves[at.to_u64()].a }; if m.leaves[at.to_u64()].op == .FuncDecl { functions.push(k) } else { others.push(k) } }
+    m.declare_list(functions, vars, true)
+    m.declare_list(others, own, true)
+    for k in list { m.walk(k, own) }
+    if strict { return own }
+    for id in m.scopes[vars.to_u64()].list.clone() {
+        let (word, way): (u32, Way) = (m.names[id.to_u64()].word, m.names[id.to_u64()].way)
+        if way == .Hidden { continue }
+        if m.scopes[own.to_u64()].names.contains(word) { m.twice(1, word) }
+        let at: u32 = around
+        let known: bool = false
+        while at != 0 {
+            let old: u32 = m.scopes[at.to_u64()].names.get(word) ?? NOTHING
+            if old != NOTHING { known = true; if m.names[old.to_u64()].way is .Let | .Const | .Class { m.twice(1, word) } }
+            if known || at == outer { break }
+            at = m.scopes[at.to_u64()].above
+        }
+        if outer != NOTHING && !known { m.links.fresh.push(m.words.list[word.to_u64()].clone()) }
+    }
+    own
+}
+
+/// A variable of the code around an `eval`, which is there already.
+fn Maker.lay_out(mut m: Maker, scope: u32, word: u32, way: Way, cell: u32) -> u32 {
+    m.names.push(Name { word, way, func: 0, place: cell, boxed: true, early: true, outside: true })
+    let id: u32 = (m.names.len() - 1).to_u32()
+    m.scopes[scope.to_u64()].names.insert(word, id)
+    m.scopes[scope.to_u64()].marks |= 1 << (word & 63).to_u64()
+    m.scopes[scope.to_u64()].list.push(id)
+    m.works[0].cells[cell.to_u64()] = id
+    id
+}
+
+/// Before the call of an `eval`: the function that holds on to all that is seen from here, and the step that asks whether it is really that one.
+@inline(never)
+fn Maker.eval_step(mut m: Maker, mut p: Program, mut h: Heap, id: u32, many: u32) -> u64 {
+    let home: u64 = m.home_of(m.scope)
+    let site: EvalSite = EvalSite { strict: m.strict() == 1, flag: m.works[home].flag & (METHOD | DERIVED | MAKER | SHORT), in_function: home != 0 || m.has_target }
+    let (now, landed): (u64, u64) = (m.now, m.landed)
+    let shell: u64 = m.works.len()
+    m.works.push(Work { above: now.to_u32(), leaf: id, flag: STRICT | ARROW, scope: m.scope })
+    let at: u32 = m.scope
+    while at != NOTHING {
+        let one: SeenScope = SeenScope { holds: m.scopes[at.to_u64()].holds }
+        for n in m.scopes[at.to_u64()].list.clone() {
+            if m.names[n.to_u64()].shared || !m.names[n.to_u64()].boxed { continue }
+            let cell: u32 = m.cell_of(shell, n)
+            if n == m.scopes[at.to_u64()].object { one.object = cell } else { one.names.push((m.words.list[m.names[n.to_u64()].word.to_u64()].clone(), m.names[n.to_u64()].way, cell)) }
+        }
+        if one.names.len() > 0 || one.object != NOTHING { site.scopes.push(move one) }
+        at = m.scopes[at.to_u64()].above
+    }
+    site.cells = m.works[shell].cells.len().to_u32()
+    m.now = shell
+    m.landed = 0
+    m.do(.Undef)
+    m.do(.Return)
+    let made: u32 = m.done(mut p)
+    m.now = now
+    m.landed = landed
+    let _ = m.put(.Closure, made, SPOT)
+    p.evals.push(move site)
+    let step: u64 = m.put(.Eval, many, 0)
+    m.works[m.now].code[step].c = p.evals.len().to_u32()
+    step
 }
 
 fn Maker.put(mut m: Maker, does: Do, a: u32, b: u32) -> u64 {
@@ -255,7 +362,7 @@ fn Maker.enter(mut m: Maker, mut p: Program, mut h: Heap, scope: u32) -> u32 {
         let i: u64 = id.to_u64()
         if m.names[i].shared {
             let key: u32 = m.key(mut h, m.names[i].word)
-            match m.names[i].way { .Let | .Class => { let _ = m.put(.DefineLet, key, 0) }, .Const => { let _ = m.put(.DefineLet, key, 1) }, .Hidden => {}, _ => { let _ = m.put(.DefineGlobal, key, if m.names[i].way == .Func { 1 } else { 0 }) } }
+            match m.names[i].way { .Let | .Class => { let _ = m.put(.DefineLet, key, 0) }, .Const => { let _ = m.put(.DefineLet, key, 1) }, .Hidden => {}, _ => { let _ = m.put(.DefineGlobal, key, (if m.names[i].way == .Func { 1 } else { 0 }) | (if m.evals { 2 } else { 0 })) } }
             continue
         }
         if m.names[i].outside { continue }
@@ -284,12 +391,14 @@ fn Maker.functions(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) {
         if name == 0 { name = W_GIVEN }
         m.function(mut p, mut h, at, if name == W_GIVEN { W_DEFAULT } else { 0 })
         let k: u32 = m.look(m.scope, name)
+        // One that an `eval` gives to the function around it.
+        if k == NOTHING { m.write(mut p, mut h, at, true); continue }
         m.store(mut p, mut h, k, true)
         m.names[k.to_u64()].done = true
     }
 }
 
-fn Maker.write_script(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) -> u32 {
+fn Maker.write_script(mut m: Maker, mut p: Program, mut h: Heap, list: [u32], own: u32) -> u32 {
     m.now = 0
     m.line = 1
     // What a module gives and takes are cells that are there before it runs.
@@ -315,7 +424,8 @@ fn Maker.write_script(mut m: Maker, mut p: Program, mut h: Heap, list: [u32]) ->
         m.works[0].lines = []
     }
     let _ = m.enter(mut p, mut h, 0)
-    m.hidden(0)
+    if own != 0 { let _ = m.enter(mut p, mut h, own) }
+    m.hidden(m.works[0].scope)
     if !m.module { m.functions(mut p, mut h, list) }
     // The value of the last statement is that of the script.
     let last: u32 = if list.len > 0 && !m.module { list[list.len - 1] } else { 0 }
@@ -366,7 +476,7 @@ fn Maker.done(mut m: Maker, mut p: Program) -> u32 {
     let start: u32 = shut(mut p, m.source, m.works[w].code, m.works[w].lines)
     let (from, upto): (u32, u32) = keep_cells(mut p, cells)
     p.codes.push(Code {
-        shut: start, takes, length, places: m.works[w].most, flag: m.works[w].flag, name: m.works[w].name, cells: from, cells_to: upto,
+        shut: start, takes, length, places: m.works[w].most, flag: if w == 0 && m.evals { m.works[w].flag & STRICT } else { m.works[w].flag }, name: m.works[w].name, cells: from, cells_to: upto,
         source: m.source, text_from: m.leaves[leaf].b, text_to: m.leaves[leaf].c, all_args: m.works[w].all_args,
     })
     m.works[w].code = []
@@ -527,7 +637,7 @@ fn Maker.body(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
     let old: u32 = m.scope
     m.function(mut p, mut h, at, 0)
     let k: u32 = m.look(old, m.leaves[at.to_u64()].name)
-    if k != NOTHING { m.store(mut p, mut h, k, false) } else { let key: u32 = m.key(mut h, m.leaves[at.to_u64()].name); m.write_global(mut p, key, 0) }
+    if k != NOTHING { m.store(mut p, mut h, k, false) } else { m.write(mut p, mut h, at, false) }
     m.leave(old, used)
 }
 
@@ -626,6 +736,13 @@ fn Maker.statement(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
                 let above: u32 = m.scopes[m.scope.to_u64()].above
                 let there: u32 = m.look(above, m.leaves[i].name)
                 if inner != NOTHING && there != NOTHING && there != inner && m.names[there.to_u64()].func == m.names[inner.to_u64()].func && m.names[there.to_u64()].way is .Var | .Func { m.load(mut p, mut h, inner); m.store(mut p, mut h, there, false) }
+                if inner != NOTHING && there == NOTHING && m.evals && m.names[inner.to_u64()].func == 0 && m.leaves[i].flag.to_u32() & (STRICT | ASYNC | GENERATOR) == 0 {
+                    m.load(mut p, mut h, inner)
+                    let held: u32 = m.scope
+                    m.scope = above
+                    m.write(mut p, mut h, id, false)
+                    m.scope = held
+                }
             }
         },
         .ClassDecl => { m.class(mut p, mut h, id, 0); let k: u32 = m.look(m.scope, m.leaves[i].name); m.store(mut p, mut h, k, true); m.settle(k) },
@@ -1198,7 +1315,7 @@ fn Maker.write(mut m: Maker, mut p: Program, mut h: Heap, id: u32, first: bool) 
 fn Maker.through_withs(mut m: Maker, mut h: Heap, id: u32, does: Do) -> Vec<u64> {
     let outs: Vec<u64> = []
     if !m.withs { return outs }
-    for w in m.between(m.scope, m.leaves[id.to_u64()].name) { m.quiet_load(w); let key: u32 = m.key(mut h, m.leaves[id.to_u64()].name); outs.push(m.put(does, key, 0)) }
+    for w in m.between(m.scope, m.leaves[id.to_u64()].name) { m.quiet_load(w); let key: u32 = m.key(mut h, m.leaves[id.to_u64()].name); let at: u64 = m.put(does, key, 0); if does == .WithCall && m.names[w.to_u64()].word == W_VARS { m.works[m.now].code[at].c = 1 }; outs.push(at) }
     outs
 }
 
@@ -1520,7 +1637,7 @@ fn Maker.write_name(mut m: Maker, mut p: Program, mut h: Heap, a: u32) {
 /// A step for `super.x`. It says in which cell an arrow function has the method around it, counted from 1.
 fn Maker.above(mut m: Maker, does: Do) {
     let id: u32 = m.look(m.scope, W_FUNC)
-    let k: u32 = if id != NOTHING && m.names[id.to_u64()].func != m.now.to_u32() { m.cell_of(m.now, id) + 1 } else { 0 }
+    let k: u32 = if id != NOTHING && (m.names[id.to_u64()].func != m.now.to_u32() || m.names[id.to_u64()].outside) { m.cell_of(m.now, id) + 1 } else { 0 }
     m.do_a(does, k)
 }
 
@@ -1661,7 +1778,9 @@ fn Maker.chain(mut m: Maker, mut p: Program, mut h: Heap, id: u32, mut outs: Vec
         if maybe { m.do(.Swap); let go: u64 = m.leap(.ChainJump); m.do(.Swap); let on: u64 = m.leap(.Jump); m.land(go); m.do(.Swap); m.do(.Pop); outs.push(m.leap(.Jump)); m.land(on) }
         if all { m.array(mut p, mut h, list) } else { for k in list { m.expr(mut p, mut h, k) } }
         m.line = line
+        let step: u64 = if !all && m.is_eval(id) { m.eval_step(mut p, mut h, id, list.len().to_u32()) } else { 0 }
         m.do_a(if all { .CallAll } else { .Call }, list.len().to_u32())
+        if step != 0 { m.land_b(step) }
         return
     }
     if m.leaves[a.to_u64()].op == .Super { m.super_key(mut p, mut h, id); m.above(.GetSuper); return }
@@ -1677,7 +1796,7 @@ fn Maker.chain(mut m: Maker, mut p: Program, mut h: Heap, id: u32, mut outs: Vec
 
 fn Maker.quiet_load(mut m: Maker, name: u32) {
     let i: u64 = name.to_u64()
-    if m.names[i].func == m.now.to_u32() { m.do_a(if m.names[i].boxed { .LoadIn } else { .Load }, m.names[i].place) } else { let k: u32 = m.cell_of(m.now, name); m.do_a(.LoadOut, k) }
+    if m.names[i].func == m.now.to_u32() && !m.names[i].outside { m.do_a(if m.names[i].boxed { .LoadIn } else { .Load }, m.names[i].place) } else { let k: u32 = m.cell_of(m.now, name); m.do_a(.LoadOut, k) }
 }
 
 /// What is called, and the `this` it is called with, both on the stack.
