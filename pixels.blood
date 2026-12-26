@@ -39,18 +39,45 @@ priv fn px_put(mut c: svg.Canvas, x: u64, y: u64, v: u32) { let at: u64 = (y * c
 
 priv fn wipe(mut c: svg.Canvas, a: Area) { for y in a.y0..a.y1 { let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4); for i in 0..row.len { row[i] = 0 } } }
 
-priv fn copy_area(mut to: svg.Canvas, from: svg.Canvas, a: Area) { for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut to, x, y, px_at(from, x, y)) } } }
+priv fn copy_area(mut to: svg.Canvas, from: svg.Canvas, a: Area) {
+    if no_area(a) { return }
+    let n: u64 = (a.x1 - a.x0) * 4
+    for y in a.y0..a.y1 { to.pixels.copy_from_slice((y * to.width + a.x0) * 4, from.pixels, (y * from.width + a.x0) * 4, n) }
+}
+
+/// The alpha of two pixels next to each other.
+priv const TWO_ALPHAS: u64 = 0xFF000000FF000000
 
 /// Keeps what `mask` covers, in its alpha.
-priv fn keep_masked(mut c: svg.Canvas, mask: svg.Canvas, a: Area) { for y in a.y0..a.y1 { for x in a.x0..a.x1 { let v: u32 = px_at(c, x, y); if v != 0 { px_put(mut c, x, y, dim(v, px_at(mask, x, y) >> 24)) } } } }
+priv fn keep_masked(mut c: svg.Canvas, mask: svg.Canvas, a: Area) {
+    for y in a.y0..a.y1 {
+        let cover: view [u8] = mask.pixels[(y * mask.width + a.x0) * 4..(y * mask.width + a.x1) * 4]
+        let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4)
+        let at: u64 = 0
+        while at < cover.len {
+            // Most is covered whole, or empty.
+            if at + 8 <= cover.len && (std.bytes.load_u64_le(cover, at) & TWO_ALPHAS == TWO_ALPHAS || std.bytes.load_u64_le(row, at) == 0) { at += 8; continue }
+            let v: u32 = std.bytes.load_u32_le(row, at)
+            if v != 0 { std.bytes.store_u32_le_slice(mut row, at, dim(v, std.bytes.load_u32_le(cover, at) >> 24)) }
+            at += 4
+        }
+    }
+}
 
 /// Puts `old` back wherever `mask` does not cover.
 priv fn restore_outside(mut c: svg.Canvas, old: svg.Canvas, mask: svg.Canvas, a: Area) {
-    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
-        let m: u32 = px_at(mask, x, y) >> 24
-        if m == 255 { continue }
-        px_put(mut c, x, y, if m == 0 { px_at(old, x, y) } else { dim(px_at(c, x, y), m) + dim(px_at(old, x, y), 255 - m) })
-    } }
+    for y in a.y0..a.y1 {
+        let cover: view [u8] = mask.pixels[(y * mask.width + a.x0) * 4..(y * mask.width + a.x1) * 4]
+        let was: view [u8] = old.pixels[(y * old.width + a.x0) * 4..(y * old.width + a.x1) * 4]
+        let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4)
+        let at: u64 = 0
+        while at < cover.len {
+            if at + 8 <= cover.len && std.bytes.load_u64_le(cover, at) & TWO_ALPHAS == TWO_ALPHAS { at += 8; continue }
+            let m: u32 = std.bytes.load_u32_le(cover, at) >> 24
+            if m != 255 { let v: u32 = std.bytes.load_u32_le(was, at); std.bytes.store_u32_le_slice(mut row, at, if m == 0 { v } else { dim(std.bytes.load_u32_le(row, at), m) + dim(v, 255 - m) }) }
+            at += 4
+        }
+    }
 }
 
 // ── gradients ───────────────────────────────────────────────────────────────────────────────
@@ -151,10 +178,9 @@ priv fn ramp_for(g: Gradient, x: f64, y: f64, w: f64, h: f64) -> Ramp {
     Ramp { kind: g.kind.clone(), repeat: g.repeat, at: spots, colors, x, y, w: std.f64.max(w, 1e-6), h: std.f64.max(h, 1e-6), cx, cy, dx, dy }
 }
 
-fn Ramp.color(r: Ramp, px: f64, py: f64) -> u32 {
-    let x: f64 = if px < r.x || px > r.x + r.w { r.x + std.f64.rem_euclid(px - r.x, r.w) } else { px }
-    let y: f64 = if py < r.y || py > r.y + r.h { r.y + std.f64.rem_euclid(py - r.y, r.h) } else { py }
-    let t: f64 = if r.kind == "linear" { (x - r.cx) * r.dx + (y - r.cy) * r.dy + 0.5 } else if r.kind == "radial" { std.f64.hypot((x - r.cx) * r.dx, (y - r.cy) * r.dy) } else { std.f64.rem_euclid(std.f64.atan2(x - r.cx, r.cy - y) / std.f64.TAU - r.dx, 1.0) }
+/// The colour at a place in the box. `near` is the pair of stops that the last one was between, as the next is mostly there too.
+priv fn Ramp.color(r: Ramp, kind: u8, x: f64, y: f64, mut near: u64) -> u32 {
+    let t: f64 = if kind == 0 { (x - r.cx) * r.dx + (y - r.cy) * r.dy + 0.5 } else if kind == 1 { std.f64.hypot((x - r.cx) * r.dx, (y - r.cy) * r.dy) } else { std.f64.rem_euclid(std.f64.atan2(x - r.cx, r.cy - y) / std.f64.TAU - r.dx, 1.0) }
     let n: u64 = r.at.len()
     if n < 2 { return 0 }
     let from: f64 = r.at[0]
@@ -162,24 +188,71 @@ fn Ramp.color(r: Ramp, px: f64, py: f64) -> u32 {
     if r.repeat && to > from { t = from + std.f64.rem_euclid(t - from, to - from) }
     if t >= to { return r.colors[r.colors.len() - 1] }
     if t <= from { return r.colors[0] }
-    let i: u64 = 0
-    while t >= r.at[i + 1] { i += 1 }
-    let k: u64 = ((t - r.at[i]) / (r.at[i + 1] - r.at[i]) * STEPS.to_f64() + 0.5).to_u64()
-    r.colors[i * (STEPS + 1) + std.num.min(k, STEPS)]
+    while near > 0 && t < r.at[near] { near -= 1 }
+    while t >= r.at[near + 1] { near += 1 }
+    let k: u64 = ((t - r.at[near]) / (r.at[near + 1] - r.at[near]) * STEPS.to_f64() + 0.5).to_u64()
+    r.colors[near * (STEPS + 1) + std.num.min(k, STEPS)]
 }
+
+/// How far into its own tile a place is, that is so far from the first. Most are in that one.
+@inline
+priv fn in_step(far: f64, step: f64) -> f64 { if step <= 0.0 || (far >= 0.0 && far < step) { far } else { std.f64.rem_euclid(far, step) } }
 
 /// Draws a gradient where `mask` covers; `back` leads from the canvas to where the gradient's box is. `step` is how far
 /// it is to the next one, across and down, or 0 for a single one.
 priv fn pour(mut c: svg.Canvas, mask: svg.Canvas, a: Area, r: Ramp, step: [f64; 2], back: svg.Transform) {
-    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
-        let m: u32 = px_at(mask, x, y) >> 24
-        if m == 0 { continue }
-        let at: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-        let u: f64 = if step[0] > 0.0 { std.f64.rem_euclid(at.x - r.x, step[0]) } else { at.x - r.x }
-        let v: f64 = if step[1] > 0.0 { std.f64.rem_euclid(at.y - r.y, step[1]) } else { at.y - r.y }
-        if u < 0.0 || u >= r.w || v < 0.0 || v >= r.h { continue }
-        px_put(mut c, x, y, over(px_at(c, x, y), dim(r.color(r.x + u, r.y + v), m)))
-    } }
+    if r.kind == "linear" && !r.repeat && r.at.len() > 1 && back.b == 0.0 && back.c == 0.0 { pour_straight(mut c, mask, a, r, step, back) } else { pour_any(mut c, mask, a, r, step, back) }
+}
+priv fn pour_any(mut c: svg.Canvas, mask: svg.Canvas, a: Area, r: Ramp, step: [f64; 2], back: svg.Transform) {
+    let kind: u8 = if r.kind == "linear" { 0 } else if r.kind == "radial" { 1 } else { 2 }
+    let near: u64 = 0
+    for y in a.y0..a.y1 {
+        for x in a.x0..a.x1 {
+            let m: u32 = px_at(mask, x, y) >> 24
+            if m == 0 { continue }
+            let at: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let u: f64 = in_step(at.x - r.x, step[0])
+            let v: f64 = in_step(at.y - r.y, step[1])
+            if u < 0.0 || u >= r.w || v < 0.0 || v >= r.h { continue }
+            px_put(mut c, x, y, over(px_at(c, x, y), dim(r.color(kind, r.x + u, r.y + v, mut near), m)))
+        }
+    }
+}
+
+/// The same for a straight gradient on a box that is not turned, as nearly all are: the same sums, but only those that differ from one pixel to the next.
+@inline(never)
+priv fn pour_straight(mut c: svg.Canvas, mask: svg.Canvas, a: Area, r: Ramp, step: [f64; 2], back: svg.Transform) {
+    let n: u64 = r.at.len()
+    let (from, to): (f64, f64) = (r.at[0], r.at[n - 1])
+    // The stretch the last pixel was in: from where to where, its first colour, and how long it is; 0 where it is one colour before or behind all stops.
+    let (low, high, first, long): (f64, f64, u64, f64) = (1.0, 0.0, 0, 0.0)
+    for y in a.y0..a.y1 {
+        let v: f64 = in_step(back.d * (y.to_f64() + 0.5) + back.f - r.y, step[1])
+        if v < 0.0 || v >= r.h { continue }
+        let down: f64 = (r.y + v - r.cy) * r.dy
+        let cover: view [u8] = mask.pixels[(y * mask.width + a.x0) * 4..(y * mask.width + a.x1) * 4]
+        let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4)
+        let (at, fx): (u64, f64) = (0, a.x0.to_f64() + 0.5)
+        while at < cover.len {
+            let m: u32 = std.bytes.load_u32_le(cover, at) >> 24
+            let u: f64 = in_step(back.a * fx + back.e - r.x, step[0])
+            if m != 0 && u >= 0.0 && u < r.w {
+                let t: f64 = (r.x + u - r.cx) * r.dx + down + 0.5
+                if !(t >= low && t < high) {
+                    if t >= to { low = to; high = std.f64.INFINITY; first = r.colors.len() - 1; long = 0.0 } else if t <= from { low = -std.f64.INFINITY; high = from; first = 0; long = 0.0 } else {
+                        let i: u64 = 0
+                        while t >= r.at[i + 1] { i += 1 }
+                        low = r.at[i]; high = r.at[i + 1]; first = i * (STEPS + 1); long = high - low
+                    }
+                }
+                let k: u64 = if long > 0.0 { std.num.min(((t - low) / long * STEPS.to_f64() + 0.5).to_u64(), STEPS) } else { 0 }
+                let v: u32 = dim(r.colors[first + k], m)
+                std.bytes.store_u32_le_slice(mut row, at, if v >> 24 == 255 { v } else { over(std.bytes.load_u32_le(row, at), v) })
+            }
+            at += 4
+            fx += 1.0
+        }
+    }
 }
 
 // ── blur ────────────────────────────────────────────────────────────────────────────────────

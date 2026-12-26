@@ -73,7 +73,16 @@ priv struct Lookup {
     priv pick: u32 = 1,
     /// One bit for the lower byte of every glyph it can start at.
     priv starts: [u64; 4] = [0, 0, 0, 0],
+    /// Its parts in `Plan.parts`, and how many; none for one that was not planned.
+    priv part: u32 = 0,
+    priv count: u32 = 0,
 }
+
+/// One table of a lookup: its kind, where it is, and the glyphs it can start at, as `Lookup.starts` has them.
+@derive(Copy)
+priv struct RulePart { priv kind: u8, priv sub: u32, priv starts: [u64; 4] = [0, 0, 0, 0] }
+/// A plan keeps no more than these; what goes past them is read from the font every time.
+priv const MOST_PARTS: u64 = 2_000
 
 /// What a font does for one script in one direction.
 priv struct Plan {
@@ -88,6 +97,7 @@ priv struct Plan {
     /// Lookups that go together, in the font's own order.
     priv stages: Vec<Vec<Lookup>> = [],
     priv places: Vec<Lookup> = [],
+    priv parts: Vec<RulePart> = [],
     /// GPOS has kerning for the script, so the old `kern` table is left alone.
     priv kerns: bool = false,
     /// The font has forms for letters that are joined.
@@ -283,7 +293,7 @@ priv fn make_plan(f: Type, script: u64, backward: bool, wish: str) -> Plan {
     }
     // What goes by the axes of the font comes before all else.
     for k in 0..12 {
-        let looks: Vec<Lookup> = plan_lookups(f, f.own.gsub, false, wanted[(k + 11) % 12], mut left)
+        let looks: Vec<Lookup> = plan_lookups(f, f.own.gsub, false, wanted[(k + 11) % 12], mut left, mut out.parts)
         if looks.len() > 0 { out.stages.push(move looks) }
     }
     let placed: Vec<Wanted> = []
@@ -297,7 +307,7 @@ priv fn make_plan(f: Type, script: u64, backward: bool, wish: str) -> Plan {
         if tag != 0 && wish_for(asked, tag) is .Some(n) { own = n > 0 }
         if own { placed.push(Wanted { x, mask: ALWAYS, loose: true }) }
     }
-    out.places = plan_lookups(f, f.own.gpos, true, placed, mut left)
+    out.places = plan_lookups(f, f.own.gpos, true, placed, mut left, mut out.parts)
     out
 }
 
@@ -312,7 +322,7 @@ priv fn has_script(d: [u8], t: u64, script: u32) -> bool {
 priv struct Wanted { priv x: u32, priv mask: u32, priv loose: bool, priv pick: u32 = 1 }
 
 /// The lookups of one stage in the font's order, each of them once.
-priv fn plan_lookups(f: Type, t: u64, places: bool, list: Vec<Wanted>, mut left: u64) -> Vec<Lookup> {
+priv fn plan_lookups(f: Type, t: u64, places: bool, list: Vec<Wanted>, mut left: u64, mut parts: Vec<RulePart>) -> Vec<Lookup> {
     let out: Vec<Lookup> = []
     let order: Vec<Wanted> = list.clone()
     leech.js.arrange(mut order) { (a: Wanted, b: Wanted) -> Ordering => a.x.cmp(b.x) }
@@ -322,7 +332,9 @@ priv fn plan_lookups(f: Type, t: u64, places: bool, list: Vec<Wanted>, mut left:
         last = one.x
         let look: Lookup = look_at(f, t, places, one.x, one.mask, one.loose)
         look.pick = one.pick
-        look.starts = starts_of(f.d, look, mut left)
+        look.part = parts.len().to_u32()
+        look.starts = starts_of(f.d, look, mut left, mut parts)
+        look.count = parts.len().to_u32() - look.part
         out.push(look)
     }
     out
@@ -347,8 +359,11 @@ priv fn subtable(d: [u8], look: Lookup, s: u64) -> (u64, u64) {
     if kind == (if look.places { 9 } else { 7 }) { (b16(d, sub + 2), sub + b32(d, sub + 4)) } else { (kind, sub) }
 }
 
-priv fn starts_of(d: [u8], look: Lookup, mut left: u64) -> [u64; 4] {
+/// The glyphs a lookup can start at, for all of it and for each of its parts, which go at the end of `parts`: all of them or none.
+priv fn starts_of(d: [u8], look: Lookup, mut left: u64, mut parts: Vec<RulePart>) -> [u64; 4] {
     let out: [u64; 4] = [0, 0, 0, 0]
+    let begun: u64 = parts.len()
+    let known: bool = begun + b16(d, look.at + 4) <= MOST_PARTS && d.len < 0xFFFF_FFFF
     let all: u64 = 0xFFFF_FFFF_FFFF_FFFF
     for s in 0..b16(d, look.at + 4) {
         let (kind, sub): (u64, u64) = subtable(d, look, s)
@@ -357,15 +372,18 @@ priv fn starts_of(d: [u8], look: Lookup, mut left: u64) -> [u64; 4] {
         // The first glyph of the input, which is not at the same place in every kind.
         let cover: u64 = sub + (if b16(d, sub) == 3 && plain { b16(d, sub + 6) } else if b16(d, sub) == 3 && chained { b16(d, sub + 6 + b16(d, sub + 2) * 2) } else { b16(d, sub + 2) })
         let wide: bool = b16(d, cover) == 2
+        let own: [u64; 4] = [0, 0, 0, 0]
         for k in 0..b16(d, cover + 2) {
-            if left == 0 { return [all, all, all, all] }
+            if left == 0 { parts.truncate(begun); return [all, all, all, all] }
             left -= 1
             let r: u64 = cover + 4 + k * (if wide { 6 } else { 2 })
             let (from, to): (u64, u64) = (b16(d, r), b16(d, if wide { r + 2 } else { r }))
-            if to >= from + 255 { return [all, all, all, all] }
+            if to >= from + 255 { own = [all, all, all, all]; break }
             let g: u64 = from
-            while g <= to { out[(g & 255) / 64] |= 1u64 << (g % 64); g += 1 }
+            while g <= to { own[(g & 255) / 64] |= 1u64 << (g % 64); g += 1 }
         }
+        for k in 0..4 { out[k] |= own[k] }
+        if known { parts.push(RulePart { kind: std.num.min(kind, 255).to_u8(), sub: std.num.min(sub, d.len).to_u32(), starts: own }) }
     }
     out
 }
@@ -574,21 +592,53 @@ priv fn shape_run(f: Type, plan: Plan, mut run: Vec<Letter>) -> bool {
     w.left > 0
 }
 
-priv fn swap_glyphs(f: Type, plan: Plan, mut w: Work) {
+priv fn swap_glyphs(font: Type, plan: Plan, mut w: Work) {
+    let f: Type = Type { plan: .Some(plan), ..font }
+    let all: Present = glyphs_in(w)
     for stage in plan.stages { for look in stage {
+        // Most lookups are for glyphs that are not there.
+        if !meets(look, all) { continue }
+        let changed: bool = false
         // Only this kind goes from the end to the start.
-        if subtable(f.d, look, 0).0 == 8 { let i: u64 = w.run.len(); while i > 0 && w.left > 0 { i -= 1; w.left -= 1; if starts_at(f, look, w.run[i]) { let _ = swap_at(f, look, mut w, i, 0) } }; continue }
+        if subtable(f.d, look, 0).0 == 8 { let i: u64 = w.run.len(); while i > 0 && w.left > 0 { i -= 1; w.left -= 1; if starts_at(f, look, w.run[i]) { let _ = swap_at(f, look, mut w, i, 0) } }; all = glyphs_in(w); continue }
         let i: u64 = 0
         while i < w.run.len() && w.left > 0 {
             w.left -= 1
             if !starts_at(f, look, w.run[i]) { i += 1; continue }
             let long: u64 = w.run.len()
-            match swap_at(f, look, mut w, i, 0) { .Some(to) => { i = if to > i || w.run.len() < long { to } else { i + 1 } }, .None => { i += 1 } }
+            match swap_at(f, look, mut w, i, 0) { .Some(to) => { changed = true; i = if to > i || w.run.len() < long { to } else { i + 1 } }, .None => { i += 1 } }
         }
+        if changed { all = glyphs_in(w) }
     } }
 }
 
-priv fn starts_at(f: Type, look: Lookup, x: Letter) -> bool { (look.starts[(x.glyph & 255) / 64] >> (x.glyph % 64)) & 1 == 1 && (x.mask & look.mask) != 0 && !passed_over(f, look, x) }
+/// The glyphs of a text, as `Lookup.starts` has them, and all that its letters take part in.
+@derive(Copy)
+priv struct Present { priv glyphs: [u64; 4], priv masks: u32 }
+priv fn glyphs_in(w: Work) -> Present {
+    let out: Present = Present { glyphs: [0, 0, 0, 0], masks: 0 }
+    for i in 0..w.run.len() { let g: u64 = w.run[i].glyph; out.glyphs[(g & 255) / 64] |= 1u64 << (g % 64); out.masks |= w.run[i].mask }
+    out
+}
+priv fn meets(look: Lookup, all: Present) -> bool {
+    if look.mask & all.masks == 0 { return false }
+    for k in 0..4 { if look.starts[k] & all.glyphs[k] != 0 { return true } }
+    false
+}
+
+@inline
+priv fn can_start(starts: [u64; 4], glyph: u64) -> bool { (starts[(glyph & 255) / 64] >> (glyph % 64)) & 1 == 1 }
+
+/// Part `s` of a lookup, its kind and its place, unless it cannot start at a glyph.
+@inline
+priv fn part_for(f: Type, look: Lookup, s: u64, glyph: u64) -> Option<(u64, u64)> {
+    if look.count == 0 { return .Some(subtable(f.d, look, s)) }
+    let .Some(plan) = f.plan else { return .None }
+    let p: view RulePart = plan.parts[look.part.to_u64() + s]
+    if can_start(p.starts, glyph) { .Some((p.kind.to_u64(), p.sub.to_u64())) } else { .None }
+}
+
+priv fn starts_at(f: Type, look: Lookup, x: Letter) -> bool { can_start(look.starts, x.glyph) && (x.mask & look.mask) != 0 && !passed_over(f, look, x) }
 
 /// What the font says a glyph is. Without that, what Unicode says of its character.
 priv fn class_in(f: Type, x: Letter) -> u64 {
@@ -641,6 +691,13 @@ priv fn seek(f: Type, look: Lookup, mut w: Work, i: u64, way: u64, mode: u64, ba
 
 priv fn stands_for(d: [u8], mode: u64, base: u64, v: u64, g: u64) -> bool { if mode == 1 { v == g } else if mode == 2 { class_of(d, base, g) == v } else { coverage_of(d, base + v, g) is .Some(_) } }
 
+/// The glyph after one, when a lookup is sure to stop at it: then a sequence with another one there is out without a further look.
+priv fn next_sure(f: Type, look: Lookup, w: Work, i: u64) -> Option<u64> {
+    if i + 1 >= w.run.len() { return .None }
+    let x: view Letter = w.run[i + 1]
+    if x.hidden || passed_over(f, look, x) { .None } else { .Some(x.glyph) }
+}
+
 /// Finds the glyphs of a sequence after the one in `at`; their values are in a list at `from`.
 priv fn follow(f: Type, look: Lookup, mut w: Work, mode: u64, base: u64, from: u64, n: u64, mut at: Vec<u64>) -> bool {
     let first: Letter = w.run[at[0]]
@@ -674,9 +731,9 @@ priv fn swap_at(f: Type, look: Lookup, mut w: Work, i: u64, depth: u64) -> Optio
     let d: [u8] = f.d
     for s in 0..b16(d, look.at + 4) {
         if w.left == 0 { return .None }
-        w.left -= 1
         let g: u64 = w.run[i].glyph
-        let (kind, sub): (u64, u64) = subtable(d, look, s)
+        let .Some((kind, sub)) = part_for(f, look, s, g) else { continue }
+        w.left -= 1
         let format: u64 = b16(d, sub)
         if kind == 5 || kind == 6 {
             let to: Option<u64> = in_context(f, look, kind == 6, sub, mut w, i, depth)
@@ -701,11 +758,13 @@ priv fn swap_at(f: Type, look: Lookup, mut w: Work, i: u64, depth: u64) -> Optio
         let set: u64 = sub + b16(d, sub + 6 + ix * 2)
         if kind == 3 { if b16(d, set) < look.pick.to_u64() { continue }; turn_into(f, mut w.run[i], b16(d, set + look.pick.to_u64() * 2), 0); return .Some(i + 1) }
         if kind == 2 { if swap_for_more(f, mut w, i, set) is .Some(to) { return .Some(to) }; continue }
+        let next: Option<u64> = next_sure(f, look, w, i)
         for k in 0..b16(d, set) {
             if w.left == 0 { return .None }
             w.left -= 1
             let lig: u64 = set + b16(d, set + 2 + k * 2)
             let n: u64 = b16(d, lig + 2)
+            if n > 1 && next is .Some(q) { if b16(d, lig + 4) != q { continue } }
             if n == 0 { continue }
             if n == 1 { turn_into(f, mut w.run[i], b16(d, lig), 0); return .Some(i + 1) }
             let at: Vec<u64> = [i]
@@ -785,10 +844,11 @@ priv fn in_context(f: Type, look: Lookup, chained: bool, sub: u64, mut w: Work, 
     let d: [u8] = f.d
     let mode: u64 = b16(d, sub)
     let g: u64 = w.run[i].glyph
-    let rules: Vec<u64> = []
+    // The rules: one, or those in the list at `set`.
+    let (set, n_rules): (u64, u64) = (0, 1)
     // Where the classes of what comes before, in and after the sequence are.
     let bases: [u64; 3] = [sub, sub, sub]
-    if mode == 3 { rules.push(sub + 2) } else if mode == 1 || mode == 2 {
+    if mode == 1 || mode == 2 {
         let .Some(ix) = coverage_of(d, sub + b16(d, sub + 2), g) else { return .None }
         let head: u64 = sub + 4
         if mode == 2 {
@@ -796,10 +856,13 @@ priv fn in_context(f: Type, look: Lookup, chained: bool, sub: u64, mut w: Work, 
             ix = class_of(d, bases[1], g)
         }
         if ix >= b16(d, head) || b16(d, head + 2 + ix * 2) == 0 { return .None }
-        let set: u64 = sub + b16(d, head + 2 + ix * 2)
-        for k in 0..std.num.min(b16(d, set), w.left) { w.left -= 1; rules.push(set + b16(d, set + 2 + k * 2)) }
-    } else { return .None }
-    for r in rules {
+        set = sub + b16(d, head + 2 + ix * 2)
+        n_rules = std.num.min(b16(d, set), w.left)
+        w.left -= n_rules
+    } else if mode != 3 { return .None }
+    let next: Option<u64> = next_sure(f, look, w, i)
+    for rule in 0..n_rules {
+        let r: u64 = if mode == 3 { sub + 2 } else { set + b16(d, set + 2 + rule * 2) }
         if w.left == 0 { return .None }
         w.left -= 1
         // The counts and lists stand in a different order for each kind.
@@ -827,6 +890,7 @@ priv fn in_context(f: Type, look: Lookup, chained: bool, sub: u64, mut w: Work, 
             if !stands_for(d, 3, sub, b16(d, input), g) { continue }
             input += 2
         }
+        if inside > 1 && next is .Some(q) { if !stands_for(d, mode, bases[1], b16(d, input), q) { continue } }
         let at: Vec<u64> = [i]
         if !follow(f, look, mut w, mode, bases[1], input, inside - 1, mut at) { continue }
         if !beside(f, look, mut w, i, 2, mode, bases[0], back, before) || !beside(f, look, mut w, at[at.len() - 1], 1, mode, bases[2], ahead, after) { continue }

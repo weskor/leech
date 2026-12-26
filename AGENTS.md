@@ -43,6 +43,8 @@ Done:
   the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
   apart. The work is counted, and past the limit the rest is left as it is, with a report.
   On a live page a plan keeps what was shaped by it (`Plan.done`, at most 10,000 letters), by the characters, their groups and `split`; what the shaping newly goes by has to go in `asked_as`, and what is asked of a glyph afterwards in `Cast`.
+  Most of the rules of a font are passed by: `Lookup.starts` and, per table, `RulePart.starts` have 256 bits for the glyphs they can start at, `meets` holds those against all glyphs of the text, and `next_sure` asks for the second glyph before anything is made. `Type.plan` is there only while text is shaped, and `Font.common` has the glyphs of ASCII.
+  On 26 December 2026 that and `b16` in one look took the page of Wikipedia from 24.3 to 17.4 thousand million instructions, that of rustdoc from 11.3 to 9.0. 620 pages of random text, each in one of the fonts of this machine, came out the same to the pixel as before.
 - `feature.blood`: `font-feature-settings`, `font-variant-*` with the names of `@font-feature-values`, and `font-kerning`, turned into one text of wishes; every font keeps a plan per script,
   direction and wish. Small capitals and raised letters come from the font or not at all, with a report.
 - `place.blood`: where glyphs go, from GPOS, the old `kern` table, or by the size of the accents where a font has neither. One
@@ -271,7 +273,7 @@ Done:
   fills outlines. `stroke.blood` widens lines (`widen`), with true directions at the ends of a curve, and whole inside bends tighter than the line is wide. `dashes.blood`: strokes with `stroke-dasharray`, as a path of their own. `label.blood`: `<text>`, `<tspan>` and `<a>`, shaped like the text of a page with frames made for the moment, then
   put in place by Chromium's rules: lists in `x`, `y`, `dx`, `dy` and `rotate`, `text-anchor`, `dominant-baseline`, `baseline-shift`,
   `textLength`, `paint-order`, gradients, both directions, and `<textPath>` with `path`, `side`, `startOffset` and `pathLength`: letters are placed as on one line and then brought to
-  the path by their middle (`set_on_roads`). What follows starts at the end of the path, as in Chromium. `pixels.blood`: gradients in any colour space, blur, filters, blend modes.
+  the path by their middle (`set_on_roads`). What follows starts at the end of the path, as in Chromium. `pixels.blood`: gradients in any colour space (`pour_straight` is the short way for those that are straight, on a box that is not turned: 341 to 209 million instructions for `01-social`, the same to the pixel), blur, filters, blend modes.
 - `media.blood`: `<video>`, `<audio>`, `<iframe>`, `<object>`, `<embed>` and `<canvas>` as boxes of their own (`medium_of`), with posters, pictures in an `<object>` or `<embed>`, fallback, and controls as
   Chromium draws them: dim without a source. Films are reported, a frame for which no page came, and a `<canvas>` when the page is drawn without its scripts.
 - `smil.blood`: animations in drawings, put in the tree at the end of `read_markup`, before styling: `fill="freeze"` leaves the value at the end, the rest goes back, what never ends is left out with a report. Times that
