@@ -981,3 +981,100 @@ test "a script that is written with `defer` runs among the others that wait, by 
     let page: str = "<script>document.write('<script defer src=\"data:text/javascript,console.log(1)\"></' + 'script><script src=\"data:text/javascript,console.log(0)\"></' + 'script>')</script><script defer src='data:text/javascript,console.log(2)'></script>"
     assert played(page, "3") == "0|1|2|3"
 }
+
+test "a style that is set to what it was leaves the attribute as it was written" {
+    let page: str = "<p id=p style='color:#fce300; Margin:0'></p>"
+    assert played(page, "p.style.color = 'rgb(252, 227, 0)'; p.style.margin = '0'; p.getAttribute('style')\np.style.color = 'red'; p.getAttribute('style')") == "color:#fce300; Margin:0|color: red; margin: 0px;"
+    assert played("<p style='z-index: 2147483646'></p>", "getComputedStyle(document.querySelector('p')).zIndex") == "2147483646"
+}
+
+test "a script that a script puts there never runs right away, and those without `async` in their order" {
+    let page: str = "<script>var put = (s, a) => { const x = document.createElement('script'); if (a === false) x.async = false; x.src = 'data:text/javascript,' + encodeURIComponent('console.log(' + s + ')'); x.onload = () => console.log('l' + s); document.head.append(x) }; put(1); put(2, false); put(3, false); console.log(0)</script>"
+    assert played(page, "4") == "0|1|l1|2|l2|3|l3|4"
+}
+
+test "a `<link>` that is a sheet only by a part of its name is none, until a script makes it one" {
+    let page: str = "<link rel=lazy-stylesheet href='data:text/css,p{color:red}'><p>x</p>"
+    assert played(page, "var c = () => getComputedStyle(document.querySelector('p')).color; c()\nvar l = document.querySelector('link'); l.onload = () => console.log('load'); l.rel = 'stylesheet'; 0\nc()") == "rgb(0, 0, 0)|0|load|rgb(255, 0, 0)"
+}
+
+test "when a file of a font does not come the next one in its list is asked for" {
+    let app: App = App.new()
+    let _ = app.load("<style>@font-face { font-family: A; src: url(a.woff2) format('woff2'), url(b.svg) format('svg'), url(c.woff) } p { font-family: A }</style><p id=p>x</p><script></script>", "http://a.nl/", 200.0, 100.0)
+    let seen: str = ""
+    for _ in 0..4 {
+        let _ = app.run(0.0)
+        for x in app.asks() { seen.push("${x.url} "); app.answer(x.id, 404, "", [], x.url) }
+    }
+    assert seen == "http://a.nl/a.woff2 http://a.nl/c.woff "
+}
+
+test "a drawing that the server calls another kind of picture is lost" {
+    for (kind, says) in [("content-type: image/avif", "0"), ("content-type: image/svg+xml", "9"), ("", "9")] {
+        let app: App = App.new()
+        let _ = app.load("<img src=a.png><script>setTimeout(() => console.log(document.images[0].naturalWidth), 500)</script>", "http://a.nl/", 200.0, 100.0)
+        let _ = app.run(0.0)
+        for x in app.asks() { app.answer(x.id, 200, kind, text_bytes(" <svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'></svg>"), x.url) }
+        let _ = app.run(600.0)
+        let seen: str = ""
+        for x in app.said() { if x.kind == "log" { seen.push(x.text) } }
+        assert seen == says
+    }
+}
+
+test "a lazy picture gets its file when another one behind it asks for the same" {
+    let app: App = App.new()
+    let _ = app.load("<div style='height: 5000px'></div><img src=a.png><img loading=lazy src=a.png><img loading=lazy src=b.png><img loading=lazy src=b.png><img loading=lazy src=c.png><img loading=lazy src=d.png><img hidden src=b.png><link rel=preload as=image href=d.png><script>setTimeout(() => console.log([...document.images].map(i => i.naturalWidth).join()), 500)</script>", "http://a.nl/", 200.0, 100.0)
+    let _ = app.run(0.0)
+    let asked: str = ""
+    for x in app.asks() { asked.push("${x.url[12..]} "); app.answer(x.id, 200, "", text_bytes("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'></svg>"), x.url) }
+    let _ = app.run(600.0)
+    let seen: str = ""
+    for x in app.said() { if x.kind == "log" { seen.push(x.text) } }
+    assert (asked, seen) == ("a.png b.png d.png ", "9,0,9,0,0,9,9")
+}
+
+test "languages are called by the name they have themselves" {
+    let said: str = played("<p>", "['nl', 'de', 'el', 'nb-NO', 'ja'].map(l => new Intl.DisplayNames([l], { type: 'language' }).of(l.slice(0, 2))).join() + ' ' + new Intl.DisplayNames('en', { type: 'language' }).of('de')")
+    assert said.starts_with("Nederlands,Deutsch,Ελληνικά,norsk bokmål,日本語 German|missing: ")
+}
+
+test "a copy of a lazy picture that is told its file first does not wait" {
+    let said: str = played("<div style='height:5000px'></div><p id=p><img id=l loading=lazy src=a><img id=m src=b loading=lazy></p><template id=t><img src=c loading=lazy></template>", "const all = []; for (const e of [document.getElementById('p').cloneNode(true), document.getElementById('t').content.cloneNode(true)]) document.body.append(e); document.fonts.size")
+    assert !said.contains("rror")
+    let app: App = opened("<div style='height:5000px'></div><p id=p><img loading=lazy src=a.png><img src=b.png loading=lazy></p><template id=t><img src=c.png loading=lazy></template><script>for (const e of [document.getElementById('p').cloneNode(true), document.getElementById('t').content.cloneNode(true)]) document.body.append(e)</script>")
+    let _ = app.run(1000.0)
+    let asked: Vec<str> = [x.url.clone() for x in app.asks()]
+    assert std.text.join(asked, " ").contains("b.png") && !std.text.join(asked, " ").contains("a.png") && !std.text.join(asked, " ").contains("c.png")
+}
+
+test "text in a box that is far away does not bring it near" {
+    let app: App = opened("<style>.a { content-visibility: auto }</style><div style='height:5000px'></div><div class=a>words <b>and more</b></div>")
+    let _ = app.run(1000.0)
+    let had: u64 = app.e.host.doc.seen
+    for k in 0..5 { let _ = app.run(1000.0 + 16.0 * k.to_f64()); let _ = app.asks() }
+    assert app.e.host.doc.seen == had && app.e.host.neared.len() == 0
+}
+
+test "a frame with the focus shows no ring, and the address of a picture is read from its attribute" {
+    assert played("<iframe id=f srcdoc=x></iframe><img id=i src=a.png>", "f.focus(); console.log(f.matches(':focus-visible'), document.activeElement === f); Object.defineProperty(HTMLImageElement.prototype, 'src', { get() { return this.currentSrc } }); console.log(typeof i.src)").contains("false true|string")
+}
+
+test "fonts that a page asks for beforehand are there from the start" {
+    let app: App = App.new()
+    let _ = app.load("<link rel=preload as=font href=f.woff2 crossorigin><p>x</p><script></script>", "http://a.nl/", 200.0, 100.0)
+    let _ = app.run(0.0)
+    assert std.text.join([x.url.clone() for x in app.asks()], " ").contains("f.woff2")
+}
+
+test "a lazy picture still waits when the file it would have had for nothing is lost" {
+    let app: App = App.new()
+    let _ = app.load("<div style='height:5000px'></div><img id=a loading=lazy src=a.png><img src=a.png><script>a.onerror = () => console.log('lost')</script>", "http://a.nl/", 200.0, 100.0)
+    let _ = app.run(0.0)
+    for x in app.asks() { app.answer(x.id, 404, "", [], x.url) }
+    let _ = app.run(100.0)
+    let _ = app.script("console.log(a.complete)")
+    let said: str = ""
+    for x in app.said() { said.push(x.text) }
+    assert said.contains("false") && !said.contains("lost")
+}

@@ -1,0 +1,214 @@
+/// Moving pictures: GIF and WebP. Which frame shows goes by the clock of the page, and only what is asked for is
+/// unpacked, on top of what stood there before. A still page shows such a picture as it stands when it has ended, and
+/// the first frame of one that never does.
+namespace leech
+
+/// Of a picture with more than one frame.
+struct Reel {
+    /// When each frame ends, in milliseconds from the start of a round.
+    ends: Vec<u32>,
+    /// How many rounds there are; 0 for no end.
+    rounds: u64,
+    /// When it set off, on the clock of the page, in whole milliseconds; below 0 when it did not yet.
+    since: f64 = -1.0,
+    /// When it was last drawn, below 0 when nobody has to hear that there is another frame by now.
+    drawn: f64 = -1.0,
+    /// How many frames were laid on the canvas so far.
+    laid: u64 = 0,
+    gif: Option<image.GifReader> = .None,
+    /// Of a WebP: its frames, and the canvas they are laid on.
+    leaves: Vec<Leaf2> = [],
+    canvas: Vec<u8> = [],
+}
+
+/// A frame of a WebP: where its bytes stand, and the part of the picture it takes.
+@derive(Copy)
+struct Leaf2 { from: u64, to: u64, x: u64, y: u64, w: u64, h: u64, over: bool, goes: bool }
+
+/// What a picture may take, all its frames together, in pixels.
+priv const MOST_REEL: u64 = 1_000_000_000
+
+/// The first frame, whatever the time, as for a canvas. `AT_REST` is how it stands when no time goes by.
+const FIRST_FRAME: f64 = -2.0
+const AT_REST: f64 = -1.0
+
+/// The frame that shows at a time, and when the next one comes; below 0 when none does.
+priv fn Reel.at(r: Reel, now: f64) -> (u64, f64) {
+    let last: u64 = r.ends.len() - 1
+    if now < 0.0 || r.since < 0.0 { return (if now == AT_REST && r.rounds > 0 { last } else { 0 }, -1.0) }
+    let whole: f64 = r.ends[last].to_f64()
+    let gone: f64 = std.f64.max(0.0, now - r.since)
+    let round: f64 = std.f64.floor(gone / whole)
+    if r.rounds > 0 && round >= r.rounds.to_f64() { return (last, -1.0) }
+    let left: f64 = gone - round * whole
+    let (lo, hi): (u64, u64) = (0, last)
+    while lo < hi { let mid: u64 = (lo + hi) / 2; if r.ends[mid].to_f64() > left { hi = mid } else { lo = mid + 1 } }
+    if lo == last && r.rounds > 0 && round + 1.0 >= r.rounds.to_f64() { return (last, -1.0) }
+    (lo, r.since + round * whole + r.ends[lo].to_f64())
+}
+
+/// Frames that say next to nothing of their time get a tenth of a second, as in browsers.
+priv fn shown_for(ms: u32) -> u32 { if ms <= 10 { 100 } else { ms } }
+
+/// The times of a GIF, read without unpacking anything. `.None` when it has one frame, or too much of them.
+priv fn gif_reel(b: [u8]) -> Option<Reel> {
+    if b.len < 13 { return .None }
+    let size: u64 = std.bytes.load_u16_le(b, 6).to_u64() * std.bytes.load_u16_le(b, 8).to_u64()
+    let i: u64 = 13
+    if b[10] >= 128 { i += 3u64 << ((b[10] & 7).to_u32() + 1) }
+    let ends: Vec<u32> = []
+    let (wait, sum): (u32, u32) = (0, 0)
+    let rounds: u64 = 1
+    while i + 1 < b.len {
+        if b[i] == 0x21 {
+            if b[i + 1] == 0xf9 && i + 6 < b.len { wait = std.bytes.load_u16_le(b, i + 4).to_u32() * 10 }
+            if b[i + 1] == 0xff && i + 18 < b.len && b[i + 2] == 11 && (name_at(b, i + 3, "NETSCAPE2.0") || name_at(b, i + 3, "ANIMEXTS1.0")) && b[i + 14] == 3 && b[i + 15] == 1 {
+                let n: u64 = std.bytes.load_u16_le(b, i + 16).to_u64()
+                rounds = if n == 0 { 0 } else { n + 1 }
+            }
+            i += 2
+        } else if b[i] == 0x2C {
+            if i + 10 >= b.len { break }
+            if (ends.len() + 1) * size > MOST_REEL || sum > 2_000_000_000 { return .None }
+            sum += shown_for(wait)
+            ends.push(sum)
+            wait = 0
+            i += 11 + if b[i + 9] >= 128 { 3u64 << ((b[i + 9] & 7).to_u32() + 1) } else { 0 }
+        } else { break }
+        while i < b.len && b[i] != 0 { i += 1 + b[i].to_u64() }
+        i += 1
+    }
+    if ends.len() < 2 { return .None }
+    .Some(Reel { ends: move ends, rounds })
+}
+
+priv fn three_at(b: [u8], i: u64) -> u64 { b[i].to_u64() + (b[i + 1].to_u64() << 8) + (b[i + 2].to_u64() << 16) }
+
+/// The same for a WebP that is `w` by `h`, with where its frames stand.
+priv fn webp_reel(b: [u8], w: u64, h: u64) -> Option<Reel> {
+    let ends: Vec<u32> = []
+    let leaves: Vec<Leaf2> = []
+    let sum: u32 = 0
+    let rounds: u64 = 1
+    let i: u64 = 12
+    while i + 8 <= b.len {
+        let long: u64 = std.bytes.load_u32_le(b, i + 4).to_u64()
+        if i + 8 + long > b.len { break }
+        if name_at(b, i, "ANIM") && long >= 6 { rounds = std.bytes.load_u16_le(b, i + 12).to_u64() }
+        if name_at(b, i, "ANMF") && long > 16 {
+            let at: u64 = i + 8
+            let one: Leaf2 = Leaf2 { from: at + 16, to: at + long, x: three_at(b, at) * 2, y: three_at(b, at + 3) * 2, w: three_at(b, at + 6) + 1, h: three_at(b, at + 9) + 1, over: b[at + 15] & 2 == 0, goes: b[at + 15] & 1 == 1 }
+            if one.x + one.w > w || one.y + one.h > h || (ends.len() + 1) * w * h > MOST_REEL || sum > 2_000_000_000 { return .None }
+            sum += shown_for(three_at(b, at + 12).to_u32())
+            ends.push(sum)
+            leaves.push(one)
+        }
+        i += 8 + long + long % 2
+    }
+    if ends.len() < 2 { return .None }
+    .Some(Reel { ends: move ends, rounds, leaves: move leaves })
+}
+
+/// The pixels of a moving picture at a time. `.None` when its data is damaged before the first frame; later on the last good one stays.
+priv fn reel_pixels(mut one: Picture, now: f64) -> Option<image.Image> {
+    let (want, _): (u64, f64) = one.reel[0].at(now)
+    let (w, h): (u64, u64) = (one.w.to_u64(), one.h.to_u64())
+    if one.reel[0].leaves.len() > 0 {
+        let canvas: Vec<u8> = std.mem.take(mut one.reel[0].canvas)
+        let laid: u64 = one.reel[0].laid
+        if laid > want + 1 || canvas.len() != w * h * 4 { laid = 0; canvas = Vec.filled(w * h * 4, 0) }
+        while laid <= want {
+            if laid == 0 { for k in 0..canvas.len() { canvas[k] = 0 } } else { let was: Leaf2 = one.reel[0].leaves[laid - 1]; if was.goes { clear_leaf(mut canvas, w, was) } }
+            let leaf: Leaf2 = one.reel[0].leaves[laid]
+            let got: Option<image.Image> = leaf_pixels(one.data[leaf.from..leaf.to], leaf.w, leaf.h)
+            if move got is .Some(img) { lay_leaf(mut canvas, w, leaf, img) } else if laid == 0 { return .None }
+            laid += 1
+        }
+        let out: image.Image = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: canvas.clone() }
+        one.reel[0].canvas = move canvas
+        one.reel[0].laid = laid
+        return .Some(move out)
+    }
+    let had: Option<image.GifReader> = std.mem.replace(mut one.reel[0].gif, .None)
+    let laid: u64 = if had is .Some(_) && one.reel[0].laid <= want + 1 { one.reel[0].laid } else { 0 }
+    if laid == 0 { had = try image.gif_open(one.data, image.Caps.default()) }
+    let .Some(r) = move had else { return .None }
+    while laid <= want {
+        let got: Option<Option<image.GifFrame>> = try image.gif_next(one.data, mut r)
+        if !(got is .Some(.Some(_))) { if laid == 0 { return .None }; break }
+        laid += 1
+    }
+    let seen: view image.Image = r.frame()
+    let out: image.Image = image.Image { w: seen.w, h: seen.h, pixels: seen.pixels.clone() }
+    // What was damaged is not tried again before the next round.
+    one.reel[0].laid = if laid > want { laid } else { want + 1 }
+    one.reel[0].gif = .Some(move r)
+    .Some(move out)
+}
+
+/// One frame of a WebP by itself: a file is put around its chunks.
+priv fn leaf_pixels(b: [u8], w: u64, h: u64) -> Option<image.Image> {
+    let parts: Vec<u8> = []
+    let clear: bool = false
+    let i: u64 = 0
+    while i + 8 <= b.len {
+        let long: u64 = std.bytes.load_u32_le(b, i + 4).to_u64()
+        if i + 8 + long > b.len { break }
+        if name_at(b, i, "ALPH") { clear = true }
+        if name_at(b, i, "ALPH") || name_at(b, i, "VP8 ") || name_at(b, i, "VP8L") { parts.push_bytes(b[i..i + 8 + long]); if long % 2 == 1 { parts.push(0) } }
+        i += 8 + long + long % 2
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(b"RIFF")
+    let size: u64 = 4 + parts.len() + if clear { 18 } else { 0 }
+    for k in 0..4u64 { out.push(((size >> (k * 8)) & 255).to_u8()) }
+    out.push_bytes(b"WEBP")
+    if clear {
+        out.push_bytes(b"VP8X")
+        for x in [10u8, 0, 0, 0, 16, 0, 0, 0] { out.push(x) }
+        for side in [w - 1, h - 1] { for k in 0..3u64 { out.push(((side >> (k * 8)) & 255).to_u8()) } }
+    }
+    out.append_move(move parts)
+    let got: Option<image.Image> = try image.decode(out, image.Caps.default())
+    let .Some(img) = move got else { return .None }
+    if img.w.to_u64() != w || img.h.to_u64() != h { return .None }
+    .Some(move img)
+}
+
+priv fn clear_leaf(mut to: Vec<u8>, w: u64, one: Leaf2) { for y in one.y..one.y + one.h { let at: u64 = (y * w + one.x) * 4; for k in at..at + one.w * 4 { to[k] = 0 } } }
+
+priv fn lay_leaf(mut to: Vec<u8>, w: u64, one: Leaf2, img: image.Image) {
+    for y in 0..one.h { for x in 0..one.w {
+        let i: u64 = (y * one.w + x) * 4
+        let k: u64 = ((one.y + y) * w + one.x + x) * 4
+        let a: u32 = img.pixels[i + 3].to_u32()
+        if !one.over || a == 255 || to[k + 3] == 0 { for c in 0..4u64 { to[k + c] = img.pixels[i + c] }; continue }
+        if a == 0 { continue }
+        // Both are as written, not multiplied by how much shows of them.
+        let under: u32 = to[k + 3].to_u32() * (255 - a)
+        let all: u32 = a * 255 + under
+        for c in 0..3u64 { to[k + c] = ((img.pixels[i + c].to_u32() * a * 255 + to[k + c].to_u32() * under + all / 2) / all).to_u8() }
+        to[k + 3] = ((all + 127) / 255).to_u8()
+    } }
+}
+
+/// Lets the pictures that came set off, and says whether one that was drawn shows another frame by now, and when the next one will.
+fn Page.turn_reels(mut me: Page, now: f64) -> (bool, f64) {
+    let news: bool = false
+    let next: f64 = -1.0
+    if move std.mem.replace(mut me.flow, .None) is .Some(f) { wind(mut f.pictures, now, me.clock, mut news, mut next); me.flow = .Some(move f) }
+    wind(mut me.pictures, now, me.clock, mut news, mut next)
+    (news, next)
+}
+priv fn wind(mut all: Vec<Picture>, now: f64, clock: f64, mut news: bool, mut next: f64) {
+    for k in 0..all.len() {
+        if all[k].reel.len() == 0 { continue }
+        if all[k].reel[0].since < 0.0 { all[k].reel[0].since = std.f64.ceil(now) }
+        let drawn: f64 = all[k].reel[0].drawn
+        // What was not in the last drawing is out of sight.
+        if drawn < 0.0 || drawn != clock { continue }
+        let (_, due): (u64, f64) = all[k].reel[0].at(drawn)
+        if due < 0.0 { continue }
+        if now >= due { news = true; all[k].reel[0].drawn = -1.0 } else if next < 0.0 || due < next { next = due }
+    }
+}

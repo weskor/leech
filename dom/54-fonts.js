@@ -3,7 +3,7 @@
 // Descriptors of a font: the name in scripts, the name in a sheet, and what it is when nobody says.
 const FACE_WORDS = [['style', 'font-style', 'normal'], ['weight', 'font-weight', 'normal'], ['stretch', 'font-stretch', 'normal'], ['unicodeRange', 'unicode-range', 'U+0-10FFFF'], ['featureSettings', 'font-feature-settings', 'normal'], ['variationSettings', 'font-variation-settings', 'normal'], ['display', 'font-display', 'auto'], ['ascentOverride', 'ascent-override', 'normal'], ['descentOverride', 'descent-override', 'normal'], ['lineGapOverride', 'line-gap-override', 'normal'], ['sizeAdjust', 'size-adjust', '100%']];
 // `base`: the sheet it stands in, as the page names it.
-const fileIn = (src, base = '') => { const m = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"]*?))\s*\)/i.exec(src ?? ''); return m ? n.fontName(m[1] ?? m[2] ?? m[3], base) : ''; };
+const fileIn = (src, base = '') => n.fontFiles(src ?? '', base);
 const wantsFont = new Set();
 
 // Hidden in a face: `[OF]` its descriptors, `[IN]` its file, `[MAKES]` the rule it stands for, `[WAIT]` how far it is, `[STOP]` what `loaded` waits with.

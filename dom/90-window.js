@@ -169,8 +169,11 @@ let inline = 0;
 const holdsUp = new Set(), behindOf = new Map(), heldBack = new Map();
 function whenRead(x, go) { const y = behindOf.get(x); if (!y || !holdsUp.has(y)) return go(); if (!heldBack.has(y)) heldBack.set(y, []); heldBack.get(y).push(go); }
 function readPast(x) { holdsUp.delete(x); const l = heldBack.get(x); if (l) { heldBack.delete(x); for (const go of l) later(go); } }
-// Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
-function start(x, next) {
+// Those that scripts put on the page with `async` off, in their order: each waits for the ones before it.
+const putThere = [];
+function runPutThere() { while (putThere.length && putThere[0].go) putThere.shift().go(); }
+// Runs a script, or has it fetched first. `next` goes on after it, when that has to wait. One with a file that a script put there (`apart`) never runs right away, also when the file is there.
+function start(x, next, apart) {
   const kind = kindOf(x);
   if (n.isBarred('allow-scripts') || kind === null || n.ran(x) || (kind === 'classic' && x.hasAttribute('nomodule'))) return next && next();
   const src = x.getAttribute('src'), text = x.textContent;
@@ -182,7 +185,8 @@ function start(x, next) {
     const name = src !== null ? address(src) : `${n.address()}#module${++inline}`;
     if (src === null) try { n.addModule(name, '\n'.repeat(Math.max(0, n.line(x) - 1)) + text); } catch (e) { complain(e); return gone(); }
     holds++;
-    runModule(name, ok => { holds--; if (src !== null) fire(x, ok ? 'load' : 'error'); if (next) next(); });
+    const go = () => runModule(name, ok => { holds--; if (src !== null) fire(x, ok ? 'load' : 'error'); if (next) next(); });
+    if (apart) later(go); else go();
     return;
   }
   // As many lines before it as on the page, so that mistakes are said to be where they are.
@@ -191,7 +195,12 @@ function start(x, next) {
   if (!url) return gone();
   holds++;
   const done = (status, _, body, from) => whenRead(x, () => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body, from !== undefined); fire(x, 'load'); if (next) next(); });
-  askFile('script', url, done);
+  if (!apart) return askFile('script', url, done);
+  const turn = !x.hasAttribute('async') && x[IN] === false ? { go: null } : null;
+  if (turn) putThere.push(turn);
+  let now = true;
+  askFile('script', url, (...a) => { const go = turn ? runPutThere : () => done(...a); if (turn) turn.go = () => done(...a); if (now) later(go); else go(); });
+  now = false;
 }
 // What the page is going to need is asked for as soon as it was read, all at once, and stays here until its turn.
 const early = new Map();
@@ -241,19 +250,19 @@ const isLast = x => { const k = kindOf(x); return !x.hasAttribute('async') && (k
 function runLast(x) { const k = atLast.findIndex(y => x.compareDocumentPosition(y) & 4); atLast.splice(k < 0 ? atLast.length : k, 0, x); }
 const isLate = x => x.hasAttribute('src') && !x.hasAttribute('async') && !x.hasAttribute('defer') && kindOf(x) === 'classic';
 function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; whenStyled(x, () => start(x, () => { ahead = [...ahead, ...rest]; runAhead(next); })); }
-function runWritten(x) { if (writes && opened === null && atLast && isLast(x)) { if (!n.ran(x)) runLast(x); return; } if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, loaded ? null : () => later(atEnd)); }
+function runWritten(x) { if (writes && opened === null && atLast && isLast(x)) { if (!n.ran(x)) runLast(x); return; } if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, loaded ? null : () => later(atEnd), true); }
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
 function watchFile(x) {
   const tag = x.localName;
   if (tag === 'link' && x.hasAttribute('disabled')) return;
-  if (tag === 'link' && !/\b(stylesheet|preload|modulepreload|icon)\b/i.test(x.getAttribute('rel') ?? '')) return;
+  if (tag === 'link' && !/(^|\s)(stylesheet|preload|modulepreload|icon)(\s|$)/i.test(x.getAttribute('rel') ?? '')) return;
   const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
   if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
   if (!src && !(tag === 'img' && x.getAttribute('srcset'))) return;
   x[WAIT] = undefined;
-  if (tag === 'link' && !/\bstylesheet\b/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
+  if (tag === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
   files.set(x, true);
   soonFiles();
 }
@@ -310,6 +319,9 @@ function begin(still) {
   if (still) { loaded = true; state = 'complete'; return; }
   const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = atLast = [], quick = [];
   standing = new Set(list);
+  if (n.find(document, 'img[loading=lazy i]').length) n.lookAhead();
+  // Fonts a page asks for ahead of its sheets are there when its scripts measure text, as in browsers.
+  for (const x of n.find(document, 'link[rel~=preload i][as=font i][href]')) n.fontState(n.fontFiles(`url(${quoted(x.getAttribute('href'))})`), true);
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { if (first.length) behindOf.set(x, first[first.length - 1]); quick.push(x); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
   for (const x of first) holdsUp.add(x);

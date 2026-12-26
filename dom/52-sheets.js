@@ -337,7 +337,15 @@ function waitsIn(s, depth = 0) {
   return false;
 }
 const keyOf = at => at.localName === 'style' ? at.textContent : at.getAttribute('href');
-function sheetOf(at) { const key = keyOf(at); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }
+// The text is only looked at again when something changed on the page since, as scripts that read all rules ask for a sheet at every one of them.
+const checkedAt = new WeakMap();
+function sheetOf(at) {
+  const now = n.seen(); let s = sheets.get(at);
+  if (s && checkedAt.get(at) === now) return s;
+  const key = keyOf(at);
+  if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); }
+  checkedAt.set(at, now); return s;
+}
 const StyleSheetList = long(class StyleSheetList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } });
 StyleSheetList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const sheetsIn = r => { const all = r[LISTS] || (r[LISTS] = make(null)); return all.sheets ??= n.list(() => n.find(r, 'style, link[rel~=stylesheet i]').map(x => x.sheet).filter(Boolean), StyleSheetList.prototype); };

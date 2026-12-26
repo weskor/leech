@@ -213,7 +213,7 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   get naturalWidth() { return Math.round(natural(this, 0)); }
   get naturalHeight() { return Math.round(natural(this, 1)); }
   // Without a choice it is `src`. (A look at the choice brings the page up to the tree.)
-  get currentSrc() { if (this.isConnected && this.loading === 'lazy' && !this.complete) return ''; if (!this.isConnected || !this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') return this.src; const u = n.fileName(this); return u && (address(u) ?? u); }
+  get currentSrc() { if (this.isConnected && this.loading === 'lazy' && !this.complete) return ''; if (!this.isConnected || !this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') { const v = this.getAttribute('src'); return v === null ? '' : address(v) ?? v; } const u = n.fileName(this); return u && (address(u) ?? u); }
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }
   decode() { return this[WAIT] === 'error' ? Promise.reject(new DOMException('the picture cannot be read', 'EncodingError')) : this.complete ? Promise.resolve() : new Promise((ok, no) => { this.addEventListener('load', () => ok(), { once: true }); this.addEventListener('error', () => no(new DOMException('the picture cannot be read', 'EncodingError')), { once: true }); }); }
 });

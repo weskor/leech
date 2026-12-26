@@ -529,6 +529,9 @@ function makeSpeech() {
     return inside.length ? `${name.replace(/\((.*)\)$/, '[$1]')} (${inside.map(x => x.replace(/\((.*)\)/, '[$1]')).join(', ')})` : name;
   }
   const regionName = (k, brief) => (brief ? namesOf('briefRegion').get(k) : undefined) ?? namesOf('region').get(k);
+  // What languages call themselves, as menus to choose one show it.
+  const CALLED = 'af:Afrikaans|am:አማርኛ|ar:العربية|az:azərbaycan|be:беларуская|bg:български|bn:বাংলা|bs:bosanski|ca:català|cs:čeština|cy:Cymraeg|da:dansk|de:Deutsch|el:Ελληνικά|es:español|et:eesti|eu:euskara|fa:فارسی|fi:suomi|fil:Filipino|fr:français|ga:Gaeilge|gl:galego|gu:ગુજરાતી|he:עברית|hi:हिन्दी|hr:hrvatski|hu:magyar|hy:հայերեն|id:Indonesia|is:íslenska|it:italiano|ja:日本語|ka:ქართული|kk:қазақ тілі|km:ខ្មែរ|kn:ಕನ್ನಡ|ko:한국어|ky:кыргызча|lo:ລາວ|lt:lietuvių|lv:latviešu|mk:македонски|ml:മലയാളം|mn:монгол|mr:मराठी|ms:Melayu|mt:Malti|my:မြန်မာ|nb:norsk bokmål|ne:नेपाली|nl:Nederlands|nn:norsk nynorsk|no:norsk|pa:ਪੰਜਾਬੀ|pl:polski|ps:پښتو|pt:português|ro:română|ru:русский|si:සිංහල|sk:slovenčina|sl:slovenščina|sq:shqip|sr:српски|sv:svenska|sw:Kiswahili|ta:தமிழ்|te:తెలుగు|th:ไทย|tr:Türkçe|uk:українська|ur:اردو|uz:o‘zbek|vi:Tiếng Việt|zh:中文|zu:isiZulu';
+  const callsItself = k => new RegExp(`(?:^|\\|)${k}:([^|]*)`).exec(CALLED)?.[1];
   klass('DisplayNames', false, (l, o) => {
     l = listOf(l);
     if (o === undefined) refuse('`Intl.DisplayNames` has to be told the `type` of names');
@@ -538,7 +541,7 @@ function makeSpeech() {
     s.fallback = pick(o, 'fallback', 'code none', 'code');
     const how = pick(o, 'languageDisplay', 'dialect standard', 'dialect');
     if (s.type === 'language') s.languageDisplay = how;
-    if (!english(L)) n.missing(`\`Intl.DisplayNames\` in \`${tag}\` (the names are the English ones)`);
+    s.asks = String(l[0] ?? tag).toLowerCase(); s.english = english(L);
     return s;
   }, {
     of(s, code) {
@@ -547,6 +550,9 @@ function makeSpeech() {
       let name;
       if (type === 'dateTimeField') { const t = namesOf(type), at = words(t.keys).indexOf(code); if (at < 0) wrong(`\`${code}\` is no part of a date`); return t[s.style].split('|')[at]; }
       if (!CODES[type].test(code)) wrong(`\`${code}\` is no ${type}`);
+      const at = s.asks.split('-')[0], script = /-[a-z]{4}\b/.test(s.asks);
+      if (type === 'language' && at !== 'en' && !script && code.toLowerCase() === at && callsItself(at)) return callsItself(at);
+      if (!s.english || at !== 'en') n.missing(`\`Intl.DisplayNames\` in \`${at}\` (the names are the English ones)`);
       if (type === 'language') name = languageName(code = tidy(code), brief, s.languageDisplay === 'dialect', s.fallback === 'none');
       else if (type === 'region') name = regionName(code = code.toUpperCase(), brief);
       else name = namesOf(type).get(code = type === 'script' ? code[0].toUpperCase() + code.slice(1).toLowerCase() : type === 'currency' ? code.toUpperCase() : code.toLowerCase());
