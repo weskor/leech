@@ -16,7 +16,13 @@
    open another. leech_last_trap_code() is then not 0 on this thread, and leech_last_trap_msg() says what
    happened. Running out of stack does end the process: a page that is nested as deep as leech allows takes 2 MB
    of it, an ordinary page less than 200 KB. For pages you did not write, call leech on a thread with 4 MB or
-   more; what a system gives extra threads by itself can be as little as 128 KB. */
+   more; what a system gives extra threads by itself can be as little as 128 KB.
+
+   Memory, with glibc: the first time leech needs a piece of 128 KB or more, and only while the process has one thread, the runtime
+   it is built with calls mallopt() to keep pieces of up to 32 MB in the heap. That holds for the whole process. It is a little quicker,
+   but large pages then take more: mallopt(M_MMAP_THRESHOLD, 524288) and mallopt(M_TRIM_THRESHOLD, 2097152) after the first font was
+   added took 3 to 23% off the peak of the command line on seven saved sites. With MALLOC_MMAP_THRESHOLD_ in the environment the runtime
+   leaves it alone. */
 #ifndef LEECH_ABI_H
 #define LEECH_ABI_H
 

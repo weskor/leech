@@ -15,7 +15,7 @@ pub enum Op {
     Spread, Func, Class,
     /// a: key, b: function, value or block.
     Member,
-    /// a: operand, sign: which one.
+    /// a: operand, c: which one.
     Unary, Update,
     /// a, b, sign.
     Binary, Logic, Assign,
@@ -60,23 +60,24 @@ pub const BRIEF: u32 = 8192
 /// A field or a `static` block of a class.
 pub const FIELD: u32 = 16384
 pub const STARTER: u32 = 32768
-/// Written in parentheses, so it is no pattern.
-pub const WRAPPED: u32 = 65536
+/// Written in parentheses, so it is no pattern. For expressions, which are never members.
+pub const WRAPPED: u32 = 32768
 
+/// A long script has millions of these, and they are the most a page ever holds: 28 bytes each.
 @derive(Copy)
 pub struct Leaf {
     pub op: Op = .None,
-    pub flag: u32 = 0,
+    pub flag: u16 = 0,
     pub line: u32 = 0,
-    pub sign: u32 = 0,
     pub a: u32 = 0,
     pub b: u32 = 0,
+    /// With a sign: which one.
     pub c: u32 = 0,
     /// The number of a word in `Words`.
     pub name: u32 = 0,
-    /// Where its list is in `Parser.kids`, or for a text without a `name` its units in `Parser.units`. For a number both halves of it.
+    /// Where its list is in `Parser.kids`, or for a text without a `name` its units in `Parser.units`, each behind its length; 0 is an empty one. Of a
+    /// number one half, with the other in `b`.
     pub from: u32 = 0,
-    pub upto: u32 = 0,
 }
 
 /// Every name and short text of a source, once, so that all else goes by their numbers. The first ones are those below.
@@ -166,6 +167,8 @@ fn is_strict_word(w: str) -> bool { w is "implements" | "interface" | "let" | "p
 pub fn parse(mut p: Parser, src: str, module: bool) -> u32 {
     let b: [u8] = src
     p.leaves = [Leaf {}]
+    p.kids = [0]
+    p.units = [0, 0]
     p.module = module
     p.strict = module
     p.in_async = module
@@ -175,7 +178,7 @@ pub fn parse(mut p: Parser, src: str, module: bool) -> u32 {
     if words_first(mut p, b, mut list) { p.strict = true }
     while p.tok.kind != .End { p.at_top = true; list.push(statement(mut p, b, true)) }
     if p.why != "" { return 0 }
-    add_all(mut p, Leaf { op: .Script, line: 1, flag: if p.strict { STRICT } else { 0 } }, list)
+    add_all(mut p, Leaf { op: .Script, line: 1, flag: (if p.strict { STRICT } else { 0 }).to_u16() }, list)
 }
 
 fn add(mut p: Parser, move one: Leaf) -> u32 {
@@ -185,9 +188,11 @@ fn add(mut p: Parser, move one: Leaf) -> u32 {
 }
 
 fn add_all(mut p: Parser, move one: Leaf, list: Vec<u32>) -> u32 {
-    one.from = p.kids.len().to_u32()
-    p.kids.append_copy(list)
-    one.upto = p.kids.len().to_u32()
+    if list.len() > 0 {
+        one.from = p.kids.len().to_u32()
+        p.kids.push(list.len().to_u32())
+        p.kids.append_copy(list)
+    }
     add(mut p, move one)
 }
 
@@ -199,18 +204,28 @@ fn add_text(mut p: Parser, line: u32) -> u32 {
         return add(mut p, Leaf { op: .Text, line, name })
     }
     let units: Vec<u16> = std.mem.take(mut p.lexer.units)
-    let (from, upto): (u32, u32) = keep_units(mut p, units)
-    add(mut p, Leaf { op: .Text, line, from, upto })
+    let from: u32 = keep_units(mut p, units)
+    add(mut p, Leaf { op: .Text, line, from })
 }
 
-fn keep_units(mut p: Parser, units: Vec<u16>) -> (u32, u32) { let from: u32 = p.units.len().to_u32(); p.units.append_copy(units); (from, p.units.len().to_u32()) }
+fn keep_units(mut p: Parser, units: Vec<u16>) -> u32 {
+    if units.len() == 0 { return 0 }
+    let from: u32 = p.units.len().to_u32()
+    p.units.push((units.len() & 0xFFFF).to_u16())
+    p.units.push((units.len() >> 16).to_u16())
+    p.units.append_copy(units)
+    from
+}
+/// Where those of a leaf are.
+fn units_at(units: [u16], from: u32) -> (u64, u64) { let a: u64 = from.to_u64(); (a + 2, a + 2 + (units[a].to_u64() | units[a + 1].to_u64() << 16)) }
 
 /// The word that the name of a property is, or 0 when it is no plain text.
 fn key_word(mut p: Parser, key: u32) -> u32 {
     let one: Leaf = p.leaves[key.to_u64()]
     if one.op != .Text { return 0 }
-    if one.name != 0 || one.from == one.upto { return one.name }
-    let s: str = units_text(p.units[one.from.to_u64()..one.upto.to_u64()])
+    if one.name != 0 || one.from == 0 { return one.name }
+    let (a, z): (u64, u64) = units_at(p.units, one.from)
+    let s: str = units_text(p.units[a..z])
     p.words.of(s)
 }
 
@@ -468,7 +483,7 @@ fn declaration(mut p: Parser, b: [u8], word: str) -> u32 {
         list.push(add(mut p, Leaf { op: .Declare, line: at, a, b: c }))
         if !take_sign(mut p, b, ",") { break }
     }
-    add_all(mut p, Leaf { op: match word { "var" => .Var, "let" => .Let, _ => .Const }, line, flag: using }, list)
+    add_all(mut p, Leaf { op: match word { "var" => .Var, "let" => .Let, _ => .Const }, line, flag: (using).to_u16() }, list)
 }
 
 fn if_from(mut p: Parser, b: [u8]) -> u32 {
@@ -513,8 +528,8 @@ fn for_from(mut p: Parser, b: [u8]) -> u32 {
     let over: bool = at_word(p, "of")
     if over || at_word(p, "in") {
         if declared {
-            if p.leaves[first.to_u64()].upto != p.leaves[first.to_u64()].from + 1 { return spoil(mut p, "more than one name in a `for` over something") }
-            let one: u32 = p.kids[p.leaves[first.to_u64()].from.to_u64()]
+            if p.kids[p.leaves[first.to_u64()].from.to_u64()] != 1 { return spoil(mut p, "more than one name in a `for` over something") }
+            let one: u32 = p.kids[p.leaves[first.to_u64()].from.to_u64() + 1]
             if p.leaves[one.to_u64()].b != 0 { return spoil(mut p, "a value in a `for` over something") }
         } else { first = as_pattern(mut p, first, true) }
         step(mut p, b)
@@ -587,7 +602,7 @@ fn switch_from(mut p: Parser, b: [u8]) -> u32 {
         need_sign(mut p, b, ":")
         let body: Vec<u32> = []
         while !at_sign(p, "}") && !at_word(p, "case") && !at_word(p, "default") && p.tok.kind != .End { p.no_using = true; body.push(statement(mut p, b, true)); p.no_using = false }
-        list.push(add_all(mut p, Leaf { op: .Case, line: at, a: cond, flag }, body))
+        list.push(add_all(mut p, Leaf { op: .Case, line: at, a: cond, flag: flag.to_u16() }, body))
     }
     p.switches -= 1
     need_sign(mut p, b, "}")
@@ -734,7 +749,7 @@ fn target(mut p: Parser, b: [u8]) -> u32 {
                 value = add(mut p, Leaf { op: .Name, line: at, name })
                 if take_sign(mut p, b, "=") { let c: u32 = assignment(mut p, b); value = add(mut p, Leaf { op: .Default, a: value, b: c }) }
             }
-            list.push(add(mut p, Leaf { op: .Prop, line: at, a: key, b: value, flag }))
+            list.push(add(mut p, Leaf { op: .Prop, line: at, a: key, b: value, flag: flag.to_u16() }))
             if !at_sign(p, "}") { need_sign(mut p, b, ",") }
         }
         need_sign(mut p, b, "}")
@@ -756,24 +771,25 @@ fn as_pattern(mut p: Parser, id: u32, loose: bool) -> u32 {
     if p.why != "" { return 0 }
     let i: u64 = id.to_u64()
     let op: Op = p.leaves[i].op
-    if p.leaves[i].flag & WRAPPED != 0 && !(loose && op is .Name | .Dot | .Index | .Hash) { return spoil(mut p, "something in parentheses cannot be given a value") }
+    if p.leaves[i].flag.to_u32() & WRAPPED != 0 && !(loose && op is .Name | .Dot | .Index | .Hash) { return spoil(mut p, "something in parentheses cannot be given a value") }
     match op {
         .Name => {
             if p.strict && p.leaves[i].name is W_EVAL | W_ARGUMENTS { let name: str = p.words.list[p.leaves[i].name.to_u64()].clone(); return spoil(mut p, "`$name` cannot be given a value in strict code") }
         },
-        .Dot | .Index | .Hash if loose => { if p.leaves[i].flag & 1 != 0 { return spoil(mut p, "a chain with `?.` cannot be given a value") } },
-        .Assign if p.leaves[i].sign == sign("=") => { p.leaves[i].op = .Default },
+        .Dot | .Index | .Hash if loose => { if p.leaves[i].flag.to_u32() & 1 != 0 { return spoil(mut p, "a chain with `?.` cannot be given a value") } },
+        .Assign if p.leaves[i].c == sign("=") => { p.leaves[i].op = .Default },
         .Spread | .Array | .Object => {
             p.leaves[i].op = match op { .Spread => .Rest, .Array => .ArrayPat, _ => .ObjectPat }
             if p.owed != 0 && op == .Object { p.owed = 0 }
             if op == .Spread { let inner: u32 = as_pattern(mut p, p.leaves[i].a, loose); p.leaves[i].a = inner; if p.leaves[inner.to_u64()].op == .Default { return spoil(mut p, "`...` with a value to stand in") }; return id }
-            let list: Vec<u32> = p.kids[p.leaves[i].from.to_u64()..p.leaves[i].upto.to_u64()].to_vec()
+            let at: u64 = p.leaves[i].from.to_u64()
+            let list: Vec<u32> = p.kids[at + 1..at + 1 + p.kids[at].to_u64()].to_vec()
             for k in 0..list.len() {
                 let one: u64 = list[k].to_u64()
                 if one == 0 { continue }
-                if p.leaves[one].op == .Spread && (k + 1 < list.len() || p.leaves[one].flag & 1 != 0) { return spoil(mut p, "`...` that is not the last in a pattern") }
+                if p.leaves[one].op == .Spread && (k + 1 < list.len() || p.leaves[one].flag.to_u32() & 1 != 0) { return spoil(mut p, "`...` that is not the last in a pattern") }
                 if op == .Array || p.leaves[one].op == .Spread { let _ = as_pattern(mut p, list[k], loose); continue }
-                if p.leaves[one].flag & (METHOD | GETTER | SETTER) != 0 { return spoil(mut p, "a function cannot be given a value") }
+                if p.leaves[one].flag.to_u32() & (METHOD | GETTER | SETTER) != 0 { return spoil(mut p, "a function cannot be given a value") }
                 p.leaves[one].b = as_pattern(mut p, p.leaves[one].b, loose)
             }
         },
@@ -860,13 +876,13 @@ fn assignment_in(mut p: Parser, b: [u8]) -> u32 {
     let which: u32 = p.tok.punct
     let i: u64 = left.to_u64()
     let kind: Op = p.leaves[i].op
-    if kind == .Func && p.leaves[i].flag & ARROW != 0 { return unexpected(mut p, b) }
+    if kind == .Func && p.leaves[i].flag.to_u32() & ARROW != 0 { return unexpected(mut p, b) }
     if which == sign("=") { left = as_pattern(mut p, left, true) }
-        else if !(kind is .Name | .Dot | .Index | .Hash) || (kind != .Name && p.leaves[i].flag & 1 != 0) { return spoil(mut p, "this cannot be given a value") }
+        else if !(kind is .Name | .Dot | .Index | .Hash) || (kind != .Name && p.leaves[i].flag.to_u32() & 1 != 0) { return spoil(mut p, "this cannot be given a value") }
         else { left = as_pattern(mut p, left, true) }
     step(mut p, b)
     let right: u32 = assignment(mut p, b)
-    add(mut p, Leaf { op: .Assign, line, a: left, b: right, sign: which })
+    add(mut p, Leaf { op: .Assign, line, a: left, b: right, c: which })
 }
 
 fn yield_from(mut p: Parser, b: [u8]) -> u32 {
@@ -921,16 +937,16 @@ fn binary(mut p: Parser, b: [u8], least: u32) -> u32 {
         let line: u32 = p.tok.line
         let which: u32 = if p.tok.kind == .Name { sign(if p.tok.name == "in" { "in" } else { "is" }) } else { p.tok.punct }
         let one: view Leaf = p.leaves[left.to_u64()]
-        if one.op == .Func && one.flag & ARROW != 0 && one.flag & WRAPPED == 0 { unexpected(mut p, b); break }
-        if t == 12 && one.op is .Unary | .Await && one.flag & WRAPPED == 0 { spoil(mut p, "a sign before the left side of `**` needs parentheses"); break }
+        if one.op == .Func && one.flag.to_u32() & ARROW != 0 && one.flag.to_u32() & WRAPPED == 0 { unexpected(mut p, b); break }
+        if t == 12 && one.op is .Unary | .Await && one.flag.to_u32() & WRAPPED == 0 { spoil(mut p, "a sign before the left side of `**` needs parentheses"); break }
         step(mut p, b)
         let right: u32 = binary(mut p, b, if t == 12 { 12 } else { t + 1 })
         if p.why != "" { break }
         if t <= 3 {
             // `??` does not mix with the other two without parentheses.
-            for side in [left, right] { let x: view Leaf = p.leaves[side.to_u64()]; if x.op == .Logic && x.flag & WRAPPED == 0 && (x.sign == sign("??")) != (t == 1) { spoil(mut p, "`??` next to `||` or `&&` needs parentheses"); break } }
+            for side in [left, right] { let x: view Leaf = p.leaves[side.to_u64()]; if x.op == .Logic && x.flag.to_u32() & WRAPPED == 0 && (x.c == sign("??")) != (t == 1) { spoil(mut p, "`??` next to `||` or `&&` needs parentheses"); break } }
         }
-        left = add(mut p, Leaf { op: if t <= 3 { .Logic } else { .Binary }, line, a: left, b: right, sign: which })
+        left = add(mut p, Leaf { op: if t <= 3 { .Logic } else { .Binary }, line, a: left, b: right, c: which })
     }
     p.depth -= 1
     left
@@ -974,7 +990,7 @@ fn unary(mut p: Parser, b: [u8]) -> u32 {
     let a: u32 = nested_unary(mut p, b)
     if which == sign("del") && p.strict && p.leaves[a.to_u64()].op == .Name { return spoil(mut p, "`delete` of a variable") }
     if which == sign("del") && (p.leaves[a.to_u64()].op == .Hash || (p.leaves[a.to_u64()].op == .Chain && p.leaves[p.leaves[a.to_u64()].a.to_u64()].op == .Hash)) { return spoil(mut p, "`delete` of a private name") }
-    add(mut p, Leaf { op: .Unary, line, a, sign: which })
+    add(mut p, Leaf { op: .Unary, line, a, c: which })
 }
 
 fn nested_unary(mut p: Parser, b: [u8]) -> u32 { if !deeper(mut p) { return 0 }; let out: u32 = unary(mut p, b); p.depth -= 1; out }
@@ -983,9 +999,9 @@ fn nested_unary(mut p: Parser, b: [u8]) -> u32 { if !deeper(mut p) { return 0 };
 fn update(mut p: Parser, a: u32, which: u32, flag: u32, line: u32) -> u32 {
     if p.why != "" { return 0 }
     let one: view Leaf = p.leaves[a.to_u64()]
-    if !(one.op is .Name | .Dot | .Index | .Hash) || (one.op != .Name && one.flag & 1 != 0) { return spoil(mut p, "this cannot be given a value") }
+    if !(one.op is .Name | .Dot | .Index | .Hash) || (one.op != .Name && one.flag.to_u32() & 1 != 0) { return spoil(mut p, "this cannot be given a value") }
     if p.strict && one.op == .Name && one.name is W_EVAL | W_ARGUMENTS { return spoil(mut p, "this cannot be given a value in strict code") }
-    add(mut p, Leaf { op: .Update, line, a, sign: which, flag })
+    add(mut p, Leaf { op: .Update, line, a, c: which, flag: flag.to_u16() })
 }
 
 /// A value with what hangs behind it: `.x`, `[x]`, `(x)`, `` `x` `` and `?.`.
@@ -995,7 +1011,7 @@ fn postfix(mut p: Parser, b: [u8]) -> u32 {
     let wide: bool = at_word(p, "async")
     let out: u32 = if at_word(p, "new") { new_from(mut p, b) } else { primary(mut p, b) }
     // An arrow function ends an expression.
-    if p.why != "" || (p.leaves[out.to_u64()].op == .Func && p.leaves[out.to_u64()].flag & (ARROW | WRAPPED) == ARROW) { return out }
+    if p.why != "" || (p.leaves[out.to_u64()].op == .Func && p.leaves[out.to_u64()].flag.to_u32() & (ARROW | WRAPPED) == ARROW) { return out }
     let chain: bool = false
     loop {
         if p.why != "" { return 0 }
@@ -1009,7 +1025,7 @@ fn postfix(mut p: Parser, b: [u8]) -> u32 {
         let maybe: u32 = if at_sign(p, "?.") { 1 } else { 0 }
         if maybe == 1 { chain = true; step(mut p, b) }
         if at_sign(p, "(") {
-            let plain: bool = wide && maybe == 0 && p.leaves[out.to_u64()].op == .Name && !p.tok.fresh && p.leaves[out.to_u64()].flag & WRAPPED == 0
+            let plain: bool = wide && maybe == 0 && p.leaves[out.to_u64()].op == .Name && !p.tok.fresh && p.leaves[out.to_u64()].flag.to_u32() & WRAPPED == 0
             let old: u32 = p.owed
             p.owed = 0
             let list: Vec<u32> = arguments(mut p, b)
@@ -1021,7 +1037,7 @@ fn postfix(mut p: Parser, b: [u8]) -> u32 {
             }
             if p.owed != 0 { return spoil_owed(mut p) }
             p.owed = old
-            out = add_all(mut p, Leaf { op: .Call, line: at, a: out, flag: maybe }, list)
+            out = add_all(mut p, Leaf { op: .Call, line: at, a: out, flag: (maybe).to_u16() }, list)
             continue
         }
         if take_sign(mut p, b, "[") {
@@ -1030,7 +1046,7 @@ fn postfix(mut p: Parser, b: [u8]) -> u32 {
             let c: u32 = expression(mut p, b)
             p.no_in = old
             need_sign(mut p, b, "]")
-            out = add(mut p, Leaf { op: .Index, line: at, a: out, b: c, flag: maybe })
+            out = add(mut p, Leaf { op: .Index, line: at, a: out, b: c, flag: (maybe).to_u16() })
             continue
         }
         if maybe == 0 && !take_sign(mut p, b, ".") { break }
@@ -1044,7 +1060,7 @@ fn dot(mut p: Parser, b: [u8], a: u32, flag: u32, line: u32) -> u32 {
     let op: Op = if p.tok.kind == .Private { .Hash } else { .Dot }
     let name: u32 = if op == .Hash { hash_word(mut p) } else { token_word(mut p) }
     step(mut p, b)
-    add(mut p, Leaf { op, line, a, name, flag })
+    add(mut p, Leaf { op, line, a, name, flag: flag.to_u16() })
 }
 
 /// Whether a template starts here. The lexer has read its first piece already.
@@ -1118,10 +1134,10 @@ fn template(mut p: Parser, b: [u8], tag: u32) -> u32 {
         if p.tok.odd && tag == 0 { spoil(mut p, "an escape in a template that means nothing"); break }
         // What `String.raw` sees goes with it for a tag, as a piece of its own.
         let raw: u32 = 0
-        if tag != 0 { let r: Vec<u16> = std.mem.take(mut p.lexer.raw); let (from, upto): (u32, u32) = keep_units(mut p, r); raw = add(mut p, Leaf { op: .Text, from, upto }) }
+        if tag != 0 { let r: Vec<u16> = std.mem.take(mut p.lexer.raw); let from: u32 = keep_units(mut p, r); raw = add(mut p, Leaf { op: .Text, from }) }
         let units: Vec<u16> = std.mem.take(mut p.lexer.units)
-        let (from, upto): (u32, u32) = keep_units(mut p, units)
-        list.push(add(mut p, Leaf { op: .Quasi, line: p.tok.line, from, upto, a: raw, flag: if p.tok.odd { 1 } else { 0 } }))
+        let from: u32 = keep_units(mut p, units)
+        list.push(add(mut p, Leaf { op: .Quasi, line: p.tok.line, from, a: raw, flag: if p.tok.odd { 1 } else { 0 } }))
         if p.tok.last { step(mut p, b); break }
         step(mut p, b)
         list.push(expression(mut p, b))
@@ -1141,7 +1157,7 @@ fn primary(mut p: Parser, b: [u8]) -> u32 {
     let line: u32 = p.tok.line
     let from: u64 = p.tok.from
     match p.tok.kind {
-        .Num => { let bits: u64 = std.f64.to_bits(p.tok.num); step(mut p, b); return add(mut p, Leaf { op: .Num, line, from: (bits & 0xFFFFFFFF).to_u32(), upto: (bits >> 32).to_u32() }) },
+        .Num => { let bits: u64 = std.f64.to_bits(p.tok.num); step(mut p, b); return add(mut p, Leaf { op: .Num, line, from: (bits & 0xFFFFFFFF).to_u32(), b: (bits >> 32).to_u32() }) },
         .Big => { let name: u32 = token_word(mut p); step(mut p, b); return add(mut p, Leaf { op: .Big, line, name }) },
         .Text => { let out: u32 = add_text(mut p, line); step(mut p, b); return out },
         .Template => return template(mut p, b, 0),
@@ -1226,7 +1242,7 @@ fn round(mut p: Parser, b: [u8]) -> u32 {
     if p.owed != 0 { return spoil_owed(mut p) }
     p.owed = old
     let out: u32 = if list.len() == 1 { list[0] } else { add_all(mut p, Leaf { op: .Comma, line }, list) }
-    p.leaves[out.to_u64()].flag |= WRAPPED
+    p.leaves[out.to_u64()].flag |= WRAPPED.to_u16()
     out
 }
 
@@ -1306,7 +1322,7 @@ fn object(mut p: Parser, b: [u8]) -> u32 {
                 let mark: u32 = p.tok.line
                 if take_sign(mut p, b, "=") { let c: u32 = assignment(mut p, b); value = add(mut p, Leaf { op: .Default, line: at, a: value, b: c }); if p.owed == 0 { p.owed = mark } }
             }
-            list.push(add(mut p, Leaf { op: .Prop, line: at, a: key, b: value, flag: how }))
+            list.push(add(mut p, Leaf { op: .Prop, line: at, a: key, b: value, flag: (how).to_u16() }))
         }
         if !at_sign(p, "}") { need_sign(mut p, b, ",") }
     }
@@ -1408,7 +1424,7 @@ fn function_body(mut p: Parser, b: [u8], move list: Vec<u32>, flag: u32, name: u
     // What follows belongs to what is around, and is read by its rules.
     need_sign(mut p, b, "}")
     let inner: u32 = add_all(mut p, Leaf { op: .Block, line: at }, body)
-    add_all(mut p, Leaf { op, line, flag: flag | strict | (if plain { PLAIN } else { 0 }), name, a: inner, b: from.to_u32(), c: end.to_u32() }, list)
+    add_all(mut p, Leaf { op, line, flag: (flag | strict | (if plain { PLAIN } else { 0 })).to_u16(), name, a: inner, b: from.to_u32(), c: end.to_u32() }, list)
 }
 
 /// The names a pattern gives a value to.
@@ -1418,7 +1434,7 @@ pub fn names_in(leaves: [Leaf], kids: [u32], id: u32, mut out: Vec<u32>) {
         .Name => out.push(one.name),
         .Default | .Rest => names_in(leaves, kids, one.a, mut out),
         .Prop => names_in(leaves, kids, one.b, mut out),
-        .ArrayPat | .ObjectPat => { for k in one.from.to_u64()..one.upto.to_u64() { names_in(leaves, kids, kids[k], mut out) } },
+        .ArrayPat | .ObjectPat => { for k in one.from.to_u64() + 1..one.from.to_u64() + 1 + kids[one.from.to_u64()].to_u64() { names_in(leaves, kids, kids[k], mut out) } },
         _ => {},
     }
 }
@@ -1446,7 +1462,7 @@ fn arrow_from(mut p: Parser, b: [u8], move list: Vec<u32>, flag: u32, line: u32,
         for one in list { if p.leaves[one.to_u64()].op != .Name { plain = false } }
         let a: u32 = assignment(mut p, b)
         let strict: u32 = if p.strict { STRICT } else { 0 }
-        out = add_all(mut p, Leaf { op: .Func, line, flag: flag | ARROW | SHORT | strict | (if plain { PLAIN } else { 0 }), a, b: from.to_u32(), c: p.last_end.to_u32() }, list)
+        out = add_all(mut p, Leaf { op: .Func, line, flag: (flag | ARROW | SHORT | strict | (if plain { PLAIN } else { 0 })).to_u16(), a, b: from.to_u32(), c: p.last_end.to_u32() }, list)
     }
     go_out(mut p, move old)
     out
@@ -1460,14 +1476,14 @@ fn class_from(mut p: Parser, b: [u8], op: Op) -> u32 {
     step(mut p, b)
     let name: u32 = if p.tok.kind == .Name && !at_word(p, "extends") { free_name(mut p, b) } else { 0 }
     let above: u32 = if take_word(mut p, b, "extends") { postfix(mut p, b) } else { 0 }
-    if above != 0 && p.leaves[above.to_u64()].op == .Func && p.leaves[above.to_u64()].flag & ARROW != 0 && p.leaves[above.to_u64()].flag & WRAPPED == 0 { return spoil(mut p, "a class cannot come from an arrow function") }
+    if above != 0 && p.leaves[above.to_u64()].op == .Func && p.leaves[above.to_u64()].flag.to_u32() & ARROW != 0 && p.leaves[above.to_u64()].flag.to_u32() & WRAPPED == 0 { return spoil(mut p, "a class cannot come from an arrow function") }
     need_sign(mut p, b, "{")
     let list: Vec<u32> = []
     let maker: bool = false
     while !at_sign(p, "}") && p.tok.kind != .End {
         if take_sign(mut p, b, ";") { continue }
         let one: u32 = member(mut p, b, if above == 0 { 0 } else { DERIVED })
-        if p.leaves[one.to_u64()].flag & MAKER != 0 { if maker { spoil(mut p, "a second `constructor`") }; maker = true }
+        if p.leaves[one.to_u64()].flag.to_u32() & MAKER != 0 { if maker { spoil(mut p, "a second `constructor`") }; maker = true }
         list.push(one)
     }
     let end: u64 = p.tok.to
@@ -1490,9 +1506,9 @@ fn member(mut p: Parser, b: [u8], derived: u32) -> u32 {
             p.in_starter = true
             let body: u32 = block(mut p, b)
             p.in_starter = false
-            let made: u32 = add(mut p, Leaf { op: .Func, line: at, flag: METHOD | STRICT | PLAIN, a: body, b: start.to_u32(), c: p.last_end.to_u32() })
+            let made: u32 = add(mut p, Leaf { op: .Func, line: at, flag: (METHOD | STRICT | PLAIN).to_u16(), a: body, b: start.to_u32(), c: p.last_end.to_u32() })
             go_out(mut p, move old)
-            return add(mut p, Leaf { op: .Member, line, b: made, flag: STATIC | STARTER })
+            return add(mut p, Leaf { op: .Member, line, b: made, flag: (STATIC | STARTER).to_u16() })
         }
         if before_key(p, b) || (next.kind == .Punct && next.punct == sign("*")) { step(mut p, b); flag |= STATIC; from = p.tok.from }
     }
@@ -1508,7 +1524,7 @@ fn member(mut p: Parser, b: [u8], derived: u32) -> u32 {
         if maker && marks != 0 { spoil(mut p, "a `constructor` that is something else too") }
         let more: u32 = if maker { MAKER | derived } else { 0 }
         let made: u32 = function_rest(mut p, b, marks | METHOD | more, 0, line, from, .Func)
-        return add(mut p, Leaf { op: .Member, line, a: key, b: made, flag: flag | how | more | (if marks & (GETTER | SETTER) != 0 { marks } else { METHOD }) })
+        return add(mut p, Leaf { op: .Member, line, a: key, b: made, flag: (flag | how | more | (if marks & (GETTER | SETTER) != 0 { marks } else { METHOD })).to_u16() })
     }
     if word == "constructor" { return spoil(mut p, "a field called `constructor`") }
     let value: u32 = 0
@@ -1517,9 +1533,9 @@ fn member(mut p: Parser, b: [u8], derived: u32) -> u32 {
         let old: Around = go_in(mut p, 0)
         let start: u64 = p.tok.from
         let a: u32 = assignment(mut p, b)
-        value = add(mut p, Leaf { op: .Func, line, flag: METHOD | SHORT | STRICT | PLAIN, a, b: start.to_u32(), c: p.last_end.to_u32() })
+        value = add(mut p, Leaf { op: .Func, line, flag: (METHOD | SHORT | STRICT | PLAIN).to_u16(), a, b: start.to_u32(), c: p.last_end.to_u32() })
         go_out(mut p, move old)
     }
     finish(mut p, b)
-    add(mut p, Leaf { op: .Member, line, a: key, b: value, flag: flag | how | FIELD })
+    add(mut p, Leaf { op: .Member, line, a: key, b: value, flag: (flag | how | FIELD).to_u16() })
 }

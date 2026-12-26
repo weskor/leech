@@ -150,7 +150,8 @@ function stirs(t) { if (!motion) return false; const at = motion.due(); return a
 let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
-function runText(x, name, src) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); current = was; } }
+// What came for a request belongs to whoever asked, and has an address; what `atHand` gives has none, and may be asked for again.
+function runText(x, name, src, mine) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src, mine); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); current = was; } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
@@ -173,13 +174,13 @@ function start(x, next) {
   const url = address(src);
   if (!url) return gone();
   holds++;
-  const done = (status, _, body) => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body); fire(x, 'load'); if (next) next(); };
+  const done = (status, _, body, from) => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body, from !== undefined); fire(x, 'load'); if (next) next(); };
   const near = atHand(url);
   if (near) done(...near); else ask('script', url, 'GET', '', null, done);
 }
 // Modules ask for each other: all are there before the first of them runs.
 const asked = new Set();
-function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, body); } catch (e) { if (hired && held) n.report(e); else complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
+function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body, from) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, body, from !== undefined); } catch (e) { if (hired && held) n.report(e); else complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
 let modules = [];
 function moreModules() {
   fetchModules();
@@ -188,7 +189,7 @@ function moreModules() {
   S.busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
   fetchModules();
 }
-function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, body); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
+function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body, from) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, body, from !== undefined); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
 // One that a script put on the page.
 function runWritten(x) { if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
 
