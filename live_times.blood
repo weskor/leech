@@ -1,0 +1,91 @@
+/// When files were asked for and when they came, and when the page was first drawn: what `performance` tells of it (`dom/65-times.js`).
+namespace leech
+
+/// One file: `name` as the page writes it, what it was asked by, the times (`end` is below 0 while it is on its way), and what came.
+struct Fetched { id: u32, url: str, name: str = "", by: str, start: f64, end: f64 = -1.0, size: u64 = 0, status: u32 = 0, type: str = "", open: bool = false }
+
+/// As many are kept as a page gets to see at first (250), for one that never asks.
+priv const MOST_FETCHED: u64 = 250
+
+/// Something was asked for.
+fn note_asked(mut l: Live, id: u32, kind: str, url: str) {
+    if l.fetched.len() >= MOST_FETCHED || !(kind is "file" | "fetch" | "script" | "module" | "frame" | "worker") { return }
+    l.fetched.push(Fetched { id, url: url.clone(), by: match kind { "module" => "script", "frame" => "iframe", "worker" => "other", "file" => "", _ => kind.clone() }, start: l.now })
+}
+
+/// It came. What another site did not allow to be seen (`timing-allow-origin`) is not told.
+fn note_came(mut l: Live, id: u32, status: u32, headers: str, size: u64) {
+    let k: u64 = l.fetched.len()
+    while k > 0 {
+        k -= 1
+        if l.fetched[k].id != id || l.fetched[k].end >= 0.0 { continue }
+        if status == 0 { let _ = try l.fetched.remove(k); return }
+        let mine: str = l.url.origin()
+        let open: bool = match read_url(l.fetched[k].url, .None) { .Some(u) => u.origin() == mine, .None => false }
+        let type: str = ""
+        for line in headers.split("\n") {
+            let cut: u64 = std.bytes.find_byte(line, 0, line.len(), ':')
+            if cut >= line.len() { continue }
+            let (name, v): (str, str) = (lower(line[0..cut]), line[cut + 1..line.len()].trim().clone())
+            if name == "timing-allow-origin" { for w in v.split(",") { let w1: str = w.trim().clone(); if w1 == "*" || w1 == mine { open = true } } }
+            if name == "content-type" { let cut2: u64 = std.num.min(std.bytes.find_byte(v, 0, v.len(), ';'), v.len()); type = lower(v[0..cut2].trim()) }
+        }
+        let f: Fetched = Fetched { id, url: l.fetched[k].url.clone(), name: l.fetched[k].name.clone(), by: l.fetched[k].by.clone(), start: l.fetched[k].start, end: std.f64.max(l.now, l.fetched[k].start), size, status, type, open }
+        l.fetched[k] = move f
+        return
+    }
+}
+
+/// What on the page brings in which file: the name of the element, by the name of the file as it stands there.
+priv fn brought(mut l: Live) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let root: u32 = l.root()
+    let at: u32 = l.doc.after(root, root, true)
+    while at != NO_NODE {
+        let n: view Knot = l.doc.knots[at.to_u64()]
+        if n.sort == .Element && n.tag is "link" | "img" | "source" | "input" | "image" | "video" | "embed" | "object" {
+            let names: Vec<str> = []
+            for word in ["href", "src", "xlink:href", "data", "poster"] { if n.attr(word) is .Some(v) { names.push(v) } }
+            if n.attr("srcset") is .Some(v) { for part in v.split(",") { let t: str = part.trim().clone(); names.push(t[0..std.num.min(std.bytes.find_byte(t, 0, t.len(), ' '), t.len())].clone()) } }
+            for v in names { out.insert(v.trim().clone(), if n.tag == "source" { "img" } else { n.tag.clone() }) }
+        }
+        at = l.doc.after(root, at, true)
+    }
+    out
+}
+
+/// All that came since the last time, eight values each.
+/// app: .fetched
+fn app_fetched(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let _ = c.n
+    let rows: Vec<leech.js.Val> = []
+    let left: Vec<Fetched> = []
+    let by_name: Map<str, str> = if e.host.fetched.any(|f| f.by == "" && f.end >= 0.0) { brought(mut e.host) } else { Map.new() }
+    for f in move std.mem.take(mut e.host.fetched) {
+        if f.end < 0.0 { left.push(move f); continue }
+        let by: str = if f.by == "" { by_name.get(f.name.trim()) ?? "css" } else { f.by.clone() }
+        let list: Vec<leech.js.Val> = [e.heap.text(f.url), e.heap.text(by), .Num(f.start), .Num(f.end), .Num(f.size.to_f64()), .Num(f.status.to_f64()), e.heap.text(f.type), .Bool(f.open)]
+        rows.push(e.array(move list))
+    }
+    e.host.fetched = move left
+    e.array(move rows)
+}
+
+/// When the page was first drawn, and when it first had something on it: below 0 for not yet.
+/// app: .painted
+fn app_painted(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { let _ = c.n; let p: [f64; 2] = e.host.painted; e.array([.Num(p[0]), .Num(p[1])]) }
+
+/// The page of the window at work was drawn. Whether what is on it can be seen is not looked at.
+fn note_painted(mut l: Live) {
+    if l.painted[1] >= 0.0 { return }
+    let now: f64 = std.f64.max(l.now, 0.1)
+    if l.painted[0] < 0.0 { l.painted[0] = now }
+    let root: u32 = l.root()
+    let at: u32 = l.doc.after(root, root, true)
+    while at != NO_NODE {
+        let n: view Knot = l.doc.knots[at.to_u64()]
+        let deep: bool = !(n.sort == .Element && n.tag is "head" | "script" | "style" | "template" | "noscript")
+        if (n.sort == .Text && l.doc.text_of(at).trim().clone() != "") || (n.sort == .Element && n.tag is "img" | "svg" | "canvas" | "video") { l.painted[1] = now; return }
+        at = l.doc.after(root, at, deep)
+    }
+}

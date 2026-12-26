@@ -21,6 +21,8 @@ priv struct Step {
     priv part: bool = false,
     priv level: u8 = 0,
     priv mask: u32 = ALWAYS,
+    /// A small capital made from a large one.
+    priv small: bool = false,
     /// Stands for an element that sets a direction, and is not in the line itself.
     priv ghost: bool = false,
 }
@@ -34,6 +36,8 @@ priv struct Row {
     priv open: Vec<u64> = [],
     /// Something in it runs from right to left, or could.
     priv both: bool = false,
+    /// Some text in it asks for small capitals or the like.
+    priv caps: bool = false,
     /// Some text in it has `hyphens: auto`.
     priv auto: bool = false,
     priv at: u32 = 0,
@@ -107,6 +111,7 @@ priv fn step_split(mut row: Row) {
 priv fn gather_text(f: Flow, id: u32, mut row: Row) {
     let t: view TextStyle = f.look(id).text
     if t.hyphens() == "auto" { row.auto = true }
+    if t.caps() != "normal" { row.caps = true }
     let keep: bool = t.space is "preserve" | "break-spaces"
     let lines: bool = keep || t.space == "preserve-breaks"
     let mask: u32 = ALWAYS | (if t.spacing != 0.0 { 0u32 } else { JOINS }) | (if t.numeric().contains("tabular-nums") { DIGITS } else { 0u32 })
@@ -220,6 +225,7 @@ priv fn shape_from(d: Dom, mut f: Flow, id: u32, from: u32) -> Vec<Cell> {
     if row.both { f.frames[id.to_u64()].ends_back = set_levels(f, id, mut row.steps) == 1 }
     set_scripts(mut row.steps)
     if row.auto { part_words(d, mut f, mut row.steps) }
+    if row.caps { make_small(f, mut row.steps) }
     let cells: Vec<Cell> = shape_steps(d, mut f, row.steps)
     let last: u32 = NO_NODE
     for x in row.steps { if x.kind == .Glyph && x.frame != last { last = x.frame; check_text(mut f, d, last) } }
@@ -230,6 +236,7 @@ priv fn shape_from(d: Dom, mut f: Flow, id: u32, from: u32) -> Vec<Cell> {
 
 /// Gives every letter a font, together with the marks on it.
 priv fn pick_fonts(f: Flow, mut steps: Vec<Step>) {
+    // A space too comes from the first font that has one: those with icons often have nothing else.
     // The fonts to try for the style that needed them last.
     let order: Vec<u32> = []
     let order_of: u32 = NO_NODE
@@ -241,7 +248,7 @@ priv fn pick_fonts(f: Flow, mut steps: Vec<Step>) {
         let style: u32 = f.frames[steps[i].frame.to_u64()].style
         let face: u32 = f.faces[style.to_u64()]
         let font: u32 = face
-        if end == i + 1 && (steps[i].kind != .Glyph || f.fonts.len() == 0 || (!f.parted && type_at(f.fonts, face.to_u64()).glyph(steps[i].c) != 0)) {} else {
+        if end == i + 1 && (steps[i].kind == .Tab || f.fonts.len() == 0 || (!f.parted && type_at(f.fonts, face.to_u64()).glyph(steps[i].c) != 0)) {} else {
             let part: Vec<Letter> = [Letter { c: steps[k].c, last: steps[k].c, kind: steps[k].info } for k in i..end]
             if order_of != style && f.fonts.len() > 0 { order = face_order(f, style); order_of = style }
             let (found, _) = font_for(f, order, part)
@@ -249,6 +256,41 @@ priv fn pick_fonts(f: Flow, mut steps: Vec<Step>) {
         }
         for k in i..end { steps[k].font = font }
         i = end
+    }
+}
+
+/// Makes small capitals from large ones where the font has none.
+@inline(never)
+priv fn make_small(f: Flow, mut steps: Vec<Step>) {
+    let out: Vec<Step> = []
+    let (known, last, how): (u32, u32, u8) = (NO_NODE, 0, 0)
+    // Accents go with the letter before them.
+    let before: bool = false
+    for x in steps.view_of() {
+        if !(x.kind is .Glyph | .Space | .Tab) { out.push(x); continue }
+        if x.frame != known || x.font != last { known = x.frame; last = x.font; how = small_how(f, x) }
+        if how == 0 { out.push(x); continue }
+        let large: [u32; 3] = leech.js.upper_all(x.c)
+        let turns: bool = large[0] != x.c || large[1] != 0
+        let small: bool = match how { 1 => turns || (before && is_mark(x.info)), 2 => true, _ => !turns }
+        before = small
+        if !small || how == 3 || !turns { out.push(Step { small, ..x }); continue }
+        let n: u64 = if large[2] != 0 { 3 } else if large[1] != 0 { 2 } else { 1 }
+        for k in 0..n { out.push(Step { c: large[k], info: kind_of(large[k]), small, split: x.split && k + 1 == n, part: x.part && k + 1 == n, ..x }) }
+    }
+    steps = move out
+}
+
+/// What is made small in this text: 0 nothing, 1 what is no capital, 2 all, 3 all but small letters.
+priv fn small_how(f: Flow, x: Step) -> u8 {
+    let t: view TextStyle = f.look(x.frame).text
+    if t.caps() is "normal" | "titling-caps" || t.no_small() || f.fonts.len() == 0 { return 0 }
+    let one: Type = type_at(f.fonts, x.font.to_u64())
+    let had: bool = has_feature(one, "smcp")
+    match t.caps() {
+        "small-caps" => if had { 0 } else { 1 }, "petite-caps" => if had || has_feature(one, "pcap") { 0 } else { 1 },
+        "all-small-caps" => if had && has_feature(one, "c2sc") { 0 } else { 2 }, "all-petite-caps" => if (had && has_feature(one, "c2sc")) || (has_feature(one, "pcap") && has_feature(one, "c2pc")) { 0 } else { 2 },
+        _ => if had || has_feature(one, "unic") { 0 } else { 3 },
     }
 }
 
@@ -385,7 +427,7 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
         while k < steps.len() {
             let y: Step = steps[k]
             if !is_text(y) { if y.ghost || y.split || y.w != 0.0 || !(y.kind is .Open | .Close) || f.look(y.frame).vertical != "baseline" { break }; k += 1; continue }
-            if y.font != x.font || y.script != x.script || y.level != x.level || (y.frame != alike && y.frame != x.frame && !same_type(f, x.frame, y.frame)) { break }
+            if y.font != x.font || y.small != x.small || y.script != x.script || y.level != x.level || (y.frame != alike && y.frame != x.frame && !same_type(f, x.frame, y.frame)) { break }
             alike = y.frame
             // The space that ends a block is not there for the letter before it.
             if run.len() > 0 && y.kind == .Space && ends_text(steps, k) && !keeps_space(f, y.frame) { break }
@@ -398,6 +440,8 @@ priv fn shape_steps(d: Dom, mut f: Flow, steps: Vec<Step>) -> Vec<Cell> {
         let whole: bool = true
         if f.fonts.len() > 0 {
             let wish: str = wishes(f.look(x.frame).text)
+            // Small capitals do for petite ones.
+            if wish.contains("pcap1,") && !has_feature(type_at(f.fonts, x.font.to_u64()), "pcap") { wish = wish.replace("pcap1,", "smcp1,").replace("c2pc1,", "c2sc1,") }
             if wish != "" { check_wishes(mut f, d, x) }
             let which: u64 = ready_plan(mut f.fonts, x.font.to_u64(), x.script, x.level % 2 == 1, wish)
             // Small kana made large keep what Unicode says of the small ones.
@@ -543,7 +587,7 @@ priv fn tab_unit(f: Flow, id: u32, w: f64) -> f64 {
 /// Works out the width of a letter and whether a line may end around it.
 priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>) {
     let t: view TextStyle = f.look(x.frame).text
-    let k: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: Type = type_at(f.fonts, x.font.to_u64()); cut_size(t.size) / one.own.upem }
+    let k: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: Type = type_at(f.fonts, x.font.to_u64()); cut_size(if x.small { t.size * SMALL_CAPS } else { t.size }) / one.own.upem }
     if y.c == 0xAD && !t.nowrap && t.hyphens() != "none" {
         // Of two in a row the last one counts.
         if last == 0xAD { shut_hyphen(mut out) }
@@ -580,7 +624,7 @@ priv fn add_cell(f: Flow, x: Step, y: Letter, mut last: u32, mut out: Vec<Cell>)
     let back: f64 = if tied && is_mark(y.kind) && x.level % 2 == 0 && !joins_letters(x.script) { t.spacing } else { 0.0 }
     let kind: CellKind = if y.c == '\t' { .Tab } else if y.c == ' ' || y.c == 0x3000 { .Space } else { .Glyph }
     let kept: u8 = if kind == .Glyph { 0 } else if (t.nowrap || t.space == "break-spaces") && (keeps_space(f, x.frame) || y.c == 0x3000) { 3 } else if y.c == 0x3000 { 1 } else if keeps_space(f, x.frame) { 2 } else { 0 }
-    out.push(Cell { kind, frame: x.frame, at: x.at, font: x.font, glyph: y.glyph, w, dx: if kind == .Tab { if t.tab < 0.0 { -t.tab } else { t.tab * tab_unit(f, x.frame, w) } } else { y.dx * k - back }, dy: if kind == .Tab { w / 2.0 } else { y.dy * k }, split: y.split, level: x.level, tied, kept, gaps: if tied || t.spread() == "none" { 0 } else if white || y.c == 0xA0 || t.spread() == "inter-character" { 1 } else if y.c > 0x203A && t.spread() == "auto" && fills_out(y.c) { 2 } else { 0 }, loose: if t.nowrap { 0 } else if t.over_wrap == "anywhere" || t.word_break == "break-word" { 2 } else if t.over_wrap != "normal" { 1 } else { 0 } })
+    out.push(Cell { kind, frame: x.frame, at: x.at, font: x.font, glyph: y.glyph, small: x.small, w, dx: if kind == .Tab { if t.tab < 0.0 { -t.tab } else { t.tab * tab_unit(f, x.frame, w) } } else { y.dx * k - back }, dy: if kind == .Tab { w / 2.0 } else { y.dy * k }, split: y.split, level: x.level, tied, kept, gaps: if tied || t.spread() == "none" { 0 } else if white || y.c == 0xA0 || t.spread() == "inter-character" { 1 } else if y.c > 0x203A && t.spread() == "auto" && fills_out(y.c) { 2 } else { 0 }, loose: if t.nowrap { 0 } else if t.over_wrap == "anywhere" || t.word_break == "break-word" { 2 } else if t.over_wrap != "normal" { 1 } else { 0 } })
     if !is_mark(y.kind) { last = after_letter(last, y.last) }
 }
 

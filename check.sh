@@ -44,6 +44,7 @@ seeds "damaged live pages" 0 500 6
 seeds "workers in any order" 0 100 2
 seeds "damaged motion" 0 1500 3
 seeds "that takes over" 0 200 4
+seeds "a new style that only paints" 0 300 2
 seeds "damaged layouts" 0 2000 4
 seeds "damaged pages" 0 2000 2
 # Styles that are shared, and pages that scripts change, beside the same worked out from nothing.

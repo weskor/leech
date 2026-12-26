@@ -36,7 +36,7 @@ class Node extends EventTarget {
   isDefaultNamespace(s) { return (s || null) === this.lookupNamespaceURI(null); }
 }
 listed(Node);
-['ELEMENT_NODE', 'ATTRIBUTE_NODE', 'TEXT_NODE', 'CDATA_SECTION_NODE', 'ENTITY_REFERENCE_NODE', 'ENTITY_NODE', 'PROCESSING_INSTRUCTION_NODE', 'COMMENT_NODE', 'DOCUMENT_NODE', 'DOCUMENT_TYPE_NODE', 'DOCUMENT_FRAGMENT_NODE', 'NOTATION_NODE'].forEach((k, i) => { for (const o of [Node, Node.prototype]) define(o, k, { value: i + 1, enumerable: true }); });
+steady(Node, 'ELEMENT_NODE ATTRIBUTE_NODE TEXT_NODE CDATA_SECTION_NODE ENTITY_REFERENCE_NODE ENTITY_NODE PROCESSING_INSTRUCTION_NODE COMMENT_NODE DOCUMENT_NODE DOCUMENT_TYPE_NODE DOCUMENT_FRAGMENT_NODE NOTATION_NODE', 1);
 [['DISCONNECTED', 1], ['PRECEDING', 2], ['FOLLOWING', 4], ['CONTAINS', 8], ['CONTAINED_BY', 16], ['IMPLEMENTATION_SPECIFIC', 32]].forEach(([k, v]) => { for (const o of [Node, Node.prototype]) define(o, 'DOCUMENT_POSITION_' + k, { value: v, enumerable: true }); });
 
 // Methods several classes have.
@@ -69,7 +69,7 @@ class DocumentFragment extends Node { constructor() { return n.piece(); } }
 
 class NodeList { item(k) { return this[k >>> 0] ?? null; } }
 class HTMLCollection { item(k) { return this[k >>> 0] ?? null; } namedItem(name) { name = String(name); if (name) for (const x of this) if (x.id === name || x.getAttribute('name') === name) return x; return null; } }
-class HTMLOptionsCollection extends HTMLCollection {}
+class HTMLOptionsCollection extends HTMLCollection { get length() { return n.lengthOf(this); } set length(v) { n.lengthOf(this); this.length = v; } }
 class HTMLFormControlsCollection extends HTMLCollection { namedItem(name) { const l = [...this].filter(x => x.id === name || x.getAttribute('name') === name); return l.length < 2 ? l[0] ?? null : Object.assign(n.list(l, RadioNodeList.prototype)); } }
 class RadioNodeList extends NodeList { get value() { const x = [...this].find(x => x.type === 'radio' && x.checked); return x ? x.value : ''; } set value(v) { for (const x of this) if (x.type === 'radio' && x.value === String(v)) { x.checked = true; break; } } }
 class NamedNodeMap {
@@ -77,11 +77,17 @@ class NamedNodeMap {
   getNamedItem(name) { return this[OF].getAttributeNode(name); }
   getNamedItemNS(_, name) { return this[OF].getAttributeNode(name); }
   setNamedItem(a) { return this[OF].setAttributeNode(a); }
+  setNamedItemNS(a) { return this.setNamedItem(a); }
+  removeNamedItemNS(_, name) { const a = this[OF].getAttributeNodeNS(_, name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
   removeNamedItem(name) { const a = this[OF].getAttributeNode(name); if (!a) bad('no such attribute', 'NotFoundError'); this[OF].removeAttribute(name); return a; }
 }
 const AP = Array.prototype;
 for (const C of [NodeList, HTMLCollection, NamedNodeMap]) define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 for (const k of ['forEach', 'entries', 'keys', 'values']) define(NodeList.prototype, k, { value: AP[k], writable: true, configurable: true, enumerable: true });
+// The engine knows how long a list is without asking this. It is here for whoever looks for it on the class.
+const LONG = { get length() { return n.lengthOf(this); } };
+const long = C => { n.lend(LONG, C.prototype); return C; };
+for (const C of [NodeList, HTMLCollection, NamedNodeMap]) long(C);
 const fixed = (list, C = NodeList) => n.list(list, C.prototype, C !== NodeList);
 
 // One and the same as long as it stays on its element.
@@ -91,7 +97,7 @@ function attrOf(at, name) {
   const a = new Attr(WAIT, at, name, at.getAttribute(name)); all.attrs.set(name, a); return a;
 }
 class Attr extends Node {
-  constructor(key, at, name, value) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at, value }; a.name = name; return a; }
+  constructor(key, at, name, value) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at, value, name }; return a; }
   get value() { return this[OF].at ? this[OF].at.getAttribute(this.name) ?? this[OF].value : this[OF].value; }
   set value(v) { this[OF].value = String(v); if (this[OF].at) this[OF].at.setAttribute(this.name, v); }
   get ownerElement() { return this[OF].at; }
@@ -106,6 +112,7 @@ class Attr extends Node {
   get textContent() { return this.value; }
   set textContent(v) { this.value = v; }
 }
+n.slots(Attr.prototype, 'name');
 
 // Words in an attribute, as `classList`. One that cannot be one stops all of them.
 const goodWords = list => { for (let i = 0; i < list.length; i++) { const w = list[i] = String(list[i]); if (w === '') bad('an empty word', 'SyntaxError'); if (/[ \t\n\f\r]/.test(w)) bad(`\`${w}\` has a space in it`, 'InvalidCharacterError'); } return list; };
@@ -164,6 +171,7 @@ class Element extends Node {
   get classList() { return wordsOf(this, 'class'); }
   set classList(v) { this.className = v; }
   get part() { return wordsOf(this, 'part'); }
+  set part(v) { this.part.value = v; }
   get slot() { return this.getAttribute('slot') ?? ''; }
   set slot(v) { this.setAttribute('slot', v); }
   // Goes along with the element: React empties one with `while (list.length) at.removeAttributeNode(list[0])`.
@@ -206,13 +214,13 @@ class Element extends Node {
   get clientHeight() { return n.measure(this, 3); }
   get scrollWidth() { return n.measure(this, 4); }
   get scrollHeight() { return n.measure(this, 5); }
-  get scrollTop() { return isScroller(this) ? G.scrollY : n.scrolled(this, 1); }
-  set scrollTop(v) { if (isScroller(this)) G.scrollTo(G.scrollX, v); else scrollBox(this, null, +v || 0); }
-  get scrollLeft() { return isScroller(this) ? G.scrollX : n.scrolled(this, 0); }
-  set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollBox(this, +v || 0, null); }
-  scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollBox(this, x, y); }); }
+  get scrollTop() { return isScroller(this) ? G.scrollY : scrolledOwn(this, 1); }
+  set scrollTop(v) { if (isScroller(this)) G.scrollTo(G.scrollX, v); else scrollOwn(this, null, +v || 0); }
+  get scrollLeft() { return isScroller(this) ? G.scrollX : scrolledOwn(this, 0); }
+  set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollOwn(this, +v || 0, null); }
+  scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollOwn(this, x, y); }); }
   scroll(...to) { return this.scrollTo(...to); }
-  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollBox(this, this.scrollLeft + x, this.scrollTop + y); }); }
+  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollOwn(this, this.scrollLeft + x, this.scrollTop + y); }); }
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
   scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
   checkVisibility(o) {
@@ -247,6 +255,9 @@ function scrollGoal(to, x, y) {
   return [num(o.left, x), num(o.top, y)];
 }
 const isScroller = x => x === document.documentElement;
+// For scripts, in pixels without the `zoom` of the box.
+const scrolledOwn = (at, k) => { const v = n.scrolled(at, k); return v && v / n.zoomOf(at); };
+const scrollOwn = (at, x, y) => { const z = n.zoomOf(at); scrollBox(at, x === null ? null : x * z, y === null ? null : y * z); };
 function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) { later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); soonFrame(); } }
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
 const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
@@ -262,8 +273,8 @@ function intoView(at, o) {
     if (up.nodeType !== 1 || isScroller(up) || up === document.body) continue;
     const how = getComputedStyle(up);
     if (![how.overflowX, how.overflowY].some(v => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
-    const b = up.getBoundingClientRect(), left = b.left + up.clientLeft, top = b.top + up.clientTop;
-    go([left, top, left + up.clientWidth, top + up.clientHeight], padsOf(up), (x, y) => scrollBox(up, up.scrollLeft + x, up.scrollTop + y));
+    const b = up.getBoundingClientRect(), [l, t, w, h] = [0, 1, 2, 3].map(k => n.measure(up, k, true)), left = b.left + l, top = b.top + t;
+    go([left, top, left + w, top + h], padsOf(up), (x, y) => scrollBox(up, n.scrolled(up, 0) + x, n.scrolled(up, 1) + y));
     if (near) return;
   }
   for (const x of upFrom(at)) if (x.nodeType === 1 && getComputedStyle(x).position === 'fixed') return;
@@ -299,7 +310,7 @@ class ShadowRoot extends DocumentFragment {
   getAnimations() { return motionsOf(this); }
 }
 listed(ShadowRoot);
-handlers(ShadowRoot.prototype, ['slotchange']);
+handlers(ShadowRoot.prototype, 'slotchange');
 define(ShadowRoot.prototype, 'innerHTML', { ...Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'innerHTML'), configurable: true });
 
 // ── slots ──

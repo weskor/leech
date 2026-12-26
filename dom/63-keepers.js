@@ -4,7 +4,7 @@ let keepers = null;
 const inKeepers = () => keepers ??= makeKeepers();
 lazily(inKeepers, 'LockManager Lock Cache CacheStorage Clipboard ClipboardItem Permissions PermissionStatus StorageManager UserActivation');
 define(G, 'caches', { get: () => inKeepers().caches, enumerable: true, configurable: true });
-// later: n S refuse bad define listed tagged handlers make later asJob fetch address isActing hasActed takeHanded ask savedOf inPacker onAbort AbortSignal EventTarget DOMException Request Response Headers Blob Event OF NOW WAIT
+// later: n S refuse bad define listed tagged handlers make later asJob inFetch address isActing hasActed takeHanded ask savedOf inPacker onAbort AbortSignal EventTarget DOMException Blob Event OF NOW WAIT
 function makeKeepers() {
   const secret = v => { if (v !== WAIT) refuse('Illegal constructor'); }, need = (a, k) => { if (a.length < k) refuse('something is missing here'); }, some = (C, s) => { const x = new C(WAIT); x[OF] = s; return x; };
   const options = o => { if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') refuse('this takes an object with options'); return o ?? {}; };
@@ -44,17 +44,17 @@ function makeKeepers() {
     const all = S.caches ??= new Map(), k = origin(); let m = all.get(k);
     if (!m) { all.set(k, m = new Map()); for (const [name, l] of savedOf('caches') ?? []) m.set(name, l.map(e => inPacker().unwrap(e))); } return m;
   };
-  const asRequest = x => x instanceof Request ? x : new Request(x), web = r => /^https?:/.test(r.url), bare = (u, o) => { u = u.split('#')[0]; return o?.ignoreSearch ? u.split('?')[0] : u; };
+  const asRequest = x => x instanceof inFetch().Request ? x : new (inFetch().Request)(x), web = r => /^https?:/.test(r.url), bare = (u, o) => { u = u.split('#')[0]; return o?.ignoreSearch ? u.split('?')[0] : u; };
   const inHeaders = (l, k) => l.filter(e => e[0] === k).map(e => e[1]).join(', ');
   function fits(e, q, o) {
     if (bare(e.q.url, o) !== bare(q.url, o)) return false; if (o?.ignoreVary) return true;
     return inHeaders(e.a.headers, 'vary').split(',').map(k => k.trim().toLowerCase()).every(k => k === '' || inHeaders(e.q.headers, k) === (q.headers.get(k) ?? ''));
   }
   const found = (l, q, o) => { if (q === undefined) return [...l]; const r = asRequest(q); return r.method !== 'GET' && !o?.ignoreMethod ? [] : l.filter(e => fits(e, r, o)); };
-  const answerOf = e => { const r = new Response(e.a.body === null ? null : e.a.body, { status: Math.max(200, e.a.status), statusText: e.a.text }); r.status = e.a.status; r.headers = new Headers(e.a.headers); r.url = e.a.url; r.type = e.a.type; r.redirected = e.a.moved; return r; };
-  const askedOf = e => new Request(e.q.url, { headers: e.q.headers });
+  const answerOf = e => inFetch().made(e.a.body, { status: e.a.status, statusText: e.a.text, headers: new (inFetch().Headers)(e.a.headers), url: e.a.url, type: e.a.type, redirected: e.a.moved });
+  const askedOf = e => new (inFetch().Request)(e.q.url, { headers: e.q.headers });
   function checked(q, a) {
-    if (!web(q)) refuse('only what comes from the web can be kept'); if (q.method !== 'GET') refuse('only what is asked for by `GET` can be kept'); if (!(a instanceof Response)) refuse('this takes an answer');
+    if (!web(q)) refuse('only what comes from the web can be kept'); if (q.method !== 'GET') refuse('only what is asked for by `GET` can be kept'); if (!(a instanceof inFetch().Response)) refuse('this takes an answer');
     if (a.status === 206) refuse('a part of an answer cannot be kept'); if ((a.headers.get('vary') ?? '').split(',').some(k => k.trim() === '*')) refuse('an answer that depends on everything cannot be kept'); if (a.bodyUsed || a.body?.locked) refuse('the body was read already');
   }
   const entry = async (q, a) => ({ q: { url: q.url, headers: [...q.headers] }, a: { url: a.url, status: a.status, text: a.statusText, type: a.type, moved: a.redirected, headers: [...a.headers], body: a.body === null ? null : await a.bytes() } });
@@ -66,7 +66,7 @@ function makeKeepers() {
     async add(q) { need(arguments, 1); await this.addAll([q]); }
     async addAll(list) {
       need(arguments, 1); const l = [...list].map(asRequest); for (const q of l) if (!web(q) || q.method !== 'GET') refuse('only what is asked for by `GET` from the web can be kept');
-      const got = await Promise.all(l.map(async q => { const a = await fetch(q); if (!a.ok) refuse(`\`${q.url}\` gave ${a.status}`); checked(q, a); return [q, a]; })), all = []; for (const [q, a] of got) { const e = await entry(q, a); if (all.some(x => fits(x, askedOf(e)))) bad('the same thing is in there twice', 'InvalidStateError'); all.push(e); }
+      const got = await Promise.all(l.map(async q => { const a = await inFetch().get(q); if (!a.ok) refuse(`\`${q.url}\` gave ${a.status}`); checked(q, a); return [q, a]; })), all = []; for (const [q, a] of got) { const e = await entry(q, a); if (all.some(x => fits(x, askedOf(e)))) bad('the same thing is in there twice', 'InvalidStateError'); all.push(e); }
       for (const e of all) putIn(this[OF], e);
     }
     async put(q, a) { need(arguments, 2); q = asRequest(q); checked(q, a); putIn(this[OF], await entry(q, a)); }
@@ -116,7 +116,7 @@ function makeKeepers() {
   // Nobody is asked anything here, so what is not allowed now stays that way.
   const NAMES = 'accelerometer ambient-light-sensor background-fetch background-sync bluetooth camera captured-surface-control clipboard-read clipboard-write display-capture geolocation gyroscope idle-detection keyboard-lock local-fonts magnetometer microphone midi nfc notifications payment-handler periodic-background-sync persistent-storage pointer-lock push screen-wake-lock speaker-selection storage-access top-level-storage-access window-management xr-spatial-tracking'.split(' ');
   class PermissionStatus extends EventTarget { constructor(k) { secret(k); super(); } }
-  reads(PermissionStatus, { name: s => s.name, state: s => s.state }); handlers(PermissionStatus.prototype, ['change']);
+  reads(PermissionStatus, { name: s => s.name, state: s => s.state }); handlers(PermissionStatus.prototype, 'change');
   class Permissions {
     constructor(k) { secret(k); }
     async query(o) {

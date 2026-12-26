@@ -9,7 +9,7 @@ class Event {
     s.type = String(type);
     s.bubbles = !!(o && o.bubbles); s.cancelable = !!(o && o.cancelable); s.composed = !!(o && o.composed);
     s.target = null; s.currentTarget = null; s.eventPhase = 0; s.defaultPrevented = false; s.trusted = false; s.ready = true;
-    s.timeStamp = n.clock();
+    s.timeStamp = Math.max(n.clock(), .1);
     this[STOP] = false; this[NOW] = false; this[QUIET] = false; this[PATH] = null;
     define(this, 'isTrusted', TRUSTED);
   }
@@ -52,7 +52,7 @@ class Event {
   }
 }
 const TRUSTED = { get: { get isTrusted() { return this[OF].trusted; } }.__lookupGetter__('isTrusted'), enumerable: true, configurable: false };
-for (const [k, v] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) { define(Event, k, { value: v, enumerable: true }); define(Event.prototype, k, { value: v, enumerable: true }); }
+steady(Event, 'NONE CAPTURING_PHASE AT_TARGET BUBBLING_PHASE');
 listed(Event);
 
 // A kind of event: what else it has, with what that is when nobody says. Numbers, texts and answers stay what they are.
@@ -68,12 +68,13 @@ function asField(k, was, v) {
   if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
   return v;
 }
-function kind(name, up, rest) {
+function kind(name, up, rest, keyed) {
   const keys = Object.keys(rest).sort();
   const C = { [name]: class extends kinds[up] {
-    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); }
+    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); if (keyed && o) for (const k of LOCKS) if (o['modifier' + k]) (s.locks ??= []).push(k); }
   } }[name];
-  for (const k of Object.keys(rest)) n.pair(C.prototype, k, { get [k]() { return this[OF][k]; } }.__lookupGetter__(k));
+  if (keys.length) n.slots(C.prototype, keys.join(' '));
+  if (keyed) C.prototype.getModifierState = getModifierState;
   define(C, 'length', { value: 1 });
   kinds[name] = tagged(C);
 }
@@ -84,13 +85,8 @@ kind('CustomEvent', 'Event', { detail: null });
 kind('UIEvent', 'Event', { view: null, detail: 0, which: 0 });
 const MODS = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
 const LOCKS = ['AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'NumLock', 'ScrollLock', 'Super', 'Symbol', 'SymbolLock'];
-const withKeys = name => {
-  const Up = kinds[name], C = kinds[name] = tagged({ [name]: class extends Up { constructor(type, o) { super(type, o); if (o) for (const k of LOCKS) if (o['modifier' + k]) (this[OF].locks ??= []).push(k); } } }[name]);
-  define(C, 'length', { value: 1 });
-  C.prototype.getModifierState = function getModifierState(k) { const s = this[OF]; k = String(k); return !!{ Control: s.ctrlKey, Shift: s.shiftKey, Alt: s.altKey, Meta: s.metaKey }[k] || !!s.locks?.includes(k); };
-};
-kind('MouseEvent', 'UIEvent', { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...MODS, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 });
-withKeys('MouseEvent');
+function getModifierState(k) { const s = this[OF]; k = String(k); return !!{ Control: s.ctrlKey, Shift: s.shiftKey, Alt: s.altKey, Meta: s.metaKey }[k] || !!s.locks?.includes(k); }
+kind('MouseEvent', 'UIEvent', { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...MODS, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 }, true);
 const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect ? t.getBoundingClientRect() : null; return r ? (k ? e.clientY - r.top - (t.clientTop || 0) : e.clientX - r.left - (t.clientLeft || 0)) : k ? e.clientY + G.scrollY : e.clientX + G.scrollX; };
 for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
   ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
@@ -104,10 +100,10 @@ kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() 
 };
 kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
-for (const [k, v] of [['PIXEL', 0], ['LINE', 1], ['PAGE', 2]]) for (const o of [kinds.WheelEvent, kinds.WheelEvent.prototype]) define(o, 'DOM_DELTA_' + k, { value: v, enumerable: true });
+steady(kinds.WheelEvent, 'DOM_DELTA_PIXEL DOM_DELTA_LINE DOM_DELTA_PAGE');
 kind('DragEvent', 'MouseEvent', { dataTransfer: null });
-kind('KeyboardEvent', 'UIEvent', { key: '', code: '', location: 0, ...MODS, repeat: false, isComposing: false, charCode: 0, keyCode: 0 });
-withKeys('KeyboardEvent');
+kind('KeyboardEvent', 'UIEvent', { key: '', code: '', location: 0, ...MODS, repeat: false, isComposing: false, charCode: 0, keyCode: 0 }, true);
+steady(kinds.KeyboardEvent, 'DOM_KEY_LOCATION_STANDARD DOM_KEY_LOCATION_LEFT DOM_KEY_LOCATION_RIGHT DOM_KEY_LOCATION_NUMPAD');
 define(kinds.KeyboardEvent.prototype, 'which', { get() { const s = this[OF]; return s.which || s.keyCode || s.charCode; }, configurable: true, enumerable: true });
 kind('InputEvent', 'UIEvent', { data: null, isComposing: false, inputType: '', dataTransfer: null, targetRanges: null });
 delete kinds.InputEvent.prototype.targetRanges;
@@ -126,6 +122,7 @@ kind('BeforeUnloadEvent', 'Event', {});
 define(kinds.BeforeUnloadEvent.prototype, 'returnValue', { get() { return this[OF].back ?? ''; }, set(v) { this[OF].back = String(v); }, configurable: true, enumerable: true });
 kind('ProgressEvent', 'Event', { lengthComputable: false, loaded: 0, total: 0 });
 kind('SubmitEvent', 'Event', { submitter: null });
+kind('SecurityPolicyViolationEvent', 'Event', { documentURI: '', referrer: '', blockedURI: '', violatedDirective: '', effectiveDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 });
 kind('FormDataEvent', 'Event', { formData: null });
 kind('ToggleEvent', 'Event', { oldState: '', newState: '', source: null });
 kind('CommandEvent', 'Event', { command: '', source: null });
@@ -276,29 +273,31 @@ function callHandler(f, at, ev) {
 
 // `onclick` and the like: what a script sets, and what is written in the page.
 // Not those of touching: sites take `'ontouchstart' in window` for a screen without a pointer.
-const HANDLERS = ('abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel').split(' ');
-const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload'.split(' ');
-const ofWindow = new Set([...WINDOWS, 'blur', 'error', 'focus', 'load', 'resize', 'scroll']);
-
-function handlers(proto, names) {
-  for (const type of names) n.pair(proto, 'on' + type.toLowerCase(),
-    function () { const me = this ?? G, list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type) || null; },
-    function (f) {
-      const me = this ?? G, all = me[HEARS] || (me[HEARS] = make(null)), list = all[type] || (all[type] = []);
-      if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null; else toHear(type);
-      // One that was set stands where the first stood, and covers what is written.
-      const at = list.findIndex(x => x.on);
-      if (at >= 0) { if (f) list[at].f = f; else { list[at].gone = true; all[type] = list.toSpliced(at, 1); } }
-      else if (f) list.push({ f, capture: false, once: false, passive: isPassive(me, type), on: true, gone: false });
-      (me[LISTS] || (me[LISTS] = make(null)))['on' + type] = true;
-    });
+const HANDLERS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel';
+const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload', BOTH = 'blur error focus load resize scroll';
+const ofWindow = new Set([...WINDOWS.split(' '), ...BOTH.split(' ')]);
+// What a `<body>` has of these belongs to the window.
+const hearer = (me, type) => me === undefined || me === null || (ofWindow.has(type) && me !== G && me.localName === 'body') ? G : me;
+const heardBy = (at, type) => { const me = hearer(at, type), list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type, me === G && at ? at : G) || null; };
+function hearBy(at, type, f) {
+  const me = hearer(at, type), all = me[HEARS] || (me[HEARS] = make(null)), list = all[type] || (all[type] = []);
+  if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null; else toHear(type);
+  // One that was set stands where the first stood, and covers what is written.
+  const i = list.findIndex(x => x.on);
+  if (i >= 0) { if (f) list[i].f = f; else { list[i].gone = true; all[type] = list.toSpliced(i, 1); } }
+  else if (f) list.push({ f, capture: false, once: false, passive: isPassive(me, type), on: true, gone: false });
+  (me[LISTS] || (me[LISTS] = make(null)))['on' + type] = true;
 }
+const handlers = (proto, names) => n.handlers(proto, names, heardBy, hearBy);
+// All kinds of elements and the page have the same ones, made once.
+const HEARING = make(null);
+handlers(HEARING, HANDLERS);
 
 const compiled = new Map();
-function writtenHandler(at, type) {
+function writtenHandler(at, type, by = G) {
   if (!n.heard(type) || n.isBarred('allow-scripts')) return null;
   let from = at;
-  if (at === G) { if (!ofWindow.has(type)) return null; from = document.body; if (!from) return null; }
+  if (at === G) { if (!ofWindow.has(type)) return null; from = by === G ? document.body : by; if (!from) return null; }
   else if (!isNode(at) || at.nodeType !== 1 || (ofWindow.has(type) && at === document.body)) return null;
   const text = from.getAttribute('on' + type);
   if (text === null || (at[LISTS] && at[LISTS]['on' + type])) return null;
@@ -322,7 +321,7 @@ class AbortSignal extends EventTarget {
   static timeout(ms) { const s = new AbortSignal(WAIT); setTimeout(() => abort(s, new DOMException('it took too long', 'TimeoutError')), ms); return s; }
   static any(list) { return joinSignals(list, new AbortSignal(WAIT)); }
 }
-handlers(AbortSignal.prototype, ['abort']);
+handlers(AbortSignal.prototype, 'abort');
 // A signal that goes along with others.
 function joinSignals(list, s) {
   list = [...list];

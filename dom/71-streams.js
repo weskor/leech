@@ -548,5 +548,5 @@ function makeStreams() {
   const all = { ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController, ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream, TransformStreamDefaultController, ByteLengthQueuingStrategy, CountQueuingStrategy, TextDecoderStream, TextEncoderStream, CompressionStream, DecompressionStream };
   for (const C of Object.values(all)) tagged(listed(C));
   define(ReadableStream.prototype, Symbol.asyncIterator, { value: ReadableStream.prototype.values, writable: true, configurable: true });
-  return { ...all, used: x => x[O].disturbed || !!x[O].reader, of: b => { let at = 0; return new ReadableStream({ type: 'bytes', pull(c) { if (at < b.length) { c.enqueue(b.slice(at, at + 65536)); at += 65536; } if (at >= b.length) { c.close(); c.byobRequest?.respond(0); } } }); } };
+  return { ...all, state: x => x[O], spend: x => { const s = x[O]; s.disturbed = true; if (!s.reader) readerOf(s); }, of: b => { let at = 0; return new ReadableStream({ type: 'bytes', pull(c) { if (at < b.length) { c.enqueue(b.slice(at, at + 65536)); at += 65536; } if (at >= b.length) { c.close(); c.byobRequest?.respond(0); } } }); } };
 }

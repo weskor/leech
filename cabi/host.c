@@ -151,6 +151,17 @@ static void check_live(Bytes font) {
     MUST(leech_live_answer(l, id, 200, TEXT("content-type: text/plain"), TEXT("yes"), TEXT("https://a.test/x/d.txt")));
     leech_live_run(l, 70);
     MUST(says(l, LEECH_SAID, "yes") && !leech_live_ask(l, LEECH_SAID, NULL, 0));
+    /* A line that stays open. */
+    MUST(leech_live_script(l, TEXT("w = new WebSocket('/s', 'chat'); w.onmessage = e => w.send(e.data + w.protocol); w.onclose = e => console.log('shut', e.code, e.reason); 0")));
+    asks = live_ask(l, LEECH_ASKS);
+    MUST(strstr(asks, "\"kind\":\"socket\"") && strstr(asks, "wss://a.test/s") && strstr(asks, "sec-websocket-protocol: chat"));
+    id = (uint32_t)atoi(strstr(asks, "\"id\":") + 5);
+    free(asks);
+    MUST(leech_live_feed(l, id, LEECH_OPEN, TEXT("chat")) && leech_live_feed(l, id, LEECH_TEXT, TEXT("hi ")) && !leech_live_feed(l, id, 9, TEXT("")));
+    leech_live_run(l, 71);
+    MUST(says(l, LEECH_ASKS, "\"send\"") && leech_live_feed(l, id, LEECH_CLOSE, TEXT("1000 bye")));
+    leech_live_run(l, 72);
+    MUST(says(l, LEECH_SAID, "shut 1000 bye"));
     MUST(leech_live_script(l, TEXT("i.focus(); n")) && says(l, LEECH_RESULT, "1"));
     MUST(leech_live_key(l, true, TEXT("a"), TEXT("KeyA"), 0, false) && leech_live_text(l, TEXT("bc")) && leech_live_script(l, TEXT("i.value")) && says(l, LEECH_RESULT, "abc"));
     MUST(says(l, LEECH_HINTS, "\"keyboard\":\"text\"") && leech_live_script(l, TEXT("window.fingers = 0; addEventListener('touchstart', () => fingers++); fingers")));

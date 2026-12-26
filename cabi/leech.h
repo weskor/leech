@@ -144,6 +144,9 @@ enum {
        `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a leech_live_answer. So does `paste`:
        a script wants to read the clipboard: hand over what is on it with leech_live_hand, then answer with status 200 and
        nothing else, or with status 403 when it may not.
+       `socket` (a `WebSocket`) and `stream` (an `EventSource`) want a line that stays open, and hear of it by leech_live_feed; a host that
+       has none answers with status 0. For such a line come `send`, with `method` `text` or `bytes` and what to send in `body`, and `shut`, with a
+       code in `method`, or none, and the reason in `body`: both with the `id` of the line, and without an answer of their own.
        `go` does not: the page wants to go to that address, with `method` saying how: `get`, `replace`, `reload`, `back`, `open`,
        `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`, and as HTML,
        when it has that too, in `body`. Nothing when there is none. */
@@ -171,6 +174,12 @@ uint64_t leech_live_ask(uint64_t handle, uint32_t what, uint8_t *out, size_t len
 /* What came back for an `id`: the status of HTTP, 0 when nothing came; the headers as lines of `name: value`; the bytes; and
    the address it came from in the end. */
 bool leech_live_answer(uint64_t handle, uint32_t id, uint32_t status, const uint8_t *headers, size_t headers_len, const uint8_t *body, size_t len, const uint8_t *url, size_t url_len);
+
+/* News of a line that was asked for by a `socket` or `stream`, under its `id`. LEECH_OPEN: with the protocol that was chosen, or for a `stream` with the
+   status and then the headers, each on a line of its own. LEECH_TEXT and LEECH_BYTES: a message, or for a `stream` the bytes that came, cut anywhere.
+   LEECH_CLOSE: with the code and the reason (`1000 bye`), or nothing when it broke; a page asks for a `stream` again after that by itself. */
+enum { LEECH_OPEN = 0, LEECH_TEXT = 1, LEECH_BYTES = 2, LEECH_CLOSE = 3 };
+bool leech_live_feed(uint64_t handle, uint32_t id, uint32_t what, const uint8_t *data, size_t len);
 
 enum { LEECH_MOVE = 0, LEECH_DOWN = 1, LEECH_UP = 2, LEECH_LEAVE = 3 };
 enum { LEECH_CONTROL = 1, LEECH_SHIFT = 2, LEECH_ALT = 4, LEECH_META = 8 };

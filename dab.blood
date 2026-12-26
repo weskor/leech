@@ -3,11 +3,11 @@
 namespace leech
 
 /// The attributes that the sheets of a page go by, in selectors, and every value with an `attr()`.
-struct Eyes { priv names: Set<str>, priv texts: str, priv classes: Set<str> = Set.new() }
+struct Eyes { priv names: Set<str>, priv texts: str, priv classes: Set<str> = Set.new(), priv tests: Vec<AttrTest> = [] }
 
 priv fn note_names(mut e: Eyes, sels: Vec<Selector>) {
     for i in 0..sels.len() { for k in 0..sels[i].parts.len() { for j in 0..sels[i].parts[k].simples.len() { match sels[i].parts[k].simples[j] {
-        .Attr(t) => { let _ = e.names.insert(t[0].name.clone()) },
+        .Attr(t) => { let _ = e.names.insert(t[0].name.clone()); if !e.tests.contains(t[0]) { e.tests.push(t[0].clone()) } },
         .Class(c) => { let _ = e.classes.insert(c.clone()) },
         .Is(l) | .Not(l) | .Slotted(l) | .Host(l) | .HostAround(l) => note_names(mut e, l),
         .Has(all) => note_names(mut e, all[0].list),
@@ -47,6 +47,16 @@ fn Eyes.see_classes(e: Eyes, a: Vec<str>, b: Vec<str>) -> bool {
 
 fn Eyes.see(e: Eyes, name: str) -> bool { e.names.contains(name) || (e.texts != "" && e.texts.contains(name)) }
 
+/// Whether a selector or a declaration can say something else when an attribute becomes this.
+priv fn Eyes.turns(e: Eyes, name: str, old: Option<str>, new: Option<str>) -> bool {
+    if e.texts != "" && e.texts.contains(name) { return true }
+    if !e.names.contains(name) { return false }
+    for t in e.tests { if t.name == name && suits_test(t, old) != suits_test(t, new) { return true } }
+    false
+}
+
+priv fn suits_test(t: AttrTest, have: Option<str>) -> bool { match have { .Some(x) => if t.fold { attr_fits(lower(x), t.op, t.value) } else { attr_fits(x, t.op, t.value) }, .None => false } }
+
 /// Whether a value on a part of a drawing asks for nothing but to be painted: no files, fonts, motion, counters or custom properties.
 priv fn only_paints(name: str, v: str) -> bool {
     let from: u64 = 0
@@ -78,7 +88,7 @@ priv fn may_stir(d: Dom, css: Cascade, seen: Map<u64, Style>, node: u32, whole: 
 /// Puts one change in the page; false when it asks for more. Then the page is as it was.
 priv fn dab(d: Doc, seen: Map<u64, Style>, mut page: Dom, mut f: Flow, node: u32, up: bool, k: u32, name: str) -> bool {
     if f.css.read.eyes is .None { f.css.read.eyes = .Some(eyes_of(f.css.sheet)) }
-    if f.css.read.eyes is .Some(e) { if e.see(name) { return false } }
+    if f.css.read.eyes is .Some(e) { if e.turns(name, page.nodes[node.to_u64()].attr(name), d.knots[k.to_u64()].attr(name)) { return false } }
     // Its own declarations can ask for its attributes too.
     if page.nodes[node.to_u64()].attr("style") is .Some(v) { if lower(v).contains("attr(") { return false } }
     let now: Option<str> = d.knots[k.to_u64()].attr(name)
@@ -132,6 +142,71 @@ fn Cascade.hush(mut me: Cascade, d: Dom, from: u64, nodes: Vec<u32>) {
     if from < me.sheet.problems.len() { me.sheet.problems.truncate(from) }
 }
 
+/// What a `style` can say without moving a box, as long as there was something of the kind before where that counts (`paints_alike`).
+priv const TINTS: str = " background background-color background-image background-position background-position-x background-position-y background-size background-repeat background-origin background-clip background-attachment color opacity box-shadow text-shadow transform translate rotate scale transform-origin outline outline-color outline-offset border-color border-top-color border-right-color border-bottom-color border-left-color border-radius filter backdrop-filter clip-path fill stroke accent-color object-position text-decoration-color cursor user-select touch-action "
+
+/// Whether all that one `style` says and the other does not is of that kind.
+priv fn only_tints(a: str, b: str) -> bool {
+    let (old, new): (Vec<str>, Vec<str>) = (split_top(a, ';'), split_top(b, ';'))
+    if old.len() + new.len() > 60 { return false }
+    // The same in another order can come to something else.
+    let (gone, came): (u8, u8) = (tints_beside(old, new), tints_beside(new, old))
+    gone < 2 && came < 2 && (gone + came > 0 || a == b)
+}
+
+/// What the one list has and the other has not: 0 nothing, 1 what is only painted, 2 something else.
+priv fn tints_beside(one: Vec<str>, other: Vec<str>) -> u8 {
+    let out: u8 = 0
+    for x in one {
+        if x.trim() == "" || other.contains(x) { continue }
+        out = 1
+        let to: u64 = std.bytes.find_byte(x, 0, x.len(), ':')
+        if to >= x.len() || !TINTS.contains(" ${lower(x[0..to].trim().clone())} ") { return 2 }
+    }
+    out
+}
+
+/// Whether a new `style` on a box may be all there is to do: nothing on it goes somewhere slowly, and no rule asks for it.
+priv fn may_tint(d: Doc, page: Dom, mut f: Flow, frame_of: Vec<u32>, node: u32, k: u32) -> bool {
+    let i: u64 = node.to_u64()
+    if f.css.read.eyes is .None { f.css.read.eyes = .Some(eyes_of(f.css.sheet)) }
+    if f.css.read.eyes is .Some(e) { if i < page.nodes.len() && e.turns("style", page.nodes[i].attr("style"), d.knots[k.to_u64()].attr("style")) { return false } }
+    if i >= f.css.names.len() || i >= frame_of.len() || frame_of[i] == NO_NODE || node == 0 || page.nodes[i].tag is "html" | "body" || in_drawing(page, page.nodes[i]) { return false }
+    let key: u64 = f.css.names[i].to_u64() * 8
+    if f.css.moving.over.contains(key) || f.css.moving.goals.contains(key) || has_runs(f.look(frame_of[i])) { return false }
+    only_tints(page.nodes[i].attr("style") ?? "", d.knots[k.to_u64()].attr("style") ?? "")
+}
+
+/// Whether a new `style` hands something down to an element with a `transition` or an animation, which has to be looked at as after a layout.
+@inline(never)
+priv fn stirs_inside(l: Live, f: Flow, node: u32, k: u32) -> bool {
+    if !l.page.stirs { return false }
+    let hands: bool = f.css.ready.takes.len() > 0
+    for v in [l.page.dom.nodes[node.to_u64()].attr("style") ?? "", l.doc.knots[k.to_u64()].attr("style") ?? ""] { for x in split_top(v, ';') {
+        let to: u64 = std.bytes.find_byte(x, 0, x.len(), ':')
+        if to < x.len() && (" $HANDED accent-color ".contains(" ${lower(x[0..to].trim().clone())} ") || x.contains("inherit")) { hands = true }
+    } }
+    if !hands { return false }
+    for (id, _, _) in f.movers { if is_inside(f, id, l.frame_of[node.to_u64()]) && has_runs(f.look(id)) { return true } }
+    let todo: Vec<u32> = l.page.dom.nodes[node.to_u64()].kids.clone()
+    let next: u64 = 0
+    while next < todo.len() {
+        let at: u32 = todo[next]
+        next += 1
+        let i: u64 = at.to_u64()
+        if i < l.frame_of.len() && l.frame_of[i] != NO_NODE { let s: view Style = f.look(l.frame_of[i]); if has_runs(s) || s.motions.len() > 0 { return true } }
+        if i < f.css.names.len() && l.watch.inner.contains(f.css.names[i].to_u64() * 8) { return true }
+        for c in l.page.dom.nodes[i].kids { todo.push(c) }
+    }
+    false
+}
+
+/// Whether something was said of one of these elements before anything was painted.
+priv fn Cascade.told_of(me: Cascade, from: u64, nodes: Vec<u32>) -> bool {
+    for one in me.whose { if one[1].to_u64() < from && nodes.contains(one[0]) && me.sheet.problems[one[1].to_u64()].text != "" { return true } }
+    false
+}
+
 /// Brings `Doc.dabs` into the page there is, when that is all that changed since it was made. Whatever it cannot do is left to a new page.
 @inline(never)
 fn settle_dabs(mut l: Live) {
@@ -142,19 +217,54 @@ fn settle_dabs(mut l: Live) {
     let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return }
     let fine: bool = true
     let done: Vec<(u32, str)> = []
+    // The boxes with a new `style`, which go together.
+    let tints: Vec<u32> = []
     for (k, name) in mine {
         if !fine { break }
         if done.contains((k, name.clone())) { continue }
         let node: u32 = if k.to_u64() < l.to.len() { l.to[k.to_u64()] } else { NO_NODE }
-        fine = node != NO_NODE && dab(l.doc, l.watch.inner, mut l.page.dom, mut f, node, l.frame_of[node.to_u64()] != NO_NODE, k, name)
+        let boxed: bool = node != NO_NODE && l.frame_of[node.to_u64()] != NO_NODE
+        if name == "style" && boxed && may_tint(l.doc, l.page.dom, mut f, l.frame_of, node, k) && !stirs_inside(l, f, node, k) { tints.push(k) } else { fine = node != NO_NODE && dab(l.doc, l.watch.inner, mut l.page.dom, mut f, node, boxed, k, name) }
         done.push((k, name.clone()))
     }
+    // What the layout said of such a box it would not say again.
+    if fine && tints.len() > 0 && f.css.sheet.problems.len() > 0 { fine = !f.css.told_of(f.spoken, [l.to[k.to_u64()] for k in tints]) }
     if fine && f.css.sheet.problems.len() > 0 {
-        let nodes: Vec<u32> = [l.to[k.to_u64()] for (k, _) in done]
+        let nodes: Vec<u32> = [l.to[k.to_u64()] for (k, _) in done if !tints.contains(k)]
         f.css.hush(l.page.dom, f.spoken, nodes)
     }
-    l.page.flow = .Some(move f)
+    if fine && tints.len() > 0 {
+        fine = tint_boxes(mut l, mut f, tints)
+        l.page.flow = .Some(move f)
+        if !fine { return }
+        l.shown = []
+        if l.scroll != 0.0 { l.scroll = l.page.scroll(l.scroll) }
+    } else { l.page.flow = .Some(move f) }
     if !fine { return }
     l.made = l.doc.seen_here()
     l.page.faults = .None
 }
+
+/// Puts the new `style` of boxes in the page, and what comes of it in the layout. When this is false that has to be made anew.
+@inline(never)
+priv fn tint_boxes(mut l: Live, mut f: Flow, tints: Vec<u32>) -> bool {
+    let list: Vec<(u64, Vec<Stride>)> = []
+    let was: Vec<Option<str>> = []
+    for k in tints {
+        let i: u64 = l.to[k.to_u64()].to_u64()
+        let now: Option<str> = l.doc.knots[k.to_u64()].attr("style")
+        if names_files(now ?? "") || names_files(l.page.dom.nodes[i].attr("style") ?? "") { l.page.needs = .None }
+        was.push(l.page.dom.nodes[i].attr("style"))
+        swap_attr(mut l.page.dom.nodes[i], "style", now)
+        list.push((f.css.names[i].to_u64() * 8, []))
+    }
+    let fine: bool = repaint(l.page.dom, mut f, l.to, l.frame_of, mut list, l.across == 0.0, false) && still_rolled(l, f)
+    if fine && f.swung && f.css.tracks { l.page.lays += 1 }
+    f.swung = false
+    f.spoken = f.css.sheet.problems.len()
+    // The page that is made anew is held against this one, so this one has to be as it was.
+    if !fine { for n in 0..tints.len() { let i: u64 = l.to[tints[n].to_u64()].to_u64(); swap_attr(mut l.page.dom.nodes[i], "style", was[n].clone()); f.css.restyle(f.css.names[i].to_u64() * 8) } }
+    fine
+}
+
+priv fn names_files(s: str) -> bool { s.contains("url(") || s.contains("image-set(") }

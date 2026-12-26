@@ -28,6 +28,8 @@ pub struct Live {
     /// What scripts have in hand for a node, by its number.
     wraps: Vec<leech.js.Val> = [],
     protos: Map<str, u32> = Map.new(),
+    /// The hidden key under which scripts keep what a thing knows: `OF`.
+    of_key: u32 = 0,
     /// The object with what `dom/*.js` wants to hear.
     hear: leech.js.Val = .Undef,
     /// The code of `dom/*.js`, read once for all realms.
@@ -37,6 +39,9 @@ pub struct Live {
     /// Files of the page the host was asked for: the number of the errand and the name on the page. `loose` are pictures that only scripts have.
     files: Vec<(u32, str)> = [],
     loose: Vec<str> = [],
+    /// What was asked for and when it came, until scripts ask, and when the page was first drawn and first had something on it (`live_times.blood`).
+    fetched: Vec<Fetched> = [],
+    painted: [f64; 2] = [-1.0, -1.0],
     /// How much `Doc.grown` may come to before the page is weighed, and whether trees nobody can reach are given back.
     room: u64 = 100_000_000,
     /// How many steps the scripts may take for one thing that happens.
@@ -357,8 +362,9 @@ priv fn furnish(mut e: leech.js.Engine<Live>) fails { leech.js.Halt } {
         which += 1
         let path: str = row[4..].clone()
         if path.byte(0) != '.' { continue }
-        let f: u32 = e.native(path[1..], (row.byte(2) - '0').to_u32(), id, .Undef, .Undef, false)
-        e.put_str(n, path[1..], .Obj(f))
+        let key: u32 = e.heap.key(path[1..])
+        let f: u32 = e.native_late(key, 'f', (row.byte(2) - '0').to_u32(), id, .Undef, .Undef)
+        e.put(n, key, .Obj(f))
     }
     if e.host.dom_code == 0 {
         let .Some(code) = leech.js.unpack(mut e, "dom", DOM_CODE, DOM_WORDS) else { fail e.type_error("dom_code.blood was made for another engine: run `sh bench/dom.sh`") }
@@ -399,8 +405,7 @@ fn app_install(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val f
         let .Obj(at) = leech.js.get_str(mut e, made, "prototype")? else { fail e.type_error("no class $home") }
         let how: u8 = row.byte(0)
         let key: u32 = e.heap.key(name)
-        let word: str = if how == 'g' { "get $name" } else if how == 's' { "set $name" } else { name }
-        let f: leech.js.Val = .Obj(e.native(word, (row.byte(2) - '0').to_u32(), id, .Undef, .Undef, false))
+        let f: leech.js.Val = .Obj(e.native_late(key, how, (row.byte(2) - '0').to_u32(), id, .Undef, .Undef))
         if how == 'f' { e.define(at, key, leech.js.Prop { flags: leech.js.ALL, a: f }); continue }
         // The other half can be there, from here or from the class in the scripts.
         let (get, put): (leech.js.Val, leech.js.Val) = (.Undef, .Undef)
@@ -438,6 +443,44 @@ fn app_pair(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fail
     e.define(at, key, leech.js.Prop { flags: (if e.arg(c, 4) == .Undef { leech.js.LIST } else { 0 }) | leech.js.CHANGE | leech.js.PAIR, a: get, b: put })
     .Undef
 }
+
+/// Getters that read what stands under their name in the record of a thing, `x[OF]`: `n.slots(prototype, 'a b c')`. On anything else they throw.
+/// app: .slots
+fn app_slots(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Obj(at) = e.arg(c, 0) else { return .Undef }
+    let names: str = text_arg(mut e, e.arg(c, 1))?
+    for name in names.split(" ") {
+        let key: u32 = e.heap.key(name)
+        let get: leech.js.Val = .Obj(e.native_late(key, 'g', 0, leech.js.HOST + DOM_SLOT, .Num(key.to_f64()), .Undef))
+        e.define(at, key, leech.js.Prop { flags: leech.js.LIST | leech.js.CHANGE | leech.js.PAIR, a: get, b: .Undef })
+    }
+    .Undef
+}
+/// One of those getters.
+/// app: .slot
+fn app_slot(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    if c.a is .Num(n) && c.this is .Obj(id) && e.heap.find(id, e.host.of_key) is .Some((at, _)) && e.heap.things[id.to_u64()].slots[at.to_u64()] is .Obj(o) && e.heap.find(o, n.to_u32()) is .Some((k, _)) { return e.heap.things[o.to_u64()].slots[k.to_u64()] }
+    fail e.type_error("Illegal invocation")
+}
+
+/// `onclick` and the like: `n.handlers(prototype, 'abort blur', get, set)`. The two functions are told what `this` was and which event it is.
+/// app: .handlers
+fn app_handlers(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Obj(at) = e.arg(c, 0) else { return .Undef }
+    let names: str = text_arg(mut e, e.arg(c, 1))?
+    for name in names.split(" ") {
+        let key: u32 = e.heap.key("on${lower(name)}")
+        let type: leech.js.Val = e.heap.text(name)
+        let (a, b): (leech.js.Val, leech.js.Val) = (e.arg(c, 2), e.arg(c, 3))
+        let get: leech.js.Val = .Obj(e.native_late(key, 'g', 0, leech.js.HOST + DOM_HANDLER, a, type))
+        let set: leech.js.Val = .Obj(e.native_late(key, 's', 1, leech.js.HOST + DOM_HANDLER, b, type))
+        e.define(at, key, leech.js.Prop { flags: leech.js.LIST | leech.js.CHANGE | leech.js.PAIR, a: get, b: set })
+    }
+    .Undef
+}
+/// One half of those.
+/// app: .handler
+fn app_handler(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { leech.js.call(mut e, c.a, .Undef, [c.this, c.b, e.arg(c, 0)])? }
 
 /// Gives one object all properties of another but `constructor`, or with a third argument only those it has not yet.
 /// app: .lend
@@ -489,7 +532,8 @@ fn app_hidden(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fa
     if had is .Some(s) { return .Sym(s) }
     let s: u32 = e.heap.symbol(e.arg(c, 0), false)
     e.heap.symbols[s.to_u64()].inner = true
-    e.host.keys.insert(name, s)
+    e.host.keys.insert(name.clone(), s)
+    if name == "of" { e.host.of_key = leech.js.SYMBOL | s }
     .Sym(s)
 }
 
@@ -625,6 +669,7 @@ pub fn App.asks(mut me: App) -> Vec<Errand> {
 /// Of the window at work.
 priv fn App.ask_files(mut me: App) {
     put_off(mut me.e.host)
+    if me.e.host.page.may_need() { laid(mut me.e.host) }
     let names: Vec<str> = me.e.host.page.wanted()
     for x in me.e.host.loose { if !me.e.host.page.has(x) && !names.contains(x) { names.push(x.clone()) } }
     for name in names {
@@ -644,6 +689,8 @@ priv fn App.ask_files(mut me: App) {
         let at: str = match read_url(name, .Some(me.e.host.near())) { .Some(u) => u.text(), .None => name.clone() }
         let id: u32 = errand(mut me.e.host, "file", at, "GET", "", [])
         me.e.host.files.push((id, name.clone()))
+        let last: u64 = me.e.host.fetched.len()
+        if last > 0 && me.e.host.fetched[last - 1].id == id { me.e.host.fetched[last - 1].name = name.clone() }
     }
 }
 priv fn App.write_sheets(mut me: App) { let _ = me.act_in(me.e.host.pane, "writeSheets", []); me.e.host.judged = me.e.host.doc.seen_here() }
@@ -659,6 +706,7 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
     if !there { if reads { me.given = [] }; return }
     if reads && status == 200 { me.hand_to(w) }
     turn_to(mut me.e.host, w)
+    note_came(mut me.e.host, id, status, headers, body.len())
     let name: Option<str> = .None
     for (k, had) in me.e.host.files { if k == id { name = .Some(had.clone()) } }
     if name is .Some(s) {
@@ -675,6 +723,22 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
     me.e.stack.push(data)
     let (h, u): (leech.js.Val, leech.js.Val) = (me.e.heap.text(headers), me.e.heap.text(url))
     let _ = me.act_in(w, "answer", [.Num(id.to_f64()), .Num(status.to_f64()), h, data, u])
+    let _ = try me.e.stack.pop()
+    turn_to(mut me.e.host, 0)
+}
+
+/// News of a line the page asked for (`socket`, `stream`), by the number of that errand: `open` with the protocol that was chosen, or for a `stream` with the status
+/// and then the headers, a line each; `text` and `bytes` for what comes in; `close` with a code and a reason (`1000 bye`), or nothing when it broke.
+pub fn App.feed(mut me: App, id: u32, what: str, move data: Vec<u8>) {
+    turn_to(mut me.e.host, 0)
+    let (w, there): (u16, bool) = (0, true)
+    for k in 0..me.e.host.sent.len() { if me.e.host.sent[k].0 == id { w = me.e.host.sent[k].1; there = me.e.host.panes[w.to_u64()].open; if what == "close" { let _ = try me.e.host.sent.remove(k) }; break } }
+    if !there || !(what is "open" | "text" | "bytes" | "close") { return }
+    turn_to(mut me.e.host, w)
+    let b: leech.js.Val = leech.js.bytes_view(mut me.e, move data)
+    me.e.stack.push(b)
+    let k: leech.js.Val = me.e.heap.text(what)
+    let _ = me.act_in(w, "feed", [.Num(id.to_f64()), k, b])
     let _ = try me.e.stack.pop()
     turn_to(mut me.e.host, 0)
 }
@@ -885,6 +949,8 @@ pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     if !held { hang_swaps(mut me.e.host) }
     let out: Option<svg.Canvas> = if held { move was } else { me.e.host.page.draw(top, rows) }
     if !held { take_swaps(mut me.e.host) }
+    for w in 0..me.e.host.panes.len() { if w == 0 || (me.e.host.panes[w].open && me.e.host.panes[w].boxed) { turn_to(mut me.e.host, w.to_u16()); note_painted(mut me.e.host) } }
+    turn_to(mut me.e.host, 0)
     take_frames(mut me.e.host, frames)
     for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.light([], []) } }
     me.e.host.page.light([], [])

@@ -33,6 +33,7 @@ class TextMetrics {}
 for (const [k, name] of ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'].entries()) define(TextMetrics.prototype, name, { get() { return this[OF][k]; }, enumerable: true, configurable: true });
 
 class ImageData {
+  get data() { return this[OF][0]; }
   constructor(a, b, c, d) {
     need(arguments.length, 2);
     if (ArrayBuffer.isView(a)) {
@@ -48,7 +49,6 @@ class ImageData {
       if (w * h > 1e8) throw new RangeError('that is too large');
       this[OF] = [new Uint8ClampedArray(w * h * 4), w, h, colorSpace(c)];
     }
-    define(this, 'data', { value: this[OF][0], enumerable: true, configurable: true });
   }
   get width() { return this[OF][1]; }
   get height() { return this[OF][2]; }

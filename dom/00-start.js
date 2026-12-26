@@ -56,9 +56,11 @@ const bad = (text, name) => { throw new DOMException(text, name); };
 const tagged = (C, name) => { n.tag(C.prototype, name || C.name); return C; };
 // Getters and methods the way browsers have them: they can be listed.
 // What a browser hands out with a class of its own: `rows(C, 'a b')` gives it properties to read, and `row(C, { a, b })` makes one.
-function rows(C, names) { for (const k of names.split(' ')) n.pair(C.prototype, k, function () { return this[OF]?.[k]; }); define(C.prototype, 'toJSON', { value() { return { ...this[OF] }; }, writable: true, configurable: true }); return C; }
+function rows(C, names) { n.slots(C.prototype, names); define(C.prototype, 'toJSON', { value() { return { ...this[OF] }; }, writable: true, configurable: true }); return C; }
 function row(C, o) { const x = make(C.prototype); x[OF] = o; return x; }
 function listed(C) { n.listed(C.prototype); return C; }
+// Numbers with a name, on a class and on what it makes, counted from `first`.
+function steady(C, names, first = 0) { names.split(' ').forEach((k, i) => { for (const o of [C, C.prototype]) define(o, k, { value: first + i, enumerable: true }); }); }
 
 const WRONGS = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
 class DOMException extends Error {
@@ -78,4 +80,4 @@ class QuotaExceededError extends DOMException {
   get requested() { return this[OF][3]; }
 }
 listed(QuotaExceededError);
-'INDEX_SIZE DOMSTRING_SIZE HIERARCHY_REQUEST WRONG_DOCUMENT INVALID_CHARACTER NO_DATA_ALLOWED NO_MODIFICATION_ALLOWED NOT_FOUND NOT_SUPPORTED INUSE_ATTRIBUTE INVALID_STATE SYNTAX INVALID_MODIFICATION NAMESPACE INVALID_ACCESS VALIDATION TYPE_MISMATCH SECURITY NETWORK ABORT URL_MISMATCH QUOTA_EXCEEDED TIMEOUT INVALID_NODE_TYPE DATA_CLONE'.split(' ').forEach((k, i) => { for (const o of [DOMException, DOMException.prototype]) define(o, k + '_ERR', { value: i + 1, enumerable: true }); });
+steady(DOMException, 'INDEX_SIZE_ERR DOMSTRING_SIZE_ERR HIERARCHY_REQUEST_ERR WRONG_DOCUMENT_ERR INVALID_CHARACTER_ERR NO_DATA_ALLOWED_ERR NO_MODIFICATION_ALLOWED_ERR NOT_FOUND_ERR NOT_SUPPORTED_ERR INUSE_ATTRIBUTE_ERR INVALID_STATE_ERR SYNTAX_ERR INVALID_MODIFICATION_ERR NAMESPACE_ERR INVALID_ACCESS_ERR VALIDATION_ERR TYPE_MISMATCH_ERR SECURITY_ERR NETWORK_ERR ABORT_ERR URL_MISMATCH_ERR QUOTA_EXCEEDED_ERR TIMEOUT_ERR INVALID_NODE_TYPE_ERR DATA_CLONE_ERR', 1);

@@ -265,7 +265,7 @@ class DataTransfer {
   clearData(type) { const all = this[OF]; if (all.shut) return; if (type !== undefined) type = MIME(type); all.list = all.list.filter(i => i.kind !== 'string' || (type !== undefined && i.type !== type)); restocked(all); }
   setDragImage(x, dx, dy) { if (!(x instanceof Element)) refuse('`setDragImage` takes an element'); if (!this[OF].shut) this[OF].shown = [x, wholeIn(dx) || 0, wholeIn(dy) || 0]; }
 }
-class FileList { item(k) { return this[k >>> 0] ?? null; } }
+const FileList = long(class FileList { item(k) { return this[k >>> 0] ?? null; } });
 define(FileList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 function stepBy(at, k) {
   const t = n.type(at);

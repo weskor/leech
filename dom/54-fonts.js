@@ -38,8 +38,10 @@ function faceOf(r) {
   let f = facesOf.get(r);
   if (!f) {
     f = make(FontFace.prototype); facesOf.set(r, f);
-    const own = f[OF] = { family: unquoted(r.style.getPropertyValue('font-family')), src: r.style.getPropertyValue('src') };
+    const own = f[OF] = { family: unescaped(unquoted(r.style.getPropertyValue('font-family'))), src: r.style.getPropertyValue('src') };
     for (const [k, name, usual] of FACE_WORDS) own[k] = r.style.getPropertyValue(name) || usual;
+    // Ranges of letters in the words of a browser.
+    own.unicodeRange = own.unicodeRange.replace(/u\+([\da-f]*)(\?*)(?:-([\da-f]+))?/gi, (_, a, q, b) => { const hex = s => parseInt(s, 16).toString(16).toUpperCase(); return `U+${hex(a + q.replace(/\?/g, '0'))}${q || b ? '-' + hex(b ?? a + q.replace(/\?/g, 'F')) : ''}`; });
     f[MAKES] = r; f[WAIT] = 'unloaded'; f[STOP] = Promise.withResolvers(); f[STOP].promise.catch(() => {}); f[IN] = fileIn(own.src);
   }
   return f;
@@ -65,7 +67,7 @@ class FontFaceSet extends EventTarget {
   check(font, text = ' ') { return facesFor(font, text, false).every(f => f.status === 'loaded'); }
   load(font, text = ' ') { let list; try { list = facesFor(font, text, true); } catch (e) { return Promise.reject(e); } return Promise.all(list.map(f => f.load())); }
 }
-handlers(FontFaceSet.prototype, ['loading', 'loadingdone', 'loadingerror']);
+handlers(FontFaceSet.prototype, 'loading loadingdone loadingerror');
 function facesFor(font, text, wanted) {
   const found = n.fontsFor(String(font), String(text), wanted);
   if (!found) bad(`\`${font}\` is no font`, 'SyntaxError');

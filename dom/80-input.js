@@ -299,7 +299,7 @@ function wheel(x, y, dx, dy, mods, quiet, fixed) {
   const at = n.at(x, y) ?? document.documentElement;
   if (!at) return true;
   if (!quiet && !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = z.scrollTop, b = z.scrollLeft; scrollBox(z, b + dx, a + dy); if (z.scrollTop !== a || z.scrollLeft !== b) return true; }
+  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
   if (fixed) return false;
   const was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);

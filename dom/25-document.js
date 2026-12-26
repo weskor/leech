@@ -4,7 +4,7 @@ let current = null, state = 'loading';
 const EVENTS = { event: 'Event', events: 'Event', htmlevents: 'Event', svgevents: 'Event', mouseevent: 'MouseEvent', mouseevents: 'MouseEvent', uievent: 'UIEvent', uievents: 'UIEvent' };
 for (const k of ['BeforeUnload', 'Composition', 'Custom', 'DeviceMotion', 'DeviceOrientation', 'Drag', 'Focus', 'HashChange', 'Keyboard', 'Message', 'Storage', 'Text', 'Touch']) EVENTS[(k + 'event').toLowerCase()] = k + 'Event';
 class Document extends Node {
-  constructor() { const d = n.page(null, false); d[IN] = { away: true, type: 'application/xml' }; return d; }
+  constructor() { const d = Object.setPrototypeOf(n.page(null, false), new.target.prototype); d[IN] = { away: true, type: 'application/xml' }; return d; }
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(); }
   get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
   get documentURI() { return this.URL; }
@@ -17,6 +17,7 @@ class Document extends Node {
   get doctype() { return n.kids(this).find(x => x.nodeType === 10) ?? null; }
   get referrer() { return this === document ? n.referrer() : ''; }
   get domain() { return G.location.hostname; }
+  set domain(v) { v = String(v); const at = G.location.hostname; if (v === at) return; if (v === '' || !at.endsWith('.' + v)) bad(`\`${v}\` is no part of \`${at}\``, 'SecurityError'); n.missing('a `document.domain` that is set, as windows of other hosts stay apart,'); }
   get lastModified() { return new Date(0).toLocaleString(); }
   get readyState() { return this === document ? state : 'complete'; }
   get defaultView() { return this === document && n.thisFrame() >= 0 ? G : null; }
@@ -112,8 +113,9 @@ listed(Document);
 // What is at a point of the window, as it is seen from a document or a shadow.
 function pointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); const k = from !== document && from.nodeType === 9 ? null : n.at(x, y); return k && seenAs(k, from); }
 function allPointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); return from !== document && from.nodeType === 9 ? [] : [...new Set(n.allAt(x, y).map(k => seenAs(k, from)))]; }
-handlers(Document.prototype, HANDLERS); handlers(Document.prototype, ['readystatechange', 'visibilitychange']);
-n.proto('#document', Document.prototype);
+n.lend(HEARING, Document.prototype); handlers(Document.prototype, 'readystatechange visibilitychange');
+class HTMLDocument extends Document { constructor() { refuse('Illegal constructor'); } }
+n.proto('#document', HTMLDocument.prototype);
 
 // ── boxes and places ──
 
@@ -129,7 +131,7 @@ class DOMRectReadOnly {
 }
 class DOMRect extends DOMRectReadOnly { constructor(...l) { super(...l); } static fromRect(o) { o = named(o); return new DOMRect(o.x, o.y, o.width, o.height); } }
 counted(DOMRectReadOnly, ['x', 'y', 'width', 'height']); counted(DOMRect, ['x', 'y', 'width', 'height'], true); tagged(listed(DOMRectReadOnly)); tagged(listed(DOMRect));
-class DOMRectList { item(k) { return this[k >>> 0] ?? null; } }
+const DOMRectList = long(class DOMRectList { item(k) { return this[k >>> 0] ?? null; } });
 define(DOMRectList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 class DOMPointReadOnly {
   constructor(x = 0, y = 0, z = 0, w = 1) { this[OF] = [+x, +y, +z, +w]; }

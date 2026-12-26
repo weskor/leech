@@ -27,13 +27,13 @@ const CSS = { escape(s) { return String(s).replace(/[\0-\x1f\x7f]|^-?\d|^-$|[^\w
 define(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
 
 class MediaQueryList extends EventTarget {
-  constructor(key, media) { if (key !== WAIT) refuse('Illegal constructor'); super(); this.media = media.trim(); this[OF] = this.matches; }
-  get matches() { return this.media === '' || n.media(this.media); }
+  constructor(key, media) { if (key !== WAIT) refuse('Illegal constructor'); super(); this[OF] = { media: media.trim(), was: false }; this[OF].was = this.matches; }
+  get matches() { const { media } = this[OF]; return media === '' || n.media(media); }
   addListener(f) { this.addEventListener('change', f); }
   removeListener(f) { this.removeEventListener('change', f); }
 }
-handlers(MediaQueryList.prototype, ['change']);
+n.slots(MediaQueryList.prototype, 'media'); handlers(MediaQueryList.prototype, 'change');
 let medias = [];
 function matchMedia(q) { const m = new MediaQueryList(WAIT, String(q)); medias.push(new WeakRef(m)); return m; }
-function resized() { fire(G, 'resize'); medias = medias.filter(r => r.deref()); for (const r of medias) { const m = r.deref(), now = m.matches; if (now !== m[OF]) { m[OF] = now; fire(m, 'change', { media: m.media, matches: now }, kinds.MediaQueryListEvent); } } }
+function resized() { fire(G, 'resize'); medias = medias.filter(r => r.deref()); for (const r of medias) { const m = r.deref(), now = m.matches; if (now !== m[OF].was) { m[OF].was = now; fire(m, 'change', { media: m.media, matches: now }, kinds.MediaQueryListEvent); } } }
 

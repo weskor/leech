@@ -47,9 +47,9 @@ function scrollKey(from, k, shift) {
   if (!by(1)) return false;
   for (const z of upFrom(from)) {
     if (isScroller(z) || z === document.body || !n.measure(z, 7)) continue;
-    const [dx, dy] = by(z.clientHeight), a = z.scrollTop, b = z.scrollLeft;
+    const [dx, dy] = by(n.measure(z, 3, true)), a = n.scrolled(z, 1), b = n.scrolled(z, 0);
     scrollBox(z, b + dx, a + dy);
-    if (z.scrollTop !== a || z.scrollLeft !== b) return true;
+    if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true;
   }
   const [dx, dy] = by(G.innerHeight), was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
@@ -81,7 +81,7 @@ function mayPan(at, across) {
   return true;
 }
 function panBy(at, dx, dy) {
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = z.scrollTop, b = z.scrollLeft; scrollBox(z, b + dx, a + dy); if (z.scrollTop !== a || z.scrollLeft !== b) return; }
+  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return; }
   const was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
   if (n.thisFrame() > 0 && G.scrollX === was[0] && G.scrollY === was[1]) n.tellHolder(n.thisFrame(), 'panBy', dx, dy);

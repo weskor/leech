@@ -105,7 +105,7 @@ function reflect(C, text) {
 }
 reflect(HTMLElement, 'title lang dir=,ltr,rtl,auto accessKey enterKeyHint inputMode autocapitalize inert? autofocus?');
 define(HTMLElement.prototype, 'translate', { get() { return this.getAttribute('translate') !== 'no'; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); }, enumerable: true, configurable: true });
-for (const k of 'Atomic AutoComplete Busy Checked ColCount ColIndex ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Required RoleDescription RowCount RowIndex RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText'.split(' ')) {
+for (const k of 'Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked ColCount ColIndex ColIndexText ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText'.split(' ')) {
   const attr = 'aria-' + k.toLowerCase();
   n.pair(Element.prototype, 'aria' + k, function () { return this.getAttribute(attr); }, function (v) { if (v === null) this.removeAttribute(attr); else this.setAttribute(attr, v); });
 }
@@ -120,7 +120,7 @@ for (const [k, many] of [['ActiveDescendant', 0], ['Controls', 1], ['DescribedBy
     enumerable: true, configurable: true,
   });
 }
-handlers(Element.prototype, HANDLERS);
+n.lend(HEARING, HTMLElement.prototype);
 also([Element, Document, DocumentFragment], bare(Parents));
 also([Element, Document], bare(Finders));
 also([Element, CharacterData, DocumentType], bare(Siblings));
@@ -189,8 +189,8 @@ function links(C) {
   for (const k of PARTS) define(C.prototype, k, { get() { const u = URL.parse(this.href); return u ? u[k] : k === 'protocol' ? ':' : ''; }, set(v) { const u = URL.parse(this.href); if (u) { u[k] = v; this.href = u.href; } }, enumerable: true, configurable: true });
   C.prototype.toString = function () { return this.href; };
 }
-links(element('Anchor', 'a', 'href@ target download ping rel hreflang type referrerPolicy name', class extends HTMLElement { get text() { return this.textContent; } set text(v) { this.textContent = v; } get relList() { return wordsOf(this, 'rel'); } }));
-links(element('Area', 'area', 'href@ target download ping rel alt coords shape'));
+links(element('Anchor', 'a', 'href@ target download ping rel hreflang type referrerPolicy name', class extends HTMLElement { get text() { return this.textContent; } set text(v) { this.textContent = v; } get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } }));
+links(element('Area', 'area', 'href@ target download ping rel alt coords shape referrerPolicy', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } }));
 
 const natural = (at, k) => { const s = n.pictureSize(at); return s ? s[k] : 0; };
 element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referrerPolicy decoding=auto,sync,async loading=eager,lazy fetchPriority=auto,high,low name', class extends HTMLElement {
@@ -202,8 +202,9 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   get y() { return n.measure(this, 13); }
   get naturalWidth() { return natural(this, 0); }
   get naturalHeight() { return natural(this, 1); }
+  // Without a choice it is `src`. (A look at the choice brings the page up to the tree.)
+  get currentSrc() { if (!this.isConnected || !this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') return this.src; const u = n.fileName(this); return u && (address(u) ?? u); }
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }
-  get currentSrc() { return this.src; }
   decode() { return this[WAIT] === 'error' ? Promise.reject(new DOMException('the picture cannot be read', 'EncodingError')) : this.complete ? Promise.resolve() : new Promise((ok, no) => { this.addEventListener('load', () => ok(), { once: true }); this.addEventListener('error', () => no(new DOMException('the picture cannot be read', 'EncodingError')), { once: true }); }); }
 });
 element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity referrerPolicy fetchPriority=auto,high,low charset', class extends HTMLElement {
@@ -213,7 +214,7 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
   set async(v) { this[IN] = false; this.toggleAttribute('async', !!v); }
   static supports(t) { return t === 'classic' || t === 'module' || t === 'importmap'; }
 });
-element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy sizes fetchPriority=auto,high,low disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } get sheet() { return this[WAIT] === 'load' && this.isConnected && !this.hasAttribute('disabled') ? sheetOf(this) : null; } });
+element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy fetchPriority=auto,high,low imageSrcset imageSizes disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } get sizes() { return wordsOf(this, 'sizes'); } set sizes(v) { this.sizes.value = v; } get sheet() { return this[WAIT] === 'load' && this.isConnected && !this.hasAttribute('disabled') ? sheetOf(this) : null; } });
 element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
 element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootSlotAssignment=named,manual');
 element('Slot', 'slot', 'name', class extends HTMLElement {
@@ -232,7 +233,7 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get closedBy() { return closedBy(this); }
   set closedBy(v) { this.setAttribute('closedby', v); }
 });
-element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.setAttribute('sandbox', String(v)); } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } get sandbox() { return wordsOf(this, 'sandbox'); } });
+element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.sandbox.value = v; } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height');
 class HTMLMediaElement extends HTMLElement {
@@ -241,7 +242,9 @@ class HTMLMediaElement extends HTMLElement {
   get volume() { return 1; } set volume(v) {} get playbackRate() { return 1; } set playbackRate(v) {} get buffered() { return { length: 0 }; } get currentSrc() { return this.src; }
   play() { n.missing('films and sound'); return Promise.reject(new DOMException('nothing is played here', 'NotSupportedError')); }
   pause() {} load() {} canPlayType() { return ''; }
+  get seeking() { return false; } get defaultPlaybackRate() { return 1; } set defaultPlaybackRate(v) {} get played() { return { length: 0 }; } get seekable() { return { length: 0 }; }
 }
+steady(HTMLMediaElement, 'NETWORK_EMPTY NETWORK_IDLE NETWORK_LOADING NETWORK_NO_SOURCE'); steady(HTMLMediaElement, 'HAVE_NOTHING HAVE_METADATA HAVE_CURRENT_DATA HAVE_FUTURE_DATA HAVE_ENOUGH_DATA');
 classes.HTMLMediaElement = HTMLMediaElement;
 reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin preload autoplay? loop? controls? defaultMuted?');
 element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return 0; } get videoHeight() { return 0; } });
@@ -260,20 +263,21 @@ class TextTrack extends EventTarget {
   get activeCues() { return this.cues; }
   addCue() { n.missing('the lines of a TextTrack'); } removeCue() { n.missing('the lines of a TextTrack'); }
 }
-handlers(TextTrack.prototype, ['cuechange']);
+handlers(TextTrack.prototype, 'cuechange');
 class TextTrackList extends EventTarget {
   constructor(k, of) { if (k !== WAIT) refuse('Illegal constructor'); super(); this[OF] = of; }
   get length() { return tracksOf(this).length; }
   getTrackById(id) { return tracksOf(this).find(t => t.id === String(id)) ?? null; }
   [Symbol.iterator]() { return tracksOf(this)[Symbol.iterator](); }
 }
-handlers(TextTrackList.prototype, ['change', 'addtrack', 'removetrack']);
+handlers(TextTrackList.prototype, 'change addtrack removetrack');
 for (let k = 0; k < 16; k++) define(TextTrackList.prototype, k, { get() { return tracksOf(this)[k]; }, configurable: true });
 const tracksOf = l => [...l[OF].children].filter(x => x.localName === 'track').map(x => x.track).concat(l[OF][OF].added ?? []);
 define(HTMLMediaElement.prototype, 'textTracks', { get() { return (this[OF] ||= {}).tracks ??= new TextTrackList(WAIT, this); }, enumerable: true, configurable: true });
 HTMLMediaElement.prototype.addTextTrack = function addTextTrack(kind, label = '', language = '') { const t = new TextTrack(WAIT, null, String(kind), String(label), String(language)); t.mode = 'hidden'; this.textTracks; (this[OF].added ??= []).push(t); return t; };
 for (const C of [TextTrackCueList, TextTrack, TextTrackList]) { classes[C.name] = C; tagged(C); }
 element('Track', 'track', 'kind src@ srclang label default?', class extends HTMLElement { get track() { return this[OF] ??= new TextTrack(WAIT, this); } get readyState() { return 0; } });
+steady(classes.HTMLTrackElement, 'NONE LOADING LOADED ERROR');
 element('Progress', 'progress', '', class extends HTMLElement { get max() { const v = parseFloat(this.getAttribute('max')); return v > 0 ? v : 1; } set max(v) { v = finite(v); if (v > 0) this.setAttribute('max', v); } get value() { const v = parseFloat(this.getAttribute('value')); return v > 0 ? Math.min(v, this.max) : 0; } set value(v) { this.setAttribute('value', v); } get position() { return this.hasAttribute('value') ? this.value / this.max : -1; } });
 const finite = v => { v = +v; if (!Number.isFinite(v)) refuse('that is no number'); return v; };
 // `usual` is what it is without the attribute, and `within` what it may be.
@@ -285,11 +289,16 @@ Object.defineProperties(element('Meter', 'meter', '').prototype, { value: number
 const rowsIn = (at, tag) => n.kidElements(at).filter(x => x.localName === tag);
 function newIn(at, list, tag, k = -1) { if (k < -1 || k > list.length) bad('no such place', 'IndexSizeError'); const x = n.element(tag, 0); if (k < 0 || k === list.length) (list.length ? list.at(-1).parentNode : at).appendChild(x); else list[k].parentNode.insertBefore(x, list[k]); return x; }
 function goneIn(list, k) { if (k === -1) k = list.length - 1; if (k < 0 || k >= list.length) { if (list.length) bad('no such place', 'IndexSizeError'); return; } list[k].remove(); }
+// What a script puts in a table has to be the part it is put there as.
+function partOf(x, tag) { if (x === null || x === undefined) return; if (!(x instanceof HTMLElement)) refuse(`this takes a \`<${tag}>\``); if (x.localName !== tag) bad(`this takes a \`<${tag}>\``, 'HierarchyRequestError'); }
 also([classes.HTMLTableElement], bare(class {
   get tBodies() { return asKept(this, 'bodies', () => rowsIn(this, 'tbody')); }
   get tHead() { return rowsIn(this, 'thead')[0] ?? null; }
+  set tHead(x) { partOf(x, 'thead'); this.deleteTHead(); if (x) this.insertBefore(x, n.kidElements(this).find(y => y.localName !== 'caption' && y.localName !== 'colgroup') ?? null); }
   get tFoot() { return rowsIn(this, 'tfoot')[0] ?? null; }
+  set tFoot(x) { partOf(x, 'tfoot'); this.deleteTFoot(); if (x) this.appendChild(x); }
   get caption() { return rowsIn(this, 'caption')[0] ?? null; }
+  set caption(x) { partOf(x, 'caption'); this.deleteCaption(); if (x) this.insertBefore(x, this.firstChild); }
   get rows() { return asKept(this, 'rows', () => { const l = []; for (const x of n.kidElements(this)) { if (x.localName === 'tr') l.push(x); } const of = t => rowsIn(this, t).flatMap(s => rowsIn(s, 'tr')); return [...of('thead'), ...l, ...of('tbody'), ...of('tfoot')]; }); }
   createTHead() { let x = this.tHead; if (!x) this.insertBefore(x = n.element('thead', 0), this.firstElementChild); return x; }
   createTFoot() { let x = this.tFoot; if (!x) this.appendChild(x = n.element('tfoot', 0)); return x; }
@@ -310,5 +319,5 @@ also([classes.HTMLTableCellElement], bare(class { get cellIndex() { return this.
 
 // Drawings and formulas.
 class MathMLElement extends Element { get style() { return styleOf(this); } set style(v) { this.setAttribute('style', v); } }
-classes.MathMLElement = MathMLElement; n.proto('math:', MathMLElement.prototype); n.proto('xml:', Element.prototype);
+n.lend(HEARING, MathMLElement.prototype); classes.MathMLElement = MathMLElement; n.proto('math:', MathMLElement.prototype); n.proto('xml:', Element.prototype);
 n.proto('#text', Text.prototype); n.proto('#comment', Comment.prototype); n.proto('#cdata', CDATASection.prototype); n.proto('#pi', ProcessingInstruction.prototype); n.proto('#doctype', DocumentType.prototype); n.proto('#piece', DocumentFragment.prototype); n.proto('#shadow', ShadowRoot.prototype);

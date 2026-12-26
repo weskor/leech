@@ -1,7 +1,8 @@
 // ── the window ──
 
 class Window extends EventTarget { constructor() { refuse('Illegal constructor'); } }
-handlers(Window.prototype, HANDLERS); handlers(Window.prototype, WINDOWS);
+handlers(Window.prototype, `${BOTH} ${WINDOWS}`);
+n.lend(Window.prototype, classes.HTMLBodyElement.prototype); n.lend(HEARING, Window.prototype, true);
 class Location { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
 const here = () => new URL(n.address());
 for (const k of [...PARTS.filter(k => k !== 'username' && k !== 'password'), 'href', 'origin']) define(Location.prototype, k, { get() { return here()[k]; }, set: k === 'origin' ? undefined : function (v) { const u = here(); if (k === 'href') { const to = address(String(v)); if (to === null) bad(`\`${v}\` is not an address`, 'SyntaxError'); goTo(to, false); return; } const was = u.hash; u[k] = v; if (k !== 'hash' || u.hash !== was) goTo(u.href, false); }, enumerable: true, configurable: true });
@@ -33,7 +34,9 @@ function toPlace(scroll, still) {
 }
 let steps = [], step = 0;
 class History {
-  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this.scrollRestoration = 'auto'; }
+  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = 'auto'; }
+  get scrollRestoration() { return this[OF]; }
+  set scrollRestoration(v) { v = String(v); if (v === 'auto' || v === 'manual') this[OF] = v; }
   get length() { return steps.length; }
   get state() { return steps[step][1]; }
   pushState(s, _, to) { pushed('push', s, to); }
@@ -97,6 +100,7 @@ let restful = 0;
 function turn() {
   let left = 10000, run = 0;
   const t0 = n.clock();
+  if (times && times.waits()) times.turned();
   for (;;) {
     // A worker that has closed itself.
     if (leaving) { soon = []; timers = []; first = 0; frames = []; idle = []; return -1; }
@@ -224,7 +228,7 @@ const blobAtHand = url => { const near = atHand(url); return near[0] === 200 ? n
 function filesCame() { if (!came) { came = true; later(() => { came = false; lookAtFiles(); lookAtFonts(); }); } }
 
 // Scripts look at when something of this happened to know whether it did, so it is never 0 after it.
-function stamp(k) { const t = Math.max(n.clock(), .1); arrived()[OF][k] = t; performance.timing[k] = Math.ceil(n.born() + t); }
+function stamp(k) { stamps[k] = Math.max(n.clock(), .1); }
 function setState(s) { state = s; stamp(s === 'complete' ? 'domComplete' : 'domInteractive'); fire(document, 'readystatechange'); }
 function atEnd() {
   if (loaded || state === 'loading' || opened !== null || holds > 0) return;
@@ -253,29 +257,35 @@ function begin(still) {
 
 // ── what hangs on the window ──
 
-class PerformanceEntry {} class PerformanceMark extends PerformanceEntry {} class PerformanceMeasure extends PerformanceEntry {} class PerformanceResourceTiming extends PerformanceEntry {} class PerformanceNavigationTiming extends PerformanceResourceTiming {}
-rows(PerformanceEntry, 'name entryType startTime duration'); rows(PerformanceMark, 'detail'); rows(PerformanceMeasure, 'detail');
-const TIMES = 'initiatorType nextHopProtocol workerStart redirectStart redirectEnd fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart requestStart responseStart responseEnd transferSize encodedBodySize decodedBodySize', LOADS = 'unloadEventStart unloadEventEnd domInteractive domContentLoadedEventStart domContentLoadedEventEnd domComplete loadEventStart loadEventEnd redirectCount';
-rows(PerformanceResourceTiming, TIMES); rows(PerformanceNavigationTiming, LOADS + ' type');
-const entry = (name, kind, at, o) => row(kind === 'mark' ? PerformanceMark : PerformanceMeasure, { name, entryType: kind, startTime: at, duration: 0, detail: null, ...o });
-// How the page came. The host knows how long that took and does not say, so all of it was there at once.
-let arrival = null;
-const arrived = () => arrival ??= row(PerformanceNavigationTiming, { ...Object.fromEntries([...TIMES.split(' '), ...LOADS.split(' ')].map(k => [k, 0])), name: document.URL, entryType: 'navigation', startTime: 0, duration: 0, initiatorType: 'navigation', nextHopProtocol: '', type: 'navigate' });
-let marks = [];
-class Performance extends EventTarget {}
-const performance = Object.assign(new Performance(), {
-  now: () => n.clock(), timeOrigin: n.born(),
-  mark(name, o) { const m = entry(String(name), 'mark', o?.startTime ?? n.clock(), { detail: o?.detail ?? null }); marks.push(m); return m; },
-  measure(name, a, b) { const at = x => typeof x === 'number' ? x : marks.findLast(m => m.name === x)?.startTime, o = typeof a === 'object' && a ? a : { start: a, end: b }, s = o.start === undefined ? 0 : at(o.start) ?? 0, m = entry(String(name), 'measure', s, { duration: (o.end === undefined ? n.clock() : at(o.end) ?? n.clock()) - s, detail: o.detail ?? null }); marks.push(m); return m; },
-  clearMarks(name) { marks = marks.filter(m => m.entryType !== 'mark' || (name !== undefined && m.name !== name)); }, clearMeasures(name) { marks = marks.filter(m => m.entryType !== 'measure' || (name !== undefined && m.name !== name)); }, clearResourceTimings() {},
-  getEntries: () => [arrived(), ...marks], getEntriesByType: k => performance.getEntries().filter(m => m.entryType === k), getEntriesByName: (k, t) => performance.getEntries().filter(m => m.name === k && (!t || m.entryType === t)),
-  timing: { navigationStart: n.born(), ...Object.fromEntries([...TIMES.split(' ').slice(5, 14), 'domLoading'].map(k => [k, n.born()])), ...Object.fromEntries(['redirectStart', 'redirectEnd', ...LOADS.split(' ').slice(0, 8)].map(k => [k, 0])) }, navigation: { type: 0, redirectCount: 0 }, toJSON() { return {}; },
-});
-class Navigator {}
-for (const k of ['clipboard', 'permissions', 'locks', 'storage', 'userActivation']) n.pair(Navigator.prototype, k, function () { return inKeepers()[k]; });
-const navigator = Object.assign(make(Navigator.prototype), { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', platform: 'Linux x86_64', vendor: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, plugins: [], mimeTypes: [], pdfViewerEnabled: false, sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '' }).catch(() => {}); return true; }, vibrate: () => false, javaEnabled: () => false });
-class Screen {}
-const screen = Object.assign(make(Screen.prototype), {}); for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors({ get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, get availWidth() { return G.innerWidth; }, get availHeight() { return G.innerHeight; }, colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0, orientation: { get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }, angle: 0, addEventListener() {}, removeEventListener() {} } }))) define(screen, k, d);
+class Navigator {
+  get plugins() { return this[LISTS] ??= n.list([], PluginArray.prototype); }
+  get mimeTypes() { return this[IN] ??= n.list([], MimeTypeArray.prototype); }
+  sendBeacon(to, b) { if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); fetch(to, { method: 'POST', body: b ?? '', keepalive: true }).catch(() => {}); return true; }
+  vibrate() { return false; }
+  javaEnabled() { return false; }
+}
+// Nothing is plugged in, so both are empty.
+class PluginArray { item(k) { return this[k >>> 0] ?? null; } namedItem() { return null; } refresh() {} }
+class MimeTypeArray { item(k) { return this[k >>> 0] ?? null; } namedItem() { return null; } }
+for (const C of [PluginArray, MimeTypeArray]) { long(C); define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true }); }
+listed(Navigator);
+for (const k of ['clipboard', 'permissions', 'locks', 'storage', 'userActivation']) n.pair(Navigator.prototype, k, () => inKeepers()[k]);
+const navigator = row(Navigator, { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) leech/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', productSub: '20030107', platform: 'Linux x86_64', vendor: '', vendorSub: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false });
+n.slots(Navigator.prototype, Object.keys(navigator[OF]).join(' '));
+class ScreenOrientation extends EventTarget {
+  get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }
+  get angle() { return 0; }
+  lock() { return Promise.reject(new DOMException('the screen cannot be turned here', 'NotSupportedError')); }
+  unlock() {}
+}
+handlers(ScreenOrientation.prototype, 'change');
+class Screen extends EventTarget {
+  get width() { return G.innerWidth; } get height() { return G.innerHeight; } get availWidth() { return G.innerWidth; } get availHeight() { return G.innerHeight; }
+  get colorDepth() { return 24; } get pixelDepth() { return 24; } get availLeft() { return 0; } get availTop() { return 0; }
+  get orientation() { return this[OF] ??= make(ScreenOrientation.prototype); }
+}
+listed(Screen); listed(ScreenOrientation);
+const screen = make(Screen.prototype);
 const counts = new Map(), clocks = new Map(); let indent = '';
 const say = (kind, list) => n.say(kind, indent + (list.length && typeof list[0] === 'string' && list[0].includes('%') ? filled(list) : list.map(v => n.show(v)).join(' ')));
 function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === '%') return '%'; if (!rest.length) return all; const v = rest.shift(); return k === 'c' ? '' : k === 's' ? (typeof v === 'object' ? n.show(v) : String(v)) : k === 'd' || k === 'i' ? String(Math.trunc(+v)) : k === 'f' ? String(+v) : n.show(v); }); return [t, ...rest.map(v => n.show(v))].join(' '); }
@@ -286,23 +296,23 @@ function Option(text = '', value, chosen, now) { const x = n.element('option', 0
 function Audio(src) { const x = n.element('audio', 0); if (src !== undefined) x.src = src; return x; }
 Image.prototype = classes.HTMLImageElement.prototype; Option.prototype = classes.HTMLOptionElement.prototype; Audio.prototype = classes.HTMLAudioElement.prototype;
 
-for (const C of [DOMException, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, Element, HTMLElement, Node]) tagged(C);
+for (const C of [DOMException, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, HTMLDocument, Element, HTMLElement, Node]) tagged(C);
 for (const [name, C] of Object.entries(classes)) if (!Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(listed(C), name);
 n.install(classes);
 const document = n.documentNode();
 const history = new History(WAIT);
 // Every class a page can reach says its own name.
 const shown = {
-  ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument: Document, XMLDocument, Window, Location, History, Storage, Navigator, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
+  ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument, XMLDocument, Window, Location, History, Storage, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
   DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
-  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, PerformanceObserver, URL, URLSearchParams, TextEncoder, TextDecoder, Blob, File, FileReader, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
-  WebKitMutationObserver: MutationObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, Screen, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
+  CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, URL, URLSearchParams, TextEncoder, TextDecoder, Blob, File, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
+  WebKitMutationObserver: MutationObserver, Performance, Navigator, PluginArray, MimeTypeArray, Screen, ScreenOrientation, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 n.hang(shown);
 for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get: () => inSecret()[k], set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
 n.hang({
-  clientInformation: navigator, window: G, self: G, frames: G, document, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
@@ -319,12 +329,13 @@ G.scroll = G.scrollTo;
 hangFrames();
 for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => n.scrollX()], ['scrollY', () => n.scrollY()], ['pageXOffset', () => n.scrollX()], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 G.visualViewport = Object.assign(new EventTarget(), { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, scale: 1, offsetLeft: 0, offsetTop: 0, get pageLeft() { return G.scrollX; }, get pageTop() { return G.scrollY; } });
+define(G, 'document', { get: () => document, set: undefined, enumerable: true, configurable: true });
 define(G, 'location', { get: () => location, set(v) { location.href = v; }, enumerable: true, configurable: true });
 for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) define(Window.prototype, k, { value: EventTarget.prototype[k], writable: true, configurable: true, enumerable: true });
 Object.setPrototypeOf(Window.prototype, n.names(EventTarget.prototype));
 Object.setPrototypeOf(G, Window.prototype);
 define(Window, Symbol.hasInstance, { value: x => x === G });
-tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navigator);
+tagged(Window); tagged(Location); tagged(History); tagged(Storage);
 for (const k of ['local', 'session']) { let made; define(G, k + 'Storage', { get() { if (n.origin() === 'null') bad('a page without an origin keeps nothing', 'SecurityError'); return made ??= storage(k); }, enumerable: true, configurable: true }); }
 G.origin = seenOrigin(n.origin());
 
@@ -338,4 +349,4 @@ function middleOf(x) {
 
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), pointIn: x => middleOf(x), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { feed, over: () => { for (const id of openLines.keys()) n.tell(id, 'shut', '', '', null); databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), pointIn: x => middleOf(x), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

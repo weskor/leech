@@ -60,7 +60,7 @@ function makeNavigation() {
     get sameDocument() { return !!this[O]; }
     getState() { return structuredClone(this[O].state); }
   }
-  handlers(NavigationHistoryEntry.prototype, ['dispose']); reads(NavigationHistoryEntry, 'url key id');
+  handlers(NavigationHistoryEntry.prototype, 'dispose'); reads(NavigationHistoryEntry, 'url key id');
   const entry = (s, key, state) => { if (!s[2]) { const e = new NavigationHistoryEntry(WAIT); e[O] = { step: s, url: s[0], key: key ?? G.crypto.randomUUID(), id: G.crypto.randomUUID(), state }; s[2] = e; } return s[2]; };
   const now = () => entry(trail.all[trail.at]);
 
@@ -263,7 +263,7 @@ function makeNavigation() {
     later(() => { if (crossing.get(key) !== t) return; const i = trail.all.indexOf(s); if (i < 0) { crossing.delete(key); lose(t, abortion('the place is gone')); } else if (i === trail.at) { crossing.delete(key); t.committed.resolve(s[2]); t.finished.resolve(s[2]); } else goBackTo(i); });
     return t.both;
   }
-  handlers(Navigation.prototype, ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange']); tagged(listed(Navigation));
+  handlers(Navigation.prototype, 'navigate navigatesuccess navigateerror currententrychange'); tagged(listed(Navigation));
   const all = new Navigation(WAIT), first = some(NavigationActivation, { entry: now(), from: null, navigationType: 'push' });
   return Object.assign(it, { it: all, run: o => out(run, null, o), came, stop: () => abort(abortion('it was stopped')), Navigation, NavigationHistoryEntry, NavigateEvent, NavigationCurrentEntryChangeEvent, NavigationDestination, NavigationTransition, NavigationActivation, NavigationPrecommitController });
 }

@@ -79,7 +79,8 @@ listed(CustomElementRegistry); tagged(CustomElementRegistry);
 // ── who waits for changes ──
 
 const watchers = [];
-class MutationRecord { constructor(o) { Object.assign(this, o); } }
+class MutationRecord { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
+n.slots(MutationRecord.prototype, 'type target addedNodes removedNodes previousSibling nextSibling attributeName attributeNamespace oldValue');
 class MutationObserver {
   constructor(f) { if (typeof f !== 'function') refuse('`MutationObserver` takes a function'); this[OF] = f; this[IN] = []; this[LISTS] = []; }
   observe(at, o = {}) {
@@ -109,7 +110,7 @@ function record(kind, at, added, gone, prev, next, name, old) {
     }
     if (!want) continue;
     const o = { type: ['childList', 'attributes', 'characterData'][kind], target: at, addedNodes: fixed(added || []), removedNodes: fixed(gone || []), previousSibling: prev, nextSibling: next, attributeName: name, attributeNamespace: null, oldValue: tell ? old : null };
-    w[LISTS].push(rec = new MutationRecord(o));
+    w[LISTS].push(rec = row(MutationRecord, o));
     soonTold();
   }
 }
@@ -216,7 +217,7 @@ class IntersectionObserver {
     // Not more often than was asked for.
     if (o.late) { const t = n.clock(); if (t < o.next) return; o.next = t + o.late; setTimeout(soonFrame, o.late); }
     const bare = margin.every(m => !m[0]) && (boxed || inner.every(m => !m[0]));
-    if (boxed) { edge = root.getBoundingClientRect(); if (getComputedStyle(root).overflow !== 'visible') edge = new DOMRect(edge.x + root.clientLeft, edge.y + root.clientTop, root.clientWidth, root.clientHeight); }
+    if (boxed) { edge = root.getBoundingClientRect(); if (getComputedStyle(root).overflow !== 'visible') { const [l, t, w, h] = [0, 1, 2, 3].map(k => n.measure(root, k, true)); edge = new DOMRect(edge.x + l, edge.y + t, w, h); } }
     // Blood says which of them stand otherwise than before: mostly none.
     const pack = o.pack ??= [[...this[IN].keys()], [...this[IN].values()]], zero = [0, 0, 0, 0];
     for (const i of n.sights(pack[0], pack[1], root, [...(o.more.length ? o.more : [...zero, ...zero]), +boxed, ...(edge ? [edge.x, edge.y, edge.width, edge.height] : zero), ...margin.map(m => m[0]), ...margin.map(m => +m[1]), ...steps])) {
@@ -239,4 +240,3 @@ class IntersectionObserver {
     }
   }
 }
-class PerformanceObserver { constructor() {} observe() {} disconnect() {} takeRecords() { return []; } static get supportedEntryTypes() { return []; } }

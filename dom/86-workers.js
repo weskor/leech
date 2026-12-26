@@ -27,7 +27,7 @@ function letGo(h) { h.dead = true; h.list = []; dismiss(h); }
 function dismiss(h) { if (h.w >= 0) { n.tellFrame(h.w, 'over'); n.closeWorker(h.w); } h.w = -1; }
 function fetchFor(h, key, kind = 'script', url = key, method = 'GET', sent = '', data = null) {
   h.open++;
-  const done = (status, headers, body, at) => { h.open--; if (h.dead) return; h.got.set(key, { status, headers, type: unheaded(headers).get('content-type') ?? '', body, url: at, read: kind !== 'script' }); if (!h.open) startWorker(h); }, near = atHand(url);
+  const done = (status, headers, body, at) => { h.open--; if (h.dead) return; h.got.set(key, { status, headers, type: headerIn(headers, 'content-type'), body, url: at, read: kind !== 'script' }); if (!h.open) startWorker(h); }, near = atHand(url);
   if (near) later(() => done(...near)); else ask(kind, url, method, sent, data, done);
 }
 const isGood = x => x.status !== 0 && x.status < 400;
@@ -63,7 +63,7 @@ class Worker extends EventTarget {
   postMessage(v, o) { need(arguments.length, 1); sendWorker(this[OF], 'heard', copied(v, movedIn(o))); }
   terminate() { letGo(this[OF]); }
 }
-handlers(Worker.prototype, ['message', 'messageerror', 'error']);
+handlers(Worker.prototype, 'message messageerror error');
 const movedIn = o => o === null || typeof o !== 'object' ? undefined : typeof o[Symbol.iterator] === 'function' ? o : o.transfer;
 
 class SharedWorker extends EventTarget {
@@ -76,7 +76,7 @@ class SharedWorker extends EventTarget {
   }
   get port() { return this[OF]; }
 }
-handlers(SharedWorker.prototype, ['error']);
+handlers(SharedWorker.prototype, 'error');
 // The page itself hires those that are shared, and has them for as long as it is there.
 const shares = new Map();
 function shareWorker(to, kind, name, origin, port, broken) {
@@ -133,18 +133,19 @@ function wanted(what, key, ...how) {
 let asks = 0;
 function atOnce(...how) { return wanted('an `XMLHttpRequest` that is waited for', `${++asks} ${how[0]}`, 'fetch', ...how); }
 // Takes away what only a window has, and gives what only a worker has.
-// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp
+// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp lazily inLines
 function workerMaker() {
   return h => {
   const gone = /^(HTML|SVG|CSS|MathML|XPath|XML(Doc|Ser)|on|inner|outer|screen|scroll|page|DOM(Impl|Par|Tok|StringM)|(Mouse|Pointer|Wheel|Drag|Keyboard|Input|Focus|Composition|Text|Touch|UI|PopState|HashChange|PageTransition|BeforeUnload|Submit|FormData|Toggle|Command|Storage|Transition|Animation|AnimationPlayback|MediaQueryList|Clipboard|Device\w+|ContentVis\w+|Navigat\w+|Track)Event$)/;
-  const more = 'Touch CDATASection ProcessingInstruction NavigationPrecommitController Clipboard ClipboardItem UserActivation Node CharacterData Text Comment DocumentType DocumentFragment ShadowRoot Document Element NodeList RadioNodeList NamedNodeMap Attr Window Location History Storage Navigator NodeFilter TreeWalker NodeIterator AbstractRange StaticRange Range Selection ValidityState CaretPosition DataTransfer DataTransferItem DataTransferItemList ElementInternals CustomStateSet MediaList StyleSheet StyleSheetList CanvasRenderingContext2D WebKitCSSMatrix MediaQueryList Animation AnimationEffect AnimationTimeline DocumentTimeline ScrollTimeline ViewTimeline CSSStyleValue CSSNumericValue CSSUnitValue CSSMathValue CSSMathSum CSSMathProduct CSSMathMin CSSMathMax CSSMathNegate CSSMathInvert CSSMathClamp CSSNumericArray KeyframeEffect CustomElementRegistry MutationObserver MutationRecord ResizeObserver ResizeObserverEntry ResizeObserverSize IntersectionObserver IntersectionObserverEntry Image Option Audio WebKitMutationObserver PerformanceNavigationTiming Screen SharedWorker Highlight HighlightRegistry Navigation NavigationHistoryEntry NavigationDestination NavigationTransition NavigationActivation VisualViewport event clientInformation window frames document history customElements opener status screenX screenY screenLeft screenTop devicePixelRatio requestIdleCallback cancelIdleCallback getComputedStyle matchMedia getSelection alert confirm prompt print open stop focus blur moveTo resizeTo moveBy resizeBy length parent top frameElement closed visualViewport localStorage sessionStorage navigation'.split(' ');
+  const more = 'Touch CDATASection ProcessingInstruction NavigationPrecommitController Clipboard ClipboardItem UserActivation Node CharacterData Text Comment DocumentType DocumentFragment ShadowRoot Document Element NodeList RadioNodeList NamedNodeMap Attr Window Location History Storage Navigator NodeFilter TreeWalker NodeIterator AbstractRange StaticRange Range Selection ValidityState CaretPosition DataTransfer DataTransferItem DataTransferItemList ElementInternals CustomStateSet MediaList StyleSheet StyleSheetList CanvasRenderingContext2D WebKitCSSMatrix MediaQueryList Animation AnimationEffect AnimationTimeline DocumentTimeline ScrollTimeline ViewTimeline CSSStyleValue CSSNumericValue CSSUnitValue CSSMathValue CSSMathSum CSSMathProduct CSSMathMin CSSMathMax CSSMathNegate CSSMathInvert CSSMathClamp CSSNumericArray KeyframeEffect CustomElementRegistry MutationObserver MutationRecord ResizeObserver ResizeObserverEntry ResizeObserverSize IntersectionObserver IntersectionObserverEntry Image Option Audio WebKitMutationObserver PerformanceNavigationTiming PerformancePaintTiming PerformanceTiming PerformanceNavigation PluginArray MimeTypeArray ScreenOrientation HTMLDocument Screen SharedWorker Highlight HighlightRegistry Navigation NavigationHistoryEntry NavigationDestination NavigationTransition NavigationActivation VisualViewport event clientInformation window frames document history customElements opener status screenX screenY screenLeft screenTop devicePixelRatio requestIdleCallback cancelIdleCallback getComputedStyle matchMedia getSelection alert confirm prompt print open stop focus blur moveTo resizeTo moveBy resizeBy length parent top frameElement closed visualViewport localStorage sessionStorage navigation'.split(' ');
   for (const k of Object.getOwnPropertyNames(G)) if (gone.test(k) || more.includes(k)) delete G[k];
+  lazily(inLines, 'FileReaderSync');
   if (h.shared) { delete G.requestAnimationFrame; delete G.cancelAnimationFrame; }
   const hang = (name, value) => define(G, name, { value, writable: true, configurable: true }), only = name => ({ [name]: class { constructor() { refuse('Illegal constructor'); } } })[name];
   const name = h.shared ? 'SharedWorkerGlobalScope' : 'DedicatedWorkerGlobalScope', All = only('WorkerGlobalScope'), Own = only(name), Place = only('WorkerLocation'), Nav = only('WorkerNavigator');
   Object.setPrototypeOf(All, EventTarget); Object.setPrototypeOf(All.prototype, EventTarget.prototype); Object.setPrototypeOf(Own, All); Object.setPrototypeOf(Own.prototype, All.prototype);
-  handlers(All.prototype, ['error', 'languagechange', 'offline', 'online', 'rejectionhandled', 'unhandledrejection']);
-  handlers(Own.prototype, h.shared ? ['connect'] : ['message', 'messageerror']);
+  handlers(All.prototype, 'error languagechange offline online rejectionhandled unhandledrejection');
+  handlers(Own.prototype, h.shared ? 'connect' : 'message messageerror');
   Object.setPrototypeOf(G, Own.prototype);
   hang('WorkerGlobalScope', All); hang(name, Own); hang('WorkerLocation', Place); hang('WorkerNavigator', Nav);
   const at = new URL(h.to), place = make(Place.prototype);

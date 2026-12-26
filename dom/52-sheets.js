@@ -83,8 +83,8 @@ class CSSRule {
   get parentStyleSheet() { return this[SPACED] ?? null; }
   get parentRule() { return this[QUIET] ?? null; }
 }
-['UNKNOWN', 'STYLE', 'CHARSET', 'IMPORT', 'MEDIA', 'FONT_FACE', 'PAGE', 'KEYFRAMES', 'KEYFRAME', 'MARGIN', 'NAMESPACE', 'COUNTER_STYLE', 'SUPPORTS', 'DOCUMENT', 'FONT_FEATURE_VALUES'].forEach((k, i) => { for (const o of [CSSRule, CSSRule.prototype]) define(o, k + '_RULE', { value: i, enumerable: true }); });
-class CSSRuleList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } }
+steady(CSSRule, 'UNKNOWN_RULE STYLE_RULE CHARSET_RULE IMPORT_RULE MEDIA_RULE FONT_FACE_RULE PAGE_RULE KEYFRAMES_RULE KEYFRAME_RULE MARGIN_RULE NAMESPACE_RULE COUNTER_STYLE_RULE SUPPORTS_RULE DOCUMENT_RULE FONT_FEATURE_VALUES_RULE');
+const CSSRuleList = long(class CSSRuleList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } });
 CSSRuleList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const rulesOf = x => { const all = x[FACE] || (x[FACE] = make(null)); return all.rules ??= n.list(() => x instanceof CSSStyleSheet ? listIn(x) : readRule(x)[LISTS], CSSRuleList.prototype); };
 const ORDER = x => x instanceof CSSImportRule ? 1 : x instanceof CSSNamespaceRule ? 2 : x instanceof CSSLayerStatementRule ? 0 : 3;
@@ -181,7 +181,7 @@ class CSSNamespaceRule extends CSSRule {
   set cssText(v) {}
 }
 class CSSFontFaceRule extends CSSRule { get style() { return styleOf(carrier(this)); } get cssText() { const own = inner(readRule(this)); return own ? `@font-face { ${own} }` : '@font-face { }'; } set cssText(v) {} }
-class CSSPageRule extends CSSGroupingRule { get style() { return styleOf(carrier(this)); } get selectorText() { return headless(this).trim(); } set selectorText(v) { readRule(this)[MAKES] = `@page ${v}`; touched(this); } get cssText() { const own = inner(readRule(this)), s = this.selectorText; return `@page ${s ? s + ' ' : ''}{ ${own ? own + ' ' : ''}}`; } set cssText(v) {} }
+class CSSPageRule extends CSSGroupingRule { get style() { return styleOf(carrier(this)); } set style(v) { this.style.cssText = v; } get selectorText() { return headless(this).trim(); } set selectorText(v) { readRule(this)[MAKES] = `@page ${v}`; touched(this); } get cssText() { const own = inner(readRule(this)), s = this.selectorText; return `@page ${s ? s + ' ' : ''}{ ${own ? own + ' ' : ''}}`; } set cssText(v) {} }
 class CSSKeyframeRule extends CSSRule {
   get keyText() { return keysIn(readRule(this)[MAKES]) ?? this[MAKES].trim(); }
   set keyText(v) { const k = keysIn(String(v)); if (k === null) bad(`\`${v}\` is no place in an animation`, 'SyntaxError'); readRule(this)[MAKES] = k; touched(this); }
@@ -327,7 +327,7 @@ const sheets = new WeakMap();
 function waitsIn(s, depth = 0) { return depth < 8 && listIn(s).some(r => r instanceof CSSImportRule && (n.waitsFor(baseOf(s)[0], r.href) || (r.styleSheet && waitsIn(r.styleSheet, depth + 1)))); }
 const keyOf = at => at.localName === 'style' ? at.textContent : at.getAttribute('href');
 function sheetOf(at) { const key = keyOf(at); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }
-class StyleSheetList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } }
+const StyleSheetList = long(class StyleSheetList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } });
 StyleSheetList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const sheetsIn = r => { const all = r[LISTS] || (r[LISTS] = make(null)); return all.sheets ??= n.list(() => n.find(r, 'style, link[rel~=stylesheet i]').map(x => x.sheet).filter(Boolean), StyleSheetList.prototype); };
 for (const C of [CSSRule, CSSRuleList, CSSStyleSheet, StyleSheet, StyleSheetList, MediaList, CSSStyleRule, CSSGroupingRule, CSSKeyframeRule, CSSKeyframesRule]) listed(C);

@@ -17,7 +17,7 @@ class Crypto {
 }
 tagged(Crypto);
 const crypto = new Crypto(WAIT);
-// later: n refuse bad bytesOf crypto G
+// later: n refuse bad bytesOf crypto G OF
 function makeSubtle() {
   const none = new ArrayBuffer(0), KEY = Symbol(), only = v => { if (n.kindOf(v) !== 'ArrayBuffer' && !ArrayBuffer.isView(v)) refuse('this takes an ArrayBuffer or a view of one'); return (v.buffer ?? v).detached ? none : bytesOf(v).slice().buffer; };
   const SIZES = { 1: 160, 256: 256, 384: 384, 512: 512 }, BLOCK = { 1: 512, 256: 512, 384: 1024, 512: 1024 };
@@ -25,7 +25,8 @@ function makeSubtle() {
   const nameOf = a => String(typeof a === 'string' ? a : a?.name ?? refuse('an algorithm needs a name')).toUpperCase();
   const hashOf = a => { const s = nameOf(a), m = /^SHA-(1|256|384|512)$/.exec(s); return m ? +m[1] : lacks(`the digest \`${s}\``); };
   class CryptoKey { constructor(k) { if (k !== KEY) refuse('Illegal constructor'); } }
-  const key = (raw, algorithm, extractable, uses, type = 'secret') => { const k = new CryptoKey(KEY); Object.defineProperty(k, KEY, { value: raw }); for (const [p, value] of Object.entries({ type, extractable, algorithm, usages: uses })) Object.defineProperty(k, p, { value, enumerable: true }); return k; };
+  n.slots(CryptoKey.prototype, 'type extractable algorithm usages');
+  const key = (raw, algorithm, extractable, uses, type = 'secret') => { const k = new CryptoKey(KEY); Object.defineProperty(k, KEY, { value: raw }); k[OF] = { type, extractable, algorithm, usages: uses }; return k; };
   const may = (k, a, use) => { if (!(k instanceof CryptoKey)) refuse('this takes a CryptoKey'); if (k.algorithm.name !== nameOf(a)) bad('the key is for something else', 'InvalidAccessError'); if (!k.usages.includes(use)) bad(`the key may not \`${use}\``, 'InvalidAccessError'); return k[KEY]; };
   const USES = { HMAC: ['sign', 'verify'], 'AES-GCM': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], HKDF: ['deriveKey', 'deriveBits'], PBKDF2: ['deriveKey', 'deriveBits'] };
   const usesOf = (name, list) => { const l = [...new Set([...list].map(String))]; for (const x of l) if (!USES[name].includes(x)) bad(`\`${x}\` is no use for ${name}`, 'SyntaxError'); if (!l.length) bad('the key is for nothing', 'SyntaxError'); return l; };

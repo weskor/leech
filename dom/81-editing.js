@@ -136,10 +136,10 @@ function makeEditor() {
     let [x, y, h] = at;
     for (let up = host.contains(selection.focusNode) ? selection.focusNode.nodeType === 1 ? selection.focusNode : selection.focusNode.parentNode : host; up && up.nodeType === 1; up = up.parentNode) {
       if (isScroller(up) || up === document.body || (up.scrollHeight <= up.clientHeight && up.scrollWidth <= up.clientWidth) || !n.measure(up, 7)) continue;
-      const b = up.getBoundingClientRect(), t = b.top + up.clientTop, l = b.left + up.clientLeft, by = y < t ? y - t : Math.max(0, y + h - t - up.clientHeight), over = x < l ? x - l : Math.max(0, x + 1 - l - up.clientWidth);
+      const b = up.getBoundingClientRect(), [left, high, w, h1] = [0, 1, 2, 3].map(k => n.measure(up, k, true)), t = b.top + high, l = b.left + left, by = y < t ? y - t : Math.max(0, y + h - t - h1), over = x < l ? x - l : Math.max(0, x + 1 - l - w);
       if (!by && !over) continue;
-      const was = [up.scrollLeft, up.scrollTop];
-      scrollBox(up, was[0] + over, was[1] + by); x -= up.scrollLeft - was[0]; y -= up.scrollTop - was[1];
+      const was = [n.scrolled(up, 0), n.scrolled(up, 1)];
+      scrollBox(up, was[0] + over, was[1] + by); x -= n.scrolled(up, 0) - was[0]; y -= n.scrolled(up, 1) - was[1];
     }
     const by = y < 0 ? y : Math.max(0, y + h - G.innerHeight);
     if (by) G.scrollBy(0, by);

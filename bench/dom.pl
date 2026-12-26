@@ -70,8 +70,9 @@ for my $r (@rows) {
 }
 print "/// How each one is made (`f` a function, `g` and `s` the halves of a property), how many arguments it says it takes, and where it hangs.\nconst DOM_NATIVES: [str; " . @table . "] = [\n";
 print qq{    "$_",\n} for @table;
-my ($call) = grep { $rows[$_]{path} eq '.wasmCall' } 0..$#rows;
-print "]\n\n/// What a function of a WebAssembly module is for scripts.\nconst DOM_WASM_CALL: u32 = $call\n\nfn dom_call(mut e: leech.js.Engine<Live>, which: u32, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {\n    match which {\n";
+my %at = map { $rows[$_]{path} => $_ } 0..$#rows;
+my $call = $at{'.wasmCall'};
+print "]\n\n/// What a function of a WebAssembly module is for scripts.\nconst DOM_WASM_CALL: u32 = $call\n/// Those that `app_slots` and `app_handlers` make many of.\nconst DOM_SLOT: u32 = $at{'.slot'}\nconst DOM_HANDLER: u32 = $at{'.handler'}\n\nfn dom_call(mut e: leech.js.Engine<Live>, which: u32, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {\n    match which {\n";
 for (@calls) { my $ids = join ' | ', @{ $arm{$_} }; print "        $ids => { $_ },\n" }
 print "        _ => .Undef,\n    }\n}\n\n";
 my $src = '';

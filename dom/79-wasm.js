@@ -1,5 +1,5 @@
 // `WebAssembly`: the classes over `live_wasm.blood`. Read when a script first asks for it.
-// later: n refuse tagged listed define make Response
+// later: n refuse tagged listed define make inFetch
 function makeWasm() {
   const ID = Symbol(), STACK = Symbol(), known = new Map(), KINDS = ['function', 'table', 'memory', 'global', 'tag'], FUNC = 0xC0000070, EXTERN = 0xC000006F;
   const TYPES = { i32: 127, i64: 126, f32: 125, f64: 124, v128: 123, anyfunc: FUNC, funcref: FUNC, externref: EXTERN };
@@ -174,7 +174,7 @@ function makeWasm() {
   const later = async (b, options, then) => { const c = copied(b); await undefined; return then(new Module(c, options)); };
   const flow = async (s, options) => {
     const r = await s;
-    if (!(r instanceof Response)) refuse('a Response was expected');
+    if (!(r instanceof inFetch().Response)) refuse('a Response was expected');
     if ((r.headers.get('content-type') ?? '').toLowerCase().trim() !== 'application/wasm') refuse('the file is not of the type `application/wasm`');
     if (!r.ok) refuse(`the file came with status ${r.status}`);
     return new Module(await r.arrayBuffer(), options);

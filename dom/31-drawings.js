@@ -12,6 +12,7 @@ class SVGElement extends Element {
   focus(o) { focusOn(this, false, o); }
   blur() { if (focused === this) focusOn(null, false); }
 }
+n.lend(HEARING, SVGElement.prototype);
 class SVGGraphicsElement extends SVGElement {
   getBBox(o) { if (o && (o.stroke || o.markers || o.clipped || o.fill === false)) n.missing('`getBBox` with lines, markers or clips'); const r = n.drawnBox(this); return r ? new DOMRect(...r) : new DOMRect(); }
   getCTM() { const m = this.getScreenCTM(); let top = this.ownerSVGElement; if (!m || !top) return m; while (top.ownerSVGElement) top = top.ownerSVGElement; const r = top.getBoundingClientRect(); m.e -= r.x + top.clientLeft; m.f -= r.y + top.clientTop; return m; }

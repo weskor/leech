@@ -25,7 +25,7 @@ function makeTasks() {
     }
     get priority() { return levelOf(this); }
   }
-  handlers(TaskSignal.prototype, ['prioritychange']);
+  handlers(TaskSignal.prototype, 'prioritychange');
   class TaskController extends AbortController {
     constructor(o) { super(); const p = options(o).priority; const s = this[OF] = new TaskSignal(WAIT); if (p !== undefined) s[P].level = level(p); }
     setPriority(p) {

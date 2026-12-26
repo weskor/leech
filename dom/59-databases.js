@@ -202,10 +202,10 @@ function makeDatabases() {
 
   class IDBRequest extends EventTarget { constructor(k) { secret(k); super(); } }
   const isDone = q => { if (!q.done) bad('there is no answer yet', 'InvalidStateError'); };
-  handlers(IDBRequest.prototype, ['success', 'error']);
+  handlers(IDBRequest.prototype, 'success error');
   reads(IDBRequest, { result: q => { isDone(q); return q.result; }, error: q => { isDone(q); return q.error; }, source: q => q.source, transaction: q => q.t?.me ?? null, readyState: q => q.done ? 'done' : 'pending' });
   class IDBOpenDBRequest extends IDBRequest { constructor(k) { super(k); } }
-  handlers(IDBOpenDBRequest.prototype, ['blocked', 'upgradeneeded']); tagged(listed(IDBOpenDBRequest));
+  handlers(IDBOpenDBRequest.prototype, 'blocked upgradeneeded'); tagged(listed(IDBOpenDBRequest));
   class IDBVersionChangeEvent extends Event { constructor(type, o) { super(type, o); this[O] = { is: 'IDBVersionChangeEvent', old: Math.trunc(+(o?.oldVersion ?? 0)), now: o?.newVersion == null ? null : Math.trunc(+o.newVersion) }; } }
   reads(IDBVersionChangeEvent, { oldVersion: s => s.old, newVersion: s => s.now });
 
@@ -215,7 +215,7 @@ function makeDatabases() {
     commit() { const t = own(this, IDBTransaction); if (t.state !== 'active') bad('the transaction is not open any more', 'InvalidStateError'); fresh.delete(t); t.state = 'committing'; rests(t); }
     abort() { const t = own(this, IDBTransaction); if (t.state === 'committing' || t.state === 'finished') bad('the transaction has ended', 'InvalidStateError'); abort(t, null); }
   }
-  handlers(IDBTransaction.prototype, ['abort', 'complete', 'error']);
+  handlers(IDBTransaction.prototype, 'abort complete error');
   reads(IDBTransaction, { objectStoreNames: t => names(t.last ?? namesIn(t)), mode: t => t.mode, durability: t => t.strict, db: t => t.conn.me, error: t => t.error });
   const storeIn = (t, s) => { let h = t.handles.get(s); if (!h) { h = { s, t, ixs: new Map(), name: s.name }; t.handles.set(s, h); some(IDBObjectStore, h); } return h.me; };
 
@@ -348,7 +348,7 @@ function makeDatabases() {
     }
     deleteObjectStore(name) { const c = own(this, IDBDatabase), t = c.up; need(arguments, 1); name = String(name); if (!t) bad('this is for `upgradeneeded` only', 'InvalidStateError'); open(t); const s = c.db.stores.get(name); if (!s) bad(`there is no \`${name}\``, 'NotFoundError'); s.gone = true; c.db.stores.delete(name); t.undo.push(on => { s.gone = !!on; if (on) c.db.stores.delete(name); else c.db.stores.set(name, s); }); }
   }
-  handlers(IDBDatabase.prototype, ['abort', 'close', 'error', 'versionchange']);
+  handlers(IDBDatabase.prototype, 'abort close error versionchange');
   reads(IDBDatabase, { name: c => c.db.name, version: c => c.version, objectStoreNames: c => names(c.last ?? c.db.stores.keys()) });
   const shut = c => { if (!c.txs.size && c.db.conns.delete(c)) { c.last = [...c.db.stores.keys()]; c.db.waits?.(); } };
   Object.assign(home, { ticks, rests, asks, cursor, changes: (c, oldVersion, newVersion) => tell(c.me, 'versionchange', { oldVersion, newVersion }, IDBVersionChangeEvent) });

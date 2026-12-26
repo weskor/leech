@@ -311,12 +311,14 @@ priv fn called_in(mut e: leech.js.Engine<Live>, id: u32, key: u32) -> Option<lee
     fresh_list(mut e, id)?
     let name: str = e.key_text(key)
     for x in list_names(mut e, id) { if x.0 == name { return .Some(x.1) } }
-    // Attributes are no nodes of the tree, and have their name on them.
+    // Attributes are no nodes of the tree, and have their name in their record.
     let word: u32 = e.heap.key("name")
     let home: u64 = list_home(mut e, id)
     for v in e.heap.things[home].items.clone() {
         let .Obj(o) = v else { continue }
         if node_in(e, v) != NO_NODE { continue }
+        let .Some((at, _)) = e.heap.find(o, e.host.of_key) else { continue }
+        if e.heap.things[o.to_u64()].slots[at.to_u64()] is .Obj(own) { o = own }
         let .Some((slot, _)) = e.heap.find(o, word) else { continue }
         if e.heap.things[o.to_u64()].slots[slot.to_u64()] is .Str(t) && e.heap.str_of(t) == name { return .Some(v) }
     }
@@ -350,6 +352,13 @@ fn list_set(mut e: leech.js.Engine<Live>, id: u32, key: u32, v: leech.js.Val) ->
         return true
     }
     b >= LISTS && b != NAMED && leech.js.is_index(key)
+}
+
+/// How long a list is, for `length` as it stands on its class. Anything else throws.
+/// app: .lengthOf
+fn app_length_of(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    if e.arg(c, 0) is .Obj(id) && e.heap.things[id.to_u64()].kind == .Host && e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] is .Host { b, .. } && b >= LISTS && b <= CHOICES { return list_get(mut e, id, e.k.length)? ?? .Num(0.0) }
+    fail e.type_error("Illegal invocation")
 }
 
 // ── addresses and what goes to the host ─────────────────────────────────────────────────────
@@ -392,6 +401,7 @@ fn errand(mut l: Live, kind: str, url: str, method: str, headers: str, move body
     if kind == "paste" { l.reads.push(id) }
     // Each is something the host has to do: thousands at once are a mistake.
     l.doc.work += 2000
+    note_asked(mut l, id, kind, url)
     l.asks.push(Errand { id, kind: kind.clone(), url: url.clone(), method: method.clone(), headers: headers.clone(), body, from: l.url.origin() })
     id
 }
@@ -403,11 +413,31 @@ fn app_ask(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails
     let method: str = text_arg(mut e, e.arg(c, 2))?
     let headers: str = text_arg(mut e, e.arg(c, 3))?
     let body: Vec<u8> = leech.js.bytes_in(e, e.arg(c, 4)) ?? []
-    .Num(errand(mut e.host, kind, url, method, headers, move body).to_f64())
+    let id: u32 = errand(mut e.host, kind, url, method, headers, move body)
+    // Who asked, for `performance`: a `fetch` and an `XMLHttpRequest` are the same errand.
+    if maybe_text(mut e, e.arg(c, 5))? is .Some(by) { let k: u64 = e.host.fetched.len(); if k > 0 && e.host.fetched[k - 1].id == id { e.host.fetched[k - 1].by = by } }
+    .Num(id.to_f64())
 }
 /// app: .unask
 fn app_unask(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     if e.arg(c, 0) is .Num(n) { for k in 0..e.host.asks.len() { if e.host.asks[k].id.to_f64() == n { let _ = try e.host.asks.remove(k); break } } }
+    .Undef
+}
+/// More for the host about a line that is open (`socket`, `stream`), under the number it was asked for with: `send` or `shut`.
+/// app: .tell
+fn app_tell(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let .Num(n) = e.arg(c, 0) else { return .Undef }
+    let kind: str = text_arg(mut e, e.arg(c, 1))?
+    let method: str = text_arg(mut e, e.arg(c, 2))?
+    let url: str = text_arg(mut e, e.arg(c, 3))?
+    let body: Vec<u8> = leech.js.bytes_in(e, e.arg(c, 4)) ?? []
+    let id: u32 = n.to_u32()
+    let from: str = e.host.url.origin()
+    if kind == "shut" { e.host.sent.retain(|x| x.0 != id) }
+    // One the host has not heard of yet needs no goodbye.
+    if kind == "shut" { for k in 0..e.host.asks.len() { if e.host.asks[k].id == id && e.host.asks[k].kind is "socket" | "stream" { e.host.asks.retain(|x| x.id != id); return .Undef } } }
+    e.host.doc.work += 2000 + body.len()
+    e.host.asks.push(Errand { id, kind, url, method, body: move body, from })
     .Undef
 }
 /// The page wants to go somewhere: `get`, `post`, `replace`, `open`, `download`, `reload`, `back`, `close`, or `copy` for the clipboard.
@@ -886,10 +916,12 @@ fn app_measure(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val f
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let .Num(which) = e.arg(c, 1) else { return .Num(0.0) }
     settle_page(mut e)?
-    .Num(box_measure(mut e.host, k, which.to_u32()))
+    let plain: bool = e.arg(c, 2) == .Bool(true)
+    .Num(box_measure(mut e.host, k, which.to_u32(), plain))
 }
 
-priv fn box_measure(mut l: Live, k: u32, which: u32) -> f64 {
+/// Scripts see sizes without the `zoom` of the element in them, but for `plain` ones.
+priv fn box_measure(mut l: Live, k: u32, which: u32, plain: bool) -> f64 {
     let id: u32 = frame_for(l, k)
     if id == NO_NODE { return 0.0 }
     let root: bool = l.doc.is(k, "html") && l.doc.up(k) == 0
@@ -912,6 +944,7 @@ priv fn box_measure(mut l: Live, k: u32, which: u32) -> f64 {
         }
         let .Some(f) = l.page.flow else { return 0.0 }
         let r: Rect = frame_rect(f, id)
+        let by: f64 = if plain { 1.0 } else { f.look(id).text.zoom }
         // Of what is on several lines the first counts.
         if f.frames[id.to_u64()].what == .Inline {
             let home: u32 = f.frames[id.to_u64()].up
@@ -919,26 +952,32 @@ priv fn box_measure(mut l: Live, k: u32, which: u32) -> f64 {
             if home != NO_NODE { let h: view Frame = f.frames[home.to_u64()]; for q in h.parts { if own_of(f, q.frame) == id { r = Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h }; break } } }
         }
         let z: u32 = if up == NO_NODE || (l.doc.is(up, "body") && (frame_for(l, up) == NO_NODE || f.look(frame_for(l, up)).position == "static")) { NO_NODE } else { frame_for(l, up) }
-        if z != NO_NODE { let from: Rect = frame_rect(f, z); let b: [f64; 4] = f.look(z).border; return std.f64.round(if level { r.x + gone[0] - from.x - b[3] } else { r.y + gone[1] - from.y - b[0] }) }
+        if z != NO_NODE { let from: Rect = frame_rect(f, z); let b: [f64; 4] = f.look(z).border; return std.f64.round((if level { r.x + gone[0] - from.x - b[3] } else { r.y + gone[1] - from.y - b[0] }) / by) }
         let pinned: bool = f.look(id).position == "fixed"
-        return std.f64.round(if level { r.x + gone[0] + (if pinned { 0.0 } else { l.across }) } else { r.y + gone[1] - (if pinned { f.scroll } else { 0.0 }) })
+        return std.f64.round((if level { r.x + gone[0] + (if pinned { 0.0 } else { l.across }) } else { r.y + gone[1] - (if pinned { f.scroll } else { 0.0 }) }) / by)
     }
     let kept: [f64; 2] = l.inner.get(k) ?? [0.0, 0.0]
     let .Some(f) = l.page.flow else { return 0.0 }
     let (one, s): (view Frame, view Style) = (f.frames[id.to_u64()], f.look(id))
     let flat: bool = one.what == .Inline
+    // Of a box that goes on in the next column what is inside is as large as it was before.
+    if which >= 2 && which < 6 && one.pieces() > 0 {
+        let q: view Pieces = f.pieces[one.pieces().to_u64() - 1]
+        return std.f64.round((if which % 2 == 0 { q.wide - s.border[1] - s.border[3] } else { q.whole - s.border[0] - s.border[2] }) / (if plain { 1.0 } else { s.text.zoom }))
+    }
+    let by: f64 = if plain { 1.0 } else { s.text.zoom }
     match which {
-        0 => if flat { 0.0 } else { std.f64.round(s.border[3]) },
-        1 => if flat { 0.0 } else { std.f64.round(s.border[0]) },
-        2 => if flat { 0.0 } else { std.f64.round(one.w - s.border[1] - s.border[3]) },
-        3 => if flat { 0.0 } else { std.f64.round(one.h - s.border[0] - s.border[2]) },
+        0 => if flat { 0.0 } else { std.f64.round(s.border[3] / by) },
+        1 => if flat { 0.0 } else { std.f64.round(s.border[0] / by) },
+        2 => if flat { 0.0 } else { std.f64.round((one.w - s.border[1] - s.border[3]) / by) },
+        3 => if flat { 0.0 } else { std.f64.round((one.h - s.border[0] - s.border[2]) / by) },
         // What is inside has been moved, so that has to be added again.
-        4 => if flat { 0.0 } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[0]), std.f64.round(one.w - s.border[1] - s.border[3])) },
-        5 => if flat { 0.0 } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[1]), std.f64.round(one.h - s.border[0] - s.border[2])) },
+        4 => if flat { 0.0 } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[0] / by), std.f64.round((one.w - s.border[1] - s.border[3]) / by)) },
+        5 => if flat { 0.0 } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[1] / by), std.f64.round((one.h - s.border[0] - s.border[2]) / by)) },
         6 => if s.text.visibility == "visible" { 1.0 } else { 0.0 },
         7 => if !flat && (s.overflow[0] is "auto" | "scroll" || s.overflow[1] is "auto" | "scroll") { 1.0 } else { 0.0 },
-        8 => std.f64.round(one.w),
-        _ => std.f64.round(one.h),
+        8 => std.f64.round(one.w / by),
+        _ => std.f64.round(one.h / by),
     }
 }
 
@@ -1204,10 +1243,19 @@ priv fn file_of(l: Live, k: u32) -> str {
     if link { return l.doc.attr(k, "href") ?? "" }
     if l.doc.knots[k.to_u64()].here && l.made == l.doc.seen_here() && k.to_u64() < l.to.len() && l.to[k.to_u64()] != NO_NODE {
         let odd: Vec<(u32, str)> = []
-        let c: Choice = choose_file(l.page.dom, l.to[k.to_u64()], Around { vw: l.page.w / 100.0, vh: l.page.h / 100.0 }, mut odd)
-        return c.name.clone()
+        let c: Choice = choose_file(l.page.dom, l.to[k.to_u64()], Around { vw: l.page.w, vh: l.page.h }, mut odd)
+        return resolved(l.page.dom.base, c.name)
     }
     l.doc.attr(k, "src") ?? ""
+}
+
+/// The address in the page of the file an `<img>` chose, empty when there is none.
+/// app: .fileName
+fn app_file_name(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    settle_tree(mut e)?
+    let name: str = file_of(e.host, k)
+    e.heap.text(name)
 }
 
 /// The width and height of the file by this name, when it is there.
@@ -1613,8 +1661,8 @@ fn app_drawn_parts(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.V
         }
         let k: u64 = 0
         for name in parts[2].split(" ") {
-            let get: leech.js.Val = .Obj(e.native("get $name", 0, id, e.arg(c, 1), .Num((row * 16 + k).to_f64()), false))
             let key: u32 = e.heap.key(name)
+            let get: leech.js.Val = .Obj(e.native_late(key, 'g', 0, id, e.arg(c, 1), .Num((row * 16 + k).to_f64())))
             for at in on { e.define(at, key, leech.js.Prop { flags: leech.js.LIST | leech.js.CHANGE | leech.js.PAIR, a: get, b: .Undef }) }
             k += 1
         }

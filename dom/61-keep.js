@@ -61,7 +61,7 @@ function makePacker() {
     };
     return go(root);
   }
-  const OF = n.hidden('of'), bytesIn = x => x[OF];
+  const IN = n.hidden('in'), bytesIn = x => x[IN];
 
   // ── databases ──
   // A transaction at work is taken back for the moment, as nobody knows yet whether it will hold.

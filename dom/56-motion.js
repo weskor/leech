@@ -446,7 +446,7 @@ function makeMotion() {
       for (const [k, v] of all) if (v !== '') e.at.style.setProperty(k, v);
     }
   }
-  handlers(Animation.prototype, ['finish', 'cancel', 'remove']);
+  handlers(Animation.prototype, 'finish cancel remove');
   class CSSAnimation extends Animation { constructor(key, e, name) { if (key !== KEY) refuse('Illegal constructor'); super(e); this[S].css = { kind: 'a', name, held: false }; } get animationName() { return this[S].css.name; } }
   class CSSTransition extends Animation { constructor(key, e, name) { if (key !== KEY) refuse('Illegal constructor'); super(e); this[S].css = { kind: 't', name }; } get transitionProperty() { return this[S].css.name; } }
   const classes = { Animation, CSSAnimation, CSSTransition, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, ScrollTimeline, ViewTimeline };
@@ -461,7 +461,7 @@ function makeMotion() {
   function put(s) {
     s.rests = ''; s.stood = null;
     const e = s.effect && s.effect[S]; if (!e || !e.at || e.code < 0) return;
-    const does = live.has(s) && !s.gone && !(s.still) && !(s.css && s.css.kind === 'a' && s.css.at && !n.motion() && !lineOf(s)) && farOf(s).p !== null, at = spot(e, does);
+    const does = live.has(s) && !s.gone && !(s.still) && !(s.css && s.css.kind === 'a' && s.css.at && !n.motion() && !lineOf(s) && stateOf(s) !== 'paused') && farOf(s).p !== null, at = spot(e, does);
     if (!at) return;
     if (does) { at.all.add(s); if (at.all.size > 1) crowded = true; } else at.all.delete(s);
     send(e.at, e.code, at);

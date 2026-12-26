@@ -1,22 +1,18 @@
 // ── walks over the tree ──
 
 const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048 };
-class Walk {
-  constructor(key, root, what, filter) { if (key !== WAIT) refuse('Illegal constructor'); if (!isNode(root)) refuse('a walk starts at a node'); this[OF] = { root, what: what === undefined || what === null ? 0xFFFFFFFF : what >>> 0, filter: filter ?? null, busy: false }; }
-  get root() { return this[OF].root; }
-  get whatToShow() { return this[OF].what; }
-  get filter() { return this[OF].filter; }
-  [NOW](x) {
-    const o = this[OF], f = o.filter;
-    if (o.busy) bad('a filter walks on by itself', 'InvalidStateError');
-    if (!(o.what >>> (x.nodeType - 1) & 1)) return 3;
-    if (!f) return 1;
-    o.busy = true;
-    try { return (typeof f === 'function' ? f(x) : f.acceptNode(x)) & 0xFFFF; } finally { o.busy = false; }
-  }
+function walkFrom(x, key, root, what, filter) { if (key !== WAIT) refuse('Illegal constructor'); if (!isNode(root)) refuse('a walk starts at a node'); x[OF] = { root, whatToShow: what === undefined || what === null ? 0xFFFFFFFF : what >>> 0, filter: filter ?? null, busy: false }; }
+// What the filter of a walk says of a node.
+function sifted(x) {
+  const o = this[OF], f = o.filter;
+  if (o.busy) bad('a filter walks on by itself', 'InvalidStateError');
+  if (!(o.whatToShow >>> (x.nodeType - 1) & 1)) return 3;
+  if (!f) return 1;
+  o.busy = true;
+  try { return (typeof f === 'function' ? f(x) : f.acceptNode(x)) & 0xFFFF; } finally { o.busy = false; }
 }
-class TreeWalker extends Walk {
-  constructor(...a) { super(...a); this[IN] = this.root; }
+class TreeWalker {
+  constructor(...a) { walkFrom(this, ...a); this[IN] = this[OF].root; }
   get currentNode() { return this[IN]; }
   set currentNode(x) { if (!isNode(x)) refuse('a walk goes from node to node'); this[IN] = x; }
   nextNode() {
@@ -24,7 +20,7 @@ class TreeWalker extends Walk {
     for (;;) {
       while (how !== 2 && x.firstChild) { x = x.firstChild; how = this[NOW](x); if (how === 1) return this[IN] = x; }
       let up = x, next = null;
-      for (; up; up = up.parentNode) { if (up === this.root) return null; next = up.nextSibling; if (next) break; }
+      for (; up; up = up.parentNode) { if (up === this[OF].root) return null; next = up.nextSibling; if (next) break; }
       if (!next) return null;
       x = next; how = this[NOW](x);
       if (how === 1) return this[IN] = x;
@@ -32,22 +28,22 @@ class TreeWalker extends Walk {
   }
   previousNode() {
     let x = this[IN];
-    while (x !== this.root) {
+    while (x !== this[OF].root) {
       for (let y = x.previousSibling; y; y = x.previousSibling) { x = y; let how = this[NOW](x); while (how !== 2 && x.lastChild) { x = x.lastChild; how = this[NOW](x); } if (how === 1) return this[IN] = x; }
-      if (x === this.root || !x.parentNode) return null;
+      if (x === this[OF].root || !x.parentNode) return null;
       x = x.parentNode;
       if (this[NOW](x) === 1) return this[IN] = x;
     }
     return null;
   }
-  parentNode() { let x = this[IN]; while (x && x !== this.root) { x = x.parentNode; if (x && this[NOW](x) === 1) return this[IN] = x; } return null; }
+  parentNode() { let x = this[IN]; while (x && x !== this[OF].root) { x = x.parentNode; if (x && this[NOW](x) === 1) return this[IN] = x; } return null; }
   [MAKES](first, next) {
     let x = this[IN][first];
     while (x) {
       const how = this[NOW](x);
       if (how === 1) return this[IN] = x;
       if (how === 3 && x[first]) { x = x[first]; continue; }
-      while (x) { if (x[next]) { x = x[next]; break; } const up = x.parentNode; if (!up || up === this.root || up === this[IN]) return null; x = up; }
+      while (x) { if (x[next]) { x = x[next]; break; } const up = x.parentNode; if (!up || up === this[OF].root || up === this[IN]) return null; x = up; }
     }
     return null;
   }
@@ -55,12 +51,12 @@ class TreeWalker extends Walk {
   lastChild() { return this[MAKES]('lastChild', 'previousSibling'); }
   [STOP](first, next) {
     let x = this[IN];
-    if (x === this.root) return null;
+    if (x === this[OF].root) return null;
     for (;;) {
       let y = x[next];
       while (y) { x = y; const how = this[NOW](x); if (how === 1) return this[IN] = x; y = x[first]; if (how === 2 || !y) y = x[next]; }
       x = x.parentNode;
-      if (!x || x === this.root || this[NOW](x) === 1) return null;
+      if (!x || x === this[OF].root || this[NOW](x) === 1) return null;
     }
   }
   nextSibling() { return this[STOP]('firstChild', 'nextSibling'); }
@@ -69,21 +65,21 @@ class TreeWalker extends Walk {
 // The node after all that is in `x`, inside `root`.
 const past = (x, root) => { while (x && x !== root && !x.nextSibling) x = x.parentNode; return x && x !== root ? x.nextSibling : null; };
 const deepest = x => { while (x.lastChild) x = x.lastChild; return x; };
-class NodeIterator extends Walk {
-  constructor(...a) { super(...a); this[IN] = { at: this.root, before: true }; goAlong(this); }
+class NodeIterator {
+  constructor(...a) { walkFrom(this, ...a); this[IN] = { at: this[OF].root, before: true }; goAlong(this); }
   get referenceNode() { return this[IN].at; }
   get pointerBeforeReferenceNode() { return this[IN].before; }
-  nextNode() { let { at, before } = this[IN]; for (;;) { if (before) before = false; else { at = at.firstChild ?? past(at, this.root); if (!at) return null; } if (this[NOW](at) === 1) { this[IN] = { at, before }; return at; } } }
-  previousNode() { let { at, before } = this[IN]; for (;;) { if (!before) before = true; else { if (at === this.root) return null; at = at.previousSibling ? deepest(at.previousSibling) : at.parentNode; if (!at) return null; } if (this[NOW](at) === 1) { this[IN] = { at, before }; return at; } } }
+  nextNode() { let { at, before } = this[IN]; for (;;) { if (before) before = false; else { at = at.firstChild ?? past(at, this[OF].root); if (!at) return null; } if (this[NOW](at) === 1) { this[IN] = { at, before }; return at; } } }
+  previousNode() { let { at, before } = this[IN]; for (;;) { if (!before) before = true; else { if (at === this[OF].root) return null; at = at.previousSibling ? deepest(at.previousSibling) : at.parentNode; if (!at) return null; } if (this[NOW](at) === 1) { this[IN] = { at, before }; return at; } } }
   detach() {}
   [HEARS](up, x, k, prev, next) {
     const o = this[IN];
-    if (!x.contains(o.at) || x.contains(this.root)) return;
-    if (o.before) { const y = next ?? past(up, this.root); if (y) { o.at = y; return; } o.before = false; }
+    if (!x.contains(o.at) || x.contains(this[OF].root)) return;
+    if (o.before) { const y = next ?? past(up, this[OF].root); if (y) { o.at = y; return; } o.before = false; }
     o.at = prev ? deepest(prev) : up;
   }
 }
-listed(NodeIterator); listed(TreeWalker);
+for (const C of [NodeIterator, TreeWalker]) { C.prototype[NOW] = sifted; n.slots(C.prototype, 'root whatToShow filter'); listed(C); }
 
 // ── ranges and walks that go along when the tree changes ──
 
