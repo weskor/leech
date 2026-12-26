@@ -45,6 +45,8 @@ pub struct Pattern {
     fold: bool = false, many: bool = false, dot: bool = false, whole: bool = false,
     /// What every match starts with, when it is one plain character.
     first: u32 = NOTHING,
+    /// Which plain characters a match can start with, a bit each, when `sifts`. Of all others that is not known.
+    sifts: bool = false, low: u64 = 0, high: u64 = 0,
 }
 
 struct Reader {
@@ -88,8 +90,41 @@ fn read_pattern(source: [u16], flags: str, checks: bool, mut why: str) -> Patter
     r.out.groups = r.total + 1
     r.out.names = std.mem.take(mut r.names)
     if !r.out.fold && !r.out.mixed && r.out.code.len() > 1 && r.out.code[1].op == .Char { r.out.first = r.out.code[1].a }
+    if !checks { r.out.find_starts() }
     std.mem.replace(mut r.out, Pattern {})
 }
+
+/// Finds out which characters a match can start with, by all ways there are to its first one.
+fn Pattern.find_starts(mut p: Pattern) {
+    let seen: Vec<bool> = Vec.filled<bool>(p.code.len(), false)
+    let todo: Vec<u64> = [0]
+    let (low, high): (u64, u64) = (0, 0)
+    loop {
+        let next: Option<u64> = try todo.pop()
+        let .Some(at) = next else { break }
+        if at >= seen.len() || seen[at] { continue }
+        seen[at] = true
+        let x: Rin = p.code[at]
+        match x.op {
+            .Char => { if x.a < 64 { low |= 1 << x.a.to_u64() } else if x.a < 128 { high |= 1 << (x.a - 64).to_u64() } },
+            .Set | .NotSet => {
+                for c in 0..128u32 { if is_in(p.sets[x.a.to_u64()], c) == (x.op == .Set) { if c < 64 { low |= 1 << c.to_u64() } else { high |= 1 << (c - 64).to_u64() } } }
+            },
+            .Split => { todo.push(x.a.to_u64()); todo.push(x.b.to_u64()) },
+            .Jump | .Look => todo.push(x.a.to_u64()),
+            .Loop => { todo.push(at + 1); todo.push(x.c.to_u64()) },
+            .Moved => todo.push(x.c.to_u64()),
+            .Mark | .Forget | .Start | .StartLine | .Edge | .NotEdge | .Count | .Here => todo.push(at + 1),
+            .Any | .Every | .End | .EndLine | .Back | .BackNamed | .Found => return,
+        }
+    }
+    p.sifts = true
+    p.low = low
+    p.high = high
+}
+
+@inline(always)
+fn Pattern.can_start(p: Pattern, c: u16) -> bool { !p.sifts || c >= 128 || (if c < 64 { p.low >> c.to_u32() } else { p.high >> (c.to_u32() - 64) }) & 1 == 1 }
 
 /// Goes over the pattern once to know its groups.
 fn Reader.count_groups(mut r: Reader) {
@@ -537,6 +572,9 @@ fn both_of(a: [(u32, u32)], b: [(u32, u32)]) -> Vec<(u32, u32)> {
 
 // ── running ────────────────────────────────────────────────────────────────────────────────
 
+/// From this `kind` on it is a run of single characters that can be shorter: down to the place `kind - RUN`.
+const RUN: u32 = 3
+
 /// Something to go back to: another way, or a place or counter as it was.
 @derive(Copy)
 struct Try { at: u32, pos: u32, kind: u32 }
@@ -577,7 +615,15 @@ fn try_at(p: Pattern, u: [u16], start: u64, code: u64, mut r: Run, mut fuel: u64
                 if ok { pos = if x.back { pos - n } else { pos + n } }
             },
             .Split => {
-                // A run of one kind of character is gone through at once, when what follows is another way out of it.
+                // A run of one kind of character is gone through at once: `x*`, which is written as this step, `x` and a jump back.
+                if !p.whole && !x.back && x.a.to_u64() == at && x.b.to_u64() == at + 2 && p.code[at + 1].op == .Jump && p.code[at + 1].a.to_u64() == at - 1 {
+                    let end: u64 = run_end(p, u, p.code[at], pos, fuel)
+                    fuel -= end - pos
+                    if end > pos { r.back.push(Try { at: x.b, pos: end.to_u32() - 1, kind: pos.to_u32() + RUN }) }
+                    pos = end
+                    at = x.b.to_u64()
+                    continue
+                }
                 r.back.push(Try { at: x.b, pos: pos.to_u32(), kind: 0 })
                 at = x.a.to_u64()
             },
@@ -629,10 +675,33 @@ fn try_at(p: Pattern, u: [u16], start: u64, code: u64, mut r: Run, mut fuel: u64
             let n: u64 = r.back.len()
             if n == floor { return false }
             let t: Try = r.back[n - 1]
+            if t.kind >= RUN {
+                // One less of the run, and on to where what comes next can be.
+                let (low, k, y): (u64, u64, Rin) = ((t.kind - RUN).to_u64(), t.pos.to_u64(), p.code[t.at.to_u64()])
+                if y.op == .Char { while k > low && fuel > 0 && u[k].to_u32() != y.a { k -= 1; fuel -= 1 } }
+                if k > low { r.back[n - 1].pos = k.to_u32() - 1 } else { r.back.truncate(n - 1) }
+                at = t.at.to_u64()
+                pos = k
+                break
+            }
             r.back.truncate(n - 1)
             if t.kind == 1 { r.marks[t.pos.to_u64()] = t.at } else if t.kind == 2 { r.counts[t.pos.to_u64()] = t.at } else { at = t.at.to_u64(); pos = t.pos.to_u64(); break }
         }
     }
+}
+
+/// How far a run of `x` goes, but no further than there is fuel for.
+fn run_end(p: Pattern, u: [u16], x: Rin, from: u64, fuel: u64) -> u64 {
+    let k: u64 = from
+    let end: u64 = std.num.min(u.len, from + fuel)
+    match x.op {
+        .Char => while k < end && u[k].to_u32() == x.a { k += 1 },
+        .Any => while k < end && !is_break(u[k].to_u32()) { k += 1 },
+        .Every => k = end,
+        .Set | .NotSet => { let l: [(u32, u32)] = p.sets[x.a.to_u64()]; while k < end && is_in(l, u[k].to_u32()) == (x.op == .Set) { k += 1 } },
+        _ => {},
+    }
+    k
 }
 
 fn word_like(p: Pattern, u: [u16], k: u64) -> bool { is_word(u, k) || (p.fold && p.whole && k < u.len && u[k] is 0x17F | 0x212A) }
@@ -648,6 +717,12 @@ fn find_pattern(p: Pattern, u: [u16], from: u64, stuck: bool, mut fuel: u64) -> 
     let k: u64 = from
     while k <= u.len {
         if p.first < 0xD800 && !stuck { while k < u.len && u[k].to_u32() != p.first { k += 1 }; if k >= u.len { return [] } }
+        if p.sifts {
+            let was: u64 = k
+            if stuck { if k < u.len && !p.can_start(u[k]) { return [] } } else { while k < u.len && !p.can_start(u[k]) { k += 1 } }
+            fuel -= std.num.min(fuel, (k - was) / 8)
+            if fuel == 0 { return [] }
+        }
         if try_at(p, u, k, 0, mut r, mut fuel) { return r.marks }
         if stuck || fuel == 0 { return [] }
         for j in 0..r.marks.len() { r.marks[j] = NOTHING }
