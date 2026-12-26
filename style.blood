@@ -548,14 +548,101 @@ struct Scope { priv up: u32, priv own: Map<str, Option<str>>, priv names: str = 
 struct Spot { priv nth: u32 = 0, priv last: u32 = 0, priv type_nth: u32 = 0, priv type_last: u32 = 0, priv before: u32 = NO_NODE }
 
 /// Where every element stands, and which ones each `:has()` of the page is true for.
-struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new(), priv nth: Map<str, Vec<[u32; 2]>> = Map.new(), priv known: Vec<Vec<bool>> = [], priv roots: Vec<Vec<bool>> = [], priv among: Vec<[u32; 2]> = [] }
+struct Places { priv spots: Vec<Spot>, priv has: Map<str, Vec<bool>> = Map.new(), priv nth: Map<str, Vec<[u32; 2]>> = Map.new(), priv known: Vec<Vec<bool>> = [], priv roots: Vec<Vec<bool>> = [], priv among: Vec<[u32; 2]> = [], priv sifts: Vec<Sift> = [] }
+
+/// The kind, classes and `id` of an element as one bit of 64 each, and those of all around it as one of 512. Where a selector names something
+/// whose bit is not there it can't match, which is seen without looking at the selector or the elements. Most of those tried go by this.
+@derive(Copy)
+struct Sift { priv own: u64, priv above: [u64; 8] }
+
+/// Selector `k` of a rule in the index, with the bits it needs of an element, and four at most of those around it; `NO_BIT` for none.
+@derive(Copy)
+struct Filed { priv rule: u32, priv k: u32, priv own: u64, priv above: [u16; 4], priv many: bool = false }
+
+priv const NO_BIT: u16 = 0xFFFF
+
+@inline
+priv fn Sift.lets(me: Sift, one: Filed) -> bool {
+    if one.own & me.own != one.own { return false }
+    for b in one.above { if b == NO_BIT { return true }; if me.above[(b >> 6).to_u64()] >> (b & 63).to_u64() & 1 == 0 { return false } }
+    true
+}
+
+@inline
+priv fn Places.sift(me: Places, node: u32) -> Option<Sift> { if me.sifts.len() == 0 { .None } else { .Some(me.sifts[node.to_u64()]) } }
+
+/// A number out of 512 for a name; `kind` keeps a class and an `id` of the same name apart.
+@overflow(wrap)
+priv fn name_bit(kind: u32, name: str) -> u16 {
+    let b: [u8] = name
+    let h: u32 = 0x811C9DC5 ^ kind
+    for i in 0..b.len { h = (h ^ b[i].to_u32()) * 0x01000193 }
+    ((h ^ (h >> 15)) & 511).to_u16()
+}
+
+priv fn sifts_of(d: Dom) -> Vec<Sift> {
+    let out: Vec<Sift> = Vec.filled<Sift>(d.nodes.len(), Sift { own: 0, above: [0, 0, 0, 0, 0, 0, 0, 0] })
+    // What an element hands down to those in it: its own names with those around it.
+    let down: Vec<[u64; 8]> = Vec.filled<[u64; 8]>(d.nodes.len(), [0, 0, 0, 0, 0, 0, 0, 0])
+    let done: Vec<bool> = Vec.filled<bool>(d.nodes.len(), false)
+    let way: Vec<u32> = []
+    for start in 0..d.nodes.len() {
+        // Mostly an element stands behind the one it is in, but not with shadows.
+        let k: u32 = start.to_u32()
+        while k != NO_NODE && !done[k.to_u64()] && way.len() < d.nodes.len() { way.push(k); k = written_above(d, k) }
+        while way.len() > 0 {
+            let i: u64 = way[way.len() - 1].to_u64()
+            way.truncate(way.len() - 1)
+            if done[i] { continue }
+            done[i] = true
+            let n: view Node = d.nodes[i]
+            let up: u32 = written_above(d, i.to_u32())
+            if up != NO_NODE { out[i].above = down[up.to_u64()] }
+            if n.tag == "" { continue }
+            let mine: [u64; 8] = out[i].above
+            let own: u64 = 0
+            let tag: u16 = name_bit(1, n.tag)
+            own |= 1u64 << (tag & 63).to_u64()
+            mine[(tag >> 6).to_u64()] |= 1u64 << (tag & 63).to_u64()
+            for c in n.classes { let b: u16 = name_bit(2, c); own |= 1u64 << (b & 63).to_u64(); mine[(b >> 6).to_u64()] |= 1u64 << (b & 63).to_u64() }
+            for a in n.attrs { if a.name == "id" { let b: u16 = name_bit(3, a.value); own |= 1u64 << (b & 63).to_u64(); mine[(b >> 6).to_u64()] |= 1u64 << (b & 63).to_u64() } }
+            out[i].own = own
+            down[i] = mine
+        }
+    }
+    out
+}
+
+/// The element around one in the tree as it is written; above the top of a shadow that is its host.
+priv fn written_above(d: Dom, k: u32) -> u32 { let up: u32 = d.owner_of(k); if up == NO_NODE { d.host_of(d.tree_of(k)) } else { up } }
+
+priv fn filed(s: Selector, rule: u32, k: u32) -> Filed {
+    let out: Filed = Filed { rule, k, own: 0, above: [NO_BIT, NO_BIT, NO_BIT, NO_BIT] }
+    let last: u64 = s.parts.len() - 1
+    for one in s.parts[last].simples { if bit_asked(one) is .Some(b) { out.own |= 1u64 << (b & 63).to_u64() } }
+    let n: u64 = 0
+    let at: u64 = last
+    while at > 0 {
+        let comb: u8 = s.parts[at].comb
+        at -= 1
+        // What goes by a sibling says nothing of what is around, and what goes into another tree nothing at all.
+        if comb == '+' || comb == '~' { continue }
+        if comb != ' ' && comb != '>' { break }
+        for one in s.parts[at].simples { if n < 4 { if bit_asked(one) is .Some(b) { out.above[n] = b; n += 1 } } }
+    }
+    out
+}
+
+priv fn bit_asked(one: Simple) -> Option<u16> { match one { .Tag(t) => .Some(name_bit(1, t)), .Class(c) => .Some(name_bit(2, c)), .Id(v) => .Some(name_bit(3, v)), _ => .None } }
 
 /// A box with a `container-type` and the size it got; a height of -1 is not known. `up` is the one around it.
 priv struct Holder { priv up: Option<u32>, priv names: str, priv w: f64, priv h: f64, priv scope: u32, priv em: f64 = 16.0, priv mark: u64 = 0 }
 
 /// A style with all it was made from: the element's kind, the rules that hold for it, and what it takes over. Rows of a list and the cells in them
 /// mostly have the same, so it is worked out once.
-struct Twin { priv tag: str, priv pseudo: str, priv hits: Vec<Hit>, priv room: [f64; 3], priv lends: bool, priv around: str, priv scope: u32, priv text: TextStyle, priv style: Style, priv next: u32, priv slot: u32 = NO_NODE, priv told: Vec<(u32, str)> = [] }
+struct Twin { priv tag: str, priv pseudo: str,
+    /// What its attributes say, `extra_of`. With something in it only what is kept is shared, and the layout has a style for each.
+    priv extra: str, priv hits: Vec<Hit>, priv room: [f64; 3], priv lends: bool, priv around: str, priv scope: u32, priv text: TextStyle, priv style: Style, priv next: u32, priv slot: u32 = NO_NODE, priv told: Vec<(u32, str)> = [] }
 
 /// A style from before the layout, and what is around it that has to be the same in the layout.
 struct Kept {
@@ -574,7 +661,8 @@ struct Kept {
     /// The size of the container it was made for (`Holder.mark`); 0 when that makes no difference, 1 when none was given.
     room: u64,
     waits: bool,
-    /// In a drawing: the text around it, as a `<use>` can put it somewhere else.
+    /// In a drawing it goes by the text around it itself, as a `<use>` can put it somewhere else: that of its twin, or this one.
+    drawn: bool,
     text: Vec<TextStyle> = [],
     /// The element is not what it was, so this only tells whether something else comes out.
     stale: bool = false,
@@ -605,14 +693,18 @@ priv fn Cascade.look_over(me: Cascade, d: Dom, node: u32, pseudo: str) -> [u64; 
 }
 
 /// `key` is where the style went, or `u64.MAX`.
-priv fn Cascade.note_last(mut me: Cascade, node: u32, key: u64, look: u64, made: u64, room: u64) {
+fn Cascade.note_last(mut me: Cascade, node: u32, key: u64, look: u64, made: u64, room: u64) {
     let parts: u64 = if room == 0 { 0 } else { 1 }
     if parts == 1 && key != u64.MAX {
         let other: u64 = if room == 1 { key - key % 8 } else { key + 4 }
         if me.kept.get_view(other) is .Some(k) && k.look == look { parts = 0 }
     }
+    me.set_last(node, [look, made, parts])
+}
+
+fn Cascade.set_last(mut me: Cascade, node: u32, what: [u64; 3]) {
     while me.last.len() <= node.to_u64() { me.last.push([u64.MAX, u64.MAX, 1]) }
-    me.last[node.to_u64()] = [look, made, parts]
+    me.last[node.to_u64()] = what
 }
 
 /// The text and the custom properties of a kept style.
@@ -642,19 +734,43 @@ priv fn Cascade.keep(mut me: Cascade, d: Dom, node: u32, pseudo: str, key: u64, 
     let room: u64 = if me.sized { if mark == 0 { 1 } else { mark } } else { 0 }
     let to: u64 = if room == 1 { key + 4 } else { key }
     let one: Vec<Style> = if me.twin == NO_NODE { [s.clone()] } else { [] }
-    let k: Kept = Kept { style: move one, twin: me.twin, lends: base.lends, around: around_of(base), scope: base.scope, look, over: over[0], made, odd: if me.odd_one { over[1] } else { 0 }, room, waits: s.waits, text: if drawn { [base.text.clone()] } else { [] }, told: me.heard.clone() }
+    let k: Kept = Kept { style: move one, twin: me.twin, lends: base.lends, around: around_of(base), scope: base.scope, look, over: over[0], made, odd: if me.odd_one { over[1] } else { 0 }, room, waits: s.waits, drawn, text: if drawn && me.twin == NO_NODE { [base.text.clone()] } else { [] }, told: me.heard.clone() }
     me.kept.insert(to, move k)
     if room == 0 && me.lasting { let _ = me.kept.remove(key + 4) }
     if me.lasting && pseudo == "" { me.note_last(node, to, look, made, room) }
 }
 
+/// Whether what was kept is what would come out now.
+priv fn Cascade.is_right(me: Cascade, d: Dom, node: u32, had: Kept, base: Style, over: [u64; 3], mark: u64) -> bool {
+    if had.room > 1 && had.room != mark || (had.room == 1 && mark != 0) { return false }
+    if d.nodes[node.to_u64()].parent != 0 && (had.lends != base.lends || had.around != around_of(base) || had.scope != base.scope) { return false }
+    if had.drawn { if had.twin != NO_NODE { if me.twins[had.twin.to_u64()].text != base.text { return false } } else if had.text[0] != base.text { return false } } else if me.lasting && (over[0] == u64.MAX || had.over != over[0] || (had.odd != 0 && had.odd != over[1])) { return false }
+    !(had.stale || had.odd == u64.MAX)
+}
+
+/// Whether an element in the layout before this one had the style that it would get now; `was` is what `Cascade.last` had of it.
+fn Cascade.stays(mut me: Cascade, d: Dom, node: u32, base: Style, container: Option<u32>, was: [u64; 3]) -> bool {
+    if was[1] == u64.MAX || base.text.grown != 1.0 || !me.lasting || !me.lasts(d, d.nodes[node.to_u64()], "") { return false }
+    let key: u64 = me.kept_key(node, "")
+    if key == u64.MAX { return false }
+    let over: [u64; 3] = me.look_over(d, node, "")
+    let mark: u64 = match container { .Some(k) => me.holders[k.to_u64()].mark, .None => 0 }
+    for at in [key, key + 4] {
+        if at != key && mark != 0 { break }
+        let .Some(had) = me.kept.get_view(at) else { continue }
+        if !me.is_right(d, node, had, base, over, mark) { continue }
+        let (look, made, room): (u64, u64, u64) = (had.look, had.made, had.room)
+        if made != was[1] { return false }
+        me.note_last(node, at, look, made, room)
+        return true
+    }
+    false
+}
+
 /// Takes what was kept, if it is still right.
 priv fn Cascade.kept_for(mut me: Cascade, d: Dom, node: u32, pseudo: str, key: u64, base: Style, share: bool, over: [u64; 3], mark: u64) -> Option<Option<Style>> {
     let .Some(had) = me.kept.get_view(key) else { return .None }
-    if had.room > 1 && had.room != mark || (had.room == 1 && mark != 0) { return .None }
-    if d.nodes[node.to_u64()].parent != 0 && (had.lends != base.lends || had.around != around_of(base) || had.scope != base.scope) { return .None }
-    if had.text.len() > 0 { if had.text[0] != base.text { return .None } } else if me.lasting && (over[0] == u64.MAX || had.over != over[0] || (had.odd != 0 && had.odd != over[1])) { return .None }
-    if had.stale || had.odd == u64.MAX { return .None }
+    if !me.is_right(d, node, had, base, over, mark) { return .None }
     me.twin = had.twin
     let (look, made, room): (u64, u64, u64) = (had.look, had.made, had.room)
     let waits: bool = had.waits
@@ -671,6 +787,21 @@ priv fn Cascade.kept_for(mut me: Cascade, d: Dom, node: u32, pseudo: str, key: u
     match move me.kept.remove(key) { .Some(k) => { let Kept { style, .. } = move k; let last: Option<Style> = try style.pop(); match move last { .Some(s) => .Some(.Some(move s)), .None => .None } }, .None => .None }
 }
 
+/// Whether an element and all in it are as they were when there was nothing in them to count (`count_one`), so that nobody has to have its style.
+fn Cascade.is_calm(mut me: Cascade, d: Dom, node: u32, base: Style) -> bool {
+    if !me.lasting || base.text.grown != 1.0 || me.floor is .Some(_) || node.to_u64() >= me.calm.len() || me.calm[node.to_u64()] == 0 { return false }
+    let n: view Node = d.nodes[node.to_u64()]
+    if !me.lasts(d, n, "") { return false }
+    let key: u64 = me.kept_key(node, "")
+    if key == u64.MAX { return false }
+    let over: [u64; 3] = me.look_over(d, node, "")
+    let .Some(had) = me.kept.get_view(key) else { return false }
+    if had.told.len() > 0 || had.made != me.calm[node.to_u64()] || !me.is_right(d, node, had, base, over, 0) { return false }
+    let (look, made, room): (u64, u64, u64) = (had.look, had.made, had.room)
+    me.note_last(node, key, look, made, room)
+    true
+}
+
 /// How many styles are kept for others, and how many for one set of rules.
 const MOST_TWINS: u64 = 4_000
 priv const MOST_ALIKE: u64 = 32
@@ -680,6 +811,33 @@ priv fn says_nothing(d: Dom, n: Node) -> bool {
     if n.tag is "svg" | "img" | "video" | "iframe" | "object" | "embed" | "canvas" | "audio" | "select" | "input" | "textarea" | "bdi" { return false }
     for a in n.attrs { if !(a.name is "class" | "id" | "href" | "title" | "name" | "role" | "target" | "rel" | "for" | "tabindex" | "type") && !a.name.starts_with("data-") && !a.name.starts_with("aria-") && !a.name.starts_with("on") { return false } }
     !in_drawing(d, n)
+}
+
+/// What says how an element looks beside its rules and what is around it: nothing for most, and `.None` when it is not to be told from that.
+priv fn extra_of(d: Dom, node: u32, pseudo: str, around: Around) -> Option<str> {
+    let n: view Node = d.nodes[node.to_u64()]
+    if says_nothing(d, n) { return .Some("") }
+    if n.tag is "select" | "input" | "textarea" | "bdi" { return .None }
+    let out: str = if in_drawing(d, n) { "drawn " } else { "whole " }
+    // A pseudo-element goes by the style of its element, and by nothing that stands on it.
+    if pseudo != "" { return .Some(move out) }
+    for a in n.attrs {
+        if a.name == "dir" && lower(a.value) == "auto" { return .None }
+        if is_mute(a.name) { continue }
+        out.push("${a.name}=${a.value}\n")
+    }
+    if n.tag == "img" && n.parent != NO_NODE && d.nodes[n.parent.to_u64()].tag == "picture" {
+        let sizes: Vec<Decl> = []
+        size_by_source(d, node, around, mut sizes)
+        for x in sizes { out.push("${x.name}:${x.value}\n") }
+    }
+    .Some(move out)
+}
+
+/// Attributes that no style goes by, unless a rule asks for them.
+priv fn is_mute(name: str) -> bool {
+    name is "class" | "id" | "href" | "title" | "name" | "role" | "target" | "rel" | "for" | "tabindex" | "type" | "src" | "srcset" | "sizes" | "media" | "alt" | "loading" | "decoding" | "as" | "crossorigin" | "content" | "property" | "charset" | "integrity" | "fetchpriority"
+        | "d" | "points" | "x" | "y" | "x1" | "x2" | "y1" | "y2" | "cx" | "cy" | "r" | "rx" | "ry" | "viewbox" | "xmlns" | "offset" | "gradientunits" | "preserveaspectratio" || name.starts_with("data-") || name.starts_with("aria-") || name.starts_with("on")
 }
 
 /// Whether a declaration takes something from the element or from a value that is not in `TextStyle`.
@@ -697,9 +855,11 @@ priv fn any_lonely(r: Rule, moving: bool) -> bool { for x in r.decls { if is_lon
 
 priv fn mixed_in(k: u64, v: u64) -> u64 { (k * 31 + v) % 288_230_376_151_711_717 }
 
-priv fn twin_key(tag: str, pseudo: str, hits: Vec<Hit>) -> u64 {
+priv fn twin_key(tag: str, extra: str, pseudo: str, hits: Vec<Hit>) -> u64 {
     let k: u64 = 7
     for i in 0..tag.len() { k = mixed_in(k, tag.byte(i).to_u64()) }
+    k = mixed_in(k, 256)
+    for i in 0..extra.len() { k = mixed_in(k, extra.byte(i).to_u64()) }
     k = mixed_in(k, 256)
     for i in 0..pseudo.len() { k = mixed_in(k, pseudo.byte(i).to_u64()) }
     for h in hits { k = mixed_in(mixed_in(k, h.rule.to_u64()), h.spec.to_u64()) }
@@ -708,7 +868,7 @@ priv fn twin_key(tag: str, pseudo: str, hits: Vec<Hit>) -> u64 {
 
 /// The layout took the last style as it is, and put it at `slot`.
 fn Cascade.settle_at(mut me: Cascade, slot: u32) {
-    if me.twin == NO_NODE { return }
+    if me.twin == NO_NODE || me.twins[me.twin.to_u64()].extra != "" { return }
     me.twins[me.twin.to_u64()].slot = slot
     me.slots.push((slot, me.twin))
 }
@@ -723,14 +883,14 @@ fn Cascade.unsettle(mut me: Cascade, from: u64) {
 }
 
 /// The one that was made from the same.
-priv fn Cascade.twin_of(me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style) -> u32 {
+priv fn Cascade.twin_of(me: Cascade, key: u64, n: Node, extra: str, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style) -> u32 {
     let head: Option<u32> = try me.twin_at.get(key)
     let at: u32 = head ?? NO_NODE
     let left: u64 = MOST_ALIKE
     let asked: str = around_of(base)
     while at != NO_NODE && left > 0 {
         let t: view Twin = me.twins[at.to_u64()]
-        if t.tag == n.tag && t.pseudo == pseudo && t.scope == base.scope && t.room == room && t.lends == base.lends && t.around == asked && t.hits == hits && t.text == base.text { return at }
+        if t.tag == n.tag && t.pseudo == pseudo && t.extra == extra && t.scope == base.scope && t.room == room && t.lends == base.lends && t.around == asked && t.hits == hits && t.text == base.text { return at }
         at = t.next
         left -= 1
     }
@@ -738,12 +898,14 @@ priv fn Cascade.twin_of(me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<H
 }
 
 @inline(never)
-priv fn Cascade.keep_twin(mut me: Cascade, key: u64, n: Node, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style, out: Style) {
+priv fn Cascade.keep_twin(mut me: Cascade, key: u64, n: Node, extra: str, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style, out: Style) {
     if me.twins.len() >= MOST_TWINS || (out.motions.len() > 0 && !me.sheet.moving) || out.display == "-webkit-box" { return }
     for h in hits { if me.ready.lonely[h.rule.to_u64()] { return } }
+    // Reports have the line of the element in them, and what stands on one element only is not worth a place.
+    if extra != "" && (me.odd_one || me.heard.len() > 0 || me.once.insert(key)) { return }
     // The newest is looked at first.
     let had: Option<u32> = try me.twin_at.get(key)
-    let one: Twin = Twin { tag: n.tag.clone(), pseudo: pseudo.clone(), hits: hits.clone(), room, lends: base.lends, around: around_of(base), scope: base.scope, text: base.text.clone(), style: out.clone(), next: had ?? NO_NODE, told: me.heard.clone() }
+    let one: Twin = Twin { tag: n.tag.clone(), extra: extra.clone(), pseudo: pseudo.clone(), hits: hits.clone(), room, lends: base.lends, around: around_of(base), scope: base.scope, text: base.text.clone(), style: out.clone(), next: had ?? NO_NODE, told: me.heard.clone() }
     me.twin = me.twins.len().to_u32()
     me.twin_at.insert(key, me.twin)
     me.twins.push(move one)
@@ -788,7 +950,7 @@ pub struct Cascade {
     scoped: u64 = 0,
     /// The same by the element around it and the declarations it comes from.
     scope_by: Map<u64, (Vec<(u32, u32)>, u32)> = Map.new(),
-    said: Set<str>,
+    said: Map<str, u32>,
     around: Around,
     /// While `watched`, `won` holds what settled each property of the element styled last.
     /// Which element has which `id`, from the first time somebody asks.
@@ -802,6 +964,8 @@ pub struct Cascade {
     /// Styles that others can take over, by what they were made from, and which rules make one that goes by more than that.
     twins: Vec<Twin> = [],
     twin_at: Map<u64, u32> = Map.new(),
+    /// The keys of twins with `extra` in them that were asked for once.
+    priv once: Set<u64> = Set.new(),
     /// Works every style out by itself, so that tests can see whether sharing changes anything.
     apart: bool = false,
     /// The styles of the layout that are those of a twin just as they are: places in `Flow.styles` in order, each with its twin.
@@ -814,6 +978,17 @@ pub struct Cascade {
     odd_one: bool = false,
     /// What was said since the last style was started on.
     heard: Vec<(u32, str)> = [],
+    /// The element that is being worked on, and who had which problem to report, by its place in the list: for the next layout, which may pass elements by.
+    who: u32 = NO_NODE,
+    whose: Vec<[u32; 2]> = [],
+    /// The numbers of the elements that are not what they were in the last layout; nothing when that says nothing of any.
+    since: Option<Set<u32>> = .None,
+    /// By element, `Kept.made` of the style with which nothing in it had to do with counters, quotation marks or reports; 0 when that is not known.
+    calm: Vec<u64> = [],
+    /// Whether `calm` was worked out with the counter `list-item`.
+    listed: bool = false,
+    /// How often something was said.
+    noise: u64 = 0,
     /// Scripts are at work on the page, so styles stay for the next layout; and the numbers of its elements that last from one page to the next.
     lasting: bool = false,
     names: Vec<u32> = [],
@@ -858,7 +1033,7 @@ pub fn Cascade.new(d: Dom, vw: f64, vh: f64) -> Cascade { Cascade.with(d, [], vw
 pub fn Cascade.with(d: Dom, given: Vec<Given>, vw: f64, vh: f64) -> Cascade { Cascade.over(d, read_all(d, given, vw, vh, false)) }
 
 /// The sheets of a page as they were read, and what they were read for: with the same page in the same window they serve again.
-struct Reading { sheet: Sheet, author: u64, css: Vec<StyleText>, base: str, window: [f64; 2], split: bool, told: u64, odd: u64 = 0, facts: Option<Facts> = .None, ready: Option<Ready> = .None, movers: Option<Movers> = .None }
+struct Reading { sheet: Sheet, author: u64, css: Vec<StyleText>, base: str, window: [f64; 2], split: bool, told: u64, odd: u64 = 0, facts: Option<Facts> = .None, ready: Option<Ready> = .None, movers: Option<Movers> = .None, eyes: Option<Eyes> = .None }
 
 /// What follows from the rules alone, for the next page with the same ones.
 struct Ready {
@@ -868,15 +1043,23 @@ struct Ready {
     priv pseudos: Set<str>,
     priv by_font: bool = false,
     priv by_place: bool = false,
+    /// A container is asked for custom properties.
+    by_custom: bool = false,
     priv snaps: bool = false,
     priv tracks: bool = false,
     priv zooms: bool = false,
     /// The rules that can put a counter or a quotation mark in a text.
     counting: Vec<u32> = [],
+    /// Some rule may ask for the counter `list-item`, that of the numbers in lists.
+    lists: bool = false,
     /// The rules by pseudo-element, and then by what an element needs to have: a class, an `id`, a kind, or a parent with one of these (`^`);
     /// `*` holds the rest. Those are left out when the page has not the classes for them, so
     /// it goes by the page whether they are in: which they are and whether.
-    priv index: Map<str, Map<str, Vec<(u32, u32)>>> = Map.new(),
+    priv index: Map<str, Map<str, Vec<Filed>>> = Map.new(),
+    /// Which attributes stand in it (`[`), so that others need not be looked for.
+    priv attrs: Set<str> = Set.new(),
+    /// The files that stand in the rules.
+    urls: Vec<str> = [],
     priv open: Vec<(u32, u32)> = [],
     priv are_in: Vec<bool> = [],
 }
@@ -886,7 +1069,9 @@ fn counts(v: str) -> bool { v.contains("counter(") || v.contains("counters(") ||
 
 priv fn made_ready(sheet: Sheet, author: u64) -> Ready {
     let out: Ready = Ready { lonely: [any_lonely(r, sheet.moving) for r in sheet.rules], ranks: layer_ranks(sheet), pseudos: Set.new() }
+    for r in sheet.rules { for x in r.decls { if x.value.contains("url(") || x.value.contains("image-set(") { urls_in(x.value, mut out.urls) } } }
     for i in author..sheet.rules.len() {
+        for x in sheet.rules[i].within { if x.styled { out.by_custom = true } }
         let some: bool = false
         for x in sheet.rules[i].decls {
             if asks_font(x.value) { out.by_font = true }
@@ -894,7 +1079,8 @@ priv fn made_ready(sheet: Sheet, author: u64) -> Ready {
             if x.name == "scroll-snap-type" { out.snaps = true }
             if x.name == "animation-timeline" { out.tracks = true }
             if x.name == "zoom" { out.zooms = true }
-            if counts(x.value) { some = true }
+            if counts(x.value) { some = true; if x.value.contains("var(") || x.value.contains("attr(") || x.value.contains("\\") { out.lists = true } }
+            if x.name != "display" && x.value.contains("list-item") { out.lists = true }
         }
         if some { out.counting.push(i.to_u32()) }
     }
@@ -904,27 +1090,31 @@ priv fn made_ready(sheet: Sheet, author: u64) -> Ready {
 /// Files the rules by what an element needs to have, unless that was done for a page of which the same holds.
 priv fn Ready.file(mut me: Ready, d: Dom, sheet: Sheet) {
     let there: Set<str> = Set.new()
-    if !d.split() { for n in d.nodes { for c in n.classes { let _ = there.insert(".$c") }; if n.attr("id") is .Some(id) { let _ = there.insert("#$id") } } }
+    for n in d.nodes { for c in n.classes { let _ = there.insert(".$c") }; if n.attr("id") is .Some(id) { let _ = there.insert("#$id") } }
     if me.are_in.len() > 0 || me.index.len() > 0 {
         let now: Vec<bool> = [can_match(sheet.rules[i.to_u64()].sels[k.to_u64()], there, sheet.lists) for (i, k) in me.open]
         if now == me.are_in { return }
     }
     me.index = Map.new()
+    me.attrs = Set.new()
     me.open.clear()
     me.are_in.clear()
     for i in 0..sheet.rules.len() {
         for k in 0..sheet.rules[i].sels.len() {
             let sel: view Selector = sheet.rules[i].sels[k]
             if sel.pseudo != "" { let _ = me.pseudos.insert(sel.pseudo.clone()) }
-            let keys: Vec<str> = if d.split() { [key_for(sel)] } else { keys_of(sel, sel.parts.len() - 1, sheet.lists) }
-            if keys.contains("*") && !d.split() {
+            let keys: Vec<str> = file_keys(sel, sheet.lists)
+            if keys.contains("*") {
                 let fits: bool = can_match(sel, there, sheet.lists)
                 me.open.push((i.to_u32(), k.to_u32()))
                 me.are_in.push(fits)
                 if !fits { continue }
             }
-            let part: Map<str, Vec<(u32, u32)>> = me.index.remove(sel.pseudo) ?? Map.new()
-            for key in keys { let at: u64 = part.ensure(key.clone(), []); part.push_at(at, (i.to_u32(), k.to_u32())) }
+            let part: Map<str, Vec<Filed>> = me.index.remove(sel.pseudo) ?? Map.new()
+            let one: Filed = filed(sel, i.to_u32(), k.to_u32())
+            // An element can have several of the keys in `:is(.a, .b)`.
+            one.many = keys.len() > 1
+            for key in keys { if key.starts_with("[") || key.starts_with("^[") { let _ = me.attrs.insert(key.clone()) }; let at: u64 = part.ensure(key.clone(), []); part.push_at(at, one) }
             me.index.insert(sel.pseudo.clone(), move part)
         }
     }
@@ -991,7 +1181,7 @@ fn Cascade.over(d: Dom, move read: Reading) -> Cascade {
     let had: Option<Ready> = std.mem.replace(mut read.ready, .None)
     let ready: Ready = match move had { .Some(x) => x, .None => made_ready(sheet, author) }
     ready.file(d, sheet)
-    let places: Places = Places { spots: spots_of(d) }
+    let places: Places = Places { spots: spots_of(d), sifts: sifts_of(d) }
     let (by_font, by_place, snaps, zooms, tracks): (bool, bool, bool, bool, bool) = (ready.by_font, ready.by_place, ready.snaps, ready.zooms, ready.tracks)
     for n in d.nodes { if n.attr("style") is .Some(s) && s.contains("sibling-") { by_place = true }; if n.attr("style") is .Some(s) && s.contains("scroll-snap") { snaps = true }; if n.attr("style") is .Some(s) && s.contains("animation-timeline") { tracks = true }; if n.attr("style") is .Some(s) && s.contains("zoom") { zooms = true }; if !by_font && n.attr("style") is .Some(s) && asks_font(s) { by_font = true } }
     if by_place { places.among = places_among(d) }
@@ -999,7 +1189,7 @@ fn Cascade.over(d: Dom, move read: Reading) -> Cascade {
     count_nth(mut places, d, sheet, author)
     find_roots(mut places, d, sheet)
     find_known(mut places, d, mut sheet, author)
-    Cascade { read: move read, base: d.base.clone(), sheet: move sheet, author, ready: move ready, places: move places, by_font, by_place, snaps, zooms, tracks, scopes: [Scope { up: 0, own: Map.new() }], said: Set.new(), around: Around { vw, vh, cqw: vw, cqh: vh, moving } }
+    Cascade { read: move read, base: d.base.clone(), sheet: move sheet, author, ready: move ready, places: move places, by_font, by_place, snaps, zooms, tracks, scopes: [Scope { up: 0, own: Map.new() }], said: Map.new(), around: Around { vw, vh, cqw: vw, cqh: vh, moving } }
 }
 
 /// Whether a value may have a length that goes by the font: a digit with `ch`, `ex`, `lh` or `rlh` behind it.
@@ -1205,7 +1395,7 @@ priv fn can_match(sel: Selector, there: Set<str>, lists: Vec<Vec<Selector>>) -> 
     true
 }
 
-/// What an element needs to have for a selector to be able to match it: one of these, or `*` when nothing can be said. Not for pages with shadow trees.
+/// What an element needs to have for a selector to be able to match it: one of these, or `*` when nothing can be said.
 priv fn keys_of(sel: Selector, k: u64, lists: Vec<Vec<Selector>>) -> Vec<str> {
     let own: str = key_for(Selector { parts: [Compound { simples: sel.parts[k].simples.clone(), comb: ' ' }], pseudo: "", spec: 0, odd: "" })
     if own != "*" { return [own] }
@@ -1221,6 +1411,16 @@ priv fn keys_of(sel: Selector, k: u64, lists: Vec<Vec<Selector>>) -> Vec<str> {
     let out: Vec<str> = []
     for key in keys_of(sel, k - 1, lists) { if key == "*" || key.starts_with("^") || key.starts_with(":") { return ["*"] }; out.push("^$key") }
     out
+}
+
+/// The same for the index of rules, where an attribute will do too (`[`), and being the root (`/`).
+priv fn file_keys(sel: Selector, lists: Vec<Vec<Selector>>) -> Vec<str> {
+    let last: u64 = sel.parts.len() - 1
+    let keys: Vec<str> = keys_of(sel, last, lists)
+    if !keys.contains("*") { return move keys }
+    for one in sel.parts[last].simples { match one { .Attr { name, op: _, value: _, fold: _ } => return ["[$name"], .Root => return ["/"], _ => {} } }
+    if last > 0 && sel.parts[last].comb == '>' { for one in sel.parts[last - 1].simples { match one { .Attr { name, op: _, value: _, fold: _ } => return ["^[$name"], .Root => return ["^/"], _ => {} } } }
+    move keys
 }
 
 priv fn key_for(sel: Selector) -> str {
@@ -1371,6 +1571,9 @@ fn Cascade.speaks_of(me: Cascade, d: Dom, node: u32, pseudo: str, container: Opt
     hits.len() > 0
 }
 
+/// Whether any rule of the page speaks of such a pseudo-element.
+fn Cascade.has_pseudo(me: Cascade, pseudo: str) -> bool { me.ready.pseudos.contains(pseudo) }
+
 /// The rules that speak of a pseudo-element of `node`, by their numbers.
 fn Cascade.rules_on(me: Cascade, d: Dom, node: u32, pseudo: str, room: Option<u32>) -> Vec<u32> {
     let hits: Vec<Hit> = []
@@ -1437,10 +1640,19 @@ pub fn Cascade.style(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Op
 
 /// The style, or nothing when `share` is on and the layout has the same one already, at `Cascade.slot`.
 fn Cascade.style_or_slot(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<u32>, share: bool) -> Option<Style> {
+    let who: u32 = me.who
+    me.who = node
+    let out: Option<Style> = me.style_kept(d, node, pseudo, parent, container, share)
+    me.who = who
+    out
+}
+
+priv fn Cascade.style_kept(mut me: Cascade, d: Dom, node: u32, pseudo: str, parent: Option<view Style>, container: Option<u32>, share: bool) -> Option<Style> {
     let n: view Node = d.nodes[node.to_u64()]
-    let first: Style = Style {}
-    if parent is .Some(p) { if p.text.grown != 1.0 { first = p.to_owned(); first.text.regrow(1.0) } }
-    let base: view Style = match parent { .Some(p) => if p.text.grown == 1.0 { p } else { first }, .None => first }
+    // A style is large, so one is only made here where it is needed.
+    let first: Vec<Style> = []
+    if parent is .Some(p) { if p.text.grown != 1.0 { let other: Style = p.to_owned(); other.text.regrow(1.0); first.push(move other) } } else { first.push(Style {}) }
+    let base: view Style = if first.len() > 0 { first[0] } else { match parent { .Some(p) => p, .None => first[0] } }
     me.twin = NO_NODE
     me.slot = NO_NODE
     // Without scripts the page is laid out once, and what was kept before that knows no containers.
@@ -1477,12 +1689,15 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
     let mover: u64 = if me.moving.over.len() > 0 && me.floor is .None && !me.starting { me.mover_key(node, pseudo) } else { u64.MAX }
     let moves: bool = mover != u64.MAX && me.moving.over.contains(mover)
     if moves && me.moving.takes_over(mover) { me.odd_one = true }
-    let alike: bool = !moves && !me.starting && !me.aside && me.floor is .None && !me.watched && !me.apart && n.parent != 0 && says_nothing(d, n)
-    let key: u64 = if alike { twin_key(n.tag, pseudo, hits) } else { 0 }
+    let alike: bool = !moves && !me.starting && !me.aside && me.floor is .None && !me.watched && !me.apart && n.parent != 0
+    let said: Option<str> = if alike { extra_of(d, node, pseudo, me.around) } else { .None }
+    if said is .None { alike = false }
+    let extra: str = said ?? ""
+    let key: u64 = if alike { twin_key(n.tag, extra, pseudo, hits) } else { 0 }
     let room: [f64; 3] = [-1.0, -1.0, 0.0]
     if alike {
         if container is .Some(k) { let (w, h) = me.held_by(k); room = [w, h, 1.0] }
-        let one: u32 = me.twin_of(key, n, pseudo, hits, room, base)
+        let one: u32 = me.twin_of(key, n, extra, pseudo, hits, room, base)
         if one != NO_NODE {
             me.twin = one
             if me.twins[one.to_u64()].style.sized { me.sized = true }
@@ -1608,13 +1823,13 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
     if moves {
         // Where it would be if nothing moved.
         let goal: Style = out.clone()
-        finish(mut goal, base, n, pseudo)
+        finish(mut goal, base, n, pseudo, drawn)
         me.moving.settle_goal(mover, move goal)
         me.move_pieces(mover, false, own, hints, order, mut out, base, around, n, mut bad, mut tried)
     }
     me.whole = move tried
     for (line, text) in bad { me.say(line, text) }
-    finish(mut out, base, n, pseudo)
+    finish(mut out, base, n, pseudo, drawn)
     let heard: u64 = me.heard.len()
     if out.text.alternates != "normal" { out.text.picked = me.pick_features(out.text, n.line) } else if out.text.picked != "" { out.text.picked = "" }
     if me.sheet.moving && out.motions.len() > 0 && !me.starting && !moves && ((out.display == "contents" && !drawn) || pseudo == "marker") { for x in out.motions[0].names { if x != "none" { me.say(n.line, "`animation` on ${if pseudo == "marker" { "a `::marker`" } else { "an element with `display: contents`" }} is not supported"); break } } }
@@ -1629,7 +1844,8 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
         me.scopes[out.scope.to_u64()].names = out.box_name.clone()
     }
     if out.sized { me.sized = true }
-    if alike && !own_line && !out.placed { me.keep_twin(key, n, pseudo, as_found, room, whole, out) }
+    if alike && extra != "" { for x in own { if is_lonely(x, me.sheet.moving) { alike = false } } }
+    if alike && !own_line && !out.placed { me.keep_twin(key, n, extra, pseudo, as_found, room, whole, out) }
     .Some(move out)
 }
 
@@ -1733,7 +1949,11 @@ priv fn Cascade.count_tries(mut me: Cascade, n: Node, pseudo: str) {
 
 fn Cascade.say(mut me: Cascade, line: u32, text: str) {
     me.heard.push((line, text.clone()))
-    if me.said.insert("$line $text") { me.sheet.problems.push(Problem { kind: "style", node: NO_NODE, line, text: text.clone() }) }
+    me.noise += 1
+    let key: str = "$line $text"
+    let at: u32 = me.said.get_cloned(key) ?? NO_NODE
+    if at == NO_NODE { at = me.sheet.problems.len().to_u32(); me.said.insert(move key, at); me.sheet.problems.push(Problem { kind: "style", node: NO_NODE, line, text: text.clone() }) }
+    if me.lasting && me.who != NO_NODE && !(me.whose.len() > 0 && me.whose[me.whose.len() - 1] == [me.who, at]) { me.whose.push([me.who, at]) }
 }
 
 priv fn decls_of(sheet: Sheet, own: Vec<Decl>, hints: Vec<Decl>, rule: u32) -> [Decl] {
@@ -1763,12 +1983,17 @@ priv fn all_hits(me: Cascade, d: Dom, node: u32, pseudo: str, container: Option<
     find_hits(me, d, node, n.tag, pseudo, container, scope, mut hits, mut waits)
     for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, scope, mut hits, mut waits) }
     if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, scope, mut hits, mut waits) }
-    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, scope, mut hits, mut waits) }; return }
-    if n.parent == NO_NODE { return }
-    let up: view Node = d.nodes[n.parent.to_u64()]
+    if me.ready.attrs.len() > 0 { for a in n.attrs { let key: str = "[${a.name}"; if me.ready.attrs.contains(key) { find_hits(me, d, node, key, pseudo, container, scope, mut hits, mut waits) } } }
+    if n.parent == 0 { find_hits(me, d, node, "/", pseudo, container, scope, mut hits, mut waits) }
+    if d.split() { for key in [":host", ":slotted", ":part"] { find_hits(me, d, node, key, pseudo, container, scope, mut hits, mut waits) } }
+    let over: u32 = d.owner_of(node)
+    if over == NO_NODE { return }
+    let up: view Node = d.nodes[over.to_u64()]
     find_hits(me, d, node, "^${up.tag}", pseudo, container, scope, mut hits, mut waits)
     for c in up.classes { find_hits(me, d, node, "^.$c", pseudo, container, scope, mut hits, mut waits) }
     if up.attr("id") is .Some(id) { find_hits(me, d, node, "^#$id", pseudo, container, scope, mut hits, mut waits) }
+    if me.ready.attrs.len() > 0 { for a in up.attrs { let key: str = "^[${a.name}"; if me.ready.attrs.contains(key) { find_hits(me, d, node, key, pseudo, container, scope, mut hits, mut waits) } } }
+    if up.parent == 0 { find_hits(me, d, node, "^/", pseudo, container, scope, mut hits, mut waits) }
 }
 
 /// Where a rule is among the first `end` hits. Those are a few lists one after another, each in order; `heads` says where
@@ -1789,8 +2014,10 @@ priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, containe
     let .Some(list) = part.get_view_str(key) else { return }
     let before: u64 = hits.len()
     let heads: Vec<u64> = []
+    let sift: Option<Sift> = c.places.sift(node)
     for at in list.view_of() {
-        let (rule, k): (u32, u32) = at
+        if sift is .Some(x) && !x.lets(at) { continue }
+        let (rule, k): (u32, u32) = (at.rule, at.k)
         if c.tried > MOST_TRIED && rule.to_u64() >= c.author { break }
         let r: view Rule = c.sheet.rules[rule.to_u64()]
         if r.start && !c.starting { continue }
@@ -1807,7 +2034,7 @@ priv fn find_hits(c: Cascade, d: Dom, node: u32, key: str, pseudo: str, containe
         let layer: u32 = if r.layer == NO_LAYER { 0x1_FFFE } else { c.ready.ranks[r.layer.to_u64()] + 1 }
         // A rule applies once, at its most specific matching selector.
         // Rules are in order here, so in this list only the last one can be the same.
-        let had: Option<u64> = if hits.len() > before && hits[hits.len() - 1].rule == rule { .Some(hits.len() - 1) } else if r.sels.len() > 1 { place_of_rule(hits, before, rule, mut heads) } else { .None }
+        let had: Option<u64> = if hits.len() > before && hits[hits.len() - 1].rule == rule { .Some(hits.len() - 1) } else if at.many || r.sels.len() > 1 { place_of_rule(hits, before, rule, mut heads) } else { .None }
         if had is .Some(i) { if s.spec > hits[i].spec { hits[i].spec = s.spec; hits[i].far = far } else if s.spec == hits[i].spec && far < hits[i].far { hits[i].far = far } } else { hits.push(Hit { rule, layer, spec: s.spec, deep: d.depth_of(r.tree), far }) }
     }
 }
@@ -2464,8 +2691,10 @@ priv fn supports_decl(name: str, value: str) -> bool {
 }
 
 /// Controls that look as the browser has them are boxes at least, and what brings its own content cannot give way to its kids.
-priv fn settle_display(mut s: Style, n: Node) {
+priv fn settle_display(mut s: Style, n: Node, drawn: bool) {
     let control: bool = n.tag is "button" | "select" | "textarea" | "progress" | "meter" || (n.tag == "input" && lower(n.attr("type") ?? "") != "image")
+    // A drawing as a whole and the shapes in it can't be opened up, so there is nothing of them.
+    if s.display == "contents" && (if drawn { n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" | "foreignobject" } else { n.tag == "svg" }) { s.display = "none"; return }
     if s.display == "contents" { if (control && n.tag != "button") || n.tag is "input" | "img" | "object" || is_medium(n.tag) { s.display = "none" }; return }
     if (control && s.appearance != "none") || n.tag == "legend" {
         if s.display == "inline" || s.display.starts_with("table-") { s.display = if control { "inline-block" } else { "block" } }
@@ -2479,7 +2708,7 @@ fn TextStyle.space_out(mut t: TextStyle) {
     t.word_spacing = exact_px(t.word_gap, .Some(t.size)) ?? 0.0
 }
 
-priv fn finish(mut s: Style, parent: Style, n: Node, pseudo: str) {
+priv fn finish(mut s: Style, parent: Style, n: Node, pseudo: str, drawn: bool) {
     s.text.space_out()
     for k in 0..s.shadows.len() { if s.shadows[k].plain { s.shadows[k].color = s.text.color } }
     for k in 0..s.text.shadows.len() { if s.text.shadows[k].plain { s.text.shadows[k].color = s.text.color } }
@@ -2499,7 +2728,7 @@ priv fn finish(mut s: Style, parent: Style, n: Node, pseudo: str) {
         for k in 0..2 { if s.overflow[k] == "visible" { s.overflow[k] = "auto" } else if s.overflow[k] == "clip" { s.overflow[k] = "hidden" } }
     }
     if s.position is "absolute" | "fixed" { s.float = "none" }
-    if pseudo == "" { settle_display(mut s, n) }
+    if pseudo == "" { settle_display(mut s, n, drawn) }
     // Inside flex and grid, taken out of the flow, or as the root, everything is a block.
     let inside: bool = parent.lends || parent.display is "flex" | "inline-flex" | "grid" | "inline-grid"
     s.lends = inside && s.display == "contents"
@@ -3292,9 +3521,16 @@ priv fn by_safety(mut to: str, v: str, across: bool) -> bool {
 }
 
 priv fn has_word(list: str, w: str) -> bool {
-    if w == "" { return false }
-    let from: u64 = 0
-    for i in 0..=list.len() { if i == list.len() || list.byte(i) == ' ' { if i - from == w.len() && list[from..i] == w { return true }; from = i + 1 } }
+    let (all, n): (u64, u64) = (list.len(), w.len())
+    // Two words in a row are none of the list.
+    if n == 0 || w.contains(" ") { return false }
+    let first: u8 = w.byte(0)
+    let at: u64 = 0
+    while at + n <= all {
+        if list.byte(at) == first && (at + n == all || list.byte(at + n) == ' ') && list[at..at + n] == w { return true }
+        while at < all && list.byte(at) != ' ' { at += 1 }
+        at += 1
+    }
     false
 }
 

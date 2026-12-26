@@ -95,6 +95,7 @@ fn enter<H: Host>(mut e: Engine<H>, floor: u64, n: u64, target: Val, makes: bool
     if e.heap.things[i].kind != .Closure { return .Done(enter_other(mut e, floor, n, id, target, makes)?) }
     let code: u32 = e.heap.things[i].len
     let c: u64 = code.to_u64()
+    if !e.program.codes[c].open { open(mut e.program, c) }
     let flag: u32 = e.program.codes[c].flag
     let aim: Val = target
     if makes {
@@ -253,7 +254,7 @@ fn breathe<H: Host>(mut e: Engine<H>) fails { Halt } {
     e.heap.moved = 0
     if e.fuel <= work { e.fuel = 0; e.spent = e.now_at(); fail Halt.Stopped }
     e.fuel -= work
-    if e.heap.fresh <= e.heap.limit { return }
+    if e.heap.fresh <= e.heap.limit && e.heap.kept + e.wrote <= e.most { return }
     clean(mut e)
     // The stack is in use too, where functions and lists are given a lot.
     if e.heap.kept + e.wrote + 16 * e.stack.len() > e.most { e.full = true; e.fuel = 0; fail Halt.Stopped }
@@ -569,6 +570,9 @@ fn steps<H: Host>(mut e: Engine<H>, floor: u64) -> Val fails { Halt } {
 @inline
 fn place_of_given(low: u64, a: u32, under: u64) -> u64 { if a == 0 { under } else { low + a.to_u64() } }
 
+/// Where in `Heap.kinds` it stands what `typeof` says of a value.
+fn kind_of(v: Val, calls: bool) -> u64 { match v { .Undef | .Hole | .Cell(_) => 0, .Null => 1, .Bool(_) => 3, .Num(_) => 4, .Str(_) => 5, .Sym(_) => 6, .Big(_) => 7, .Obj(_) => if calls { 2 } else { 1 } } }
+
 /// It, when it is a number.
 @inline
 fn number<H>(e: Engine<H>, low: u64, a: u32, under: u64) -> Option<f64> {
@@ -636,27 +640,50 @@ fn quick_get<H>(e: Engine<H>, v: Val, x: Ins) -> Option<Val> {
     .Some(e.heap.things[c.holder.to_u64()].slots[c.slot.to_u64()])
 }
 
+/// A receiver that is a text, in `Found.shape`: its methods are looked for from `String.prototype` on.
+const OF_TEXT: u32 = NOTHING - 4
+/// It was not found, or where nothing can be remembered: `quick` may look for itself.
+const LOOSE: u32 = NOTHING - 5
+/// In `Found.turn`: a function has to be called for it. `ITSELF`, in `Found.holder`: it stands in the object itself.
+const ASKS: u32 = 0x80000000
+const ITSELF: u32 = NOTHING - 1
+
 fn slow_get<H: Host>(mut e: Engine<H>, v: Val, x: Ins) -> Val fails { Halt } {
-    if v is .Obj(o) && !is_index(x.a) {
-        let i: u64 = o.to_u64()
-        if e.heap.things[i].green { e.ripen(o) }
-        // Remember where it is, when looking there is all there is to it.
-        let at: u32 = o
-        while at != NOTHING {
-            let t: u64 = at.to_u64()
-            if e.heap.things[t].kind == .Proxy || e.heap.things[t].hooked || (e.heap.things[t].kind == .Boxed && x.a == e.k.length) || (e.heap.things[t].kind == .View && number_name(e, x.a)) { break }
-            if e.heap.things[t].green { e.ripen(at) }
-            if e.heap.find(at, x.a) is .Some((slot, flags)) {
-                if flags & PAIR == 0 && e.heap.things[i].shape != 0 && !(at == o && e.heap.things[t].dict != NOTHING) && !(at != o && x.a == e.k.length) {
-                    if at != o { e.heap.things[t].above = true }
-                    e.program.found[x.b.to_u64()] = Found { shape: e.heap.things[i].shape, holder: if at == o { NOTHING } else { at }, slot, turn: e.heap.turns }
-                }
-                break
-            }
-            at = e.heap.things[t].proto
-        }
+    if is_index(x.a) || (x.a == e.k.length && !(v is .Obj(_))) { return get_of(mut e, v, x.a)? }
+    let spot: u64 = x.b.to_u64()
+    let (o, shape): (u32, u32) = match v {
+        .Obj(o) => { if e.heap.things[o.to_u64()].green { e.ripen(o) }; (o, e.heap.things[o.to_u64()].shape) },
+        .Str(_) => (e.proto_of(v), OF_TEXT),
+        _ => return get_of(mut e, v, x.a)?,
     }
-    get_of(mut e, v, x.a)?
+    let c: Found = e.program.found[spot]
+    if c.shape == shape && shape != 0 && c.turn == e.heap.turns | ASKS { let f: Val = e.heap.things[(if c.holder == ITSELF { o } else { c.holder }).to_u64()].slots[c.slot.to_u64()]; return if f == .Undef { .Undef } else { call(mut e, f, v, [])? } }
+    // Remember where it is, when looking there is all there is to it.
+    let at: u32 = o
+    let steps: u32 = 0
+    while at != NOTHING {
+        let t: u64 = at.to_u64()
+        let kind: Kind = e.heap.things[t].kind
+        if kind == .Proxy || e.heap.things[t].hooked || (kind is .Boxed | .Array && x.a == e.k.length) || (kind == .View && number_name(e, x.a)) || steps > 100 { return get_of(mut e, v, x.a)? }
+        if e.heap.things[t].green { e.ripen(at) }
+        if e.heap.find(at, x.a) is .Some((slot, flags)) {
+            let own: bool = at == o && shape != OF_TEXT
+            let f: Val = e.heap.things[t].slots[slot.to_u64()]
+            // What arrays, texts and functions have by themselves does not show in their shape.
+            let shows: bool = own || !(x.a == e.k.length || x.a == e.k.name || x.a == e.k.prototype)
+            if shape != 0 && shows && !(own && e.heap.things[t].dict != NOTHING) {
+                if !own { e.heap.things[t].above = true; e.heap.things[o.to_u64()].above = e.heap.things[o.to_u64()].above || shape == OF_TEXT }
+                e.program.found[spot] = Found { shape, holder: if !own { at } else if flags & PAIR == 0 { NOTHING } else { ITSELF }, slot, turn: if flags & PAIR == 0 { e.heap.turns } else { e.heap.turns | ASKS } }
+            } else if c.shape == NOTHING && shows && flags & PAIR == 0 { e.program.found[spot] = Found { shape: LOOSE } }
+            if flags & PAIR == 0 { return held(mut e, f) }
+            return if f == .Undef { .Undef } else { call(mut e, f, v, [])? }
+        }
+        at = e.heap.things[t].proto
+        steps += 1
+    }
+    // It is nowhere. `quick` may look for itself from now on.
+    if c.shape == NOTHING { e.program.found[spot] = Found { shape: LOOSE } }
+    .Undef
 }
 
 @inline
@@ -831,7 +858,7 @@ fn closure<H>(mut e: Engine<H>, code: u32, base: u64, func: u64) -> Val {
     let up: u32 = e.core_id(if flag == 0 { .Function } else if flag == ASYNC { .AsyncFunc } else if flag == GENERATOR { .GeneratorFunc } else { .AsyncGeneratorFunc })
     let shape: u32 = e.heap.root_of(up)
     let items: Vec<Val> = []
-    for (near, k) in e.program.codes[code.to_u64()].cells { items.push(if near { e.stack.all[base + k.to_u64()] } else { e.heap.things[func].items[k.to_u64()] }) }
+    for j in e.program.codes[code.to_u64()].cells.to_u64()..e.program.codes[code.to_u64()].cells_to.to_u64() { let k: u32 = e.program.cells[j]; items.push(if k >= NEAR { e.stack.all[base + (k - NEAR).to_u64()] } else { e.heap.things[func].items[k.to_u64()] }) }
     .Obj(e.heap.add(Thing { kind: .Closure, proto: up, shape, items: move items, len: code, green: true }))
 }
 
@@ -1136,7 +1163,7 @@ fn other<H: Host>(mut e: Engine<H>, x: Ins, f: u64, base: u64) fails { Halt } {
             e.stack.all[n - 1] = if v is .Num(k) { .Num(if x.does == .Neg { -k } else { (-1 - to_int32(k)).to_f64() }) } else { big_turn(mut e, v, x.does == .Neg) }
         },
         .Plus => { let k: f64 = to_number(mut e, e.stack.all[n - 1])?; e.stack.all[n - 1] = .Num(k) },
-        .TypeOf => { let s: str = e.type_name(e.stack.all[n - 1]); e.stack.all[n - 1] = e.heap.text(s) },
+        .TypeOf => { let v: Val = e.stack.all[n - 1]; e.stack.all[n - 1] = .Str(e.heap.kinds[kind_of(v, e.is_callable(v))]) },
         .PushHole => { if e.stack.all[n - 1] is .Obj(o) { e.heap.things[o.to_u64()].items.push(.Hole); e.heap.things[o.to_u64()].len += 1 } },
         .PushAll => { let v: Val = held_top(mut e); let list: Vec<Val> = list_from(mut e, v)?; if e.stack.all[n - 2] is .Obj(o) { let i: u64 = o.to_u64(); e.heap.fresh += 16 * list.len(); e.heap.things[i].len += list.len().to_u32(); for one in list { e.heap.things[i].items.push(one) } } },
         .PutAt => { let .Obj(o) = e.stack.all[n - 3] else { return }; let key: u32 = to_key(mut e, e.stack.all[n - 2])?; e.put(o, key, e.stack.all[n - 1]); e.stack.truncate(n - 2) },

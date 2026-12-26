@@ -29,3 +29,5 @@ The command line:
     ./leech inspect bench/pages/08-container.html 1200 700 bench/fonts
     ./leech style bench/pages/08-container.html 1200 700
     ./leech text bench/fonts/Inter-SemiBold.otf "Hello" out.png
+
+`sh bench/release.sh` builds a somewhat faster one, by what a first build is seen to do on the pages in `bench`. That needs `llvm-profdata`.

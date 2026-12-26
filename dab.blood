@@ -1,0 +1,143 @@
+/// Changes of attributes that ask for no layout: of those that nothing on the page goes by, as many `aria-` and `data-` ones, and of parts of a drawing, which are looked up
+/// while it is painted. They are put in the page that was laid out, instead of making all of it anew.
+namespace leech
+
+/// The attributes that the sheets of a page go by, in selectors, and every value with an `attr()`.
+struct Eyes { priv names: Set<str>, priv texts: str }
+
+priv fn note_names(mut e: Eyes, sels: Vec<Selector>) {
+    for i in 0..sels.len() { for k in 0..sels[i].parts.len() { for j in 0..sels[i].parts[k].simples.len() { match sels[i].parts[k].simples[j] {
+        .Attr { name, op: _, value: _, fold: _ } => { let _ = e.names.insert(name.clone()) },
+        .Is(l) | .Not(l) | .Slotted(l) => note_names(mut e, l),
+        .Has { text: _, list } => note_names(mut e, list),
+        .NthOf { a: _, b: _, last: _, text: _, list } => note_names(mut e, list),
+        .Host { list, around: _ } => note_names(mut e, list),
+        _ => {},
+    } } } }
+}
+
+priv fn note_texts(mut e: Eyes, decls: Vec<Decl>) { for x in decls { if x.value.contains("attr(") { e.texts.push(x.value); e.texts.push(" ") } } }
+
+priv fn eyes_of(s: Sheet) -> Eyes {
+    let out: Eyes = Eyes { names: Set.new(), texts: "" }
+    for i in 0..s.rules.len() { note_names(mut out, s.rules[i].sels); note_texts(mut out, s.rules[i].decls) }
+    for i in 0..s.lists.len() { note_names(mut out, s.lists[i]) }
+    for i in 0..s.zones.len() { note_names(mut out, s.zones[i].from); note_names(mut out, s.zones[i].to) }
+    for name in s.moves.keys() { if s.moves.get_view_str(name) is .Some(m) { note_texts(mut out, m.first); note_texts(mut out, m.last); for x in m.steps { note_texts(mut out, x.decls) } } }
+    for name in s.tries.keys() { if s.tries.get_view_str(name) is .Some(m) { note_texts(mut out, m) } }
+    out
+}
+
+priv fn Eyes.see(e: Eyes, name: str) -> bool { e.names.contains(name) || (e.texts != "" && e.texts.contains(name)) }
+
+/// Whether a value on a part of a drawing asks for nothing but to be painted: no files, fonts, motion, counters or custom properties.
+priv fn only_paints(name: str, v: str) -> bool {
+    let from: u64 = 0
+    while from < v.len() {
+        let at: u64 = std.bytes.find(v, from, v.len(), "url(")
+        if at >= v.len() { break }
+        if at + 4 >= v.len() || v.byte(at + 4) != '#' { return false }
+        from = at + 4
+    }
+    if name != "style" { return true }
+    let low: str = lower(v)
+    for w in ["font", "--", "anim", "transition", "count", "cont", "timeline", "anchor", "attr(", "image", "zoom", "all", "offset"] { if low.contains(w) { return false } }
+    true
+}
+
+/// Whether something may go somewhere slowly in an element (without `whole` only it itself), or already does. `seen` has what such parts of drawings looked like (`Watch.inner`).
+priv fn may_stir(d: Dom, css: Cascade, seen: Map<u64, Style>, node: u32, whole: bool, deep: u64) -> bool {
+    let n: view Node = d.nodes[node.to_u64()]
+    if n.tag == "" { return false }
+    if deep > 200 { return true }
+    let k: u32 = css.names[node.to_u64()]
+    if k == NO_NODE { return true }
+    if css.moving.over.len() > 0 { for code in 0u64..3 { if css.moving.over.contains(k.to_u64() * 8 + code) { return true } } }
+    if css.read.movers is .Some(m) { if is_inner_mover(m, d, n) { let .Some(s) = seen.get_view(k.to_u64() * 8) else { return true }; if has_runs(s) || s.motions.len() > 0 { return true } } } else { return true }
+    if whole { for kid in n.kids { if may_stir(d, css, seen, kid, true, deep + 1) { return true } } }
+    false
+}
+
+/// Puts one change in the page; false when it asks for more. Then the page is as it was.
+priv fn dab(d: Doc, seen: Map<u64, Style>, mut page: Dom, mut f: Flow, node: u32, up: bool, k: u32, name: str) -> bool {
+    if f.css.read.eyes is .None { f.css.read.eyes = .Some(eyes_of(f.css.sheet)) }
+    if f.css.read.eyes is .Some(e) { if e.see(name) { return false } }
+    // Its own declarations can ask for its attributes too.
+    if page.nodes[node.to_u64()].attr("style") is .Some(v) { if lower(v).contains("attr(") { return false } }
+    let now: Option<str> = d.knots[k.to_u64()].attr(name)
+    let quiet: bool = name.starts_with("data-") || name.starts_with("aria-") || name is "role" | "tabindex" | "rel" | "target"
+    if !quiet {
+        if up || !in_drawing(page, page.nodes[node.to_u64()]) || f.guests.len() > 0 || node.to_u64() >= f.css.names.len() { return false }
+        if now is .Some(v) { if !only_paints(name, v) { return false } }
+        if page.nodes[node.to_u64()].attr(name) is .Some(v) { if !only_paints(name, v) { return false } }
+        if may_stir(page, f.css, seen, node, false, 0) { return false }
+        // A box can go along a shape in a drawing.
+        for s in f.styles { if s.trail.len() > 0 { return false } }
+    }
+    let i: u64 = node.to_u64()
+    if quiet { swap_attr(mut page.nodes[i], name, now); return true }
+    // What is handed down could set off something further in.
+    let old: Option<Style> = if may_stir(page, f.css, seen, node, true, 0) { .Some(style_alone(page, mut f, node)) } else { .None }
+    let was: Option<str> = page.nodes[i].attr(name)
+    swap_attr(mut page.nodes[i], name, now)
+    let key: u64 = f.css.names[i].to_u64() * 8
+    f.css.restyle(key)
+    if move old is .Some(a) {
+        let b: Style = style_alone(page, mut f, node)
+        if a.text != b.text || a.scope != b.scope { swap_attr(mut page.nodes[i], name, was); f.css.restyle(key); return false }
+    }
+    true
+}
+
+priv fn swap_attr(mut n: Node, name: str, v: Option<str>) {
+    let at: u64 = 0
+    while at < n.attrs.len() && n.attrs[at].name != name { at += 1 }
+    match v {
+        .Some(s) => if at < n.attrs.len() { n.attrs[at].value = s.clone() } else { n.attrs.push(Attr { name: name.clone(), value: s.clone() }) },
+        .None => if at < n.attrs.len() { let _ = try n.attrs.remove(at) },
+    }
+}
+
+/// Forgets the problems that painting found, which it finds again, and those of nothing but an element that changed and what is in it.
+priv fn Cascade.hush(mut me: Cascade, d: Dom, from: u64, nodes: Vec<u32>) {
+    let gone: Map<u32, bool> = Map.new()
+    for one in me.whose {
+        let k: u32 = one[0]
+        while k != NO_NODE && !nodes.contains(k) { k = if k.to_u64() < d.nodes.len() { d.nodes[k.to_u64()].parent } else { NO_NODE } }
+        gone.insert(one[1], k != NO_NODE && (gone.get_cloned(one[1]) ?? true))
+    }
+    for i in 0..me.sheet.problems.len() {
+        if i < from && !(gone.get_cloned(i.to_u32()) ?? false) { continue }
+        let key: str = "${me.sheet.problems[i].line} ${me.sheet.problems[i].text}"
+        if me.said.get_cloned(key) == .Some(i.to_u32()) { let _ = me.said.remove(key); me.sheet.problems[i].text = "" }
+    }
+    let _ = me.whose.retain(|w: [u32; 2]| -> bool { w[1].to_u64() < from && !(gone.get_cloned(w[1]) ?? false) })
+    if from < me.sheet.problems.len() { me.sheet.problems.truncate(from) }
+}
+
+/// Brings `Doc.dabs` into the page there is, when that is all that changed since it was made. Whatever it cannot do is left to a new page.
+@inline(never)
+fn settle_dabs(mut l: Live) {
+    let all: Vec<(u32, str)> = std.mem.take(mut l.doc.dabs)
+    let mine: Vec<(u32, str)> = []
+    for (k, name) in all { if l.doc.homes.len() == 0 || l.doc.knots[k.to_u64()].home == l.pane { mine.push((k, name.clone())) } else { l.doc.dabs.push((k, name.clone())) } }
+    if l.doc.seen_here() != l.made + mine.len() || l.page.aged { return }
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return }
+    let fine: bool = true
+    let done: Vec<(u32, str)> = []
+    for (k, name) in mine {
+        if !fine { break }
+        if done.contains((k, name.clone())) { continue }
+        let node: u32 = if k.to_u64() < l.to.len() { l.to[k.to_u64()] } else { NO_NODE }
+        fine = node != NO_NODE && dab(l.doc, l.watch.inner, mut l.page.dom, mut f, node, l.frame_of[node.to_u64()] != NO_NODE, k, name)
+        done.push((k, name.clone()))
+    }
+    if fine && f.css.sheet.problems.len() > 0 {
+        let nodes: Vec<u32> = [l.to[k.to_u64()] for (k, _) in done]
+        f.css.hush(l.page.dom, f.spoken, nodes)
+    }
+    l.page.flow = .Some(move f)
+    if !fine { return }
+    l.made = l.doc.seen_here()
+    l.page.faults = .None
+}

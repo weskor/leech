@@ -98,14 +98,14 @@ priv fn all_pictures(d: Dom, css: Cascade, later: Vec<u32>) -> Vec<str> {
         if n.attr("style") is .Some(s) { urls_in(rebased(s, d.base), mut found) }
         for name in ["filter", "clip-path", "mask"] { if n.attr(name) is .Some(s) { if s.contains("url(") { urls_in(rebased(s, d.base), mut found) } } }
     }
-    for r in css.sheet.rules { for x in r.decls { if x.value.contains("url(") || x.value.contains("image-set(") { urls_in(x.value, mut found) } } }
+    for x in css.ready.urls { found.push(x.clone()) }
     for x in found { if x != "" && !x.starts_with("#") && seen.insert(x.clone()) { out.push(x.clone()) } }
     out
 }
 
 priv fn is_data(name: str) -> bool { name.len() > 5 && std.bytes.find_byte(name, 0, name.len(), ':') == 4 && lower(name[0..4].clone()) == "data" }
 
-priv fn urls_in(s: str, mut out: Vec<str>) {
+fn urls_in(s: str, mut out: Vec<str>) {
     let b: [u8] = s
     let i: u64 = 0
     while i + 4 < b.len {
@@ -295,6 +295,11 @@ priv fn upright(c: svg.Canvas, turn: u8) -> svg.Canvas {
 /// box it repeats in the directions that `again` allows. `covers` says the box is all there is to draw,
 /// so that pixels cut by its edge take the nearest colour. `back` leads from the canvas to the box.
 priv fn pour_picture(mut c: svg.Canvas, mask: svg.Canvas, a: Area, from: svg.Canvas, box: [f64; 4], step: [f64; 2], covers: bool, back: svg.Transform, blocky: bool) {
+    if back.b == 0.0 && back.c == 0.0 { pour_upright(mut c, mask, a, from, box, step, covers, back, blocky) } else { pour_turned(mut c, mask, a, from, box, step, covers, back, blocky) }
+}
+
+/// Pixel by pixel, whatever way it is turned.
+priv fn pour_turned(mut c: svg.Canvas, mask: svg.Canvas, a: Area, from: svg.Canvas, box: [f64; 4], step: [f64; 2], covers: bool, back: svg.Transform, blocky: bool) {
     let kx: f64 = from.width.to_f64() / box[2]
     let ky: f64 = from.height.to_f64() / box[3]
     let sw: f64 = from.width.to_f64()
@@ -311,6 +316,119 @@ priv fn pour_picture(mut c: svg.Canvas, mask: svg.Canvas, a: Area, from: svg.Can
         if v < 0.0 || v >= sh { if covers { v = std.f64.clamp(v, 0.0, sh - 0.001) } else if again[1] { v = std.f64.rem_euclid(v, sh) } else if step[1] > 0.0 { v = std.f64.rem_euclid(v, step[1] * ky); if v >= sh { continue } } else { continue } }
         px_put(mut c, x, y, over(px_at(c, x, y), dim(if blocky { px_at(from, std.num.min(u.to_u64(), from.width - 1), std.num.min(v.to_u64(), from.height - 1)) } else { mixed_at(from, u, v, again) }, m)))
     } }
+}
+
+/// The same for a picture that is not turned: what goes for a whole column or a whole row is worked out once, and rows of the picture
+/// are mixed sideways once for all rows of the canvas that lie between them.
+priv fn pour_upright(mut c: svg.Canvas, mask: svg.Canvas, a: Area, from: svg.Canvas, box: [f64; 4], step: [f64; 2], covers: bool, back: svg.Transform, blocky: bool) {
+    if no_area(a) || from.width == 0 || from.height == 0 { return }
+    let n: u64 = a.x1 - a.x0
+    let (left, right, part, there): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<bool>) = (Vec.with_capacity<u32>(n), Vec.with_capacity<u32>(n), Vec.with_capacity<u32>(n), Vec.with_capacity<bool>(n))
+    let (sw, sh): (f64, f64) = (from.width.to_f64(), from.height.to_f64())
+    let (kx, ky): (f64, f64) = (sw / box[2], sh / box[3])
+    // Next to each other they run on at the edges, with space between them they do not.
+    let again: [bool; 2] = [step[0] > 0.0 && step[0] < box[2] + 0.01, step[1] > 0.0 && step[1] < box[3] + 0.01]
+    let (first, all): (u32, bool) = (0, true)
+    for x in a.x0..a.x1 {
+        let u: f64 = spot_within((back.apply(x.to_f64() + 0.5, 0.5).x - box[0]) * kx, sw, covers, again[0], step[0], kx)
+        if !(u >= 0.0) { left.push(first); right.push(first); part.push(0); there.push(false); all = false; continue }
+        let (p, q, by): (u64, u64, u32) = if blocky { let k: u64 = std.num.min(u.to_u64(), from.width - 1); (k, k, 0u32) } else { neighbours(u, from.width, again[0]) }
+        left.push(p.to_u32()); right.push(q.to_u32()); part.push(by); there.push(true)
+    }
+    let (above, below, line): (Vec<u8>, Vec<u8>, Vec<u8>) = (Vec.filled<u8>(n * 4, 0), Vec.filled<u8>(n * 4, 0), Vec.filled<u8>(n * 4, 0))
+    let (has_above, has_below): (u64, u64) = (from.height, from.height)
+    for y in a.y0..a.y1 {
+        let v: f64 = spot_within((back.apply(0.5, y.to_f64() + 0.5).y - box[1]) * ky, sh, covers, again[1], step[1], ky)
+        if !(v >= 0.0) { continue }
+        let (p, q, by): (u64, u64, u32) = if blocky { let k: u64 = std.num.min(v.to_u64(), from.height - 1); (k, k, 0u32) } else { neighbours(v, from.height, again[1]) }
+        if has_above != p {
+            if has_below == p { std.mem.swap(mut above, mut below); has_below = has_above } else { mix_across(mut above, from.pixels.view_of()[p * from.width * 4..(p + 1) * from.width * 4], left, right, part) }
+            has_above = p
+        }
+        if by != 0 && q != p && has_below != q { mix_across(mut below, from.pixels.view_of()[q * from.width * 4..(q + 1) * from.width * 4], left, right, part); has_below = q }
+        let at: u64 = (y * c.width + a.x0) * 4
+        let cover: u64 = (y * mask.width + a.x0) * 4
+        let row = c.pixels.slice_mut(at, at + n * 4)
+        if by == 0 || q == p { lay_across(mut row, above, mask.pixels.view_of()[cover..cover + n * 4], there, all); continue }
+        mix_down(mut line, above, below, by)
+        lay_across(mut row, line, mask.pixels.view_of()[cover..cover + n * 4], there, all)
+    }
+}
+
+/// Where in a picture of `far` pixels `u` is, and below 0 where there is nothing of it.
+@inline
+priv fn spot_within(u: f64, far: f64, covers: bool, again: bool, step: f64, k: f64) -> f64 {
+    if u >= 0.0 && u < far { return u }
+    if covers { return std.f64.clamp(u, 0.0, far - 0.001) }
+    if again { return std.f64.rem_euclid(u, far) }
+    if step > 0.0 { let v: f64 = std.f64.rem_euclid(u, step * k); return if v >= far { -1.0 } else { v } }
+    -1.0
+}
+
+/// One row of a picture, mixed from the pixels left and right of every place.
+@overflow(wrap)
+priv fn mix_across(mut to: [u8], from: [u8], left: [u32], right: [u32], part: [u32]) {
+    let (m, half, s8): (simd<u32, 8>, simd<u32, 8>, simd<u32, 8>) = (std.simd.u32x8.splat(0x00FF_00FFu32), std.simd.u32x8.splat(0x0080_0080u32), std.simd.u32x8.splat(8u32))
+    let i: u64 = 0
+    while i + 8 <= part.len && i + 8 <= left.len && i + 8 <= right.len {
+        let (x, y): (simd<u32, 8>, simd<u32, 8>) = (eight_of(from, left, i), eight_of(from, right, i))
+        let q: simd<u32, 8> = std.simd.u32x8.load_slice(part, i)
+        let p: simd<u32, 8> = std.simd.u32x8.splat(256u32) - q
+        let low: simd<u32, 8> = (((x & m) * p + (y & m) * q + half) >> s8) & m
+        let high: simd<u32, 8> = (((x >> s8) & m) * p + ((y >> s8) & m) * q + half) & (m << s8)
+        std.simd.u32x8.store(low | high, mut to, i * 4)
+        i += 8
+    }
+    while i < part.len {
+        std.bytes.store_u32_le_slice(mut to, i * 4, mix_two(std.bytes.load_u32_le(from, left[i].to_u64() * 4), std.bytes.load_u32_le(from, right[i].to_u64() * 4), part[i]))
+        i += 1
+    }
+}
+
+/// The pixels at eight places of a row.
+@inline(always)
+@overflow(wrap)
+priv fn eight_of(from: [u8], at: [u32], i: u64) -> simd<u32, 8> {
+    std.simd.u32x8.from_array([
+        std.bytes.load_u32_le(from, at[i].to_u64() * 4), std.bytes.load_u32_le(from, at[i + 1].to_u64() * 4), std.bytes.load_u32_le(from, at[i + 2].to_u64() * 4), std.bytes.load_u32_le(from, at[i + 3].to_u64() * 4),
+        std.bytes.load_u32_le(from, at[i + 4].to_u64() * 4), std.bytes.load_u32_le(from, at[i + 5].to_u64() * 4), std.bytes.load_u32_le(from, at[i + 6].to_u64() * 4), std.bytes.load_u32_le(from, at[i + 7].to_u64() * 4),
+    ])
+}
+
+/// Two rows into one, `by` out of 256 of the second.
+@overflow(wrap)
+priv fn mix_down(mut to: [u8], a: [u8], b: [u8], by: u32) {
+    let (m, half, s8): (simd<u32, 8>, simd<u32, 8>, simd<u32, 8>) = (std.simd.u32x8.splat(0x00FF_00FFu32), std.simd.u32x8.splat(0x0080_0080u32), std.simd.u32x8.splat(8u32))
+    let (p, q): (simd<u32, 8>, simd<u32, 8>) = (std.simd.u32x8.splat(256 - by), std.simd.u32x8.splat(by))
+    let i: u64 = 0
+    while i + 32 <= to.len {
+        let (x, y): (simd<u32, 8>, simd<u32, 8>) = (std.simd.u32x8.load(a, i), std.simd.u32x8.load(b, i))
+        let low: simd<u32, 8> = (((x & m) * p + (y & m) * q + half) >> s8) & m
+        let high: simd<u32, 8> = (((x >> s8) & m) * p + ((y >> s8) & m) * q + half) & (m << s8)
+        std.simd.u32x8.store(low | high, mut to, i)
+        i += 32
+    }
+    while i < to.len { std.bytes.store_u32_le_slice(mut to, i, mix_two(std.bytes.load_u32_le(a, i), std.bytes.load_u32_le(b, i), by)); i += 4 }
+}
+
+/// Puts a row over the canvas where the mask covers it. `there` says which columns have anything, `all` that they all do.
+@overflow(wrap)
+priv fn lay_across(mut to: [u8], from: [u8], mask: [u8], there: [bool], all: bool) {
+    let (full, solid): (simd<u32, 8>, simd<u32, 8>) = (std.simd.u32x8.splat(0xFFFF_FFFFu32), std.simd.u32x8.splat(0xFF00_0000u32))
+    let i: u64 = 0
+    while i < to.len {
+        // Eight pixels that nothing shines through, as most are.
+        if all && i + 32 <= to.len {
+            let p: simd<u32, 8> = std.simd.u32x8.load(from, i)
+            if ((std.simd.u32x8.load(mask, i) & (p | (full ^ solid))) == full).bitmask() == 0xFFu32 { std.simd.u32x8.store(p, mut to, i); i += 32; continue }
+        }
+        let end: u64 = std.num.min(i + 32, to.len)
+        while i < end {
+            let m: u32 = std.bytes.load_u32_le(mask, i) >> 24
+            if m != 0 && there[i / 4] { std.bytes.store_u32_le_slice(mut to, i, over(std.bytes.load_u32_le(to, i), dim(std.bytes.load_u32_le(from, i), m))) }
+            i += 4
+        }
+    }
 }
 
 /// The colour at a point of a picture, mixed from the four pixels around it.

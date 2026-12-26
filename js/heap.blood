@@ -25,8 +25,9 @@ pub const PAIR: u8 = 8
 
 /// A text: one byte or two for each unit, or two texts that were put together and not written out yet.
 pub struct Text {
+    /// Its units when they all fit in a byte; else they are in `Heap.wides`, at `wide`. Few texts are, and a place is smaller than a list.
     pub narrow: Vec<u8> = [],
-    pub wide: Vec<u16> = [],
+    pub wide: u32 = NOTHING,
     pub left: u32 = NOTHING,
     pub right: u32 = NOTHING,
     pub len: u32 = 0,
@@ -164,6 +165,10 @@ pub struct Table {
     pub count: u64 = 0,
 }
 
+/// Where the function is that goes over arrays of a shape, and the one that takes the steps. While both are what they were, an array needs no iterator.
+@derive(Copy)
+pub struct Usual { shape: u32 = NOTHING, turn: u32 = 0, up: u32 = 0, slot: u32 = 0, values: Val = .Undef, walk: u32 = 0, next_slot: u32 = 0, next: Val = .Undef }
+
 /// `known`: from `Symbol.for`. `inner`: a `#x` of a class, which nobody gets to see.
 pub struct SymbolText { pub text: Val = .Undef, pub known: bool = false, pub inner: bool = false }
 
@@ -180,6 +185,7 @@ pub struct Heap {
     pub elastic_of: Map<u32, u32> = Map.new(),
     pub given: Map<u32, (u64, Option<u64>)> = Map.new(),
     pub texts: Vec<Text> = [],
+    pub wides: Vec<Vec<u16>> = [],
     pub things: Vec<Thing> = [],
     pub shapes: Vec<Shape> = [],
     priv ways: Map<(u32, u32, u8), u32> = Map.new(),
@@ -195,9 +201,15 @@ pub struct Heap {
     /// The texts that name properties, and a table by their hash.
     pub names: Vec<u32> = [],
     buckets: Vec<u32> = [],
-    /// Texts of one unit, made once.
+    /// Texts of one unit, made once, and what `typeof` says: undefined, object, function, boolean, number, string, symbol, bigint.
     ones: Vec<u32> = [],
+    kinds: Vec<u32> = [],
+    /// How arrays are gone over when nobody changed that.
+    usual: Usual = Usual {},
+    /// How often a property was not where it was the last time.
+    missed: u32 = 0,
     free_texts: Vec<u32> = [],
+    free_wides: Vec<u32> = [],
     free_things: Vec<u32> = [],
     free_dicts: Vec<u32> = [],
     free_more: Vec<u32> = [],
@@ -240,14 +252,16 @@ pub fn Heap.new() -> Heap {
     h.shapes.push(Shape {})
     h.buckets = Vec.filled<u32>(1024, NOTHING)
     for c in 0..256u32 { let id: u32 = h.text_in(Text { narrow: [c.to_u8()], len: 1 }); h.ones.push(id) }
+    for s in ["undefined", "object", "function", "boolean", "number", "string", "symbol", "bigint"] { let k: u32 = h.key(s); h.kinds.push(h.names[(k & 0x3FFFFFFF).to_u64()]) }
     h
 }
 
 // ── texts ──────────────────────────────────────────────────────────────────────────────────
 
 pub fn Heap.text_in(mut h: Heap, move t: Text) -> u32 {
-    h.moved += t.narrow.len() + t.wide.len()
-    h.fresh += 80 + t.narrow.len() + 2 * t.wide.len()
+    h.moved += t.narrow.len()
+    h.fresh += 80 + t.narrow.len()
+    if t.wide != NOTHING { h.moved += t.len.to_u64(); h.fresh += 2 * t.len.to_u64() }
     t.used = true
     let id: u32 = NOTHING
     let old: Option<u32> = try h.free_texts.pop()
@@ -256,25 +270,36 @@ pub fn Heap.text_in(mut h: Heap, move t: Text) -> u32 {
     id
 }
 
+fn Heap.keep_wide(mut h: Heap, move u: Vec<u16>) -> u32 {
+    let old: Option<u32> = try h.free_wides.pop()
+    if old is .Some(k) { h.wides[k.to_u64()] = move u; return k }
+    h.wides.push(move u)
+    (h.wides.len() - 1).to_u32()
+}
+
 /// A text from Blood, which is UTF-8.
 pub fn Heap.text(mut h: Heap, s: str) -> Val {
-    let plain: bool = true
     let b: [u8] = s
-    for x in b { if x >= 0x80 { plain = false } }
-    if !plain { return h.text_of(name_units(s)) }
+    if !std.bytes.is_ascii(b) { return h.text_of(std.utf16.utf8_to_utf16(s)) }
     if b.len == 1 { return .Str(h.ones[b[0].to_u64()]) }
     .Str(h.text_in(Text { len: b.len.to_u32(), narrow: b.to_vec() }))
 }
 
 /// A text of units, kept in bytes when they all fit.
 pub fn Heap.text_of(mut h: Heap, u: [u16]) -> Val {
-    let small: bool = true
-    for x in u { if x > 255 { small = false; break } }
-    if !small { return .Str(h.text_in(Text { len: u.len.to_u32(), wide: u.to_vec() })) }
+    if !all_narrow(u) { let wide: u32 = h.keep_wide(u.to_vec()); return .Str(h.text_in(Text { len: u.len.to_u32(), wide })) }
     if u.len == 1 { return .Str(h.ones[u[0].to_u64()]) }
     let out: Vec<u8> = Vec.with_capacity<u8>(u.len)
     for x in u { out.push(x.to_u8()) }
     .Str(h.text_in(Text { len: u.len.to_u32(), narrow: move out }))
+}
+
+/// Whether every unit fits in a byte.
+fn all_narrow(u: [u16]) -> bool {
+    let k: u64 = 0
+    while k + 16 <= u.len { if (std.simd.u16x16.load_slice(u, k) > std.simd.u16x16.splat(255)).any() { return false }; k += 16 }
+    while k < u.len { if u[k] > 255 { return false }; k += 1 }
+    true
 }
 
 pub fn Heap.text_len(h: Heap, id: u32) -> u64 { h.texts[id.to_u64()].len.to_u64() }
@@ -291,7 +316,7 @@ pub fn Heap.join(mut h: Heap, a: u32, b: u32) -> Option<u32> {
     if m + n > 40 { return .Some(h.text_in(Text { left: a, right: b, len: (m + n).to_u32() })) }
     h.settle(a)
     h.settle(b)
-    if h.texts[a.to_u64()].wide.len() == 0 && h.texts[b.to_u64()].wide.len() == 0 {
+    if h.texts[a.to_u64()].wide == NOTHING && h.texts[b.to_u64()].wide == NOTHING {
         let thin: Vec<u8> = Vec.with_capacity<u8>(m + n)
         thin.append_copy(h.texts[a.to_u64()].narrow)
         thin.append_copy(h.texts[b.to_u64()].narrow)
@@ -317,29 +342,32 @@ pub fn Heap.settle(mut h: Heap, id: u32) {
         let .Some(k) = next else { break }
         let t: view Text = h.texts[k.to_u64()]
         if t.left != NOTHING { todo.push(t.right); todo.push(t.left); continue }
-        if t.wide.len() > 0 { narrow = false }
+        if t.wide != NOTHING { narrow = false }
         parts.push(k)
     }
     let (thin, wide): (Vec<u8>, Vec<u16>) = ([], [])
     if narrow { thin.reserve(len) } else { wide.reserve(len) }
     for k in parts {
         let t: view Text = h.texts[k.to_u64()]
-        if narrow { for x in t.narrow { thin.push(x) } } else if t.wide.len() > 0 { for x in t.wide { wide.push(x) } } else { for x in t.narrow { wide.push(x.to_u16()) } }
+        if narrow { thin.append_copy(t.narrow) } else if t.wide != NOTHING { wide.append_copy(h.wides[t.wide.to_u64()]) } else { for x in t.narrow { wide.push(x.to_u16()) } }
     }
     h.fresh += len
-    let t: Text = Text { narrow: move thin, wide: move wide, len: len.to_u32(), used: true, key: h.texts[id.to_u64()].key }
+    let at: u32 = if narrow { NOTHING } else { h.keep_wide(move wide) }
+    let t: Text = Text { narrow: move thin, wide: at, len: len.to_u32(), used: true, key: h.texts[id.to_u64()].key }
     h.texts[id.to_u64()] = move t
 }
 
 /// The unit at `i` of a text that has been settled.
 @inline
-pub fn Heap.unit(h: Heap, id: u32, i: u64) -> u16 { let t: view Text = h.texts[id.to_u64()]; if t.wide.len() > 0 { t.wide[i] } else { t.narrow[i].to_u16() } }
+pub fn Heap.unit(h: Heap, id: u32, i: u64) -> u16 { let t: view Text = h.texts[id.to_u64()]; if t.wide != NOTHING { h.wides[t.wide.to_u64()][i] } else { t.narrow[i].to_u16() } }
 
 pub fn Heap.units_into(mut h: Heap, id: u32, mut out: Vec<u16>) {
     h.moved += h.text_len(id)
     h.settle(id)
     let t: view Text = h.texts[id.to_u64()]
-    if t.wide.len() > 0 { for x in t.wide { out.push(x) } } else { for x in t.narrow { out.push(x.to_u16()) } }
+    if t.wide != NOTHING { out.append_copy(h.wides[t.wide.to_u64()]); return }
+    out.reserve(t.narrow.len())
+    for x in t.narrow { out.push(x.to_u16()) }
 }
 
 pub fn Heap.units(mut h: Heap, id: u32) -> Vec<u16> { let out: Vec<u16> = Vec.with_capacity<u16>(h.text_len(id)); h.units_into(id, mut out); out }
@@ -358,12 +386,13 @@ pub fn Heap.part(mut h: Heap, id: u32, from: u64, to: u64) -> Val {
     if from == 0 && to == h.text_len(id) { return .Str(id) }
     h.settle(id)
     if to <= from { return h.text("") }
-    if h.texts[id.to_u64()].wide.len() == 0 {
+    let wide: u32 = h.texts[id.to_u64()].wide
+    if wide == NOTHING {
         if to == from + 1 { return .Str(h.ones[h.texts[id.to_u64()].narrow[from].to_u64()]) }
         let bit: Vec<u8> = h.texts[id.to_u64()].narrow[from..to].to_vec()
         return .Str(h.text_in(Text { len: (to - from).to_u32(), narrow: move bit }))
     }
-    let bit: Vec<u16> = h.texts[id.to_u64()].wide[from..to].to_vec()
+    let bit: Vec<u16> = h.wides[wide.to_u64()][from..to].to_vec()
     h.text_of(bit)
 }
 
@@ -372,7 +401,8 @@ pub fn Heap.str_of(mut h: Heap, id: u32) -> str {
     h.moved += h.text_len(id)
     h.settle(id)
     let t: view Text = h.texts[id.to_u64()]
-    if t.wide.len() > 0 { return units_text(t.wide) }
+    if t.wide != NOTHING { return units_text(h.wides[t.wide.to_u64()]) }
+    if std.bytes.is_ascii(t.narrow) { return std.bytes.to_str(t.narrow) ?? "" }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     for x in t.narrow { push_utf8(mut out, x.to_u32()) }
     out.into_str_lossy()
@@ -397,11 +427,16 @@ pub fn Heap.same_text(mut h: Heap, a: u32, b: u32) -> bool {
 }
 
 @overflow(wrap)
-fn hash_text(t: Text) -> u32 {
-    let x: u32 = 2166136261
-    for c in t.narrow { x = (x ^ c.to_u32()) * 16777619 }
-    for c in t.wide { x = (x ^ c.to_u32()) * 16777619 }
-    x ^ (x >> 15)
+fn Heap.hash_text(h: Heap, id: u32) -> u32 {
+    let t: view Text = h.texts[id.to_u64()]
+    let x: u64 = 0xCBF29CE484222325
+    let b: [u8] = t.narrow
+    let k: u64 = 0
+    while k + 8 <= b.len { x = (x ^ std.bytes.load_u64_le(b, k)) * 0x9E3779B97F4A7C15; x ^= x >> 29; k += 8 }
+    while k < b.len { x = (x ^ b[k].to_u64()) * 0x100000001B3; k += 1 }
+    if t.wide != NOTHING { for c in h.wides[t.wide.to_u64()] { x = (x ^ c.to_u64()) * 0x100000001B3 } }
+    x *= 0x9E3779B97F4A7C15
+    (x >> 32).to_u32()
 }
 
 // ── names of properties ────────────────────────────────────────────────────────────────────
@@ -420,7 +455,7 @@ pub fn Heap.key_of_text(mut h: Heap, id: u32) -> u32 {
     if known != NO_KEY { return known }
     h.settle(id)
     if index_in(h.texts[id.to_u64()]) is .Some(i) { h.texts[id.to_u64()].key = i; return i }
-    let hash: u32 = hash_text(h.texts[id.to_u64()])
+    let hash: u32 = h.hash_text(id)
     let mask: u64 = h.buckets.len() - 1
     let at: u64 = hash.to_u64() & mask
     loop {
@@ -437,7 +472,7 @@ pub fn Heap.key_of_text(mut h: Heap, id: u32) -> u32 {
     if h.names.len() * 2 > h.buckets.len() {
         let all: Vec<u32> = Vec.filled<u32>(h.buckets.len() * 2, NOTHING)
         for k in 0..h.names.len() {
-            let i: u64 = hash_text(h.texts[h.names[k].to_u64()]).to_u64() & (all.len() - 1)
+            let i: u64 = h.hash_text(h.names[k]).to_u64() & (all.len() - 1)
             while all[i] != NOTHING { i = (i + 1) & (all.len() - 1) }
             all[i] = k.to_u32()
         }
@@ -887,8 +922,10 @@ pub fn Heap.sweep(mut h: Heap) {
         h.free_things.push(k.to_u32())
     }
     for k in 0..h.texts.len() {
-        if h.texts[k].mark { h.texts[k].mark = false; kept += 80 + h.texts[k].narrow.len() + 2 * h.texts[k].wide.len(); continue }
+        if h.texts[k].mark { h.texts[k].mark = false; kept += 80 + h.texts[k].narrow.len(); if h.texts[k].wide != NOTHING { kept += 2 * h.texts[k].len.to_u64() }; continue }
         if !h.texts[k].used { continue }
+        let wide: u32 = h.texts[k].wide
+        if wide != NOTHING { h.wides[wide.to_u64()] = []; h.free_wides.push(wide) }
         h.texts[k] = Text {}
         h.free_texts.push(k.to_u32())
     }
@@ -905,7 +942,7 @@ pub fn Heap.sweep(mut h: Heap) {
     kept += 17 * (h.cells.len() - h.free_cells.len())
     h.kept = kept
     h.fresh = 0
-    h.limit = if h.often { 0 } else { std.num.clamp(kept, 16_000_000u64, 256_000_000u64) }
+    h.limit = if h.often { 0 } else { std.num.clamp(kept / 2, 16_000_000u64, 128_000_000u64) }
 }
 
 // ── the entries of a `Map` or `Set` ────────────────────────────────────────────────────────
@@ -915,7 +952,7 @@ pub fn Heap.hash_of(mut h: Heap, v: Val) -> u64 {
     match v {
         .Undef => 1, .Null => 2, .Hole => 3, .Bool(b) => if b { 5 } else { 4 },
         .Num(n) => if n == 0.0 { 6 } else if n != n { 7 } else { std.f64.to_bits(n) },
-        .Str(id) => { h.settle(id); hash_text(h.texts[id.to_u64()]).to_u64() | 1 << 40 },
+        .Str(id) => { h.settle(id); h.hash_text(id).to_u64() | 1 << 40 },
         .Sym(id) => id.to_u64() | 1 << 41,
         .Big(id) => std.bigint.BigInt.to_u64_wrapping(h.bigs[id.to_u64()]) | 1 << 42,
         .Obj(id) | .Cell(id) => id.to_u64() | 1 << 43,
@@ -928,6 +965,17 @@ pub fn Heap.same_key(mut h: Heap, a: Val, b: Val) -> bool {
     if a is .Str(x) && b is .Str(y) { return h.same_text(x, y) }
     if a is .Big(x) && b is .Big(y) { return h.bigs[x.to_u64()] == h.bigs[y.to_u64()] }
     a == b
+}
+
+/// Where a `Map` or `Set` has a key.
+pub fn Heap.entry_of(mut h: Heap, id: u32, key: Val) -> Option<u64> {
+    let hash: u64 = h.hash_of(key)
+    let t: u64 = h.pool(id)
+    let n: u64 = h.tables[t].first.len()
+    if n == 0 { return .None }
+    let x: u32 = h.tables[t].first[bucket_of(hash, n)]
+    while x != NOTHING { let k: u64 = x.to_u64(); if h.tables[t].hashes[k] == hash { let there: Val = h.tables[t].keys[k]; if there != .Hole && h.same_key(there, key) { return .Some(k) } }; x = h.tables[t].after[k] }
+    .None
 }
 
 /// Spreads the bits of a hash over the buckets.

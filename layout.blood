@@ -137,6 +137,8 @@ pub struct Frame {
     grown_at: [u64; 2] = [0, 0],
     min_w: f64 = -1.0,
     max_w: f64 = -1.0,
+    /// What `beside_spans` found, which lays out what is in it, so that this is not done after the box itself was laid out.
+    beside: [f64; 2] = [-1.0, -1.0],
     /// What the last layout was asked and what came out.
     asked_w: f64 = -1.0,
     asked_h: f64 = -1.0,
@@ -152,6 +154,18 @@ pub struct Frame {
     floated: Vec<Floated> = [],
     /// Its place in `Flow.outlines`, from 1.
     outline: u32 = 0,
+    /// Where the list of frames ended when this one and all in it were made, what the size of its container was (`Holder.mark`), for a container, and
+    /// its place before `settle` turned that into one on the page. See `reuse.blood`, where `aged` is explained as well.
+    ends: u32 = 0,
+    aged: u8 = 0,
+    /// Whether its lines were cut through beside a float, which was reported.
+    sliced: bool = false,
+    held: u64 = 0,
+    rest: [f64; 2] = [0.0, 0.0],
+    /// Its own lines were moved by scrolling in it.
+    shoved: bool = false,
+    /// A box around the element it is in has its first letter or its first line from here.
+    lent: bool = false,
 }
 
 /// A wall is an edge of text that keeps its direction to itself. What is hidden is a character that is not drawn.
@@ -318,6 +332,10 @@ pub struct Flow {
     /// The tracks of grids that boxes out of the flow go by.
     grids: Vec<GridLines> = [],
     grid_at: Map<u32, u64> = Map.new(),
+    /// Something moved without a layout, so what goes by scrolling has to be measured again.
+    swung: bool = false,
+    /// The last styles that were made for blocks without an element (`wrap_runs`).
+    nameless: Vec<u32> = [],
     /// The frame of each `<foreignObject>`.
     guests: Map<u32, u32> = Map.new(),
     /// What goes on top of the page (`Dom.tops`), found on the way: the style around it and its container. Then the one being put there, and the frame of each `::backdrop` with its element.
@@ -326,6 +344,10 @@ pub struct Flow {
     backs: Vec<(u32, u32)> = [],
     /// The boxes of pseudo-elements that may move: each with its element and its place in `MOVERS`.
     movers: Vec<(u32, u32, u8)> = [],
+    /// The styles that `repaint.blood` made, which nobody else takes and which it may change.
+    tinted: Set<u32> = Set.new(),
+    /// How many problems there were once it was laid out and looked over; painting adds more.
+    spoken: u64 = 0,
     openers: Vec<(u32, u32)> = [],
     /// Boxes that go along when the one they are tied to is scrolled.
     roped: Vec<Roped> = [],
@@ -359,6 +381,18 @@ pub struct Flow {
     /// How far each frame reaches with what is in it, once all of the page was painted and what is off the canvas has nothing left
     /// to report. Then that is passed over.
     reach: Vec<Extent> = [],
+    /// The layout before this one, while that has something to take over; and how many styles there were when nothing was.
+    old: Vec<Old> = [],
+    /// The empty list in which the next layout puts its frames: two lists take turns, as they are large.
+    spare: Vec<Frame> = [],
+    first: u64 = 0,
+    /// How many frames were taken over, and how many styles.
+    known: u64 = 0,
+    taken: u64 = 0,
+    /// How much of `Cascade.whose` came from the layout itself, and not from drawing it.
+    laid: u64 = 0,
+    /// `Cascade.last` as the layout left it: what looks at styles afterwards changes that.
+    last: Vec<[u64; 3]> = [],
 }
 
 /// The highest and lowest place on the page a frame and what is in it may draw on, as if nothing was moved.
@@ -382,15 +416,20 @@ priv struct Scaled {
 }
 
 /// Lays out the whole page in a window of the given size.
-pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move gone: Option<Set<str>> = .None) -> Flow {
+pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move gone: Option<Set<str>> = .None) -> Flow { lay_over(d, move css, move fonts, move pictures, vw, vh, move gone, .None) }
+
+/// The same with what the layout before this one left.
+fn lay_over(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: Vec<Picture>, vw: f64, vh: f64, move gone: Option<Set<str>>, move spent: Option<Spent>) -> Flow {
     let f: Flow = Flow { css: move css, fonts: move fonts, pictures: move pictures, gone: move gone }
+    let there: Set<str> = take_up(mut f, mut spent)
     for name in all_pictures(d, f.css, []) {
-        if !is_data(name) { continue }
+        if !is_data(name) || there.contains(name) { continue }
         if move data_bytes(name) is .Some(data) { if move read_picture(name, move data) is .Some(p) { f.pictures.push(move p) } }
     }
     f.css.meet_fonts(f.fonts)
     for one in f.fonts { if one.ranges.len() > 0 { f.parted = true } }
     count_page(d, mut f)
+    if move spent is .Some(s) { compare_old(d, mut f, move s) }
     let page: Style = plain_box("flow-root", TextStyle {})
     let root: u32 = add_frame(mut f, 0, .Block, add_style(mut f, move page), NO_NODE)
     grow(d, mut f, root, .None)
@@ -412,6 +451,11 @@ pub fn lay_out(d: Dom, move css: Cascade, move fonts: Vec<Font>, move pictures: 
     f.page_low = ends[1]
     rest_all(d, mut f)
     scroll_to(mut f, 0.0)
+    say_again(d, mut f)
+    f.laid = f.css.whose.len()
+    if f.css.lasting { f.last = f.css.last.clone() }
+    if f.first == 0 { f.first = f.styles.len() }
+    f.css.since = if f.css.lasting { .Some(Set.new()) } else { .None }
     f
 }
 
@@ -516,6 +560,13 @@ priv fn grow(d: Dom, mut f: Flow, id: u32, container: Option<u32>) {
 priv fn arrange(d: Dom, mut f: Flow, id: u32, container: Option<u32>, move kids: Vec<u32>) {
     let node: u32 = f.frames[id.to_u64()].node
     let style: u32 = f.frames[id.to_u64()].style
+    let who: u32 = f.css.who
+    if node != NO_NODE { f.css.who = node }
+    arrange_as(d, mut f, id, node, style, container, move kids)
+    f.css.who = who
+}
+
+priv fn arrange_as(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container: Option<u32>, move kids: Vec<u32>) {
     let inside: str = f.styles[style.to_u64()].display.clone()
     let boxes: bool = inside is "flex" | "inline-flex" | "grid" | "inline-grid"
     if !boxes { kids = mend_table(d, mut f, id, container, move kids) }
@@ -743,6 +794,8 @@ priv fn hand_trim(mut f: Flow, from: u32, side: u64) {
         let edge: u64 = side * 2
         if s.in_line || s.border[edge] > 0.0 || !(s.padding[edge] is .Len { px, pct } && px == 0.0 && pct == 0.0) { return }
         f.frames[next.to_u64()].trim[side] = true
+        f.frames[next.to_u64()].asked_w = -1.0
+        f.frames[next.to_u64()].seen_for[0] = -1.0
         id = next
     }
 }
@@ -793,6 +846,8 @@ priv fn split_first(d: Dom, mut f: Flow, id: u32, container: Option<u32>) {
     let at: u64 = 0
     while at < f.frames[home.to_u64()].kids.len() && f.frames[home.to_u64()].kids[at] != t { at += 1 }
     if at == f.frames[home.to_u64()].kids.len() { return }
+    let up: u32 = home
+    while up != id && up != NO_NODE { if f.frames[up.to_u64()].node != NO_NODE { f.frames[home.to_u64()].lent = true; break }; up = f.frames[up.to_u64()].up }
     let letter: str = ""
     let rest: str = ""
     let seen: bool = false
@@ -840,9 +895,7 @@ priv fn wrap_runs(mut f: Flow, id: u32, kids: Vec<u32>, boxes: bool) -> Vec<u32>
         for k in run { let t: view Frame = f.frames[k.to_u64()]; if !t.out && !floats(f, k) && (t.what != .Text || !blank(t.text) || !boxes && f.look(k).text.space is "preserve" | "break-spaces") { solid = true } }
         if !solid { for k in run { if f.frames[k.to_u64()].out || floats(f, k) { out.push(k) } } }
         if solid {
-            let text: TextStyle = f.look(id).text.clone()
-            let anon: Style = plain_box("block", text)
-            let b: u32 = add_frame(mut f, NO_NODE, .Block, add_style(mut f, move anon), id)
+            let b: u32 = add_frame(mut f, NO_NODE, .Block, nameless(mut f, id), id)
             for k in run { f.frames[k.to_u64()].up = b }
             f.frames[b.to_u64()].kids = std.mem.take(mut run)
             out.push(b)
@@ -851,6 +904,16 @@ priv fn wrap_runs(mut f: Flow, id: u32, kids: Vec<u32>, boxes: bool) -> Vec<u32>
         if i < kids.len() { out.push(kids[i]) }
     }
     out
+}
+
+/// The style of a block without an element around lines in `id`. Boxes with the same text have one together: on a large page there are thousands.
+priv fn nameless(mut f: Flow, id: u32) -> u32 {
+    let own: u32 = f.frames[id.to_u64()].style
+    for slot in f.nameless { if f.styles[slot.to_u64()].text == f.styles[own.to_u64()].text { return slot } }
+    let anon: Style = plain_box("block", f.styles[own.to_u64()].text)
+    let slot: u32 = add_style(mut f, move anon)
+    if f.nameless.len() < 12 { f.nameless.push(slot) } else { f.nameless[slot.to_u64() % 12] = slot }
+    slot
 }
 
 priv fn blank(s: str) -> bool { let b: [u8] = s; for c in b { if !is_space(c) { return false } }; true }
@@ -874,10 +937,11 @@ priv fn add_kids(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container:
 priv fn add_each(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container: Option<u32>, skip: u32, mut kids: Vec<u32>) {
     for k in d.nodes[node.to_u64()].kids {
         if k == skip { continue }
+        if f.old.len() > 0 { let kid: u32 = take_over(d, mut f, id, k, style, container); if kid != NO_NODE { kids.push(kid); continue } }
         match add_one(d, mut f, id, k, style, container) {
             .Nothing => {},
-            .Done(kid) => kids.push(kid),
-            .Into(kid) => { grow(d, mut f, kid, container); kids.push(kid) },
+            .Done(kid) => { ended(mut f, kid); kids.push(kid) },
+            .Into(kid) => { grow(d, mut f, kid, container); ended(mut f, kid); kids.push(kid) },
             .Through(own) => add_kids(d, mut f, id, k, own, container, mut kids),
         }
     }
@@ -915,6 +979,15 @@ priv enum Added { Nothing, Done(u32), Into(u32), Through(u32) }
 // Pages can be nested deep, and this needs a lot of room, so it must not be part of what calls itself.
 @inline(never)
 priv fn add_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Option<u32>) -> Added {
+    let who: u32 = f.css.who
+    f.css.who = k
+    let out: Added = make_one(d, mut f, id, k, style, container)
+    f.css.who = who
+    out
+}
+
+@inline(never)
+priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Option<u32>) -> Added {
     let n: view Node = d.nodes[k.to_u64()]
     if n.tag == "" {
         let t: u32 = add_frame(mut f, k, .Text, style, id)
@@ -1225,16 +1298,16 @@ priv fn faces_in(fonts: Vec<Font>, family: str, t: TextStyle) -> Vec<u32> {
     let out: Vec<u32> = []
     let least: f64 = 1e9
     let paged: bool = false
-    let want: str = host_family(fonts, lower(family))
-    let hosted: bool = want != lower(family)
+    let asked: str = lower(family)
+    let want: str = host_family(fonts, asked)
+    let hosted: bool = want != asked
     for i in 0..fonts.len() {
         let k: u64 = fonts.len() - 1 - i
         let one: view Font = fonts[k]
         // Fonts of the page stand behind those of the host.
         if paged && !one.paged { break }
         if hosted && one.paged { continue }
-        let own: str = lower(one.family)
-        if !(own == want || (family == "monospace" && !one.paged && own.contains("mono"))) { continue }
+        if !(std.text.eq_ignore_ascii_case(one.family, want) || (family == "monospace" && !one.paged && lower(one.family).contains("mono"))) { continue }
         paged = one.paged
         let off: f64 = font_gap(one, t)
         if off > least { continue }
@@ -1613,6 +1686,8 @@ priv fn told_height(d: Dom, mut f: Flow, id: u32, w: f64, cw: f64, ch: Option<f6
     if !lo && !hi { return (want, room) }
     // Its floats are not to stand among the others yet.
     let (held, low, spot): (Vec<Floated>, f64, [f64; 2]) = (f.floats.clone(), f.low, f.at)
+    // How high it was in the last layout went by the floats that were there.
+    if f.frames[id.to_u64()].aged == 4 && !shuts(f, id) { f.frames[id.to_u64()].seen_for[0] = -1.0 }
     let own: f64 = if has_shape(f, id) { high_for(f.look(id), edges(f.look(id), cw), w) } else { measure(d, mut f, id, w, Room { cb: cw }).h }
     f.floats = move held
     f.low = low
@@ -1765,6 +1840,7 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
 priv fn spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let i: u64 = id.to_u64()
     if f.frames[i].min_w < 0.0 {
+        if f.frames[i].aged != 0 { wake(mut f, id) }
         let floor_ceil: (f64, f64) = span_limits(d, mut f, id)
         let own: Option<(f64, f64)> = own_spans(d, mut f, id)
         settle_spans(mut f, id, floor_ceil, own ?? inner_spans(d, mut f, id), own is .None)
@@ -1847,6 +1923,8 @@ priv fn outer_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 
 priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if alone(f.look(id)) && !is_table(f, id) { return bare_spans(f, id) }
+    // Not by what a grid said to its items in the last layout (`Frame.tall`).
+    if f.frames[id.to_u64()].aged != 0 && f.look(id).display is "grid" | "inline-grid" { wake(mut f, id) }
     let (lo, hi) = spans_inside(d, mut f, id)
     if in_columns(f, id) { spans_of_columns(d, mut f, id, lo, hi) } else { (lo, hi) }
 }
@@ -1871,7 +1949,11 @@ priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if is_grid(f.look(id).display) { return grid_spans(d, mut f, id) }
     if f.look(id).display is "flex" | "inline-flex" {
         if f.look(id).direction.starts_with("row") { return row_spans(d, mut f, id) }
-        if f.look(id).flex_wrap != "nowrap" && f.frames[id.to_u64()].kids.len() > 1 { if beside_spans(d, mut f, id) is .Some(got) { return got } }
+        if f.look(id).flex_wrap != "nowrap" && f.frames[id.to_u64()].kids.len() > 1 {
+            let i: u64 = id.to_u64()
+            if f.frames[i].beside[1] < 0.0 { if beside_spans(d, mut f, id) is .Some((lo, hi)) { f.frames[i].beside = [lo, hi] } }
+            if f.frames[i].beside[1] >= 0.0 { return (f.frames[i].beside[0], f.frames[i].beside[1]) }
+        }
     }
     block_spans(d, mut f, id)
 }
@@ -1887,13 +1969,15 @@ priv fn indent_in(f: Flow, id: u32, cw: f64) -> f64 {
     px_or(size, cw, 0.0)
 }
 
+priv fn has_part_ends(s: Style) -> bool { asks_part(s.margin[1]) || asks_part(s.margin[3]) || asks_part(s.padding[1]) || asks_part(s.padding[3]) }
+
 /// The ends of inline boxes whose margins or padding go by the width of the block around them.
 @inline(never)
 priv fn size_ends(f: Flow, mut cells: Vec<Cell>, cw: f64) {
     for i in 0..cells.len() {
         if !(cells[i].kind is .Open | .Close) { continue }
         let s: view Style = f.look(cells[i].frame)
-        if !(asks_part(s.margin[1]) || asks_part(s.margin[3]) || asks_part(s.padding[1]) || asks_part(s.padding[3])) { continue }
+        if !has_part_ends(s) { continue }
         let e: Edges = edges(s, cw)
         cells[i].w = if (cells[i].kind == .Open) == s.text.rtl { e.mr + e.r } else { e.ml + e.l }
     }
@@ -1905,15 +1989,28 @@ priv fn text_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if f.frames[id.to_u64()].first != NO_NODE { spans_by_line(d, mut f, id) } else { cell_spans(d, mut f, id) }
 }
 
+/// The same for the cells it has now, which stay as they are.
 @inline(never)
 priv fn cell_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let i: u64 = id.to_u64()
-    let lo: f64 = 0.0
-    let hi: f64 = 0.0
+    let any: bool = false
+    for c in f.frames[i].cells { if c.carry > 0 || (c.kind is .Open | .Close && has_part_ends(f.look(c.frame))) { any = true; break } }
+    if !any { return plain_spans(d, mut f, id) }
+    // The lines that were laid out go by the ends that are repeated, and by those that are a part of a width, and they may stay.
+    let whole: Vec<Cell> = f.frames[i].cells.clone()
     let had: Vec<Cell> = std.mem.take(mut f.frames[i].cells)
     drop_repeats(mut had)
     size_ends(f, mut had, 0.0)
     f.frames[i].cells = move had
+    let out: (f64, f64) = plain_spans(d, mut f, id)
+    f.frames[i].cells = move whole
+    out
+}
+
+priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
+    let i: u64 = id.to_u64()
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
     let line: f64 = indent_in(f, id, 0.0)
     let word: f64 = line
     // Spaces only count once something follows them on the line, unless they are kept.
@@ -2108,6 +2205,7 @@ priv fn give_height(mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     if f.frames[id.to_u64()].given is .Some(v) && v == inside { return }
     f.frames[id.to_u64()].given = .Some(inside)
     f.frames[id.to_u64()].min_w = -1.0
+    f.frames[id.to_u64()].beside = [-1.0, -1.0]
     let kids: Vec<u32> = f.frames[id.to_u64()].kids.clone()
     for k in kids { if f.frames[k.to_u64()].replaced { f.frames[k.to_u64()].min_w = -1.0 } else if asks_part(f.look(k).height) { forget_spans(mut f, k) } }
 }
@@ -2185,6 +2283,7 @@ priv fn lay_begins(d: Dom, mut f: Flow, id: u32, w: f64, room: Room, mut at: Inn
     if is_known(mut f, id, w, h, room) { return .Known }
     let high: Option<f64> = if as_measured(mut f, id, w, h, room) { .None } else { h }
     if high is .None && h is .Some(_) && is_known(mut f, id, w, high, room) { return .Known }
+    if f.frames[id.to_u64()].aged != 0 { wake(mut f, id) }
     f.work += 1
     if room.grows && high is .Some(_) && is_fitting(f, id) { return .Grows }
     if f.work > MAX_WORK { if f.work == MAX_WORK + 1 { f.css.say(0, "the page takes too much work to lay out; the rest is left out") }; return .Known }
@@ -2255,15 +2354,19 @@ priv fn is_known(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room) -> bo
     let i: u64 = id.to_u64()
     if f.frames[i].asked_w != w || f.frames[i].asked_for != key_of(h, room) { return false }
     let ask: f64 = h ?? -1.0
+    // Measured anew it would be left with the height it has by itself, which may be a little off this one.
+    if f.frames[i].asked_h == ask && (f.frames[i].aged & 6) == 6 && f.frames[i].seen.h != ask && as_measured(mut f, id, w, h, room) { return false }
+    if f.frames[i].asked_h == ask { f.frames[i].aged = f.frames[i].aged | ((f.frames[i].aged >> 2) & 1); return true }
+    if (f.frames[i].aged & 5) == 4 { return false }
     // Being told the height it has anyway changes nothing, unless something inside refers to it.
-    f.frames[i].asked_h == ask || f.frames[i].asked_h < 0.0 && (f.frames[i].told.h - ask).abs() < 0.01 && !leans_on_height(mut f, id)
+    f.frames[i].asked_h < 0.0 && (f.frames[i].told.h - ask).abs() < 0.01 && !leans_on_height(mut f, id)
 }
 
 /// The same when it was only measured before: then it is laid out by what is in it.
 @inline(never)
 priv fn as_measured(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room) -> bool {
     let i: u64 = id.to_u64()
-    h is .Some(v) && f.frames[i].seen_for == [w, room.lo, room.hi, room.base ?? -1.0, room.cb] && (f.frames[i].seen.h - v).abs() < 0.01 && !room.settled && (room.vague || !leans_on_height(mut f, id))
+    h is .Some(v) && (f.frames[i].aged & 6) != 4 && f.frames[i].seen_for == [w, room.lo, room.hi, room.base ?? -1.0, room.cb] && (f.frames[i].seen.h - v).abs() < 0.01 && !room.settled && (room.vague || !leans_on_height(mut f, id))
 }
 
 /// Whether a frame is flex or grid, where what is inside goes by the height.
@@ -2292,6 +2395,7 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     let node: u32 = f.frames[i].node
     let tall: Option<f64> = if f.look(id).container == "size" { ch } else { .None }
     let me: u32 = f.css.hold(node, up, names, cw, tall, f.look(id).scope, f.look(id).text.size)
+    f.frames[i].held = f.css.holders[me.to_u64()].mark
     // What is in a drawing is styled when it is drawn.
     if node == NO_NODE || d.nodes[node.to_u64()].tag != "svg" { grow(d, mut f, id, .Some(me)) }
     // Whether something floats in it was not known before.
@@ -2311,6 +2415,7 @@ priv fn let_go(mut f: Flow, id: u32, from: [u64; 2]) {
     forget_columns(mut f, from[0])
     while f.movers.len() > 0 && f.movers[f.movers.len() - 1].0.to_u64() >= from[0] { f.movers.truncate(f.movers.len() - 1) }
     f.styles.truncate(from[1])
+    f.nameless.retain { (slot: u32) -> bool => slot.to_u64() < from[1] }
     f.faces.truncate(from[1])
     f.css.unsettle(from[1])
 }
@@ -2356,7 +2461,13 @@ priv fn place_legend(d: Dom, mut f: Flow, id: u32, e: Edges, w: f64) {
     if found == NO_NODE { return }
     let k: u64 = found.to_u64()
     let cw: f64 = std.f64.max(0.0, w - e.l - e.r)
+    // Floats outside have no say in what a fieldset holds.
+    let held: Vec<Floated> = std.mem.take(mut f.floats)
+    let low: f64 = f.low
+    f.low = NO_LOW
     lay_beside(d, mut f, found, cw, .None)
+    f.floats = move held
+    f.low = low
     let m: Edges = edges(f.look(found), cw)
     let high: f64 = m.mt + f.frames[k].h + m.mb
     let line: f64 = f.look(id).border[0]
@@ -2520,7 +2631,7 @@ priv fn remember(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room, told:
 /// How high a frame comes out by itself, for one that is laid out after this in any case. What it said before
 /// is remembered apart from how it was laid out last, or every level of a page would double the work.
 priv fn measure(d: Dom, mut f: Flow, id: u32, w: f64, room: Room) -> Flowed {
-    if !was_seen(f, id, w, room) { let told: Flowed = lay(d, mut f, id, w, .None, room); saw(mut f, id, w, room, told) }
+    if was_seen(f, id, w, room) { let i: u64 = id.to_u64(); f.frames[i].aged = f.frames[i].aged | ((f.frames[i].aged >> 1) & 2) } else { let told: Flowed = lay(d, mut f, id, w, .None, room); saw(mut f, id, w, room, told) }
     f.frames[id.to_u64()].seen
 }
 
@@ -2789,10 +2900,15 @@ priv fn hugs(d: Dom, f: Flow, id: u32) -> bool { let n: u32 = f.frames[id.to_u64
 // ── lines of text ───────────────────────────────────────────────────────────────────────────
 
 /// The source line of a frame, or of the nearest one around it that has a node.
-priv fn line_of(f: Flow, d: Dom, id: u32) -> u32 {
+priv fn line_of(f: Flow, d: Dom, id: u32) -> u32 { let k: u32 = node_over(f, id); if k == NO_NODE { 0 } else { d.nodes[k.to_u64()].line } }
+
+fn say_sliced(d: Dom, mut f: Flow, id: u32) { let line: u32 = line_of(f, d, id); f.css.say(line, "`box-decoration-break: clone` beside a float is drawn as `slice`") }
+
+/// The element or text of a frame, or that around it.
+priv fn node_over(f: Flow, id: u32) -> u32 {
     let k: u32 = id
     while k != NO_NODE && f.frames[k.to_u64()].node == NO_NODE { k = f.frames[k.to_u64()].up }
-    if k == NO_NODE { 0 } else { d.nodes[f.frames[k.to_u64()].node.to_u64()].line }
+    if k == NO_NODE { NO_NODE } else { f.frames[k.to_u64()].node }
 }
 
 /// Which characters behave alike at the end of a line, and for each of these groups a bit for every group
@@ -3273,6 +3389,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let me: u64 = id.to_u64()
     let cells: Vec<Cell> = std.mem.take(mut f.frames[me].cells)
     drop_repeats(mut cells)
+    // Not all of them are given a place, and a box around them that is moved would move them on every time.
+    for i in 0..cells.len() { cells[i].x = 0.0; cells[i].y = 0.0 }
     let first: bool = f.frames[me].first != NO_NODE
     if first { cells = cells_by_line(d, mut f, id, e, cw) }
     size_ends(f, mut cells, cw)
@@ -3293,7 +3411,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let near: f64 = first + start * (cw - first)
         let way: f64 = if rtl { -1.0 } else { 1.0 }
         for k in kids { if floats(f, k) { continue }; f.frames[k.to_u64()].x = side + near * way; f.frames[k.to_u64()].y = e.t }
-        for c in cells { let k: u64 = c.frame.to_u64(); if c.kind == .Wall && f.frames[k].out {
+        for c in cells { let k: u64 = c.frame.to_u64(); if c.kind == .Wall && c.frame != id && f.frames[k].out {
             // The place a block asks for is one in the whole width.
             f.frames[k].pin = pin_of(f, f.frames[k].up, c.frame)
             let own: bool = f.look(c.frame).in_line && f.look(c.frame).justify_self == "auto"
@@ -3314,7 +3432,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let (near, filled): (Vec<RowAt>, f64) = if among { rows_among(d, mut f, id, e, cw, mut cells, indent) } else { ([], 0.0) }
     if among { rows = [(q.from, q.to) for q in near] } else { rows = break_lines(mut cells, cw, indent, true) }
     let twice: Option<Map<u32, [f64; 2]>> = if rows.len() > 1 { ends_repeated(f, cells) } else { .None }
-    if twice is .Some(ends) { if among { let line: u32 = line_of(f, d, id); f.css.say(line, "`box-decoration-break: clone` beside a float is drawn as `slice`") } else { rows = rows_repeated(mut cells, ends, cw, indent) } }
+    f.frames[me].sliced = among && twice is .Some(_)
+    if twice is .Some(ends) { if among { say_sliced(d, mut f, id) } else { rows = rows_repeated(mut cells, ends, cw, indent) } }
     // What a line that ends in a hyphen costs, fitted to 500 paragraphs of Chromium.
     let dear: f64 = 2.0 * f.look(id).text.size * cw
     if f.look(id).text.wrap == "balance" && !first && !among && twice is .None && rows.len() > 1 { even_lines(mut cells, mut rows, cw, indent, dear) }
@@ -3394,7 +3513,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             if (dotted && wide > room + HAIR) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) { line.dots = .Some(cut_short(f, line_look(f, id, r == 0), mut cells, order, rtl, e.l + left_room, room, if rtl { begin + wide } else { begin }, base)) }
             lines.push(line)
             let high: f64 = if r > 0 && r + 1 == rows.len() && hollow_rest(cells, from) { 0.0 } else { up + down }
-            place_loose(mut f, cells, from, end, to, side, cw, y, high)
+            place_loose(mut f, id, cells, from, end, to, side, cw, y, high)
             y += high
             continue
         }
@@ -3454,7 +3573,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         lines.push(line)
         // What is empty after a line break takes no room.
         let high: f64 = if r > 0 && r + 1 == rows.len() && hollow_rest(cells, from) { 0.0 } else { up + down }
-        place_loose(mut f, cells, from, end, to, side, cw, y, high)
+        place_loose(mut f, id, cells, from, end, to, side, cw, y, high)
         y += high
     }
     // Nothing is left of an inline box on a line where it is empty, if it goes on elsewhere.
@@ -3589,7 +3708,7 @@ priv fn reach_among(f: Flow, home: u32, look: u32, cells: Vec<Cell>, lo: u64, hi
 }
 
 /// Where boxes out of the flow would have stood in a line: inline ones right there, blocks below what comes before them.
-priv fn place_loose(mut f: Flow, cells: Vec<Cell>, from: u64, end: u64, to: u64, side: f64, room: f64, y: f64, h: f64) {
+priv fn place_loose(mut f: Flow, id: u32, cells: Vec<Cell>, from: u64, end: u64, to: u64, side: f64, room: f64, y: f64, h: f64) {
     let after: bool = false
     // Spaces since the last text, which count when a line is full.
     let held: f64 = 0.0
@@ -3597,7 +3716,7 @@ priv fn place_loose(mut f: Flow, cells: Vec<Cell>, from: u64, end: u64, to: u64,
         if cells[i].kind is .Space | .Tab { held += cells[i].w } else if !(cells[i].kind is .Open | .Close | .Wall) { held = 0.0 }
         let k: u64 = cells[i].frame.to_u64()
         if !(cells[i].kind is .Open | .Close | .Wall | .Hidden) { after = true }
-        if cells[i].kind != .Wall || !f.frames[k].out { continue }
+        if cells[i].kind != .Wall || cells[i].frame == id || !f.frames[k].out { continue }
         let here: bool = f.look(cells[i].frame).in_line
 
         // After text that is wider than the line, the next one is its place.
@@ -4234,6 +4353,7 @@ priv fn settle(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, vw:
 @inline(never)
 priv fn settle_one(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, mut block: Part, vw: f64, vh: f64) -> bool {
     let i: u64 = id.to_u64()
+    f.frames[i].rest = [f.frames[i].x, f.frames[i].y]
     let around: Part = block
     // A block taken out of inline elements still goes by them.
     let v: u32 = f.frames[i].via

@@ -253,10 +253,15 @@ fn Slate.ink(mut s: Slate, path: svg.PathBuf, rule: svg.FillRule, wash: Wash, ti
     }
     s.work += 200 + pixels_of(a) / 4 + (2 * s.pen.filters.len() + if shaded { 2 } else { 0 }) * s.cv.width * s.cv.height
     if shaded { s.shadow(path, rule, wash, tiles, shot) }
+    // A picture that covers what is below it, or lets it through, needs no layer.
+    if (shot is .Some(_) || wash is .Tiles(_, _, _, _)) && !shaded && !empty && s.pen.filters.len() == 0 && s.pen.mode == "source-over" && s.pen.clip == 0 && byte_of(s.pen.alpha) == 255 {
+        pour_wash(mut s.cv, mut s.art, path, still, rule, wash, tiles, shot, s.pen, a)
+        return
+    }
     let layer: svg.Canvas = s.art.empty(s.cv)
     let used: Area = touched(path, still, s.cv)
     if !empty || s.pen.filters.len() > 0 {
-        pour_wash(mut layer, mut s.art, path, still, rule, wash, tiles, shot, s.pen)
+        pour_wash(mut layer, mut s.art, path, still, rule, wash, tiles, shot, s.pen, used)
         if s.pen.filters.len() > 0 {
             used = spread_area(s.pen.filters, still, if no_area(used) { Area { x0: 0, y0: 0, x1: s.cv.width, y1: s.cv.height } } else { used }, s.cv)
             filter(mut layer, used, s.pen.filters, false)
@@ -272,10 +277,11 @@ priv fn common_area(a: Area, b: Area) -> Area { Area { x0: std.num.max(a.x0, b.x
 
 priv fn fits_in(a: Area, b: Area) -> bool { no_area(a) || (a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1) }
 
-/// Puts ink on a canvas that `tf` leads to.
+/// Puts ink on a canvas that `tf` leads to, inside of `cut`.
 @inline(never)
-priv fn pour_wash(mut cv: svg.Canvas, mut art: Art, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, wash: Wash, tiles: Option<svg.Canvas>, shot: Option<Shot>, pen: Quill) {
-    let a: Area = touched(path, tf, cv)
+priv fn pour_wash(mut cv: svg.Canvas, mut art: Art, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, wash: Wash, tiles: Option<svg.Canvas>, shot: Option<Shot>, pen: Quill, cut: Area) {
+    let whole: Area = touched(path, tf, cv)
+    let a: Area = common_area(whole, cut)
     if no_area(a) || path.is_empty() { return }
     if wash is .Flat(c) && shot is .None { svg.raster_fill_solid(mut cv, path, tf, rule, packed(Color { a: c.a * pen.alpha, ..c }), mut art.sc); return }
     let mask: svg.Canvas = art.empty(cv)
@@ -294,7 +300,7 @@ priv fn pour_wash(mut cv: svg.Canvas, mut art: Art, path: svg.PathBuf, tf: svg.T
         }
     }
     if by < 255 { for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut cv, x, y, dim(px_at(cv, x, y), by)) } } }
-    wipe(mut mask, a)
+    wipe(mut mask, whole)
     art.spare.push(move mask)
 }
 
@@ -313,7 +319,7 @@ priv fn Slate.shadow(mut s: Slate, path: svg.PathBuf, rule: svg.FillRule, wash: 
     let made: Option<svg.Canvas> = try svg.canvas_try_new(sw, sh)
     let .Some(own) = move made else { return }
     let art: Art = new_art(sw, sh)
-    pour_wash(mut own, mut art, path, svg.tf_translate(s.pen.shift[0] - x0, s.pen.shift[1] - y0), rule, wash, tiles, shot, s.pen)
+    pour_wash(mut own, mut art, path, svg.tf_translate(s.pen.shift[0] - x0, s.pen.shift[1] - y0), rule, wash, tiles, shot, s.pen, Area { x0: 0, y0: 0, x1: sw, y1: sh })
     let all: Area = Area { x0: 0, y0: 0, x1: sw, y1: sh }
     let v: Vec<f32> = read_alpha(own, all)
     if sigma > 0.0 { v = blur(v, sw, sh, sigma, false) }
@@ -383,6 +389,13 @@ fn Slate.erase(mut s: Slate, path: svg.PathBuf) {
     if s.cv.width == 0 || s.cv.height == 0 { return }
     let a: Area = common_area(touched(path, svg.tf_identity(), s.cv), s.pen.cut)
     if no_area(a) { return }
+    if s.pen.clip == 0 { if whole_box(path, s.cv) is .Some(b) {
+        let all: Area = common_area(b, s.pen.cut)
+        if no_area(all) { return }
+        wipe(mut s.cv, all)
+        if s.solid { s.harden(all) }
+        return
+    } }
     let mask: svg.Canvas = s.art.empty(s.cv)
     svg.raster_fill_solid(mut mask, path, svg.tf_identity(), .NonZero, 0xFFFFFFFF, mut s.art.sc)
     if s.pen.clip > 0 { keep_masked(mut mask, s.clips[s.pen.clip - 1], a) }
@@ -390,6 +403,24 @@ fn Slate.erase(mut s: Slate, path: svg.PathBuf) {
     wipe(mut mask, touched(path, svg.tf_identity(), s.cv))
     s.art.spare.push(move mask)
     if s.solid { s.harden(a) }
+}
+
+/// The pixels of a path that is one upright box with its sides between them, or outside of the canvas.
+priv fn whole_box(path: svg.PathBuf, cv: svg.Canvas) -> Option<Area> {
+    if path.cmds.len() != 5 || !(path.cmds[4] is .Close) { return .None }
+    let at: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in 0..4 {
+        match path.cmds[k] {
+            .Move { x, y } => { if k != 0 { return .None }; at[0] = x; at[1] = y },
+            .Line { x, y } => { if k == 0 { return .None }; at[k * 2] = x; at[k * 2 + 1] = y },
+            _ => return .None,
+        }
+    }
+    if !(at[0] == at[6] && at[2] == at[4] && at[1] == at[3] && at[5] == at[7]) { return .None }
+    let (w, h): (f64, f64) = (cv.width.to_f64(), cv.height.to_f64())
+    let (x0, x1, y0, y1): (f64, f64, f64, f64) = (std.f64.clamp(std.f64.min(at[0], at[2]), 0.0, w), std.f64.clamp(std.f64.max(at[0], at[2]), 0.0, w), std.f64.clamp(std.f64.min(at[1], at[5]), 0.0, h), std.f64.clamp(std.f64.max(at[1], at[5]), 0.0, h))
+    if x0 != std.f64.floor(x0) || x1 != std.f64.floor(x1) || y0 != std.f64.floor(y0) || y1 != std.f64.floor(y1) { return .None }
+    .Some(Area { x0: x0.to_u64(), y0: y0.to_u64(), x1: x1.to_u64(), y1: y1.to_u64() })
 }
 
 /// A box with four corners by `tf`.

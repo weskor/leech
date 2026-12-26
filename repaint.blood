@@ -7,7 +7,7 @@ priv struct Tinted { old: Style, new: Style }
 
 /// Whether two styles differ in nothing but what is painted.
 priv fn paints_alike(a: Style, b: Style) -> bool {
-    if a.back.pics.len() != b.back.pics.len() || (a.wrap.len() > 0 && a.radius != b.radius) || (a.clip.len() == 0) != (b.clip.len() == 0) || moved(a) != moved(b) { return false }
+    if a.back.pics.len() != b.back.pics.len() || (a.wrap.len() > 0 && a.radius != b.radius) || (a.clip.len() == 0) != (b.clip.len() == 0) || (a.mask.len() == 0) != (b.mask.len() == 0) || moved(a) != moved(b) { return false }
     if (a.filters.len() == 0) != (b.filters.len() == 0) || (a.backdrop.len() == 0) != (b.backdrop.len() == 0) || (a.opacity < 1.0) != (b.opacity < 1.0) && a.marks & 16 == 0 { return false }
     // Lines in a table that shares them, and those in gaps, have their colour from the layout.
     if a.text.collapse == "collapse" && (a.border_color != b.border_color || a.text.color != b.text.color) { return false }
@@ -40,6 +40,8 @@ priv fn paint_as(mut to: Style, s: Style) {
     to.filters = s.filters.clone()
     to.backdrop = s.backdrop.clone()
     to.clip = s.clip.clone()
+    to.mask = s.mask.clone()
+    to.scope = s.scope
     to.moves = s.moves.clone()
     to.pivot = s.pivot
     to.pivot_z = s.pivot_z
@@ -78,6 +80,8 @@ fn settle_owed(mut l: Live) {
     if l.doc.seen_here() == l.made && !l.page.aged {
         if move std.mem.replace(mut l.page.flow, .None) is .Some(f) {
             fine = repaint(l.page.dom, mut f, l.to, l.frame_of, mut list, l.across == 0.0) && still_rolled(l, f)
+            if fine && f.swung && f.css.tracks { l.page.lays += 1 }
+            f.swung = false
             l.page.flow = .Some(move f)
         }
     }
@@ -86,12 +90,26 @@ fn settle_owed(mut l: Live) {
         if l.scroll != 0.0 { l.scroll = l.page.scroll(l.scroll) }
         return
     }
-    l.page.unlaid()
+    l.page.unlay(true)
     let m: Moving = l.page.lend_moving()
     let keys: Vec<u64> = [k for (k, _) in list]
     for (k, strides) in list { put_moves(mut m, k, strides.clone()) }
     l.page.give_moving(move m, .None)
-    for k in keys { let again: Moving = l.page.lend_moving(); l.page.give_moving(move again, .Some(k)) }
+    for k in keys { let again: Moving = l.page.lend_moving(); l.page.give_moving(move again, .Some(k)); l.page.stir((k / 8).to_u32()) }
+}
+
+/// The next layout has to look at an element again, by its number that stays, and not to take it over (`reuse.blood`).
+priv fn Page.stir(mut me: Page, knot: u32) {
+    let had: Option<Past> = std.mem.replace(mut me.was, .None)
+    let .Some(p) = move had else { return }
+    if p.css.since is .Some(_) { if move std.mem.replace(mut p.css.since, .None) is .Some(s) { let _ = s.insert(knot); p.css.since = .Some(move s) } }
+    // Nor may what counts or quotes in it be passed by.
+    let tree: view Dom = match p.dom { .Some(d) => d, .None => me.dom }
+    let names: view Vec<u32> = if p.dom is .Some(_) { p.ids } else { me.ids }
+    let k: u32 = NO_NODE
+    for i in 0..names.len() { if names[i] == knot { k = i.to_u32() } }
+    while k != NO_NODE && k.to_u64() < tree.nodes.len() { if k.to_u64() < p.css.calm.len() { p.css.calm[k.to_u64()] = 0 }; k = tree.nodes[k.to_u64()].parent }
+    me.was = .Some(move p)
 }
 
 /// False when it cannot be done like this. Then the styles in the layout are as they were, or as they should be.
@@ -103,6 +121,9 @@ priv fn repaint(d: Dom, mut f: Flow, to: Vec<u32>, frame_of: Vec<u32>, mut list:
     // What is around something first, as it may take over from that.
     list.sort_by { (a: (u64, Vec<Stride>), b: (u64, Vec<Stride>)) -> Ordering => { let x: u64 = if a.0 / 8 < to.len() { to[a.0 / 8].to_u64() } else { u64.MAX }; let y: u64 = if b.0 / 8 < to.len() { to[b.0 / 8].to_u64() } else { u64.MAX }; if x == y { (a.0 % 8).cmp(b.0 % 8) } else { x.cmp(y) } } }
     let asked: Set<u64> = Set.new()
+    let seen: Vec<u32> = []
+    // Whether something was moved, so that there may be more or less to scroll.
+    let shifts: bool = false
     for (key, _) in list { let _ = asked.insert(key) }
     for (key, strides) in list {
         let (knot, code): (u64, u64) = (key / 8, key % 8)
@@ -127,18 +148,39 @@ priv fn repaint(d: Dom, mut f: Flow, to: Vec<u32>, frame_of: Vec<u32>, mut list:
         let block: u32 = f.frames[id.to_u64()].up
         while block != NO_NODE { if f.frames[block.to_u64()].first != NO_NODE { return false }; block = f.frames[block.to_u64()].up }
         let up: u32 = if code > 0 { node } else { d.nodes[node.to_u64()].parent }
-        if up == 0 || up == NO_NODE || frame_of[up.to_u64()] == NO_NODE { return false }
-        let around: Style = match done.get_view(up.to_u64() * 8) { .Some(t) => t.new.clone(), .None => match seen_as(f, frame_of, up, 0) { .Some(s) => move s, .None => return false } }
+        if !done.contains(up.to_u64() * 8) { match slide_on(d, mut f, node, code, id, key, strides, mut shifts) { .Slid => { if code == 0 { seen.push(node) }; continue }, .Else => {} } }
+        if up == 0 || up == NO_NODE { return false }
+        let around: Style = match done.get_view(up.to_u64() * 8) { .Some(t) => t.new.clone(), .None => match move handed_by(d, mut f, frame_of, up) { .Some(s) => move s, .None => return false } }
         let before: Option<Style> = seen_as(f, frame_of, node, code)
         put_moves(mut f.css.moving, key, strides.clone())
         f.css.restyle(key)
         let .Some(old) = move before else { return false }
-        if !tint_all(d, mut f, frame_of, node, code, move old, around, true, 0, asked, mut done) { return false }
+        // Somebody may have asked for the style of what is around it since the layout, and got it with another number.
+        if up.to_u64() < f.last.len() && !seen.contains(up) { let l: [u64; 3] = f.last[up.to_u64()]; f.css.set_last(up, l) }
+        if !tint_all(d, mut f, frame_of, node, code, move old, around, true, 0, asked, mut done, mut seen) { return false }
     }
     f.css.moving.was = Map.new()
     f.css.moving.novel = Set.new()
-    if done.len() == 0 { return true }
-    dye_all(mut f, done, free)
+    if done.len() > 0 && !dye_all(mut f, done, mut shifts) { return false }
+    if shifts && !free { return false }
+    if shifts { let_scroll(mut f) }
+    // The next layout takes these over as they are now.
+    for k in seen { if k.to_u64() < f.last.len() && k.to_u64() < f.css.last.len() { f.last[k.to_u64()] = f.css.last[k.to_u64()] } }
+    true
+}
+
+/// The style that an element hands down. One with `display: contents` has no frame of its own.
+priv fn handed_by(d: Dom, mut f: Flow, frame_of: Vec<u32>, node: u32) -> Option<Style> {
+    if node == 0 || node == NO_NODE { return .None }
+    let id: u32 = frame_of[node.to_u64()]
+    if id != NO_NODE { return seen_as(f, frame_of, node, 0) }
+    let up: u32 = d.nodes[node.to_u64()].parent
+    let .Some(around) = move handed_by(d, mut f, frame_of, up) else { return .None }
+    let at: u32 = up
+    while at != NO_NODE && frame_of[at.to_u64()] == NO_NODE { at = d.nodes[at.to_u64()].parent }
+    if at == NO_NODE { return .None }
+    let s: Style = f.css.style(d, node, "", .Some(around), holder_around(f, frame_of[at.to_u64()]))
+    if s.display == "contents" { .Some(move s) } else { .None }
 }
 
 /// The style that the frames of an element were made with.
@@ -148,8 +190,10 @@ priv fn seen_as(f: Flow, frame_of: Vec<u32>, node: u32, code: u64) -> Option<Sty
     // The block in an inline element took effects of that over.
     if id == NO_NODE || f.frames[id.to_u64()].via != NO_NODE || f.frames[id.to_u64()].left_out { return .None }
     let look: Style = f.look(id).to_owned()
-    if f.css.kept_as(node, MOVERS[code]) is .Some(s) {
-        // The layout may have changed sizes in its own copy. What was kept can also be from longer ago.
+    // The one the layout took, as another can be kept from longer ago, or for no container.
+    let made: u64 = if code == 0 && node.to_u64() < f.last.len() { f.last[node.to_u64()][1] } else { u64.MAX }
+    if f.css.kept_as(node, MOVERS[code], made) is .Some(s) {
+        // The layout may have changed sizes in its own copy.
         let as_was: Style = look.clone()
         paint_as(mut as_was, s)
         dye(mut as_was.text, look.text, s.text)
@@ -159,15 +203,19 @@ priv fn seen_as(f: Flow, frame_of: Vec<u32>, node: u32, code: u64) -> Option<Sty
 }
 
 /// The style of an element and of all in it that takes something over from it.
-priv fn tint_all(d: Dom, mut f: Flow, frame_of: Vec<u32>, node: u32, code: u64, move old: Style, around: Style, first: bool, deep: u64, asked: Set<u64>, mut done: Map<u64, Tinted>) -> bool {
+priv fn tint_all(d: Dom, mut f: Flow, frame_of: Vec<u32>, node: u32, code: u64, move old: Style, around: Style, first: bool, deep: u64, asked: Set<u64>, mut done: Map<u64, Tinted>, mut seen: Vec<u32>) -> bool {
     let id: u32 = frame_of[node.to_u64()]
     let new: Style = f.css.style(d, node, MOVERS[code], .Some(around), holder_around(f, if code > 0 { id } else { f.frames[id.to_u64()].up }))
+    if code == 0 { seen.push(node) }
     if old == new { return true }
     // What goes somewhere slowly itself has to be asked whether it does so now.
     if !first && has_runs(new) { return false }
     if !paints_alike(old, new) { return false }
     let n: view Node = d.nodes[node.to_u64()]
-    let hands: bool = old.text != new.text
+    // Custom properties are handed down too. What asks a container for one is not followed.
+    let named: bool = old.scope != new.scope
+    if named && f.css.ready.by_custom { return false }
+    let hands: bool = named || old.text != new.text
     if hands && f.frames[id.to_u64()].control != "" { return false }
     // These have looks of their own, which need not go along.
     if hands && (f.frames[id.to_u64()].mark != NO_NODE || f.frames[id.to_u64()].mark_box != NO_NODE) { return false }
@@ -181,7 +229,10 @@ priv fn tint_all(d: Dom, mut f: Flow, frame_of: Vec<u32>, node: u32, code: u64, 
     for (k, which) in kids {
         if which == 0 && frame_of[k.to_u64()] == NO_NODE {
             // Not shown, which it does not become by this. One with `display: contents` hands things on.
-            if f.css.kept_as(k, "") is .Some(s) && s.display == "none" { continue }
+            if f.css.kept_as(k, "", u64.MAX) is .Some(s) && s.display == "none" {
+                if !named { continue }
+                if f.css.style(d, k, "", .Some(new), .None).display == "none" { continue }
+            }
             return false
         }
         // One that moves by itself was, or will be, looked at for that.
@@ -189,14 +240,14 @@ priv fn tint_all(d: Dom, mut f: Flow, frame_of: Vec<u32>, node: u32, code: u64, 
         if asked.contains(key) { continue }
         if f.css.moving.over.contains(key) { return false }
         let .Some(had) = seen_as(f, frame_of, k, which) else { return false }
-        if !tint_all(d, mut f, frame_of, k, which, move had, new, false, deep + 1, asked, mut done) { return false }
+        if !tint_all(d, mut f, frame_of, k, which, move had, new, false, deep + 1, asked, mut done, mut seen) { return false }
     }
     done.insert(node.to_u64() * 8 + code, Tinted { old: move old, new: move new })
     true
 }
 
 /// The container that a frame, or what is in it, goes by.
-priv fn holder_around(f: Flow, from: u32) -> Option<u32> {
+fn holder_around(f: Flow, from: u32) -> Option<u32> {
     let k: u32 = from
     while k != NO_NODE {
         let n: u32 = f.frames[k.to_u64()].node
@@ -207,7 +258,7 @@ priv fn holder_around(f: Flow, from: u32) -> Option<u32> {
 }
 
 /// Puts the new looks on the frames: those of the elements themselves, and those around their text that have no element.
-priv fn dye_all(mut f: Flow, done: Map<u64, Tinted>, free: bool) -> bool {
+priv fn dye_all(mut f: Flow, done: Map<u64, Tinted>, mut shifts: bool) -> bool {
     let n: u64 = f.frames.len()
     let pseudo: Map<u32, u64> = Map.new()
     for (id, node, code) in f.movers { pseudo.insert(id, node.to_u64() * 8 + code.to_u64()) }
@@ -217,7 +268,6 @@ priv fn dye_all(mut f: Flow, done: Map<u64, Tinted>, free: bool) -> bool {
     let users: Vec<u32> = Vec.filled(f.styles.len(), 0u32)
     let mine: Vec<u32> = Vec.filled(f.styles.len(), 0u32)
     let list: Vec<u32> = []
-    let shifts: bool = false
     let slots: Map<u64, u32> = Map.new()
     for i in 0..n {
         let one: view Frame = f.frames[i]
@@ -233,6 +283,7 @@ priv fn dye_all(mut f: Flow, done: Map<u64, Tinted>, free: bool) -> bool {
         // An inline element with a block in it lent that its effects.
         if own[i] && one.torn { return false }
         if one.strokes.len() > 0 { return false }
+        if own[i] && f.css.snaps && snaps_around(f, i.to_u32()) { if done.get_view(whose[i]) is .Some(t) { if moved(t.new) || moved(f.styles[one.style.to_u64()]) { return false } } }
         if own[i] { slots.insert(key, one.style) }
         list.push(i.to_u32())
         mine[one.style.to_u64()] += 1
@@ -244,7 +295,7 @@ priv fn dye_all(mut f: Flow, done: Map<u64, Tinted>, free: bool) -> bool {
     for id in list {
         let i: u64 = id.to_u64()
         let .Some(t) = done.get_view(whose[i]) else { continue }
-        if own[i] && moved(t.new) { shifts = true }
+        if own[i] && (moved(t.new) || moved(f.styles[f.frames[i].style.to_u64()])) { shifts = true }
         for which in 0..2 {
             let slot: u32 = if which == 0 { f.frames[i].style } else { f.frames[i].mark }
             if slot == NO_NODE { continue }
@@ -268,24 +319,36 @@ priv fn dye_all(mut f: Flow, done: Map<u64, Tinted>, free: bool) -> bool {
             }
             dye(mut s.text, t.old.text, t.new.text)
             let at: u32 = slot
-            // Others that look like this stay as they are, and two that did need not do so any more.
-            if known is .Some((_, there)) && f.styles[there.to_u64()] == s { at = there } else if known is .Some(_) || users[slot.to_u64()] != mine[slot.to_u64()] { let face: u32 = f.faces[slot.to_u64()]; f.faces.push(face); f.styles.push(move s); at = (f.styles.len() - 1).to_u32() } else { f.styles[slot.to_u64()] = move s }
+            // Others that look like this stay as they are, and two that did need not do so any more. Nor may a style be changed that the cascade gives to others (`Twin.slot`).
+            if known is .Some((_, there)) && f.styles[there.to_u64()] == s { at = there } else if known is .Some(_) || users[slot.to_u64()] != mine[slot.to_u64()] || !f.tinted.contains(slot) { let face: u32 = f.faces[slot.to_u64()]; f.faces.push(face); f.styles.push(move s); at = (f.styles.len() - 1).to_u32(); let _ = f.tinted.insert(at) } else { f.styles[slot.to_u64()] = move s }
             made.insert(slot, (mark, at))
             if which == 0 { f.frames[i].style = at } else { f.frames[i].mark = at }
         }
-    }
-    // How far there is to scroll in a box can become something else by it.
-    if shifts && !free { return false }
-    if shifts {
-        // Sticky boxes count where they stand in the flow.
-        let at: f64 = f.scroll
-        if f.stuck.len() > 0 && at != 0.0 { scroll_to(mut f, 0.0) }
-        let ends: [f64; 2] = page_ends(f)
-        if f.stuck.len() > 0 && at != 0.0 { scroll_to(mut f, at) }
-        f.page_right = ends[0]
-        f.page_low = ends[1]
+        // What `follow_all` gives back to a box that can be seen again.
+        if own[i] { for k in 0..f.roped.len() { if f.roped[k].id == id && f.roped[k].clear >= 0.0 { f.roped[k].clear = t.new.opacity } } }
     }
     true
+}
+
+/// Whether a box is in one that snaps: that one settles again after every layout.
+priv fn snaps_around(f: Flow, id: u32) -> bool {
+    let k: u32 = f.frames[id.to_u64()].up
+    while k != NO_NODE { let s: view Style = f.look(k); if s.snap.len() > 0 && (s.snap[0].along[0] || s.snap[0].along[1]) { return true }; k = f.frames[k.to_u64()].up }
+    false
+}
+
+/// How far there is to scroll in a box can become something else when something moves.
+@inline(never)
+priv fn let_scroll(mut f: Flow) {
+    f.swung = true
+    // Sticky boxes count where they stand in the flow.
+    let at: f64 = f.scroll
+    if f.stuck.len() > 0 && at != 0.0 { scroll_to(mut f, 0.0) }
+    let_loose(mut f)
+    let ends: [f64; 2] = page_ends(f)
+    if f.stuck.len() > 0 { scroll_to(mut f, at) }
+    f.page_right = ends[0]
+    f.page_low = ends[1]
 }
 
 priv fn near_key(f: Flow, pseudo: Map<u32, u64>, from: u32) -> u64 {
@@ -300,12 +363,13 @@ priv fn near_key(f: Flow, pseudo: Map<u32, u64>, from: u32) -> u64 {
     u64.MAX
 }
 
-/// The style an element, or its pseudo-element, was last given, when that was kept.
-priv fn Cascade.kept_as(me: Cascade, node: u32, pseudo: str) -> Option<Style> {
+/// The style an element, or its pseudo-element, was last given, when that was kept: the one with the number `made`, or any when that is `u64.MAX`.
+priv fn Cascade.kept_as(me: Cascade, node: u32, pseudo: str, made: u64) -> Option<Style> {
     let key: u64 = me.kept_key(node, pseudo)
     if key == u64.MAX { return .None }
     for at in [key + 4, key] {
         if me.kept.get_view(at) is .Some(k) {
+            if k.stale || (made != u64.MAX && k.made != made) { continue }
             let s: Style = if k.twin != NO_NODE { me.twins[k.twin.to_u64()].style.clone() } else if k.style.len() > 0 { k.style[0].clone() } else { continue }
             s.waits = k.waits
             return .Some(move s)
@@ -315,7 +379,7 @@ priv fn Cascade.kept_as(me: Cascade, node: u32, pseudo: str) -> Option<Style> {
 }
 
 /// Whether an element takes over more than text from what is around it.
-priv fn Cascade.takes_all(me: Cascade, node: u32, pseudo: str) -> bool {
+fn Cascade.takes_all(me: Cascade, node: u32, pseudo: str) -> bool {
     let key: u64 = me.kept_key(node, pseudo)
     if key == u64.MAX { return true }
     for at in [key, key + 4] { if me.kept.get_view(at) is .Some(k) && k.odd != 0 { return true } }

@@ -33,9 +33,13 @@ pub struct Page {
     faced: Option<Faced> = .None,
     /// The cascade as it was last used, while no layout has it.
     was: Option<Past> = .None,
+    /// What the last layout left, while nothing but the tree changed since (`reuse.blood`).
+    spent: Option<Spent> = .None,
     /// Scripts are at work on the page, so that much of it is laid out again and again; `ids` has a number for each element that stays the same from one page to the next.
     lasting: bool = false,
     ids: Vec<u32> = [],
+    /// Tells problems in the order of their lines, as it does for a page with scripts.
+    orderly: bool = false,
     /// Things on it move with the time (`moves.blood`); what of that no cascade holds; and the styles of the last layout, to see what became of them.
     motion: bool = false,
     moving: Moving = Moving {},
@@ -112,7 +116,7 @@ fn Page.cascade(mut me: Page) -> Cascade {
             let Past { css: old, dom, ids } = move p
             moving = std.mem.replace(mut old.moving, Moving {})
             if !old.read.serves(me.dom, me.w, me.h) || old.sheet.moving != me.motion { me.reads += 1; me.faced = .None; if moving.scopes.len() == 0 { moving.scopes = std.mem.take(mut old.scopes) }; Cascade.over(me.dom, read_all(me.dom, me.sheets, me.w, me.h, me.motion)) }
-            else { match dom { .Some(d) => Cascade.renewed(move old, d, ids, me.dom, me.ids), .None => { old.again(); move old } } }
+            else { match dom { .Some(d) => { let new: Cascade = Cascade.renewed(move old, d, ids, me.dom, me.ids); me.leave_tree(move d, ids); move new }, .None => { old.again(); move old } } }
         },
         .None => { me.reads += 1; me.faced = .None; Cascade.over(me.dom, read_all(me.dom, me.sheets, me.w, me.h, me.motion)) },
     }
@@ -124,14 +128,23 @@ fn Page.cascade(mut me: Page) -> Cascade {
     css.also = me.also.clone()
     css.signs = me.signs.clone()
     css.apart = me.apart
+    css.sheet.orderly = me.lasting || me.orderly
     css
+}
+
+/// Keeps the page that the last layout was for, unless that is kept already.
+priv fn Page.leave_tree(mut me: Page, move d: Dom, ids: Vec<u32>) {
+    let had: Option<Spent> = std.mem.replace(mut me.spent, .None)
+    let .Some(s) = move had else { return }
+    if s.dom is .None { s.dom = .Some(move d); s.ids = ids.clone() }
+    me.spent = .Some(move s)
 }
 
 /// Finds out what fonts the page needs, as far as that is known without a layout.
 priv fn Page.face_up(mut me: Page, mut css: Cascade) {
     if !has_faces(css, me.fonts, me.own) { me.faced = .None; return }
     let had: Option<Faced> = std.mem.replace(mut me.faced, .None)
-    if had is .Some(f) && !f.is_full() { if move had is .Some(f) { let _ = f.more(css, [], me.dom); me.faced = .Some(move f) }; return }
+    if had is .Some(f) && !f.is_full() { if move had is .Some(f) { let _ = f.more(css, [], 0, me.dom); me.faced = .Some(move f) }; return }
     let new: Faced = faced_of(me.dom, mut css, me.fonts, me.faces)
     if move had is .Some(f) { new.take_on(move f) }
     me.faced = .Some(move new)
@@ -415,7 +428,7 @@ fn Page.take_flow(mut me: Page) -> Option<Flow> {
     for _ in 0..3 {
         let f: Flow = me.lay_once()
         let new: bool = false
-        if move std.mem.replace(mut me.faced, .None) is .Some(x) { new = x.more(f.css, f.styles, me.dom) || x.is_full(); me.faced = .Some(move x) }
+        if move std.mem.replace(mut me.faced, .None) is .Some(x) { new = x.more(f.css, f.styles, f.known, me.dom) || x.is_full(); me.faced = .Some(move x) }
         if !new { return .Some(me.along(move f)) }
         me.flow = .Some(move f)
         // Nobody saw that one, so nothing moves away from it.
@@ -435,13 +448,18 @@ fn Page.lay_once(mut me: Page) -> Flow {
     let pictures: Vec<Picture> = std.mem.replace(mut me.pictures, [])
     me.given = pictures.len()
     me.aged = true
-    if move std.mem.replace(mut me.faced, .None) is .Some(x) { x.hand_over(mut css, mut fonts, me.faces); me.faced = .Some(move x) }
-    lay_out(me.dom, move css, move fonts, move pictures, me.w, me.h, if me.lives { .Some(me.gone.clone()) } else { .None })
+    let same: bool = me.dom.tops.len() == 0 && css.since is .Some(_)
+    if move std.mem.replace(mut me.faced, .None) is .Some(x) { same = same && x.made; x.hand_over(mut css, mut fonts, me.faces); me.faced = .Some(move x) }
+    if me.spent is .Some(s) { if !same || s.fonts != fonts.len() { me.drop_spent() } }
+    let spent: Option<Spent> = std.mem.replace(mut me.spent, .None)
+    lay_over(me.dom, move css, move fonts, move pictures, me.w, me.h, if me.lives { .Some(me.gone.clone()) } else { .None }, move spent)
 }
 
 /// Another page in the place of this one, made from the same tree a little later.
 fn Page.follow(mut me: Page, move d: Dom, move ids: Vec<u32>) {
-    me.changed()
+    me.epoch += 1
+    me.needs = .None
+    me.unlay(true)
     let old: Dom = std.mem.replace(mut me.dom, move d)
     let had: Vec<u32> = std.mem.replace(mut me.ids, move ids)
     let was: Option<Past> = std.mem.replace(mut me.was, .None)
@@ -476,12 +494,27 @@ fn Page.forget_styles(mut me: Page) {
 }
 
 /// Drops the layout and keeps what the host gave.
-fn Page.unlaid(mut me: Page) {
+fn Page.unlaid(mut me: Page) { me.unlay(false) }
+
+/// The styles of the layout that `before` tells of go from one layout to the next. When that ends here, it gets them itself.
+priv fn Page.save_before(mut me: Page, mut styles: Vec<Style>) {
+    if move std.mem.replace(mut me.before, .None) is .Some(b) { if b.styles.len() == 0 { b.styles = std.mem.take(mut styles) }; me.before = .Some(move b) }
+}
+priv fn Page.drop_spent(mut me: Page) {
+    let had: Option<Spent> = std.mem.replace(mut me.spent, .None)
+    if move had is .Some(s) { me.save_before(mut s.styles) }
+}
+
+/// `follows` when only the tree is another one, so that the next layout can take over from this one.
+fn Page.unlay(mut me: Page, follows: bool) {
     me.faults = .None
+    if !follows { me.drop_spent() }
     let had: Option<Flow> = std.mem.replace(mut me.flow, .None)
     let .Some(f) = move had else { return }
-    let Flow { fonts, pictures, css, frames, styles, movers, .. } = move f
-    if me.lasting && !me.blank && me.before is .None { me.before = .Some(Before { styles: move styles, frames: move frames, movers: move movers, names: css.names.clone() }) }
+    if me.lasting && !me.blank && me.before is .None { me.before = .Some(before_of(f)) }
+    if follows { me.spent = spent_of(me.dom, mut f, me.given, mut me.before) }
+    if me.spent is .None { me.save_before(mut f.styles) }
+    let Flow { fonts, pictures, css, .. } = move f
     me.fonts = move fonts
     let more: Vec<Font> = []
     while me.fonts.len() > me.own { let last: Option<Font> = try me.fonts.pop(); if move last is .Some(x) { more.push(move x) } else { break } }
