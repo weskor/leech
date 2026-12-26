@@ -106,7 +106,7 @@ function putRule(x, list, text, at, sheet, up) {
 function dropRule(list, at) { at = at >>> 0; if (at >= list.length) bad('there is no such rule', 'IndexSizeError'); const [r] = list.splice(at, 1); loose(r); r[QUIET] = null; return r; }
 // Out of its sheet, with all that is in it.
 const loose = r => { r[SPACED] = null; for (const x of r[LISTS] ?? []) loose(x); };
-const hasSpace = s => !!s && listIn(s).some(r => r instanceof CSSNamespaceRule && !r.prefix);
+const hasSpace = s => { if (s) for (const r of listIn(s)) { const kind = ORDER(r); if (kind === 3) break; if (kind === 2 && !r.prefix) return true; } return false; };
 const goodPick = (s, inside) => { s = s.trim().replace(/(^|[\s>+~(,])\*\|(?=[\w*])/g, '$1'); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&(?=[a-z])/gi, '').replace(/&/g, ':is(*)')).join(','); n.find(document, s); };
 
 class CSSGroupingRule extends CSSRule {
@@ -324,7 +324,18 @@ function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boole
 const sheets = new WeakMap();
 // The sheet of a `<style>` or `<link>`: a new one when its text is another.
 // Whether something it brings in is still on its way.
-function waitsIn(s, depth = 0) { return depth < 8 && listIn(s).some(r => r instanceof CSSImportRule && (n.waitsFor(baseOf(s)[0], r.href) || (r.styleSheet && waitsIn(r.styleSheet, depth + 1)))); }
+// `@import` stands before all other rules, so most sheets need not be taken apart for this.
+const LACKS_IMPORT = Symbol();
+function waitsIn(s, depth = 0) {
+  if (depth > 7) return false;
+  if (!s[LISTS]) { if (s[LACKS_IMPORT]) return false; const text = s[MAKES] ?? n.sheetText(s[OF]); if (text && !/@import/i.test(text)) { s[LACKS_IMPORT] = true; return false; } }
+  for (const r of listIn(s)) {
+    const kind = ORDER(r);
+    if (kind === 3) return false;
+    if (kind === 1 && (n.waitsFor(baseOf(s)[0], r.href) || (r.styleSheet && waitsIn(r.styleSheet, depth + 1)))) return true;
+  }
+  return false;
+}
 const keyOf = at => at.localName === 'style' ? at.textContent : at.getAttribute('href');
 function sheetOf(at) { const key = keyOf(at); let s = sheets.get(at); if (!s || s[STOP] !== key) { s = sheetWith(at); s[STOP] = key; if (at.localName === 'style') s[MAKES] = key; sheets.set(at, s); } return s; }
 const StyleSheetList = long(class StyleSheetList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } });
