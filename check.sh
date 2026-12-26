@@ -56,7 +56,7 @@ job 'blood test --fuzz 10s -k "damaged input"'
 job 'blood test --fuzz 10s -k "damaged values"'
 seeds "damaged modules" 0 5000 1 wasm
 seeds "damaged shadows" 0 1000 1
-for name in films animations profiles labels pictures names; do seeds "damaged $name" 0 2000 1; done
+for name in films animations profiles labels pictures names errands; do seeds "damaged $name" 0 2000 1; done
 for name in markup substitutions places fonts Brotli; do seeds "damaged $name" 0 5000 1; done
 
 # A lane takes the next job nobody has, until there is none or one failed.

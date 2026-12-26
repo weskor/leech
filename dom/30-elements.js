@@ -246,6 +246,34 @@ classes.HTMLMediaElement = HTMLMediaElement;
 reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin preload autoplay? loop? controls? defaultMuted?');
 element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return 0; } get videoHeight() { return 0; } });
 element('Audio', 'audio', '', class extends HTMLMediaElement {});
+
+// Lines under a film: nothing plays here, so the files are not read, but pages ask what there is and set how it shows.
+class TextTrackCueList { get length() { return 0; } getCueById() { return null; } [Symbol.iterator]() { return [][Symbol.iterator](); } }
+class TextTrack extends EventTarget {
+  constructor(k, of, kind, label, language) { if (k !== WAIT) refuse('Illegal constructor'); super(); this[OF] = { of, kind, label, language, mode: 'disabled', cues: new TextTrackCueList() }; }
+  get kind() { const { of, kind } = this[OF], v = of ? lowered(of.getAttribute('kind') ?? 'subtitles') : kind; return ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'].includes(v) ? v : 'metadata'; }
+  get label() { const { of, label } = this[OF]; return of ? of.getAttribute('label') ?? '' : label; }
+  get language() { const { of, language } = this[OF]; return of ? of.getAttribute('srclang') ?? '' : language; }
+  get id() { return this[OF].of?.id ?? ''; }
+  get mode() { return this[OF].mode; } set mode(v) { v = String(v); if (v === 'disabled' || v === 'hidden' || v === 'showing') this[OF].mode = v; }
+  get cues() { return this[OF].mode === 'disabled' ? null : this[OF].cues; }
+  get activeCues() { return this.cues; }
+  addCue() { n.missing('the lines of a TextTrack'); } removeCue() { n.missing('the lines of a TextTrack'); }
+}
+handlers(TextTrack.prototype, ['cuechange']);
+class TextTrackList extends EventTarget {
+  constructor(k, of) { if (k !== WAIT) refuse('Illegal constructor'); super(); this[OF] = of; }
+  get length() { return tracksOf(this).length; }
+  getTrackById(id) { return tracksOf(this).find(t => t.id === String(id)) ?? null; }
+  [Symbol.iterator]() { return tracksOf(this)[Symbol.iterator](); }
+}
+handlers(TextTrackList.prototype, ['change', 'addtrack', 'removetrack']);
+for (let k = 0; k < 16; k++) define(TextTrackList.prototype, k, { get() { return tracksOf(this)[k]; }, configurable: true });
+const tracksOf = l => [...l[OF].children].filter(x => x.localName === 'track').map(x => x.track).concat(l[OF][OF].added ?? []);
+define(HTMLMediaElement.prototype, 'textTracks', { get() { return (this[OF] ||= {}).tracks ??= new TextTrackList(WAIT, this); }, enumerable: true, configurable: true });
+HTMLMediaElement.prototype.addTextTrack = function addTextTrack(kind, label = '', language = '') { const t = new TextTrack(WAIT, null, String(kind), String(label), String(language)); t.mode = 'hidden'; this.textTracks; (this[OF].added ??= []).push(t); return t; };
+for (const C of [TextTrackCueList, TextTrack, TextTrackList]) { classes[C.name] = C; tagged(C); }
+element('Track', 'track', 'kind src@ srclang label default?', class extends HTMLElement { get track() { return this[OF] ??= new TextTrack(WAIT, this); } get readyState() { return 0; } });
 element('Progress', 'progress', '', class extends HTMLElement { get max() { const v = parseFloat(this.getAttribute('max')); return v > 0 ? v : 1; } set max(v) { v = finite(v); if (v > 0) this.setAttribute('max', v); } get value() { const v = parseFloat(this.getAttribute('value')); return v > 0 ? Math.min(v, this.max) : 0; } set value(v) { this.setAttribute('value', v); } get position() { return this.hasAttribute('value') ? this.value / this.max : -1; } });
 const finite = v => { v = +v; if (!Number.isFinite(v)) refuse('that is no number'); return v; };
 // `usual` is what it is without the attribute, and `within` what it may be.

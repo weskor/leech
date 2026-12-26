@@ -1,0 +1,85 @@
+/// What a page may reach and read with `leech open`. Nothing here goes to the network.
+namespace leech
+
+test "what is on this machine or near it" {
+    for near in ["localhost", "a.localhost", "127.0.0.1", "127.9.9.9", "10.0.0.1", "192.168.1.1", "172.16.0.1", "172.31.9.9", "169.254.169.254", "100.64.0.1", "0.0.0.0", "[::1]", "::1", "[fd00::1]", "[fe80::1]", "[::ffff:7f00:1]", "printer.local", "LOCALHOST", "localhost.", "127.0.0.1.", ""] { assert is_close(near) }
+    for far in ["example.com", "8.8.8.8", "172.32.0.1", "172.15.0.1", "100.128.0.1", "192.169.0.1", "[2606:4700::1111]", "localhost.example.com", "10.example.com", "fdic.gov", "fe80.com"] { assert !is_close(far) }
+    // However it is written: addresses go through `read_url` first.
+    for odd in ["http://2130706433/", "http://0x7f.1/", "http://0177.0.0.1/", "http://127.1/", "http://LOCALHOST./"] { assert is_close((read_url(odd, .None) ?? Url {}).host) }
+}
+
+priv fn wish(method: str, headers: str) -> Errand { Errand { id: 1, kind: "fetch", url: "https://b.test/x", method: method.clone(), headers: headers.clone(), from: "https://a.test" } }
+
+priv fn asked_for(method: str, headers: str) -> Option<Vec<str>> { must_ask(method, heads_out(wish(method, headers))) }
+
+test "another site has to allow it" {
+    assert asked_for("GET", "") is .None && asked_for("POST", "content-type: text/plain;charset=utf-8") is .None
+    assert asked_for("PUT", "") == .Some([]) && asked_for("POST", "content-type: application/json\nx-b: 1") == .Some(["content-type", "x-b"])
+    assert is_let("access-control-allow-origin: *", "https://a.test") && is_let("Access-Control-Allow-Origin: https://a.test", "https://a.test")
+    assert !is_let("", "https://a.test") && !is_let("access-control-allow-origin: https://a.test.evil", "https://a.test") && !is_let("access-control-allow-origin: null", "null")
+    let yes: str = "access-control-allow-origin: *\naccess-control-allow-methods: PUT, DELETE\naccess-control-allow-headers: X-B, content-type"
+    assert is_let_out(yes, "https://a.test", "PUT", ["x-b"]) && !is_let_out(yes, "https://a.test", "PATCH", []) && !is_let_out(yes, "https://a.test", "GET", ["x-c"])
+    assert !is_let_out("access-control-allow-origin: *\naccess-control-allow-headers: *", "https://a.test", "GET", ["authorization"])
+}
+
+priv fn errand_from(kind: str, url: str, from: str) -> Errand { Errand { id: 1, kind: kind.clone(), url: url.clone(), from: from.clone() } }
+
+test "files are for files" {
+    for kind in ["file", "script", "module", "fetch", "frame"] { assert !may_open_file("https://a.test/", errand_from(kind, "file:///etc/passwd", "https://a.test")) && !may_open_file("https://a.test/", errand_from(kind, "file:///x", "null")) }
+    assert may_open_file("file:///p/a.html", errand_from("script", "file:///p/a.js", "null")) && !may_open_file("file:///p/a.html", errand_from("fetch", "file:///p/a.js", "null"))
+    assert !may_open_file("file:///p/a.html", errand_from("script", "file:///p/a.js", "https://a.test")) && !may_open_file("file:///p/a.html", errand_from("frame", "file:///p/b.html", "null"))
+}
+
+test "headers that go out" {
+    assert heads_out(wish("GET", "accept: a\nCookie: x\n@/etc/passwd: x\nsec-fetch-mode: x\nx y: 1\nx-ok: a:b\nhost: c")) == [("accept", "a"), ("x-ok", "a:b")]
+    assert last_heads("HTTP/1.1 302 Found\r\nLocation: /b\r\n\r\nHTTP/2 200\r\nContent-Type: text/html\r\nX-A: b: c\r\n\r\n") == "Content-Type: text/html\nX-A: b: c"
+}
+
+test "nothing of a page gets into the settings of curl" {
+    let bad: str = "https://b.test/\"\noutput = \"/home/x\\"
+    let said: str = settings_for([Request { url: bad, method: "PUT\nurl = \"file:///etc/passwd\"", heads: [("x-a", "1\"\nproxy = \"http://evil\"")], body: [1] }], "/r")
+    for line in said.split("\n") { assert line == "" || !line.starts_with("proxy =") && !(line.starts_with("output =") && line != "output = \"/r/0.body\"") && !(line.starts_with("url =") && !line.starts_with("url = \"https://b.test/")) }
+    assert said.contains("url = \"https://b.test/\\\" output = \\\"/home/x\\\\\"\n") && said.contains("proto = \"=http,https\"")
+}
+
+/// Whatever stands in an errand: every line of the settings is one that was meant, and every quotation mark is closed.
+test "damaged errands" (seed: u64) {
+    let bits: [str] = ["\"", "\\", "\n", "\r", "https://", "a.test", ":", "@", "/", "é", " ", "next", "url = ", "-", ";", "\t", "file:///", "%00", "x-a: b"]
+    let r: u64 = seed % 0xFFFF_FFFF + 1
+    let parts: Vec<str> = ["", "", "", ""]
+    for k in 0u64..24 { r = (r % 0xFFFF_FFFF) * 48271 % 0x7FFF_FFFF + 7; parts[k % 4].push(bits[r % bits.len()]) }
+    let x: Errand = Errand { id: 1, kind: "fetch", url: parts[0].clone(), method: "GET", headers: parts[1].clone() }
+    let _ = (must_ask(x.method, heads_out(x)), read_url(parts[0], .None), is_close(parts[2]), last_heads(parts[3]))
+    let said: str = settings_for([Request { url: x.url.clone(), method: parts[2].clone(), heads: heads_out(x), body: [] }], "/r")
+    for line in said.split("\n") {
+        if line == "" { continue }
+        let w: Vec<str> = words_of(line)
+        assert w[0] is "url" | "output" | "dump-header" | "silent" | "globoff" | "location" | "max-redirs" | "compressed" | "proto" | "proto-redir" | "connect-timeout" | "max-time" | "max-filesize" | "user-agent" | "cookie" | "cookie-jar" | "write-out" | "header" | "head" | "data-binary" | "request"
+        let (open, skip): (bool, bool) = (false, false)
+        for b in std.bytes.of_str(line) { if skip { skip = false; continue }; if b == '\\' { skip = true } else if b == '"' { open = !open } }
+        assert !open && !skip
+    }
+}
+
+test "cookies stay with the site they are from" {
+    let (a, b): (str, str) = ("https://a.test", "https://b.test")
+    for kind in ["fetch", "script", "module", "file", "frame"] { assert takes_cookies(kind, "GET", a, a) && !takes_cookies(kind, "GET", b, a) && !takes_cookies(kind, "GET", b, "null") }
+    assert takes_cookies("go", "GET", b, a) && !takes_cookies("go", "POST", b, a) && takes_cookies("go", "POST", a, a) && takes_cookies("go", "GET", a, "")
+    let with: str = settings_for([Request { url: "https://b.test/", cookies: true }], "/r")
+    let without: str = settings_for([Request { url: "https://b.test/" }], "/r")
+    assert with.contains("cookie-jar") && !without.contains("cookie") && !with.contains("location") && !with.contains("redir")
+}
+
+priv fn going(url: str, method: str, from: str) -> Going { Going { url: read_url(url, .None) ?? Url {}, method: method.clone(), from: from.clone(), body: [1], heads: [("authorization", "x"), ("content-type", "y"), ("x-a", "z")], home: true } }
+
+test "being sent on" {
+    let g: Going = going("https://a.test/x#h", "POST", "https://a.test")
+    assert sent_on(mut g, 302, "location: /y", true) && g.url.text() == "https://a.test/y#h" && g.method == "GET" && g.body.len() == 0 && g.heads.len() == 2 && g.from == "https://a.test" && !g.home
+    g = going("https://a.test/x", "PUT", "https://a.test")
+    assert sent_on(mut g, 307, "Location: https://b.test/", false) && g.method == "PUT" && g.body.len() == 1 && g.heads.len() == 2 && g.from == "https://a.test"
+    assert sent_on(mut g, 308, "Location: https://a.test/", false) && g.from == "null"
+    // Somebody typed an address of this machine: that may lead to another one here, but not by way of a site from elsewhere.
+    g = going("http://localhost:3000/", "GET", "")
+    assert sent_on(mut g, 302, "location: http://127.0.0.1/", true) && g.home && sent_on(mut g, 302, "location: https://b.test/", true) && g.home && sent_on(mut g, 302, "location: http://localhost/", true) && !g.home
+    assert !sent_on(mut g, 200, "location: /y", true) && !sent_on(mut g, 302, "", true) && !sent_on(mut g, 304, "location: /y", true)
+}

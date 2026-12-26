@@ -4,7 +4,7 @@ An embeddable HTML and CSS renderer written in [Blood](https://blood-lang.org). 
 whole pages: HTML and CSS in, a PNG or JSON out, and a line for everything it could not do.
 `check` with a window size also names text that is cut off, sticks out or is hard to read, and the
 declarations behind it with their lines.
-Pictures are read from beside the page; nothing is fetched from the network.
+Pictures are read from beside the page. Nothing is fetched from the network, but for `leech open`, which has `curl` do it.
 [AGENTS.md](AGENTS.md) has the plan and the
 current state, [docs/findings.md](docs/findings.md) what was measured and learned so far.
 
@@ -21,9 +21,10 @@ To try a page by hand, with its scripts, in any browser: every pixel is drawn by
     BLOOD_CPU=-mno-simd128 blood build cabi --target wasm32-unknown-unknown --emit cdylib --rt-prefix leech -o cabi/leech.wasm
     python3 -m http.server 8000    # then open http://localhost:8000/cabi/try.html, with ?page=/path/to/page.html for another page
 
-The command line:
+The command line, of which [docs/agents.md](docs/agents.md) tells more, also for agents:
 
     blood build -o leech
+    ./leech open https://example.com names "click @22" "draw page.png"
     ./leech check bench/pages/08-container.html
     ./leech render bench/pages/08-container.html out.png 1200 700 bench/fonts
     ./leech check bench/pages/07-grid.html 1200 900 bench/fonts

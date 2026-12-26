@@ -1,0 +1,281 @@
+/// Fetching for the command line, by `curl`: the engine itself never goes to the network. What a page may reach and read is decided here, as a browser
+/// does it: another site has to allow it, and a page from elsewhere gets nothing from this machine or the network it is in.
+namespace leech
+
+/// What came back: `status` 0 when nothing did, and then `why`.
+priv struct Reply { status: u32 = 0, heads: str = "", data: Vec<u8> = [], url: str = "", ip: str = "", why: str = "" }
+
+/// One request as it goes out.
+priv struct Request { url: str, method: str = "GET", heads: Vec<(str, str)> = [], body: Vec<u8> = [], cookies: bool = false }
+
+/// Is it on this machine, or in the network around it? `host` as `read_url` gives it, or an address of a machine.
+priv fn is_close(host: str) -> bool {
+    let h: str = lower(host)
+    if h.starts_with("[") && h.ends_with("]") { h = h[1..h.len() - 1].clone() }
+    // The dot at the end of a full name says nothing else.
+    if h.ends_with(".") { h = h[0..h.len() - 1].clone() }
+    if h == "" || h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal") || h.ends_with(".lan") || h.ends_with(".home.arpa") { return true }
+    if h.contains(":") {
+        // IPv6: this machine, nobody, private, on the same line, and an old address in a new coat.
+        if h == "::1" || h == "::" || h.starts_with("fc") || h.starts_with("fd") || h.starts_with("fe8") || h.starts_with("fe9") || h.starts_with("fea") || h.starts_with("feb") { return true }
+        return h.starts_with("::ffff:") || h.starts_with("64:ff9b:")
+    }
+    let parts: Vec<str> = [x.clone() for x in h.split(".")]
+    if parts.len() != 4 { return false }
+    let n: Vec<u64> = []
+    for x in parts { let v: Option<u64> = try std.num.parse_u64(x); if v is .Some(k) { n.push(k) } else { return false } }
+    n[0] == 0 || n[0] == 10 || n[0] == 127 || (n[0] == 100 && n[1] >= 64 && n[1] < 128) || (n[0] == 169 && n[1] == 254) || (n[0] == 172 && n[1] >= 16 && n[1] < 32) || (n[0] == 192 && n[1] == 168) || n[0] >= 224
+}
+
+/// The last of the blocks of headers, as every step on the way has one: `name: value`, a line each.
+priv fn last_heads(all: str) -> str {
+    let out: Vec<str> = []
+    for line in all.split("\n") {
+        let one: str = line.trim().clone()
+        if one.starts_with("HTTP/") { out = []; continue }
+        if one.contains(":") { out.push(one) }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn header_in(heads: str, name: str) -> str {
+    for line in heads.split("\n") {
+        let at: u64 = std.bytes.find_byte(line, 0, line.len(), ':')
+        if at < line.len() && lower(line[0..at].trim()) == name { return line[at + 1..].trim().clone() }
+    }
+    ""
+}
+
+/// Headers of a request that a page has no say in.
+priv fn is_ours(name: str) -> bool {
+    name is "host" | "cookie" | "cookie2" | "content-length" | "connection" | "origin" | "referer" | "user-agent" | "accept-encoding" | "transfer-encoding" | "te" | "trailer" | "upgrade" | "via" | "expect" | "keep-alive" | "date" | "dnt" || name.starts_with("sec-") || name.starts_with("proxy-") || name.starts_with("access-control-")
+}
+
+/// Letters, digits and the few signs a name of a header may have. `curl` would take one that starts with `@` for a file.
+priv fn is_token(s: str) -> bool {
+    if s == "" { return false }
+    for b in std.bytes.of_str(s) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b is '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~') { return false } }
+    true
+}
+
+/// The headers of an errand that may go out.
+priv fn heads_out(x: Errand) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in x.headers.split("\n") {
+        let at: u64 = std.bytes.find_byte(line, 0, line.len(), ':')
+        if at >= line.len() { continue }
+        let name: str = lower(line[0..at].trim())
+        if is_token(name) && !is_ours(name) { out.push((name, line[at + 1..].trim().clone())) }
+    }
+    out
+}
+
+/// The headers for which another site has to be asked first; nothing when it need not be asked at all.
+priv fn must_ask(method: str, heads: Vec<(str, str)>) -> Option<Vec<str>> {
+    let names: Vec<str> = []
+    for (name, value) in heads {
+        let plain: bool = match name {
+            "accept" | "accept-language" | "content-language" => value.len() <= 128,
+            "content-type" => { let kind: str = lower(value[0..std.bytes.find_byte(value, 0, value.len(), ';')].trim()); kind is "text/plain" | "application/x-www-form-urlencoded" | "multipart/form-data" },
+            _ => false,
+        }
+        if !plain && !names.contains(name) { names.push(name.clone()) }
+    }
+    names.sort()
+    if names.len() == 0 && method is "GET" | "HEAD" | "POST" { .None } else { .Some(names) }
+}
+
+/// Does the answer let a page of `origin` read it?
+priv fn is_let(heads: str, origin: str) -> bool { let to: str = header_in(heads, "access-control-allow-origin"); to == "*" || (to == origin && origin != "null") }
+
+/// Does the answer to the question beforehand allow this request?
+priv fn is_let_out(heads: str, origin: str, method: str, names: Vec<str>) -> bool {
+    if !is_let(heads, origin) { return false }
+    let ways: Vec<str> = [w.trim().clone() for w in header_in(heads, "access-control-allow-methods").split(",")]
+    if !(method is "GET" | "HEAD" | "POST") && !ways.contains(method) && !ways.contains("*") { return false }
+    let some: Vec<str> = [lower(w.trim()) for w in header_in(heads, "access-control-allow-headers").split(",")]
+    for name in names { if !some.contains(name) && !(some.contains("*") && name != "authorization") { return false } }
+    true
+}
+
+/// A value in the settings of `curl`.
+priv fn quoted_for_curl(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for b in std.bytes.of_str(s) {
+        if b == '"' || b == '\\' { out.push_byte('\\'); out.push_byte(b) }
+        else if b == '\n' || b == '\r' || b == 0 { out.push_byte(' ') }
+        else { out.push_byte(b) }
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\""
+}
+
+priv const AGENT: str = "Mozilla/5.0 (X11; Linux x86_64) leech/0.1"
+
+/// The settings for a round of requests, whose files stand in `room` under their numbers.
+priv fn settings_for(list: Vec<Request>, room: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for k in 0..list.len() {
+        let x: view Request = list[k]
+        if k > 0 { out.push_str("next\n") }
+        out.push_str("url = ${quoted_for_curl(x.url)}\noutput = ${quoted_for_curl("$room/$k.body")}\ndump-header = ${quoted_for_curl("$room/$k.head")}\n")
+        out.push_str("silent\ngloboff\ncompressed\nproto = \"=http,https\"\nconnect-timeout = 10\nmax-time = 40\nmax-filesize = 60000000\n")
+        out.push_str("user-agent = ${quoted_for_curl(AGENT)}\n")
+        if x.cookies { out.push_str("cookie = ${quoted_for_curl("$room/cookies")}\ncookie-jar = ${quoted_for_curl("$room/cookies")}\n") }
+        // Behind these, so that nothing of an address can be taken for them.
+        out.push_str("write-out = \"$k %{http_code} %{exitcode} %{remote_ip} %{url_effective}\\n\"\n")
+        for (name, value) in x.heads { out.push_str("header = ${quoted_for_curl(if value == "" { "$name;" } else { "$name: $value" })}\n") }
+        if x.method == "HEAD" { out.push_str("head\n") }
+        else if x.method == "POST" || x.body.len() > 0 { out.push_str("data-binary = ${quoted_for_curl("@$room/$k.sent")}\n") }
+        if !(x.method is "GET" | "HEAD" | "POST") || (x.method == "GET" && x.body.len() > 0) { out.push_str("request = ${quoted_for_curl(x.method)}\n") }
+    }
+    out.to_str() ?? ""
+}
+
+/// Sends all of them side by side and waits for the answers, which stand in the same order.
+priv fn curl_round(list: Vec<Request>, room: str) -> Vec<Reply> needs { std.sys.Fs, leech.tune.Curl, std.sys.Stdio } {
+    let out: Vec<Reply> = [Reply { url: x.url.clone(), why: "no answer" } for x in list]
+    if list.len() == 0 { return out }
+    for k in 0..list.len() {
+        let _ = try std.sys.Fs.remove("$room/$k.body")
+        let _ = try std.sys.Fs.remove("$room/$k.head")
+        if list[k].method == "POST" || list[k].body.len() > 0 { let _ = try std.sys.Fs.write("$room/$k.sent", list[k].body.clone()) }
+    }
+    let _ = try std.sys.Fs.write("$room/ask", text_bytes_of(settings_for(list, room)))
+    if !leech.tune.curl(room) { for k in 0..out.len() { out[k].why = "`curl` is not there" }; return out }
+    let told: Option<str> = try std.sys.Fs.read_text("$room/said")
+    let said: str = told ?? ""
+    for line in said.split("\n") {
+        let w: Vec<str> = words_of(line)
+        if w.len() < 4 { continue }
+        let k: u64 = number_at(w, 0).to_u64()
+        if k >= out.len() { continue }
+        // Without an answer there is no address of a machine, and the words move up.
+        let far: bool = w.len() >= 5
+        out[k].status = number_at(w, 1).to_u32()
+        out[k].ip = if far { w[3].clone() } else { "" }
+        out[k].url = w[w.len() - 1].clone()
+        let code: u64 = number_at(w, 2).to_u64()
+        if code != 0 { out[k].status = 0; out[k].why = match code { 6 => "there is no such site", 7 => "nobody answers there", 28 => "it took too long", 35 | 60 => "it cannot be trusted", 63 => "it is too large", _ => "`curl` says $code" } }
+    }
+    for k in 0..out.len() {
+        if out[k].status == 0 { continue }
+        let heads: Option<Vec<u8>> = try std.sys.Fs.read("$room/$k.head")
+        if move heads is .Some(b) { out[k].heads = last_heads(lossy(b)) }
+        let body: Option<Vec<u8>> = try std.sys.Fs.read("$room/$k.body")
+        if move body is .Some(b) { out[k].data = move b }
+    }
+    out
+}
+
+/// An errand on its way: where it goes next, and what it has been through.
+priv struct Going {
+    url: Url = Url {}, method: str = "GET", body: Vec<u8> = [], heads: Vec<(str, str)> = [],
+    /// Whoever asked may reach this machine and its network: they are there themselves, or somebody typed the address.
+    home: bool = false,
+    /// The origin that is told: `null` once one site has sent it on to another.
+    from: str = "",
+    /// Another site had a hand in it, so the answer has to say that it may be read.
+    crossed: bool = false,
+    done: bool = false,
+}
+
+/// Do the cookies of that site go along? Only when a page asks its own site, or when someone goes there; not with a form of another site.
+/// So nothing gets to read, by an answer that is open to all, what only shows to who has logged in.
+priv fn takes_cookies(kind: str, method: str, to: str, from: str) -> bool { to == from || (kind == "go" && (from == "" || method is "GET" | "HEAD")) }
+
+/// Where an answer sends one on, and how.
+priv fn sent_on(mut g: Going, status: u32, heads: str, fragment: bool) -> bool {
+    if !(status is 301 | 302 | 303 | 307 | 308) { return false }
+    let to: str = header_in(heads, "location")
+    if to == "" { return false }
+    let .Some(u) = read_url(to, .Some(g.url.clone())) else { return false }
+    if fragment && u.hash == "" { u.hash = g.url.hash.clone() }
+    if (status == 303 && !(g.method is "GET" | "HEAD")) || (status is 301 | 302 && g.method == "POST") {
+        g.method = "GET"
+        g.body = []
+        g.heads = [(name.clone(), value.clone()) for (name, value) in g.heads if !name.starts_with("content-")]
+    }
+    let (was, now): (str, str) = (g.url.origin(), u.origin())
+    if was != now {
+        g.heads = [(name.clone(), value.clone()) for (name, value) in g.heads if name != "authorization"]
+        if g.from != "" && g.from != was { g.from = "null" }
+    }
+    // Who is sent on by a site from elsewhere is no longer at home.
+    if !is_close(g.url.host) { g.home = false }
+    g.url = u
+    true
+}
+
+/// Answers a round of errands. Every step on the way is looked at by itself, so `curl` never follows by its own. `lost` gets a line for what did not come, with the reason.
+priv fn fetch_errands(list: Vec<Errand>, room: str, mut lost: Vec<str>) -> Vec<Reply> needs { std.sys.Fs, leech.tune.Curl, std.sys.Stdio } {
+    let out: Vec<Reply> = [Reply { url: x.url.clone() } for x in list]
+    let ways: Vec<Going> = []
+    for k in 0..list.len() {
+        let x: view Errand = list[k]
+        let g: Going = Going { method: if x.method is "post" { "POST" } else if x.kind == "go" { "GET" } else { x.method.clone() }, body: x.body.clone(), heads: heads_out(x), from: x.from.clone(), home: is_from_close(x.from) || (x.kind == "go" && x.from == "") }
+        let to: Option<Url> = read_url(x.url, .None)
+        if move to is .Some(u) { g.url = u } else { out[k].why = "that is no address"; g.done = true }
+        ways.push(g)
+    }
+    for _ in 0..11 {
+        // What may go out, and what another site has to be asked first.
+        let questions: Vec<Request> = []
+        let of: Vec<u64> = []
+        for k in 0..list.len() {
+            if ways[k].done { continue }
+            let g: view Going = ways[k]
+            let why: str = if g.url.scheme == "file" { "pages do not get to read files" } else if !(g.url.scheme is "http" | "https") { "only http and https are fetched" } else if is_close(g.url.host) && !g.home { "a page from elsewhere gets nothing from this machine or its network" } else { "" }
+            if why != "" { out[k].why = why; ways[k].done = true; continue }
+            if list[k].kind != "fetch" || (g.url.origin() == g.from && !g.crossed) { continue }
+            let asked: Option<Vec<str>> = must_ask(g.method, g.heads)
+            if move asked is .Some(names) {
+                let heads: Vec<(str, str)> = [("origin", g.from.clone()), ("access-control-request-method", g.method.clone())]
+                if names.len() > 0 { heads.push(("access-control-request-headers", std.text.join(names, ","))) }
+                questions.push(Request { url: g.url.text(), method: "OPTIONS", heads })
+                of.push(k)
+            }
+            ways[k].crossed = true
+        }
+        let said: Vec<Reply> = curl_round(questions, room)
+        for i in 0..said.len() {
+            let k: u64 = of[i]
+            let fine: bool = said[i].status >= 200 && said[i].status < 300 && is_let_out(said[i].heads, ways[k].from, ways[k].method, must_ask(ways[k].method, ways[k].heads) ?? [])
+            if !fine { out[k].why = "that site does not allow it for ${list[k].from}"; ways[k].done = true }
+        }
+        let asks: Vec<Request> = []
+        of = []
+        for k in 0..list.len() {
+            if ways[k].done { continue }
+            let g: view Going = ways[k]
+            let heads: Vec<(str, str)> = g.heads.clone()
+            if g.from != "" && (g.crossed || !(g.method is "GET" | "HEAD")) { heads.push(("origin", g.from.clone())) }
+            asks.push(Request { url: g.url.text(), method: g.method.clone(), heads, body: g.body.clone(), cookies: takes_cookies(list[k].kind, g.method, g.url.origin(), g.from) })
+            of.push(k)
+        }
+        if asks.len() == 0 { break }
+        let came: Vec<Reply> = curl_round(asks, room)
+        for i in 0..of.len() {
+            let k: u64 = of[i]
+            // A name can lead home as well. By then it was asked, but nobody gets to see the answer.
+            if came[i].status != 0 && came[i].ip != "" && is_close(came[i].ip) && !ways[k].home { out[k].why = "a page from elsewhere gets nothing from this machine or its network"; ways[k].done = true; continue }
+            if came[i].status != 0 && ways[k].crossed && !is_let(came[i].heads, ways[k].from) { out[k].why = "that site does not allow it for ${list[k].from}"; ways[k].done = true; continue }
+            if sent_on(mut ways[k], came[i].status, came[i].heads, list[k].kind == "go") { out[k].why = "it was sent on more than ten times"; continue }
+            ways[k].done = true
+            out[k] = std.mem.replace(mut came[i], Reply {})
+            let end: Url = ways[k].url.clone()
+            if list[k].kind != "go" { end.hash = "" }
+            out[k].url = end.text()
+        }
+    }
+    for k in 0..out.len() { if out[k].status == 0 { lost.push("${list[k].method} ${list[k].url}: ${out[k].why}") } }
+    out
+}
+
+/// With the network at hand a page that could read files could also send them away. So files are only for a page that is one itself, never for one from the
+/// web or a frame in it, and only to use: no script gets to read what is in them. All else goes to `fetch_errands`, which wants http.
+priv fn may_open_file(top: str, x: Errand) -> bool { x.url.starts_with("file:") && top.starts_with("file:") && x.from == "null" && !(x.kind is "fetch" | "frame") }
+
+/// Is a page of this origin itself from this machine or its network?
+priv fn is_from_close(origin: str) -> bool { match read_url(origin, .None) { .Some(u) => u.scheme is "http" | "https" && is_close(u.host), .None => false } }
