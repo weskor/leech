@@ -199,21 +199,72 @@ priv fn unescape_ident(s: str) -> str {
     out
 }
 
+priv fn is_hex(c: u8) -> bool { c >= '0' && c <= '9' || (c | 32) >= 'a' && (c | 32) <= 'f' }
+
 priv fn hex_of(c: u8) -> u32 { if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 16 } }
 
 /// The index just past the bracket that closes the one at `from`.
 priv fn past_close(b: [u8], from: u64) -> u64 {
     let depth: u64 = 0
+    // What closes each bracket around the innermost, which `want` closes. Another kind of bracket closes nothing.
+    let outer: Vec<u8> = []
+    let want: u8 = 0
     let i: u64 = from
     while i < b.len {
         let c: u8 = b[i]
+        // Most of what is there means nothing here.
+        if c > ']' && c < '{' || c > ')' && c < '[' || c == ' ' { i += 1; continue }
         if c == '\\' { i += 2; continue }
-        if c == '"' || c == '\'' { i += 1; while i < b.len && b[i] != c { if b[i] == '\\' { i += 1 }; i += 1 } }
-        else if c == '(' || c == '[' || c == '{' { depth += 1 }
-        else if c == ')' || c == ']' || c == '}' { if depth <= 1 { return i + 1 }; depth -= 1 }
+        if c == '"' || c == '\'' { i = past_text(b, i); continue }
+        if c == '(' && opens_url(b, i) { i = past_url(b, i); if depth == 0 { return i }; continue }
+        if c == '(' || c == '[' || c == '{' { if depth > 0 { outer.push(want) }; depth += 1; want = if c == '(' { ')' } else if c == '[' { ']' } else { '}' } }
+        else if c == ')' || c == ']' || c == '}' {
+            if depth == 0 || c == want { if depth <= 1 { return i + 1 }; depth -= 1; want = outer.pop() ?? 0 }
+        }
         i += 1
     }
     b.len
+}
+
+/// Whether the bracket at `i` is that of a `url()` without quotes, in which nothing means anything until it closes.
+priv fn opens_url(b: [u8], i: u64) -> bool {
+    if i < 3 || (b[i - 3] | 32) != 'u' || (b[i - 2] | 32) != 'r' || (b[i - 1] | 32) != 'l' || (i > 3 && is_word(b[i - 4])) { return false }
+    let k: u64 = i + 1
+    while k < b.len && is_space(b[k]) { k += 1 }
+    k >= b.len || !(b[k] is '"' | '\'')
+}
+
+priv fn past_url(b: [u8], open: u64) -> u64 {
+    let i: u64 = open + 1
+    while i < b.len && b[i] != ')' { i += if b[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, b.len)
+}
+
+/// Whether a `url()` without quotes has a quote, a bracket or a space in it, which makes it none.
+priv fn has_bad_url(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] == '"' || b[i] == '\'' { i = past_text(b, i); continue }
+        if b[i] != '(' || !opens_url(b, i) { i += 1; continue }
+        let end: u64 = past_url(b, i)
+        let k: u64 = i + 1
+        while k < end && is_space(b[k]) { k += 1 }
+        while k < end && b[k] != ')' {
+            if b[k] is '"' | '\'' | '(' { return true }
+            if is_space(b[k]) { while k < end && is_space(b[k]) { k += 1 }; if k < end && b[k] != ')' { return true }; continue }
+            k += if b[k] == '\\' { 2 } else { 1 }
+        }
+        i = end
+    }
+    false
+}
+
+/// The index just past the piece of text in quotes that starts at `from`. It ends with its line at the latest.
+priv fn past_text(b: [u8], from: u64) -> u64 {
+    let i: u64 = from + 1
+    while i < b.len && b[i] != b[from] { if b[i] == '\n' { return i }; i += if b[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, b.len)
 }
 
 /// Where the contents of a bracket end, given the index past its close. An unclosed bracket runs
@@ -327,12 +378,12 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
             // An attribute without a space of its own is all there is.
             if inner.starts_with("*|") { inner = inner[2..inner.len()].clone() } else if inner.starts_with("|") { inner = inner[1..inner.len()].clone() }
             let at: u64 = std.bytes.find_byte(inner, 0, inner.len(), '=')
-            if at >= inner.len() { if ident_end(inner, 0) != inner.len() || inner == "" { return .None }; push_attr(mut cur, lower(unescape_ident(inner)), 0, "", false) }
+            if at >= inner.len() { if ident_end(inner, 0) != inner.len() || !starts_name(inner) { return .None }; push_attr(mut cur, lower(unescape_ident(inner)), 0, "", false) }
             else {
                 let op: u8 = if at > 0 && inner.byte(at - 1) is '~' | '|' | '^' | '$' | '*' { inner.byte(at - 1) } else { '=' }
                 let name: str = inner[0..(if op == '=' { at } else { at - 1 })].trim().clone()
                 let words: Vec<str> = split_top(inner[at + 1..inner.len()].trim(), ' ')
-                if name == "" || ident_end(name, 0) != name.len() || words.len() == 0 || words.len() > 2 { return .None }
+                if !starts_name(name) || ident_end(name, 0) != name.len() || words.len() == 0 || words.len() > 2 { return .None }
                 let flag: str = if words.len() == 2 { lower(words[1]) } else { "" }
                 if !(flag is "" | "i" | "s") || (!is_quoted(words[0]) && (ident_end(words[0], 0) != words[0].len() || !starts_name(words[0]))) { return .None }
                 name = lower(unescape_ident(name))
@@ -443,7 +494,7 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
             spec += 1000
             if name == "root" { cur.push(.Root) }
             else if name == "scope" { cur.push(.Scope) }
-            else if name == "lang" { cur.push(.Lang([lower(bare(x)) for x in split_top(arg, ',')])) }
+            else if name == "lang" && arg != "" { cur.push(.Lang([lower(bare(x)) for x in split_top(arg, ',')])) }
             else if name == "dir" { cur.push(.State(if arg == "rtl" { .Back } else { .Forth })) }
             else if name == "defined" { cur.push(.State(.Defined)) }
             else if name == "required" { cur.push(.State(.Required)) }
@@ -627,13 +678,30 @@ priv fn read_css(mut sh: Sheet, given: Vec<Given>, text: str, first_line: u32, b
     let b: [u8] = text
     let starts: Vec<u64> = [0]
     let i: u64 = 0
+    let quote: u8 = 0
     while i < b.len {
-        if b[i] == '/' && i + 1 < b.len && b[i + 1] == '*' {
+        // Most is taken over as it is.
+        let from: u64 = i
+        while i < b.len && (b[i] > '/' && b[i] != '\\' || b[i] == ' ' || b[i] > '\'' && b[i] < '/') { i += 1 }
+        if i > from { clean.push_bytes(b[from..i]); continue }
+        if quote == 0 && b[i] == '/' && i + 1 < b.len && b[i + 1] == '*' {
             while i < b.len && !(b[i] == '*' && i + 1 < b.len && b[i + 1] == '/') { clean.push_byte(if b[i] == '\n' { '\n' } else { ' ' }); if b[i] == '\n' { starts.push(clean.len()) }; i += 1 }
             clean.push_str("  ")
             i += 2
             continue
         }
+        // Nothing starts in a piece of text, which ends with the line at the latest.
+        if b[i] == '\\' { if i + 1 < b.len && !(b[i + 1] is '\n' | '\r' | 12) {
+            clean.push_byte(b[i])
+            let end: u64 = i + 2
+            if is_hex(b[i + 1]) { while end < b.len && end < i + 7 && is_hex(b[end]) { end += 1 } }
+            clean.push_bytes(b[i + 1..end])
+            i = end
+            // The end of a line right after a number belongs to that, so it does not end a text.
+            if quote != 0 && i < b.len && is_hex(b[i - 1]) && b[i] is '\n' | '\r' | 12 { i += if b[i] == '\r' && i + 1 < b.len && b[i + 1] == '\n' { 2 } else { 1 }; clean.push_byte(' '); starts.push(clean.len()) }
+            continue
+        } }
+        else if quote == 0 && b[i] is '"' | '\'' { quote = b[i] } else if b[i] == quote || b[i] is '\n' | '\r' | 12 && !(i > 0 && b[i - 1] == '\\') { quote = 0 }
         // The line ends of Windows count as one.
         if b[i] == '\r' && i + 1 < b.len && b[i + 1] == '\n' { i += 1; continue }
         clean.push_byte(if b[i] == '\r' || b[i] == 12 { '\n' } else { b[i] })
@@ -684,6 +752,12 @@ priv fn layer_at(sh: Sheet, name: str) -> u32 { for i in 0..sh.layers.len() { if
 
 priv fn note(mut sh: Sheet, line: u32, text: str) { sh.problems.push(Problem { kind: "css", node: NO_NODE, line, text: text.clone() }) }
 
+priv fn stands_there(b: [u8], i: u64, what: [u8]) -> bool {
+    if i + what.len > b.len { return false }
+    for k in 0..what.len { if b[i + k] != what[k] { return false } }
+    true
+}
+
 priv fn read_block(mut sh: Sheet, given: Vec<Given>, src: str, from: u64, to: u64, at: Place, lines: Lines, vw: f64, vh: f64, depth: u64) {
     if depth > MAX_DEPTH { note(mut sh, line_at(lines, from), "rules nested more than $MAX_DEPTH deep are left out"); return }
     let b: [u8] = src
@@ -691,19 +765,26 @@ priv fn read_block(mut sh: Sheet, given: Vec<Given>, src: str, from: u64, to: u6
     let i: u64 = from
     // `@import` only counts before all else.
     let early: bool = depth == 0
+    let top: bool = at.parent == ""
     while i < to {
-        while i < to && (is_space(b[i]) || b[i] == ';' || b[i] == '}') { i += 1 }
+        while i < to && (is_space(b[i]) || !top && (b[i] == ';' || b[i] == '}')) { i += 1 }
+        // Between the rules of a sheet the marks of a comment in HTML are nothing.
+        if depth == 0 && stands_there(b, i, "<!--") { i += 4; continue }
+        if depth == 0 && stands_there(b, i, "-->") { i += 3; continue }
         if i >= to { break }
         let start: u64 = i
-        // The prelude runs to a `{` or `;` outside brackets.
-        while i < to && b[i] != '{' && b[i] != ';' && b[i] != '}' {
+        // The prelude runs to a `{` or `;` outside brackets. Outside of the rules for elements a `;` ends only what starts with an `@`: with
+        // any other rule it belongs to the selector, which is wrong by it.
+        let rule: bool = top && !(b[i] == '@' && i + 1 < to && starts_name(b[i + 1..to]) && ident_end(b, i + 1) > i + 1)
+        while i < to && b[i] != '{' && (rule || b[i] != ';' && (top || b[i] != '}')) {
             if b[i] == '(' || b[i] == '[' { i = past_close(b, i) }
             else if b[i] == '\\' { i += 2 }
-            else if b[i] == '"' || b[i] == '\'' { let q: u8 = b[i]; i += 1; while i < to && b[i] != q { if b[i] == '\\' { i += 1 }; i += 1 }; i += 1 }
+            else if b[i] == '"' || b[i] == '\'' { i = past_text(b, i) }
             else { i += 1 }
         }
         i = std.num.min(i, to)
         let head: str = src[start..i].trim().clone()
+        if head.starts_with("@") { let e: u64 = ident_end(head, 1); let name: str = lower(head[0..e]); if name != head[0..e] { head = "$name${head[e..]}" } }
         let line: u32 = line_at(lines, start)
         if i >= to || b[i] != '{' {
             if head.starts_with("@layer") {
@@ -865,6 +946,7 @@ priv fn read_decl(mut out: Vec<Decl>, s: str, line: u32) -> bool {
     if at >= s.len() || at == 0 { return false }
     let name: str = s[0..at].trim().clone()
     let value: str = s[at + 1..s.len()].trim().clone()
+    if value.contains("(") && has_bad_url(value) { return false }
     let mark: u64 = value.len()
     for k in 0..value.len() { if value.byte(k) == '!' { mark = k } }
     let important: bool = mark < value.len() && lower(value[mark + 1..value.len()].trim()) == "important"
@@ -906,6 +988,7 @@ priv fn parted(s: str) -> str {
             while i < b.len && b[i] != c { i += if b[i] == '\\' { 2 } else { 1 } }
             close = true
         }
+        if c == '(' && i >= 3 && (b[i - 3] | 32) == 'u' && (b[i - 2] | 32) == 'r' && (b[i - 1] | 32) == 'l' && (i < 4 || !is_word(b[i - 4])) && s[i - 3..i] != "url" { out.push(s[done..i - 3]); out.push("url"); done = i }
         if c == '(' && i >= 3 && (b[i - 3] | 32) == 'u' && (b[i - 2] | 32) == 'r' && (b[i - 1] | 32) == 'l' && !starts_quoted(b, i + 1) { i = std.num.max(past_close(b, i), i + 1) - 1; close = true }
         i += 1
         if close && i < b.len && (is_word(b[i]) || b[i] is '#' | '.' | '"' | '\'') && b[i] != '-' { out.push(s[done..i]); out.push(" "); done = i }

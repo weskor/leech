@@ -42,6 +42,7 @@ Done:
   letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
   the default language. `letter-spacing` turns off `liga`, `clig` and `calt`, as in Chromium, and does not pull joined letters
   apart. The work is counted, and past the limit the rest is left as it is, with a report.
+  On a live page a plan keeps what was shaped by it (`Plan.done`, at most 10,000 letters), by the characters, their groups and `split`; what the shaping newly goes by has to go in `asked_as`, and what is asked of a glyph afterwards in `Cast`.
 - `feature.blood`: `font-feature-settings`, `font-variant-*` with the names of `@font-feature-values`, and `font-kerning`, turned into one text of wishes; every font keeps a plan per script,
   direction and wish. Small capitals and raised letters come from the font or not at all, with a report.
 - `place.blood`: where glyphs go, from GPOS, the old `kern` table, or by the size of the accents where a font has neither. One
@@ -98,7 +99,7 @@ Done:
 - `renew.blood`: on a live page styles stay from one layout to the next. The new `Dom` is held against the old one, element by element (`compare_pages`, by the numbers of the `Knot`s): what the element is itself, and what rules can see of what
   is around it (`Facts`). An element that changed is styled again by itself, and all in it and behind it only when a part of a selector before the last says something else of it. What an element hands down has a number (`Kept.look`); its kids are
   styled again when that is another one, and what is in a container when its size is (`Holder.mark`). Another window or other sheets, a change of `<html>`, or `@scope` anywhere on the page: all is styled again. With shadows an element is held against itself in the tree as it is shown and as it is written, and a host from inside its shadow too; a new shadow with a sheet still has everything styled again (`Reading.serves`). What a style newly comes to depend on has to go in
-  `kept_for` as well. The test in `renew_tests.blood` holds changed pages against new ones: sweep it with `--seeds` after any change in the cascade. On the front page of Tailwind a change now takes 35 ms (77 before), of which 15 styles are made again in place of some 2,600.
+  `kept_for` as well. For an `<img>` in a `<picture>` and for `dir=auto` `alike_itself` compares what comes of them (`same_sources`, `reads_back`). The test in `renew_tests.blood` holds changed pages against new ones: sweep it with `--seeds` after any change in the cascade. On the front page of Tailwind a change now takes 35 ms (77 before), of which 15 styles are made again in place of some 2,600.
 - `mend.blood`: when sheets changed, only the texts that are new are read (`Reading.mends`, `mend`), put in their place among the rules, and what became of the old ones is handed on (`Turned`, `what_became`), so that styles of elements that no changed rule is for stay (`renewed`). `Reading.parts` has what every text gave (`Read`), `Page.came` the names of linked files that came. All is read again with
   `@property`, `@font-face`, `@counter-style`, `@position-try`, `@font-feature-values`, `@scope` or `if()` in what changed, another order of layers, or other `@keyframes` of the same name. What a rule newly brings with it beside its declarations has to go in `Read` or be refused in `goes_in`. When less than a quarter of more than 200 elements would stay, all is styled afresh; when 40% of a page of more
   than 400 changed, the old layout is let go before the new one is made. `Cascade.drop_twins` takes out twins nobody goes by any more. After changes sweep "styles that were kept".
@@ -107,6 +108,7 @@ Done:
   `blood test --seeds 0:5000 --engine native --release -k "that takes over"`.
   A new field of `Frame` that holds the number of a frame has to go through `later` in `move_over`, one that holds the number of a style through `drop_styles`. What a frame remembers and goes by what is around it (floats, the height of the parent, `Frame.tall`) has to be refused in `stays_out`
   or `fits_here`, or forgotten in `part_from`, `told_height` or `inner_spans`. What a layout newly takes from the `Dom` beside its nodes (as `Dom.parts`) is compared in `alike_itself`.
+  An inline element that is torn by blocks goes along with the box that holds its pieces, never by itself; `Flow.unjoined` has the size its first piece had before `join_torn`.
   `Frame.shoved`: its own lines were moved by scrolling. `Frame.lent`: the first letter or the first line of a box further out is in it; `wants_first` keeps out what could come to hold one. `Page.before` holds places only while the styles stay in the layout (`save_before`).
   Three seconds of saved sites with their scripts, in thousand million instructions, on 25 December 2026 before all of this and on 26 December with it: GitHub 69 and 33, Nuxt 131 and 35, Chakra 232 and 44, Linear 111 and 50, npr 152 and 96. The rest is mostly their scripts.
   Million instructions for a change, on 25 December 2026, before `::first-line` was merged, without taking over and with it: a text on the front page of Tailwind 326 and 88, GitHub 683 and 283, Nuxt 452 and 130, 2,000 rows 1,668 and 105, a grid 470 and 54.
@@ -302,6 +304,11 @@ Done:
 - `field-sizing: content` makes a text field a control as wide as its text and a `<textarea>` a box with text in it. A `<select>` keeps the height it has otherwise, a few pixels more than Chromium's.
 - `control.blood`: what form controls show, how wide they are and their native look as Chromium's on Linux: text fields, buttons, lists, sliders, progress
   bars, meters, file and colour fields. Fields for dates are in `moment.blood`. A `<legend>` is placed by `place_legend` in `layout.blood`.
+  A border or background from the page takes the look of its own from a control (`Style.dressed`), but not with `revert`. `accent-color` goes to what draws ticks, bars and knobs.
+- `gauge.blood`: the pieces of sliders, progress bars and meters that the page dresses itself (`::-webkit-slider-thumb`, `::-webkit-slider-runnable-track`, `::-webkit-progress-bar` ..). Their styles are worked out when they are needed (`piece_style`) and are not kept in frames. The track says how high the slider is (`slider_height`), and the knob starts at the top of
+  the track. A knob is dressed only when both it and the slider have `appearance: none`. Transforms, opacity, filters, clips and masks on pieces are reported. Without a report: a disabled slider still shows its track, and pulling at one reckons with a knob of 16 pixels.
+- What a layout reports about an element goes through `say_of`, so that it is said again when the element is taken over; a report may not depend on a value that moves. `Room.probe` (`Probe`) says whether a cell is only measured first, and is in `key_of`. `::details-content` has a frame without a node (`add_rest`): what it would pass down is reported and not done, and it does not move.
+  In a table with shared borders `hidden` wins, then the widest, then the style (`SHARED_LOOKS`), then the first; at a corner the wider one goes on (`join_corners`).
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
   transform moves it.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
@@ -354,7 +361,7 @@ Done:
 - `url.blood`: addresses by the steps of the URL standard, and what one part of them becomes when it is set (`Url.with`). Names of hosts in other letters become `xn--`; which characters a name may have goes by the tables of `js/letters_data.blood`, not by a table for names.
 - `dom/52-sheets.js`: the rules of sheets as scripts see and change them. A sheet brought in by `@import` has `[HEARS]`: its rule and its name. Once changed, it is written into the page itself, and so are those after it. A rule keeps its text until somebody asks what is in it. The declarations of one hang on an element that is nowhere (`cssrule`, or `cssface` where any name goes). What was changed is written to the tree before the next layout (`writeSheets`).
 - `dom/56-highlights.js`, `live_glow.blood`: `CSS.highlights`. `glowNow` says right before a page is drawn what glows (`Live.glowing`, one per window), painted as what is picked is.
-- What a page may never use is made at the first look: `lazily(load, 'Names')` hangs the names on the window (`n.pair` with a fifth argument: a name of the real window, not listed), and `// later: NAMES` puts the body in `dom_late.blood`, which is no text in the heap before its first call (`n.latent`).
+- What a page may never use is made at the first look: `lazily(load, 'Names')` hangs the names on the window (`n.pair` with a fifth argument: a name of the real window, not listed), and `// later: NAMES` puts the body in `dom_late.blood`, packed by `leech-js late`, which `app_latent` unpacks at its first call (`n.latent`).
   `sh bench/dom.sh` writes that file too, and needs a `dom_code.blood` that can be read: after a conflict take one side whole, then run it.
   `bench/dom.pl` stops when such a part uses a name of the shared scope that is not in its list.
 - What the scripts of `dom/` need not do when nobody would notice, asked of the `Doc` for all windows at once: `n.heard(type)`, whether anyone ever listened to such an event or wrote it as an attribute (`isHeard`; what adds a listener has to call `toHear`), `n.based()`, whether there ever was a `<base>`, `n.shades()`. An `IntersectionObserver`
@@ -401,6 +408,8 @@ Done:
 - `live_wasm.blood`, `dom/79-wasm.js`: `WebAssembly` for scripts. The bytes of a memory a script has in hand are swapped (`swap_bytes`): the machine works on its own, scripts on those in the `ArrayBuffer`, which is empty once the memory has grown (`take_back`) and cannot be handed on (`Heap.tied`).
   A struct or array is an empty frozen object for scripts (`object_of`; `faces` and `backs`). Marks go to and fro between the heap of scripts and that of modules (`mark_more_wasm`, `Thing.far`, `Pool.seen`), so circles through both go. What Blood code has in hand while a script can run goes in `Wasm.hands`. Every window has its own hook (`hook_of`), and the tag of
   what scripts throw is one for all. `wasm:js-string` runs in Blood (`text_step`), its constants are globals. Not there: JSPI, `type()`, buffers of memories that change size, the prototype of another window for `new.target`.
+- `js/order.blood`: `arrange(mut list) { (a, b) => .. }` sorts a list in place, and leaves alike things as they stood. Use it in place of `sort_by`, which takes some 15 KB of program for every call.
+- `Heap.lately` remembers the last 1,024 properties that were looked for in a shape. `may_ask` in `style.blood` says at one look whether a value may hold a function or a word such as `inherit`: a new word that `made_ready` or `is_lonely` looks for has to get past it.
 - In `quick` a step ending in `Top` has its first value on the stack and its second in a place or a constant. `255 & x` is written as `x & 255` (`Maker.binary`), for `&`, `|`, `^` and `*`. A function of Blood has its number in `Thing.len`, by which `quick` knows `charCodeAt`. The hash of the class names of MUI, 45% of all steps on its front page, took 28% fewer instructions that way.
 - `js/coded.blood`: base64 and hex, `Math.sumPrecise`, and what `using` ends. A list of statements with a `using` in it stands in a `try` of its own (`using_open`); `DisposableStack` and the methods of iterators are JavaScript, in `ITERATORS` in `lib_list.blood`, read at every start (some 0.1 ms).
 - `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
@@ -615,9 +624,9 @@ nowhere. Kept out: `roundRect` with a size below 0, after which it goes on from 
 
 Of wide lines: 4,000 random strokes in SVGs, up to 50 wide and a third with dashes: 44 have more than 20 pixels off by over a quarter of the scale, 7 more than 100 (201 and 87 with the strokes of the `svg` package). Those looked at were dashes.
 
-Of the C interface, on this desktop: the shared library is 7.4 MB, the scripts of a live page included, and needs only libc and libm. A page drawn from C came out
-byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (8.1 MB, 3.0 MB
-gzipped, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
+Of the C interface, on this desktop: the shared library is 11.2 MB (26 December 2026), the scripts of a live page included, and needs only libc and libm. A page drawn from C came out
+byte for byte as from the command line, and so did the ten bench pages from WebAssembly in Node (12.5 MB, 4.8 MB
+gzipped on 26 December 2026, no imports; fonts, page and picture took 0.13 s with Node's start). Reloading, resizing and reopening hundreds of times
 kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part of `check.sh`.
 A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 10 ms and 24 MB natively, reading the fonts included. In Node loading a page takes some 60 ms, as V8 makes its code meanwhile.
 Every kind of box tried reaches the 512 levels of a page in WebAssembly, with its 1 MB of stack. V8 also counts calls: nested tables need about 800 KB of its stack.
@@ -627,6 +636,10 @@ Large pages take some 7 KB per element: one of 20,000, half of its rows with a s
 
 `sh bench/release.sh [OUT]` builds the program by what it does most: a build that counts goes over the pages here first, and over `bench/train.html`, which does with scripts what sites do. On four saved sites with their
 scripts it took 5 to 7% fewer instructions than the plain build and was 1.4% smaller (26 December 2026). `check.sh` does not build it, and the tests were not run with it.
+
+The plain program is 11.2 MB (26 December 2026): 8.6 MB of steps, 2.0 MB of tables and scripts, and 0.6 MB of places for traps, which no option leaves out. With `blood build --opt s` it is 10.0 MB and takes 3 to 5% more instructions on four saved sites
+with their scripts, 3 to 35% more on three still pages; with `--opt 2` 10.9 MB and about 1% more on the sites.
+`sh bench/still.sh OUT` builds the C library without scripts, from `cabi/abi.blood` only: 6.5 MB, 5.7 MB with `--opt s`, and as WebAssembly 7.4 MB (2.7 MB gzipped). Three bench pages came out of it with the same pixels.
 
 `bench/pages` holds ten self-contained Tailwind 4.3.5 pages and `bench/chromium` how headless Chromium
 drew them with the fonts in `bench/fonts`. `bench/tailwind/gen.py` makes the pages.
@@ -642,7 +655,7 @@ page of your own as well: the ten pages no longer find much.
 
 leech on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.12%, 05 0.08%, 06 0.39%,
 07 0.07%, 08 0.09%, 09 0.07%, 10 0.06%. On a desktop with a Ryzen 7 9800X3D: 19 to 33 ms for a whole run including the
-PNG, 15 to 25 MB. The binary is 5.2 MB. What is left on 06 is a Japanese word no bench font has, and
+PNG, 15 to 25 MB. The binary was 5.2 MB then. What is left on 06 is a Japanese word no bench font has, and
 an italic that the machine behind the references had and `bench/fonts` lacks.
 
 Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,

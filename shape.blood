@@ -92,6 +92,65 @@ priv struct Plan {
     priv kerns: bool = false,
     /// The font has forms for letters that are joined.
     priv forms: bool = false,
+    /// What was shaped by it on a live page, for the next layout.
+    priv done: Shapes = Shapes {},
+}
+
+/// Texts that were shaped, so that a layout after a change does not have to do that again: where each is by a number made of its letters, those letters, and what became of them.
+priv struct Shapes { priv at: Map<u64, [u32; 4]> = Map.new(), priv asked: Vec<u32> = [], priv cast: Vec<Cast> = [] }
+
+/// What is left of a `Letter` once it is a glyph in its place. `step` counts from the start of the text.
+@derive(Copy)
+priv struct Cast { priv step: u32, priv glyph: u32, priv c: u32, priv last: u32, priv w: f32, priv dx: f32, priv dy: f32, priv marks: u32 }
+
+/// How many letters of one plan are kept, which is 36 bytes each, and how long a text may be.
+priv const MOST_CAST: u64 = 10_000
+priv const LONGEST_CAST: u64 = 2_048
+
+/// What a letter is before it is shaped, in one number: the character, the groups but for the first, which all are in, and `split`.
+priv fn asked_as(x: Letter) -> u32 { x.c | ((x.mask >> 1) << 21) | (if x.split { 0x8000_0000u32 } else { 0u32 }) }
+
+/// A number for a text; two that differ hardly ever have the same.
+priv fn cast_key(run: Vec<Letter>) -> u64 {
+    let h: u64 = run.len()
+    for x in run { h = (h ^ asked_as(x).to_u64()).wrapping_mul(0x9E37_79B9_7F4A_7C15); h = h ^ (h >> 29) }
+    h
+}
+
+/// Puts what became of the same text before in the place of `run`. Its letters keep the steps they came with.
+@inline(never)
+priv fn cast_again(s: Shapes, key: u64, mut run: Vec<Letter>) -> bool {
+    let .Some(at) = s.at.get_cloned(key) else { return false }
+    let (from, n, to, many): (u64, u64, u64, u64) = (at[0].to_u64(), at[1].to_u64(), at[2].to_u64(), at[3].to_u64())
+    if n != run.len() { return false }
+    for i in 0..n { if s.asked[from + i] != asked_as(run[i]) { return false } }
+    let had: Vec<Letter> = std.mem.take(mut run)
+    run.reserve(many)
+    for i in to..to + many {
+        let x: Cast = s.cast[i]
+        let own: Letter = had[x.step.to_u64()]
+        run.push(Letter { step: own.step, glyph: x.glyph.to_u64(), c: x.c, last: x.last, kind: if x.c == own.c { own.kind } else { kind_of(x.c) }, split: (x.marks & 1) != 0, mask: own.mask, hidden: (x.marks & 2) != 0, whole: (x.marks & 4) != 0, many: (x.marks & 8) != 0, comp: x.marks >> 4, w: x.w.to_f64(), dx: x.dx.to_f64(), dy: x.dy.to_f64() })
+    }
+    true
+}
+
+/// Keeps what became of a text. `asked` are its letters as they came, with the first at step `first`.
+@inline(never)
+priv fn keep_cast(mut s: Shapes, key: u64, asked: Vec<u32>, steps: Vec<u32>, run: Vec<Letter>) {
+    if s.asked.len() + asked.len() > MOST_CAST || s.cast.len() + run.len() > MOST_CAST * 2 { s = Shapes {} }
+    let (from, to): (u64, u64) = (s.asked.len(), s.cast.len())
+    let k: u64 = 0
+    for x in run {
+        // They come in the order of the text, but for some that were moved.
+        if k >= steps.len() || steps[k] != x.step { k = steps.binary_search(x.step) ?? steps.len(); if k == steps.len() { s.cast.truncate(to); return } }
+        let one: Cast = Cast { step: k.to_u32(), glyph: x.glyph.to_u32(), c: x.c, last: x.last, w: x.w.to_f32(), dx: x.dx.to_f32(), dy: x.dy.to_f32(), marks: (if x.split { 1u32 } else { 0 }) | (if x.hidden { 2u32 } else { 0 }) | (if x.whole { 4u32 } else { 0 }) | (if x.many { 8u32 } else { 0 }) | (x.comp << 4) }
+        // Only when nothing is lost by it.
+        if one.w.to_f64() != x.w || one.dx.to_f64() != x.dx || one.dy.to_f64() != x.dy || x.kind != kind_of(x.c) { s.cast.truncate(to); return }
+        s.cast.push(one)
+        k += 1
+    }
+    for v in asked { s.asked.push(v) }
+    let _ = s.at.insert(key, [from.to_u32(), asked.len().to_u32(), to.to_u32(), run.len().to_u32()])
 }
 
 /// A row of glyphs being worked on.
@@ -256,7 +315,7 @@ priv struct Wanted { priv x: u32, priv mask: u32, priv loose: bool, priv pick: u
 priv fn plan_lookups(f: Font, t: u64, places: bool, list: Vec<Wanted>, mut left: u64) -> Vec<Lookup> {
     let out: Vec<Lookup> = []
     let order: Vec<Wanted> = list.clone()
-    order.sort_by { (a: Wanted, b: Wanted) -> Ordering => a.x.cmp(b.x) }
+    leech.js.arrange(mut order) { (a: Wanted, b: Wanted) -> Ordering => a.x.cmp(b.x) }
     let last: u32 = 0xFFFF_FFFF
     for one in order.view_of() {
         if one.x == last { let n: u64 = out.len(); out[n - 1].mask |= one.mask; out[n - 1].loose = out[n - 1].loose && one.loose; out[n - 1].pick = if one.pick > out[n - 1].pick { one.pick } else { out[n - 1].pick }; continue }

@@ -259,7 +259,9 @@ priv struct Edges { priv t: f64, priv r: f64, priv b: f64, priv l: f64, priv mt:
 
 /// Limits on a height, for the border box, and the width percentages in margins and padding refer to.
 @derive(Copy)
-priv struct Room { priv cb: f64, priv lo: f64 = 0.0, priv hi: f64 = HUGE, priv grows: bool = false, priv vague: bool = false, priv settled: bool = false, priv base: Option<f64> = .None }
+priv struct Room { priv cb: f64, priv lo: f64 = 0.0, priv hi: f64 = HUGE, priv grows: bool = false, priv vague: bool = false, priv settled: bool = false, priv base: Option<f64> = .None,
+    /// For a cell how what scrolls in it is told its height: see `Probe`.
+    priv probe: f64 = 0.0 }
 
 priv const HUGE: f64 = 1e9
 /// Chromium counts in 64ths of a pixel; less than that is no overflow.
@@ -284,6 +286,9 @@ pub struct Flow {
     glows: Vec<Style> = [],
     /// Boxes that rest elsewhere than at their beginning, and how far from it.
     pub rested: Vec<(u32, [f64; 2])> = [],
+    probed: Probe = Probe {},
+    /// How wide and high the first piece of an inline element in pieces was, before it got the box around all of them.
+    unjoined: Map<u32, [f64; 2]> = Map.new(),
     /// How far what is in a box was moved by scrolling.
     pub moved_in: Map<u32, [f64; 2]> = Map.new(),
     pub css: Cascade,
@@ -674,6 +679,16 @@ priv fn part_off(mut f: Flow, x: u32, mixed: Vec<u32>, mut out: Vec<u32>) {
             let style: u32 = add_style(mut f, move own)
             f.frames[b.to_u64()].style = style
         }
+        // Its `z-index` lifts the blocks in it too.
+        if s.z() is .Some(_) && s.position is "relative" | "sticky" && f.look(b).position == "static" {
+            let own: Style = f.look(b).to_owned()
+            own.open_stance()
+            own.stance[0].z = s.z()
+            own.open_effect()
+            own.effect[0].isolation = "isolate"
+            let style: u32 = add_style(mut f, move own)
+            f.frames[b.to_u64()].style = style
+        }
         out.push(b)
     }
 }
@@ -770,6 +785,7 @@ priv fn ends_in_lines(f: Flow, id: u32, ox: f64, oy: f64) -> Option<Part> {
 priv fn join_torn(mut f: Flow) {
     for i in 0..f.frames.len() {
         if f.frames[i].shares.len() == 0 { continue }
+        f.unjoined.insert(i.to_u32(), [f.frames[i].w, f.frames[i].h])
         let r: Rect = if f.frames[i].left_out || f.frames[i].w == 0.0 { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { frame_rect(f, i.to_u32()) }
         let lone: bool = r.w == 0.0 && r.h == 0.0
         for k in f.frames[i].shares {
@@ -974,12 +990,40 @@ priv fn add_details(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, contain
     } }
     // What is closed still ends with an empty block that no margin goes through.
     let open: bool = d.nodes[node.to_u64()].attr("open").is_some()
-    let rest: u32 = add_block(mut f, id, style)
-    if !open { let s: u64 = f.frames[rest.to_u64()].style.to_u64(); f.styles[s].display = "flow-root"; kids.push(rest); return }
+    let rest: u32 = add_rest(d, mut f, id, node, style, container)
+    if rest == NO_NODE { if open { add_each(d, mut f, id, node, style, container, first, mut kids) }; return }
+    if !open { let s: u64 = f.frames[rest.to_u64()].style.to_u64(); if f.styles[s].display == "block" { f.styles[s].display = "flow-root" }; kids.push(rest); return }
     let inner: Vec<u32> = []
+    // What is in it takes after the `<details>` itself, wherever its style is worked out.
     add_each(d, mut f, rest, node, style, container, first, mut inner)
     arrange(d, mut f, rest, container, move inner)
     kids.push(rest)
+}
+
+/// Reports something about element `node`, whoever is being laid out, so that it is said again when the element is taken over.
+@inline(never)
+priv fn say_of(d: Dom, mut f: Flow, node: u32, text: str) {
+    let who: u32 = f.css.who
+    f.css.who = node
+    f.css.say(d.nodes[node.to_u64()].line, text)
+    f.css.who = who
+}
+
+/// The box for all of a `<details>` but its summary, as `::details-content` has it, or none when that has none of its own.
+@inline(never)
+priv fn add_rest(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container: Option<u32>) -> u32 {
+    if !f.css.speaks_of(d, node, "details-content", container) { return add_block(mut f, id, style) }
+    let s: Style = f.css.style(d, node, "details-content", .Some(f.styles[style.to_u64()]), container)
+    // What is in it takes after the `<details>`, with a report (`Cascade.style`).
+    s.text = f.styles[style.to_u64()].text.clone()
+    if s.display == "contents" { return NO_NODE }
+    if s.display.starts_with("inline") { s.display = "block" }
+    let out: bool = s.position is "absolute" | "fixed"
+    let own: u32 = add_style(mut f, move s)
+    let kid: u32 = add_frame(mut f, NO_NODE, .Block, own, id)
+    f.frames[kid.to_u64()].out = out
+    if out { f.outs += 1 }
+    kid
 }
 
 /// A block no rule speaks of, for text of this style.
@@ -1165,33 +1209,38 @@ priv fn add_pseudo(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, name: st
 /// What `content` puts in the box of a pseudo-element: text, and pictures in their own size.
 @inline(never)
 priv fn fill_pseudo(d: Dom, mut f: Flow, kid: u32, node: u32, own: u32, name: str, all: Vec<Saying>) {
-    let text: str = ""
     let made: bool = false
     for x in all { if x is .Counter { .. } | .Quote { .. } { made = true } }
-    if made { text = f.made.get_cloned(made_key(node, name)) ?? "" }
-    else { for x in all { if x is .Text(t) { text.push(t) } } }
+    // The text between the pictures.
+    let words: Vec<str> = [""]
+    if made { let t: str = f.made.get_cloned(made_key(node, name)) ?? ""; words = [w.clone() for w in t.split(PICTURE_MARK)] }
+    else { for x in all { if x is .Text(t) { let k: u64 = words.len() - 1; words[k].push(t) } else { words.push("") } } }
     let line: u32 = d.nodes[node.to_u64()].line
+    let nth: u64 = 0
+    say_word(mut f, kid, own, words, nth)
     for x in all {
         let .Picture(what, dense) = x else { continue }
         let shows: u32 = find_shot(mut f, what, line, f.styles[own.to_u64()].text.as_shot())
-        if shows == NO_NODE { continue }
-        let t: TextStyle = f.styles[own.to_u64()].text.clone()
-        let look: Style = plain_box("inline", t)
-        look.overflow = ["clip", "clip"]
-        let one: u32 = add_frame(mut f, NO_NODE, .Atom, add_style(mut f, move look), kid)
-        f.frames[one.to_u64()].replaced = true
-        f.frames[one.to_u64()].shows = shows
-        if dense != 1.0 { let _ = f.scaled.insert(one, Scaled { dense }) }
-        f.frames[kid.to_u64()].kids.push(one)
+        if shows != NO_NODE {
+            let t: TextStyle = f.styles[own.to_u64()].text.clone()
+            let look: Style = plain_box("inline", t)
+            look.overflow = ["clip", "clip"]
+            let one: u32 = add_frame(mut f, NO_NODE, .Atom, add_style(mut f, move look), kid)
+            f.frames[one.to_u64()].replaced = true
+            f.frames[one.to_u64()].shows = shows
+            if dense != 1.0 { let _ = f.scaled.insert(one, Scaled { dense }) }
+            f.frames[kid.to_u64()].kids.push(one)
+        }
+        nth += 1
+        say_word(mut f, kid, own, words, nth)
     }
-    if text == "" { return }
+}
+
+priv fn say_word(mut f: Flow, kid: u32, own: u32, words: Vec<str>, nth: u64) {
+    if nth >= words.len() || words[nth] == "" { return }
     let t: u32 = add_frame(mut f, NO_NODE, .Text, own, kid)
-    f.frames[t.to_u64()].text = move text
-    // Text and pictures that take turns are put as if the pictures came before or after all text.
-    let kids: Vec<u32> = if all[0] is .Picture(_, _) { [] } else { [t] }
-    for k in f.frames[kid.to_u64()].kids { kids.push(k) }
-    if all[0] is .Picture(_, _) { kids.push(t) }
-    f.frames[kid.to_u64()].kids = move kids
+    f.frames[t.to_u64()].text = words[nth].clone()
+    f.frames[kid.to_u64()].kids.push(t)
 }
 
 /// The picture that `content` puts in the place of an element. Words there change nothing, as the standard has it.
@@ -1668,8 +1717,9 @@ priv fn wide_of(f: Flow, id: u32, cw: f64, h: f64) -> f64 { wide_for(edges(f.loo
 
 /// The height a style asks for, for a border box `w` wide, and the limits on it.
 @inline(never)
-priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Option<f64>, Room) {
+priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, high: Option<f64>) -> (Option<f64>, Room) {
     let s: view Style = f.look(id)
+    let ch: Option<f64> = if f.probed.id != NO_NODE && f.probed.id == f.frames[id.to_u64()].up && asks_part(s.height) { probed_height(f, s, high) } else { high }
     let e: Edges = edges(s, cw)
     let extra: f64 = e.t + e.b
     let lo: f64 = std.f64.max(extra, match px_of(s.min_height(), ch) { .Some(v) => outer(s, s.summed(4, v, ch ?? 0.0), extra),
@@ -1685,6 +1735,16 @@ priv fn asked_height(f: Flow, id: u32, w: f64, cw: f64, ch: Option<f64>) -> (Opt
     // A ratio gives way to what is in the box.
     let grows: bool = s.ratio > 0.0 && s.height is .Auto | .FitContent | .MaxContent | .MinContent && s.min_height() == .Auto && s.overflow[1] is "visible" | "clip" && !f.frames[id.to_u64()].replaced
     (match want { .Some(h) => .Some(within(h, lo, hi)), .None => .None }, Room { cb: cw, lo, hi, grows })
+}
+
+/// The cell that is laid out now, when what scrolls in it has to be told how high it is: `first` as if there were nothing in it, and then
+/// whether it `alone` goes by the height of the cell, as in a table with a percentage of nothing known.
+@derive(Copy)
+priv struct Probe { priv id: u32 = NO_NODE, priv first: bool = false, priv alone: bool = false }
+
+/// What a percentage refers to in a cell that is being measured.
+priv fn probed_height(f: Flow, s: Style, high: Option<f64>) -> Option<f64> {
+    if !(s.overflow[1] is "auto" | "scroll") { if f.probed.alone { .None } else { high } } else if f.probed.first { .Some(0.0) } else { high }
 }
 
 /// The same, with the height of the content for a limit that asks for it.
@@ -2368,7 +2428,7 @@ priv fn lay_plain(d: Dom, mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Ro
 priv fn lay_settled(d: Dom, mut f: Flow, id: u32, w: f64, h: f64, room: Room) -> Flowed { lay(d, mut f, id, w, .Some(h), Room { vague: true, settled: true, ..room }) }
 
 /// What the answer depends on besides the width and the height, the last being what kind of height it is.
-priv fn key_of(h: Option<f64>, room: Room) -> [f64; 5] { [room.lo, room.hi, room.base ?? -1.0, room.cb, if h is .None { 0.0 } else if room.settled { 2.0 } else if room.vague { 1.0 } else { 0.0 }] }
+priv fn key_of(h: Option<f64>, room: Room) -> [f64; 5] { [room.lo, room.hi, room.base ?? -1.0, room.cb, room.probe + (if h is .None { 0.0 } else if room.settled { 2.0 } else if room.vague { 1.0 } else { 0.0 })] }
 
 /// Whether a frame was laid out like this the last time.
 @inline(never)
@@ -2674,7 +2734,7 @@ priv fn lay_own(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>
     let kind: str = f.frames[id.to_u64()].control.clone()
     if kind == "" { return Flowed { h: if high > 0.0 || (f.look(id).holds & 1) != 0 || (f.frames[id.to_u64()].node != NO_NODE && d.nodes[f.frames[id.to_u64()].node.to_u64()].tag is "img" | "input") { high } else { 150.0 } } }
     if kind == "tick" { return Flowed { h: tick_size(f, id, 0) } }
-    if kind is "range" | "bar" { return Flowed { h: if kind == "range" { 16.0 * f.look(id).text.zoom } else { f.look(id).text.size } } }
+    if kind is "range" | "bar" { return Flowed { h: if kind == "range" { slider_height(d, mut f, id, ch) } else { f.look(id).text.size } } }
     // The colour itself keeps four pixels away from the edge, and stands on the line.
     if kind == "color" { return Flowed { h: 23.0 * f.look(id).text.zoom } }
     let (up, down) = line_reach(f, f.frames[id.to_u64()].style)
@@ -2750,6 +2810,8 @@ priv fn lay_blocks(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f
 priv struct Stack {
     priv e: Edges, priv cw: f64, priv ch: Option<f64>, priv top: bool, priv bottom: bool, priv at: [f64; 2],
     priv y: f64 = 0.0, priv gap: Meet = Meet {}, priv start: bool = true, priv out: Flowed = Flowed {},
+    /// Whether the margins that wait are those of an empty block that was moved below floats.
+    priv held: bool = false,
 }
 
 /// A list of one, to keep it on the heap: blocks go as deep as the page.
@@ -2809,12 +2871,12 @@ priv fn stack_near(mut f: Flow, k: u32, mut g: Stack, n: Near) {
     f.frames[i].x = g.e.l + n.x
     f.frames[i].y = g.e.t + n.y
     if n.told.through && n.cleared {
-        // Its margins still meet with those that follow, and end where it stands.
-        let ahead: Meet = if first { n.before } else { g.gap.with(n.before) }
-        if first { g.out.top = Meet {} }
+        // Its margins still meet with those that follow, but not with those before it, nor with the one below the box around it.
+        if first { g.out.top = g.gap }
         g.start = false
-        g.y = n.y - ahead.value()
-        g.gap = ahead.with(n.told.top).with(n.told.bottom)
+        g.y = n.y - n.told.top.value()
+        g.gap = n.told.top.with(n.told.bottom)
+        g.held = true
         return
     }
     if n.told.through { g.gap = g.gap.with(n.told.top); f.frames[i].y = g.e.t + (if first { 0.0 } else { g.y + g.gap.value() }); g.gap = g.gap.with(n.told.bottom); return }
@@ -2851,6 +2913,7 @@ priv fn stand(mut g: Stack, told: Flowed, table: bool) {
     if told.last > NO_BASE && !table { g.out.last = g.e.t + g.y + told.last }
     g.y += told.h
     g.gap = told.bottom
+    g.held = false
 }
 
 /// How a block is laid out. Its place from the left is settled here as well.
@@ -2909,7 +2972,7 @@ priv fn stack_put(mut f: Flow, k: u32, mut g: Stack, told: Flowed) {
 
 @inline(never)
 priv fn stack_end(mut g: Stack) {
-    if g.start && g.top { g.out.top = g.gap; g.out.bottom = g.gap; g.out.through = g.bottom } else if g.bottom { g.out.bottom = g.gap } else { g.y += g.gap.value() }
+    if g.start && g.top { g.out.top = g.gap; if g.bottom { g.out.bottom = g.gap }; g.out.through = g.bottom } else if g.bottom && !g.held { g.out.bottom = g.gap } else { g.y += g.gap.value() }
     g.out.h = std.f64.max(0.0, g.y)
 }
 
@@ -3729,18 +3792,23 @@ priv fn reach_among(f: Flow, home: u32, look: u32, cells: Vec<Cell>, lo: u64, hi
     (up, down)
 }
 
+priv fn opens_line(f: Flow, id: u32) -> bool { let e: Edges = pads(f, id); let k: u64 = if f.look(id).text.rtl { 1 } else { 3 }; f.look(id).border[k] > 0.0 || (if k == 3 { e.l != 0.0 || e.ml != 0.0 } else { e.r != 0.0 || e.mr != 0.0 }) }
+
 /// Where boxes out of the flow would have stood in a line: inline ones right there, blocks below what comes before them.
 priv fn place_loose(mut f: Flow, id: u32, cells: Vec<Cell>, from: u64, end: u64, to: u64, side: f64, room: f64, y: f64, h: f64) {
-    let after: bool = false
+    let (after, broke): (bool, bool) = (false, false)
     // Spaces since the last text, which count when a line is full.
     let held: f64 = 0.0
     for i in from..to {
         if cells[i].kind is .Space | .Tab { held += cells[i].w } else if !(cells[i].kind is .Open | .Close | .Wall) { held = 0.0 }
         let k: u64 = cells[i].frame.to_u64()
-        if !(cells[i].kind is .Open | .Close | .Wall | .Hidden) { after = true }
+        // An inline element with something at its start begins the line too.
+        if !(cells[i].kind is .Open | .Close | .Wall | .Hidden) || cells[i].kind == .Open && opens_line(f, cells[i].frame) { after = true }
+        if cells[i].kind == .Newline { broke = true }
         if cells[i].kind != .Wall || cells[i].frame == id || !f.frames[k].out { continue }
         let here: bool = f.look(cells[i].frame).in_line
-
+        // After a `<br>` that ends the text its place is the start of the line that would come.
+        if broke { f.frames[k].x = side; f.frames[k].y = y + h; f.frames[k].pin[0] = 0.0; continue }
         // After text that is wider than the line, the next one is its place.
         if here && i >= end && (cells[i].x - (if empty_start(f, f.frames[k].up) > 0.0 { cells[from].x } else { side })).abs() + (if to < cells.len() { held } else { 0.0 }) > room + HAIR { f.frames[k].x = side; f.frames[k].y = y + h; continue }
         f.frames[k].x = if here { cells[i].x } else { side }
@@ -3859,6 +3927,20 @@ priv fn half_x(f: Flow, style: u32) -> f64 { std.f64.floor(x_height_of(f, style)
 
 priv fn x_height_of(f: Flow, style: u32) -> f64 { if f.fonts.len() == 0 { return 8.0 }; let font: view Font = f.fonts[f.faces[style.to_u64()].to_u64()]; font.x_height / font.upem * f.styles[style.to_u64()].text.size }
 
+/// Where a box in text stands when its last lines are in a block that scrolls: on the lower edge of that, with its margin. Without one that is `base`.
+priv fn past_scrolled(f: Flow, id: u32, base: f64) -> f64 {
+    let (k, y): (u32, f64) = (id, 0.0)
+    while f.look(k).display is "block" | "inline-block" | "flow-root" | "list-item" && !f.frames[k.to_u64()].replaced {
+        if k != id && !(f.look(k).overflow[1] is "visible" | "clip") { return y + f.frames[k.to_u64()].h + px_or(f.look(k).margin[2], 0.0, 0.0) }
+        let next: u32 = NO_NODE
+        for x in f.frames[k.to_u64()].kids { let one: view Frame = f.frames[x.to_u64()]; if one.what == .Block && !one.out && one.told.last > NO_BASE && f.look(x).float == "none" && !is_table(f, x) { next = x } }
+        if next == NO_NODE { break }
+        k = next
+        y += f.frames[k.to_u64()].y
+    }
+    base
+}
+
 /// How far a box standing in text reaches above and below the baseline, margins included.
 priv fn atom_reach(f: Flow, id: u32, home: u32, cw: f64, lifts: Vec<(u32, f64)>) -> (f64, f64) {
     let one: view Frame = f.frames[id.to_u64()]
@@ -3874,7 +3956,7 @@ priv fn atom_reach(f: Flow, id: u32, home: u32, cw: f64, lifts: Vec<(u32, f64)>)
     if s.vertical == "length" { raise += raise_of(f, id) }
     if s.vertical is "sub" | "super" { raise += half_line(s.vertical, f.look(one.up).text.size) }
     let flexes: bool = s.display is "inline-flex" | "inline-grid"
-    let base: f64 = if flexes { one.told.first } else { one.told.last }
+    let base: f64 = if flexes { one.told.first } else if one.told.last > NO_BASE { past_scrolled(f, id, one.told.last) } else { one.told.last }
     if (one.replaced && !(one.control is "text" | "date" | "select" | "push")) || base <= NO_BASE || !flexes && !one.button && s.display != "inline-table" && !(s.overflow[1] is "visible" | "clip") {
         if s.vertical == "middle" { raise += half_x(f, f.frames[one.up.to_u64()].style) - cut64(whole / 2.0) } else if s.vertical == "-webkit-baseline-middle" { raise -= cut64(whole / 2.0) } else if one.button && base <= NO_BASE { raise -= m.mb + m.b }
         return (whole + raise, -raise)
@@ -3946,7 +4028,7 @@ priv fn safely(f: Flow, id: u32, k: u32, down: bool, free: f64) -> f64 {
 @inline(never)
 priv fn by_order(f: Flow, ids: Vec<u32>) -> Vec<u32> {
     let keyed: Vec<(i64, u64)> = [(if f.frames[ids[n].to_u64()].out { 0 } else { f.look(ids[n]).order() }, n) for n in 0..ids.len()]
-    keyed.sort_by { (a: (i64, u64), b: (i64, u64)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    leech.js.arrange(mut keyed) { (a: (i64, u64), b: (i64, u64)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
     [ids[k.1] for k in keyed.view_of()]
 }
 

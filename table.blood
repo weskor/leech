@@ -13,9 +13,13 @@ priv struct TableMap { priv rows: Vec<u32> = [], priv heads: Vec<u32> = [], priv
 
 /// A border two cells share: above row `row`, or left of column `col`.
 @derive(Copy)
-priv struct Shared { priv row: u64, priv col: u64, priv above: bool, priv w: f64 = 0.0, priv color: Color = Color {}, priv dashed: bool = false,
+priv struct Shared { priv row: u64, priv col: u64, priv above: bool, priv w: f64 = 0.0, priv color: Color = Color {}, priv look: u8 = 0,
     /// How much longer it is at its beginning and its end than its cell, or shorter.
     priv ends: [f64; 2] = [0.0, 0.0] }
+
+/// How shared borders can look, from the one that gives way first to the one that nothing goes before.
+pub const SHARED_LOOKS: [str; 10] = ["none", "inset", "groove", "outset", "ridge", "dotted", "dashed", "solid", "double", "hidden"]
+priv const HIDDEN: u8 = 9
 
 @derive(Copy, Eq)
 pub enum RowSide { Along, Above, Below }
@@ -23,6 +27,8 @@ pub enum RowSide { Along, Above, Below }
 /// A line to draw, relative to the border box of its table.
 @derive(Copy)
 pub struct Stroke { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub color: Color,
+    /// Its place in `SHARED_LOOKS`.
+    pub look: u8 = 7,
     /// The row it goes with, on what side of that, and the row before it. Only columns ask for them.
     pub row: u32 = NO_NODE, pub side: RowSide = .Along, pub before: u32 = NO_NODE }
 
@@ -43,13 +49,16 @@ priv fn down_attr(d: Dom, f: Flow, id: u32) -> u64 {
     match d.nodes[node.to_u64()].attr("rowspan") { .Some(v) => std.f64.clamp(plain(v, Around {}) ?? 1.0, 0.0, 65534.0).to_u64(), .None => 1 }
 }
 
+priv fn first_kid(f: Flow, id: u32, show: str) -> u32 { for k in f.frames[id.to_u64()].kids { if f.look(k).display == show && !f.frames[k.to_u64()].out { return k } }; NO_NODE }
+
 priv fn read_table(d: Dom, f: Flow, id: u32) -> TableMap {
     let out: TableMap = TableMap {}
-    // Heads go on top and feet to the bottom, wherever they are written.
+    // The first head goes on top and the first foot to the bottom, wherever they are written; any more are like other groups.
+    let (head, foot): (u32, u32) = (first_kid(f, id, "table-header-group"), first_kid(f, id, "table-footer-group"))
     for pass in 0..3 {
         for k in f.frames[id.to_u64()].kids {
             let show: str = f.look(k).display.clone()
-            let turn: u64 = match show { "table-header-group" => 0, "table-footer-group" => 2, _ => 1 }
+            let turn: u64 = if k == head { 0 } else if k == foot { 2 } else { 1 }
             if turn != pass || f.frames[k.to_u64()].out { continue }
             if show == "table-row" { out.rows.push(k); out.heads.push(NO_NODE) }
             else if show.ends_with("-group") && show != "table-column-group" { for r in f.frames[k.to_u64()].kids { if f.look(r).display == "table-row" { out.rows.push(r); out.heads.push(k) } } }
@@ -187,10 +196,12 @@ priv fn join_corners(mut above: Vec<Shared>, mut left: Vec<Shared>, rows: u64, c
         let up: f64 = std.f64.max(if r > 0 { left[i - wide].w } else { 0.0 }, if r < rows { left[i].w } else { 0.0 })
         if flat <= 0.0 || up <= 0.0 { continue }
         let (a, b): (f64, f64) = if flat >= up { (up / 2.0, -flat / 2.0) } else { (-up / 2.0, flat / 2.0) }
-        if c > 0 { above[i - 1].ends[1] = a }
-        if c < cols { above[i].ends[0] = a }
-        if r > 0 { left[i - wide].ends[1] = b }
-        if r < rows { left[i].ends[0] = b }
+        // Of two that go on through the corner the wider one has it, or the first.
+        let (first, over): (bool, bool) = (c > 0 && (c >= cols || above[i - 1].w >= above[i].w), r > 0 && (r >= rows || left[i - wide].w >= left[i].w))
+        if c > 0 { above[i - 1].ends[1] = if first { a } else { -a.abs() } }
+        if c < cols { above[i].ends[0] = if first { -a.abs() } else { a } }
+        if r > 0 { left[i - wide].ends[1] = if over { b } else { -b.abs() } }
+        if r < rows { left[i].ends[0] = if over { -b.abs() } else { b } }
     } }
 }
 
@@ -210,19 +221,34 @@ priv fn ready_table(d: Dom, mut f: Flow, id: u32) {
     let back: bool = starts_right(f, id)
     // The widest border wins; between equals a cell goes before a row, a row before its group.
     edge_with(f, id, 0, rows, 0, cols, wide, back, mut above, mut left)
+    // The first of two columns goes before the second, and a column before its group: each stands in the list ahead of what gives way to it.
+    for alone in [false, true] { for n in 0..map.strips.len() {
+        let (k, c0, c1): (u32, u64, u64) = map.strips[map.strips.len() - 1 - n]
+        if (f.look(k).display == "table-column") != alone { continue }
+        // One that stands for several columns has its borders around each of them.
+        if alone { for c in 0..c1 - c0 { edge_with(f, k, 0, rows, c1 - 1 - c, c1 - c, wide, back, mut above, mut left) } } else { edge_with(f, k, 0, rows, c0, c1, wide, back, mut above, mut left) }
+    } }
     // Before columns with nothing to them the table ends as well.
     let last: u64 = cols
     while last > 0 && map.none[last - 1] { last -= 1 }
     if last < cols && last > 0 { for r in 0..rows { left[r * wide + last] = Shared { col: last, ..left[r * wide + cols] } } }
-    let r: u64 = 0
-    while r < rows {
-        let end: u64 = r + 1
-        while end < rows && map.heads[end] == map.heads[r] { end += 1 }
+    let end: u64 = rows
+    while end > 0 {
+        let r: u64 = end - 1
+        while r > 0 && map.heads[r - 1] == map.heads[end - 1] { r -= 1 }
         if map.heads[r] != NO_NODE { edge_with(f, map.heads[r], r, end, 0, cols, wide, back, mut above, mut left) }
-        r = end
+        end = r
     }
-    for r in 0..rows { edge_with(f, map.rows[r], r, r + 1, 0, cols, wide, back, mut above, mut left) }
+    for n in 0..rows { let r: u64 = rows - 1 - n; edge_with(f, map.rows[r], r, r + 1, 0, cols, wide, back, mut above, mut left) }
     for n in 0..map.cells.len() { let c: TableCell = map.cells[map.cells.len() - 1 - n]; edge_with(f, c.id, c.row, c.row + c.rows, c.col, c.col + c.cols, wide, back, mut above, mut left) }
+    // Nothing runs through a cell that goes over several rows or columns.
+    for c in map.cells.view_of() {
+        let one: TableCell = c
+        for r in one.row..one.row + one.rows { for i in one.col..one.col + one.cols {
+            if r > one.row { above[r * wide + i].w = 0.0 }
+            if i > one.col { left[r * wide + i].w = 0.0 }
+        } }
+    }
     // Each side gets half of what they share.
     for c in map.cells.view_of() {
         let one: TableCell = c
@@ -234,7 +260,7 @@ priv fn ready_table(d: Dom, mut f: Flow, id: u32) {
     if f.styles[own].text.tabled.len() > 0 { f.styles[own].text.tabled[0].border_gap = [0.0, 0.0]; f.styles[own].text.settle() }
     join_corners(mut above, mut left, rows, cols, wide)
     let shared: Vec<Shared> = []
-    for s in above { if s.w > 0.0 && s.col < cols { shared.push(s); if s.dashed { f.css.say(line, "shared table borders are drawn solid") } } }
+    for s in above { if s.w > 0.0 && s.col < cols { shared.push(s) } }
     for s in left { if s.w > 0.0 && s.row < rows { shared.push(s) } }
     f.frames[id.to_u64()].shared = move shared
 }
@@ -246,9 +272,19 @@ priv fn edge_with(f: Flow, id: u32, r0: u64, r1: u64, c0: u64, c1: u64, wide: u6
 
 priv fn beat(f: Flow, id: u32, side: u64, mut list: Vec<Shared>, at: u64) {
     let s: view Style = f.look(id)
-    if s.border[side] <= 0.0 || s.border[side] < list[at].w { return }
+    let look: u8 = look_of(s.border_style[side])
+    if list[at].look == HIDDEN { return }
+    if look == HIDDEN { list[at] = Shared { w: 0.0, look, ..list[at] }; return }
+    if s.border[side] <= 0.0 || s.border[side] < list[at].w || (s.border[side] == list[at].w && look < list[at].look) { return }
     let color: Color = match s.border_color()[side] { .Is(c) => c, .Auto => s.text.color, .None => Color { a: 0.0 } }
-    list[at] = Shared { w: s.border[side], color, dashed: s.border_style[side] != "solid", ..list[at] }
+    // One that is hidden takes its room all the same.
+    if s.text.visibility != "visible" { color.a = 0.0 }
+    list[at] = Shared { w: s.border[side], color, look, ..list[at] }
+}
+
+priv fn look_of(style: str) -> u8 {
+    for k in 0..SHARED_LOOKS.len() { if SHARED_LOOKS[k] == style { return k.to_u8() } }
+    7
 }
 
 priv fn halve(mut f: Flow, id: u32, r0: u64, r1: u64, c0: u64, c1: u64, wide: u64, back: bool, above: Vec<Shared>, left: Vec<Shared>) {
@@ -271,8 +307,12 @@ priv fn table_columns(d: Dom, mut f: Flow, map: TableMap, gap: f64) -> Vec<Wish>
     for c in 0..std.num.min(map.told.len(), map.cols) {
         match f.look(map.told[c]).width { .Len { px, pct } if px == 0.0 || pct == 0.0 => { if pct != 0.0 { all[c].pct = std.f64.max(0.0, pct) } else { all[c].hi = std.f64.max(0.0, px); all[c].firm = true } }, _ => {} }
     }
+    // The least a column is told to be holds without a width too.
+    for c in 0..std.num.min(map.told.len(), map.cols) {
+        if px_of(f.look(map.told[c]).min_width(), .None) is .Some(v) { if v > 0.0 { all[c].lo = v; all[c].hi = std.f64.max(all[c].hi, v) } }
+    }
     let order: Vec<u64> = [k for k in 0..map.cells.len()]
-    order.sort_by { (a: u64, b: u64) -> Ordering => if map.cells[a].cols == map.cells[b].cols { a.cmp(b) } else { map.cells[a].cols.cmp(map.cells[b].cols) } }
+    leech.js.arrange(mut order) { (a: u64, b: u64) -> Ordering => if map.cells[a].cols == map.cells[b].cols { a.cmp(b) } else { map.cells[a].cols.cmp(map.cells[b].cols) } }
     for k in order { cell_wish(f, map, gap, map.cells[k], inner_spans(d, mut f, map.cells[k].id), mut all) }
     let left: f64 = 100.0
     for i in 0..all.len() { all[i].pct = std.f64.min(all[i].pct, left); left -= all[i].pct }
@@ -484,9 +524,9 @@ priv struct TableWork {
     priv e: Edges, priv cw: f64, priv ch: Option<f64>, priv map: TableMap, priv gx: f64, priv gy: f64,
     /// Where the rows start: below the captions.
     priv y: f64 = 0.0,
-    /// Whether its height was asked for.
-    priv set: bool,
-    priv wide: Vec<f64> = [], priv xs: Vec<f64> = [], priv high: Vec<f64> = [], priv ys: Vec<f64> = [], priv total: f64 = 0.0,
+    /// Whether its height was asked for, and whether that was a part of nothing known.
+    priv set: bool, priv loose: bool,
+    priv wide: Vec<f64> = [], priv xs: Vec<f64> = [], priv high: Vec<f64> = [], priv gone: Vec<bool> = [], priv ys: Vec<f64> = [], priv total: f64 = 0.0,
     /// How high each cell came out by itself, and how far down the text in each row starts.
     priv tall: Vec<f64> = [], priv bases: Vec<f64> = [], priv lined: bool = false, priv out: Flowed = Flowed {},
 }
@@ -519,7 +559,16 @@ priv fn lay_captions(d: Dom, mut f: Flow, id: u32, g: TableWork, low: bool) {
 
 /// Lays out a cell to see how high it is.
 @inline(never)
-priv fn lay_cell(d: Dom, mut f: Flow, mut g: TableWork, n: u64) { let ask: ToLay = cell_ask(mut f, g, n); cell_told(f, mut g, n, lay(d, mut f, ask.id, ask.w, .None, ask.room)) }
+priv fn lay_cell(d: Dom, mut f: Flow, mut g: TableWork, n: u64) {
+    let ask: ToLay = cell_ask(mut f, g, n)
+    let held: Probe = f.probed
+    // What scrolls takes the height the cell gets without it, when that can be told.
+    f.probed = if g.set || g.loose || f.look(ask.id).height != .Auto { Probe { id: ask.id, first: true } } else { Probe {} }
+    if f.probed.first { ask.room.probe = 4.0 }
+    let told: Flowed = lay(d, mut f, ask.id, ask.w, .None, ask.room)
+    f.probed = held
+    cell_told(f, mut g, n, told)
+}
 
 /// The same with the height of its rows.
 @inline(never)
@@ -528,15 +577,21 @@ priv fn lay_cell_whole(d: Dom, mut f: Flow, mut g: TableWork, n: u64) {
     let one: TableCell = g.map.cells[n]
     let leans: bool = leans_on_height(mut f, one.id)
     // Percentages in a cell go by its height only when that, or the height of the table, was asked for.
-    let firm: bool = leans && (px_of(f.look(one.id).height, .None) is .Some(_) || g.set)
+    let known: bool = px_of(f.look(one.id).height, .None) is .Some(_) || g.set
+    let firm: bool = leans && (known || g.loose)
+    let held: Probe = f.probed
+    f.probed = Probe { id: if known { NO_NODE } else { one.id }, alone: true }
     let e: Edges = edges(f.look(one.id), g.cw)
-    let inside: Option<f64> = if firm { .Some(std.f64.max(0.0, sum_of(g.high, one.row, one.row + one.rows, g.gy) - e.t - e.b)) } else { .None }
+    let inside: Option<f64> = if firm { .Some(std.f64.max(0.0, rows_high(g, one) - e.t - e.b)) } else { .None }
     // What is in it may come out higher then, before it gets its place up or down.
-    if firm { ask.room.base = inside; g.tall[n] = lay(d, mut f, ask.id, ask.w, .None, ask.room).h }
+    if firm { ask.room.base = inside; if !known { ask.room.probe = 8.0 }; g.tall[n] = lay(d, mut f, ask.id, ask.w, .None, ask.room).h }
     ask = cell_settle(mut f, g, n)
     ask.room.base = inside
     ask.room.vague = leans && !firm
-    cell_put(mut f, mut g, n, ask.h ?? 0.0, lay(d, mut f, ask.id, ask.w, ask.h, ask.room))
+    if !known { ask.room.probe = 8.0 }
+    let told: Flowed = lay(d, mut f, ask.id, ask.w, ask.h, ask.room)
+    f.probed = held
+    cell_put(mut f, mut g, n, ask.h ?? 0.0, told)
 }
 
 /// A list of one, to keep it on the heap.
@@ -552,7 +607,7 @@ priv fn table_begin(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<
         no_room(mut f, k)
         if f.look(k).display != "table-row" { for r in f.frames[k.to_u64()].kids.clone() { if f.look(r).display == "table-row" { no_room(mut f, r) } } }
     }
-    [TableWork { e, cw, ch, set: f.look(id).height != .Auto, map: read_table(d, f, id), gx: f.look(id).text.border_gap()[0], gy: f.look(id).text.border_gap()[1] }]
+    [TableWork { e, cw, ch, set: f.look(id).height != .Auto && !(ch is .None && asks_part(f.look(id).height)), loose: ch is .None && asks_part(f.look(id).height), map: read_table(d, f, id), gx: f.look(id).text.border_gap()[0], gy: f.look(id).text.border_gap()[1] }]
 }
 
 @inline(never)
@@ -586,6 +641,13 @@ priv fn table_widths(d: Dom, mut f: Flow, id: u32, mut g: TableWork) -> bool {
     g.high = [px_of(f.look(r).height, .None) ?? 0.0 for r in g.map.rows]
     g.bases = [0.0 for _ in 0..g.map.rows.len()]
     true
+}
+
+/// How high the rows of a cell are together.
+priv fn rows_high(g: TableWork, one: TableCell) -> f64 {
+    let out: f64 = sum_of(g.high, one.row, one.row + one.rows, g.gy)
+    for r in one.row..std.num.min(one.row + one.rows, g.gone.len()) { if g.gone[r] { out -= g.gy } }
+    std.f64.max(0.0, out)
 }
 
 priv fn cell_width(g: TableWork, one: TableCell) -> f64 { g.xs[one.col + one.cols - 1] + g.wide[one.col + one.cols - 1] - g.xs[one.col] }
@@ -640,6 +702,17 @@ priv fn table_rows(f: Flow, mut g: TableWork, below: f64) {
         if spare > 0.0 { let takes: Vec<bool> = rows_that_grow(f, g.map, high); let sum: f64 = 0.0; let n: u64 = 0; for r in 0..rows { if takes[r] { sum += high[r]; n += 1 } }; for r in 0..rows { if takes[r] { high[r] += if sum > 0.0 { spare * high[r] / sum } else { spare / n.to_f64() } } }; total += spare }
     }
     g.ys = track_starts(high, gy, gy)
+    // A row with `visibility: collapse` is taken out once all is shared out, with the gap that goes with it.
+    if [r for r in g.map.rows if f.look(r).text.visibility == "collapse"].len() > 0 {
+        let y: f64 = gy
+        for r in 0..rows {
+            let gone: bool = f.look(g.map.rows[r]).text.visibility == "collapse"
+            g.gone.push(gone)
+            g.ys[r] = y
+            if gone { total -= high[r] + gy; high[r] = 0.0 } else { y += high[r] + gy }
+        }
+        if y <= gy { total = 0.0 }
+    }
     g.high = move high
     g.total = total
 }
@@ -648,7 +721,7 @@ priv fn table_rows(f: Flow, mut g: TableWork, below: f64) {
 priv fn cell_settle(mut f: Flow, g: TableWork, n: u64) -> ToLay {
     let one: TableCell = g.map.cells[n]
     let i: u64 = one.id.to_u64()
-    let h: f64 = sum_of(g.high, one.row, one.row + one.rows, g.gy)
+    let h: f64 = rows_high(g, one)
     let down: f64 = match f.look(one.id).vertical { "middle" => (h - g.tall[n]) / 2.0, "bottom" => h - g.tall[n], "baseline" => g.bases[one.row] - cell_base(f, one.id, g.cw), _ => 0.0 }
     if down > 0.0 { f.frames[i].drop = down; f.frames[i].asked_w = -1.0; f.frames[i].seen_for[0] = -1.0 }
     ToLay { id: one.id, w: cell_width(g, one), h: .Some(h), room: Room { cb: g.cw } }
@@ -691,7 +764,7 @@ priv fn table_end(mut f: Flow, id: u32, mut g: TableWork) {
     for s in f.frames[id.to_u64()].shared {
         let x: f64 = e.l + (if s.col < cols { g.xs[s.col] } else { full + gx })
         let at: f64 = y + (if s.row < rows { g.ys[s.row] } else { total - gy })
-        strokes.push(if s.above { Stroke { x: x - s.ends[0], y: at - s.w / 2.0, w: g.wide[s.col] + s.ends[0] + s.ends[1], h: s.w, color: s.color, row: g.map.rows[std.num.min(s.row, rows - 1)], side: if s.row < rows { .Above } else { .Below }, before: if s.row > 0 { g.map.rows[s.row - 1] } else { NO_NODE } } } else { Stroke { x: x - s.w / 2.0, y: at - s.ends[0], w: s.w, h: g.high[s.row] + s.ends[0] + s.ends[1], color: s.color, row: g.map.rows[s.row] } })
+        strokes.push(if s.above { Stroke { x: x - s.ends[0], y: at - s.w / 2.0, w: g.wide[s.col] + s.ends[0] + s.ends[1], h: s.w, color: s.color, look: s.look, row: g.map.rows[std.num.min(s.row, rows - 1)], side: if s.row < rows { .Above } else { .Below }, before: if s.row > 0 { g.map.rows[s.row - 1] } else { NO_NODE } } } else { Stroke { x: x - s.w / 2.0, y: at - s.ends[0], w: s.w, h: g.high[s.row] + s.ends[0] + s.ends[1], color: s.color, look: s.look, row: g.map.rows[s.row] } })
     }
     if back {
         for c in g.map.cells.view_of() { let i: u64 = c.id.to_u64(); f.frames[i].x = full - f.frames[i].x - f.frames[i].w }

@@ -8,11 +8,13 @@ put() { cmp -s "$out/$1.new" "$1.blood" || { [ "$how" != check ] || { echo "$1.b
 how=${1:-write}
 mkdir -p $out
 [ -f dom_code.blood ] || printf 'namespace leech\nconst DOM_CODE: str = ""\nconst DOM_WORDS: str = ""\n' > dom_code.blood
+[ -f dom_late.blood ] || printf 'namespace leech\nconst DOM_LATE: [u8; 1] = b"x"\nconst LATE_ENDS: [u32; 1] = [1]\n' > dom_late.blood
 perl bench/dom.pl > $out/dom_natives.new
 put dom_natives
-perl bench/dom.pl late > $out/dom_late.new
-put dom_late
 blood build js/run -o $out/leech-js > $out/leech-js.txt 2>&1 || { cat $out/leech-js.txt; exit 1; }
+perl bench/dom.pl late > $out/dom_late.txt
+./$out/leech-js late $out/dom_late.txt > $out/dom_late.new || { cat $out/dom_late.new; exit 1; }
+put dom_late
 perl bench/dom.pl script > $out/dom.js
 ./$out/leech-js pack $out/dom_natives.new $out/dom.js > $out/dom_code.new || { cat $out/dom_code.new; exit 1; }
 put dom_code

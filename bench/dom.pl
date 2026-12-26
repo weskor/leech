@@ -6,7 +6,7 @@
 use strict; use warnings;
 # With `script` as its argument it gives the scripts of dom/*.js as one text instead.
 my $script = @ARGV && $ARGV[0] eq 'script';
-# With `late` it writes dom_late.blood.
+# With `late` it gives those parts, with a zero byte between them, for `leech-js late`.
 my $late = @ARGV && $ARGV[0] eq 'late';
 my (@rows, @waiting);
 for my $file (sort glob 'live*.blood') {
@@ -84,7 +84,7 @@ for my $file (sort glob 'dom/*.js') {
   while (<$f>) {
     if (m{^// later: (.+)$}) { $later = $1; next }
     if (defined $later && !defined $body && /^function (\w+)\(\) \{$/) { $src .= "function $1() { return new Later("; $body = ''; next }
-    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $body =~ s/([\\"])/\\$1/g; $body =~ s/\$/\$\$/g; $body =~ s/\n/\\n/g; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; push @wants, $later; undef $later; undef $body; next }
+    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; push @wants, $later; undef $later; undef $body; next }
     next if m{^\s*//} || /^\s*$/;
     s/^\s+//;
     if (defined $body) { $body .= $_ } else { $src .= $_ }
@@ -112,4 +112,4 @@ for my $file (sort glob 'dom/*.js') {
 }
 select($old);
 print $src if $script;
-if ($late) { print "// Made by bench/dom.pl from the scripts in dom/. Don't edit.\nnamespace leech\n\n/// What stands below `// later:` in the scripts: a page takes a text of it when it first needs one.\nconst DOM_LATE: [str; " . @late . "] = [\n"; print qq{    "$_",\n} for @late; print "]\n" }
+if ($late) { print join "\0", @late }

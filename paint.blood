@@ -112,9 +112,11 @@ priv const SPILL: f64 = 2100.0
 
 @inline(never)
 priv fn paint_ground(mut p: Painter, d: Dom, mut f: Flow, g: Ground) {
+    // That of the body starts where that of the root would.
+    let by: Style = if g.root == NO_NODE { g.s.clone() } else { settled_style(f, g.root) }
     let whole: svg.PathBuf = box_path(g.on, Corners {})
     fill(mut p, whole, g.s.background)
-    backdrop(mut p, d, mut f, g.from, g.s, boxes_for(g.s, g.area, g.s.border, Corners {}), .Some((move whole, g.on)))
+    backdrop(mut p, d, mut f, g.from, g.s, boxes_for(by, g.area, by.border, Corners {}), .Some((move whole, g.on)))
 }
 
 priv fn has_background(s: Style) -> bool { s.background.a > 0.0 || s.count_back() > 0 }
@@ -305,16 +307,34 @@ priv fn leave_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, from: Area) {
 
 /// The borders that a table's cells share.
 @inline(never)
-priv fn paint_strokes(mut p: Painter, f: Flow, id: u32) {
-    let one: view Frame = f.frames[id.to_u64()]
-    for t in one.strokes {
+priv fn paint_strokes(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let one: Rect = frame_rect(f, id)
+    for t in f.frames[id.to_u64()].strokes.clone() {
         let x: f64 = std.f64.round(one.x + t.x)
         let y: f64 = std.f64.round(one.y + t.y)
         // A thin line keeps its thickness; its other side ends on a whole pixel.
         let w: f64 = if t.w <= t.h { std.f64.max(1.0, std.f64.round(t.w)) } else { std.f64.round(one.x + t.x + t.w) - x }
         let h: f64 = if t.h <= t.w { std.f64.max(1.0, std.f64.round(t.h)) } else { std.f64.round(one.y + t.y + t.h) - y }
-        fill(mut p, box_path(Rect { x, y, w, h }, Corners {}), t.color)
+        // Two lines need three pixels, and what is sunk or raised has a side of either kind here.
+        let how: str = match SHARED_LOOKS[t.look.to_u64()] { "double" if std.f64.min(w, h) < 3.0 => "solid", "inset" => "ridge", "outset" => "groove", v => v.clone() }
+        if how == "solid" { fill(mut p, box_path(Rect { x, y, w, h }, Corners {}), t.color); continue }
+        if !near_canvas(p, Rect { x, y, w, h }) { continue }
+        paint_stroke(mut p, d, mut f, id, t, how, Rect { x, y, w, h })
     }
+}
+
+/// One of them that is not a plain line: a box with a border on one side.
+@inline(never)
+priv fn paint_stroke(mut p: Painter, d: Dom, mut f: Flow, id: u32, t: Stroke, how: str, r: Rect) {
+    let side: u64 = if t.side == .Along { 3 } else { 0 }
+    let s: Style = Style {}
+    let edge: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    edge[side] = if side == 3 { r.w } else { r.h }
+    s.border = edge
+    s.border_style[side] = how.clone()
+    s.open_sides()
+    s.sides[0].border_color[side] = .Is(t.color)
+    border(mut p, d, mut f, id, s, r, Corners {}, edge)
 }
 
 /// The text of a box, its marker, picture or control. False when there is nothing in it to go on with.
@@ -471,7 +491,7 @@ priv fn ink_own(f: Flow, id: u32, t: svg.Transform, inside: bool, still: bool, m
     if one.what is .Block | .Atom | .Inline {
         let r: Rect = snapped(frame_rect(f, id))
         if !inside {
-            let more: f64 = if s.outline_style() != "none" { std.f64.max(0.0, s.outline + s.outline_offset()) } else { 0.0 }
+            let more: f64 = outline_reach(s)
             for x in s.shadows { if !x.inset { more = std.f64.max(more, x.blur * 1.5 + std.f64.max(0.0, x.spread) + std.f64.max(x.x.abs(), x.y.abs())) } }
             if s.count_edging() > 0 { for q in s.effect[0].edging[0].outset { more = std.f64.max(more, if q.times >= 0.0 { q.times * std.f64.max(std.f64.max(s.border[0], s.border[1]), std.f64.max(s.border[2], s.border[3])) } else { px_or(q.size, 0.0, 0.0) }) } }
             out = bounds(t, grown(r, more))
@@ -690,7 +710,7 @@ priv fn paint_strip(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: R
         let c: Rect = snapped(frame_rect(f, k))
         // A cell over more columns is part of the first.
         if column && (if f.look(k).text.rtl { c.x + c.w > r.x + r.w + 0.6 || c.x + c.w <= r.x } else { c.x + 0.6 < r.x || c.x >= r.x + r.w }) { continue }
-        add_box(mut path, c, Corners {})
+        add_box(mut path, if s.text.collapse() == "collapse" && over_lines(f, k) { inset(c, f.look(k).border) } else { c }, Corners {})
     } }
     fill(mut p, path, s.background)
     let boxes: Boxes = boxes_for(s, r, [0.0, 0.0, 0.0, 0.0], Corners {})
@@ -717,6 +737,13 @@ priv fn is_bare(f: Flow, id: u32) -> bool {
     true
 }
 
+/// Whether a cell is drawn after the borders it shares, which its background then leaves free.
+priv fn over_lines(f: Flow, id: u32) -> bool {
+    let k: u32 = id
+    while k != NO_NODE && !is_table(f, k) { if lifted(f, k) { return true }; k = f.frames[k.to_u64()].up }
+    false
+}
+
 /// Shadows, background and border of a box. `long` is where all pieces of an inline box would be on one line. `first` and `last` say whether an inline box starts and ends here.
 priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Rect, long: Rect, first: bool, last: bool) {
     if p.words == .Picked { pick_box(mut p, id, s, box); return }
@@ -728,6 +755,8 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     let round: Corners = if long.w != box.w { corners(s, Rect { w: long.w, ..r }) } else { corners(s, r) }
     let edge: [f64; 4] = s.border
     let kind: str = if f.frames[id.to_u64()].node != NO_NODE && d.nodes[f.frames[id.to_u64()].node.to_u64()].tag == "button" { "push" } else { f.frames[id.to_u64()].control.clone() }
+    // A slider with the looks of the browser has no border or background.
+    if kind == "range" && s.appearance() != "none" { return }
     if is_native(kind, s) { paint_native(mut p, d, f, id, s, r); return }
     if !first { edge[3] = 0.0; for k in [0u64, 3u64] { round.x[k] = 0.0; round.y[k] = 0.0 } }
     if !last { edge[1] = 0.0; for k in [1u64, 2u64] { round.x[k] = 0.0; round.y[k] = 0.0 } }
@@ -1023,12 +1052,25 @@ priv fn focus_ring(mut p: Painter, s: Style, r: Rect) {
     fill(mut p, ring_of(grown(r, far), edge, grown(r, far - 2.0 * k), within), ink)
 }
 
+/// Whether there is an outline at all. That of the browser itself has a width of its own.
+fn has_outline(s: Style) -> bool { s.outline_style() != "none" && (s.outline > 0.0 || s.outline_style() == "auto") }
+
+/// How far an outline goes out of its box.
+priv fn outline_reach(s: Style) -> f64 { if has_outline(s) { std.f64.max(0.0, (if s.outline_style() == "auto" { std.f64.max(s.outline, 2.0 * s.text.zoom) } else { s.outline }) + s.outline_offset()) } else { 0.0 } }
+
+/// A box moved in or out by the offset of its outline: never past its own middle.
+priv fn set_off_by(r: Rect, far: f64) -> Rect {
+    let (x, y): (f64, f64) = (std.f64.max(far, -r.w / 2.0), std.f64.max(far, -r.h / 2.0))
+    Rect { x: r.x - x, y: r.y - y, w: r.w + 2.0 * x, h: r.h + 2.0 * y }
+}
+
 priv fn outline(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect) {
-    if s.outline_style() == "none" || s.outline <= 0.0 || s.text.visibility != "visible" { return }
+    if !has_outline(s) || s.text.visibility != "visible" { return }
     if !(s.outline_style() is "solid" | "auto") { styled_outline(mut p, d, mut f, id, s, r); return }
     if s.outline_style() == "auto" { focus_ring(mut p, s, r); return }
     let round: Corners = corners(s, r)
-    let ring: svg.PathBuf = ring_of(grown(r, s.outline_offset() + s.outline), widened(round, s.outline_offset() + s.outline), grown(r, s.outline_offset()), widened(round, s.outline_offset()))
+    let within: Rect = set_off_by(r, s.outline_offset())
+    let ring: svg.PathBuf = ring_of(grown(within, s.outline), widened(round, s.outline_offset() + s.outline), within, widened(round, s.outline_offset()))
     fill(mut p, ring, ink_color(s.outline_color(), s.text.color))
 }
 
@@ -1039,7 +1081,7 @@ priv fn styled_outline(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r
     let one: Style = s.clone()
     one.open_sides()
     for k in 0..4 { one.border_style[k] = s.outline_style().to_owned(); one.sides[0].border_color[k] = s.outline_color(); one.border[k] = s.outline }
-    border(mut p, d, mut f, id, one, grown(r, wide), widened(corners(s, r), wide), one.border)
+    border(mut p, d, mut f, id, one, grown(set_off_by(r, s.outline_offset()), s.outline), widened(corners(s, r), wide), one.border)
 }
 
 /// A blurred box. The middle of a large one is the same all over, so it is left out: past `mid`, `cut`
@@ -1464,7 +1506,7 @@ priv fn seen_in(f: Flow, home: u32, me: u32, cells: Vec<Cell>, line: LineBox, ap
         add_stretch(mut all, InkRun { from: c.x, to: end, down })
     }
     if !line.both { return all }
-    all.sort_by { (a: InkRun, b: InkRun) -> Ordering => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    leech.js.arrange(mut all) { (a: InkRun, b: InkRun) -> Ordering => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
     let out: Vec<InkRun> = []
     for t in all { add_stretch(mut out, t) }
     out
@@ -1489,7 +1531,7 @@ priv fn parts_shown(p: Painter, f: Flow, id: u32, parts: Vec<Part>, from: u64, t
     let (x, y): (f64, f64) = (f.frames[id.to_u64()].x, f.frames[id.to_u64()].y)
     let out: Vec<PieceOf> = []
     let order: Vec<u64> = [k for k in from..to]
-    order.sort_by { (a: u64, b: u64) -> Ordering => if parts[a].frame == parts[b].frame { a.cmp(b) } else { parts[a].frame.cmp(parts[b].frame) } }
+    leech.js.arrange(mut order) { (a: u64, b: u64) -> Ordering => if parts[a].frame == parts[b].frame { a.cmp(b) } else { parts[a].frame.cmp(parts[b].frame) } }
     let (whole, past): (f64, f64) = (0.0, 0.0)
     for n in 0..order.len() {
         let q: Part = parts[order[n]]
@@ -1500,9 +1542,13 @@ priv fn parts_shown(p: Painter, f: Flow, id: u32, parts: Vec<Part>, from: u64, t
         if !draws_apart(f, q.frame) && !near_canvas(p, Rect { x: x + q.x - 2.0, y: y + q.y - 2.0, w: q.w + 4.0, h: q.h + 4.0 }) { continue }
         out.push(PieceOf { k: order[n], before, whole })
     }
-    out.sort_by { (a: PieceOf, b: PieceOf) -> Ordering => if parts[a.k].row != parts[b.k].row { parts[a.k].row.cmp(parts[b.k].row) } else if parts[a.k].frame != parts[b.k].frame { parts[a.k].frame.cmp(parts[b.k].frame) } else { a.k.cmp(b.k) } }
+    // A piece behind a block has a frame of its own, but stands where its element does.
+    let first: Vec<u32> = [stood_by(f, q.frame) for q in parts[from..to]]
+    leech.js.arrange(mut out) { (a: PieceOf, b: PieceOf) -> Ordering => if parts[a.k].row != parts[b.k].row { parts[a.k].row.cmp(parts[b.k].row) } else if first[a.k - from] != first[b.k - from] { first[a.k - from].cmp(first[b.k - from]) } else { a.k.cmp(b.k) } }
     out
 }
+
+priv fn stood_by(f: Flow, id: u32) -> u32 { let k: u32 = f.frames[id.to_u64()].share_of; if k == NO_NODE { id } else { k } }
 
 /// One piece of the box of an inline element, behind its text.
 @inline(never)
@@ -1538,19 +1584,20 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
         let color: Color = ink_color(s.outline_color(), s.text.color)
         if s.outline_style() != "auto" { s.open_ring(); s.ring[0].outline_color = .Is(color) }
         if own.len() == 1 { outline(mut p, d, mut f, q.frame, s, own[0]); continue }
-        if s.outline <= 0.0 || s.text.visibility != "visible" { continue }
+        if !has_outline(s) || s.text.visibility != "visible" { continue }
         if !(s.outline_style() is "solid" | "auto") { report(mut f, d, q.frame, "`outline-style: ${s.outline_style()}` is drawn as `solid`") }
-        let all: Rect = grown(own[0], s.outline + s.outline_offset())
+        let all: Rect = grown(set_off_by(own[0], s.outline_offset()), s.outline)
         let outer: svg.PathBuf = svg.path_buf_new(64)
         let inner: svg.PathBuf = svg.path_buf_new(64)
         for r in own {
-            all = around_both(all, grown(r, s.outline + s.outline_offset()))
-            add_box(mut outer, grown(r, s.outline + s.outline_offset()), Corners {})
-            add_box(mut inner, grown(r, s.outline_offset()), Corners {})
+            let within: Rect = set_off_by(r, s.outline_offset())
+            all = around_both(all, grown(within, s.outline))
+            add_box(mut outer, grown(within, s.outline), Corners {})
+            add_box(mut inner, within, Corners {})
         }
         // Pieces whose outlines touch become one.
         for n in 1..own.len() {
-            let (up, low): (Rect, Rect) = (grown(own[n - 1], s.outline_offset()), grown(own[n], s.outline_offset()))
+            let (up, low): (Rect, Rect) = (set_off_by(own[n - 1], s.outline_offset()), set_off_by(own[n], s.outline_offset()))
             let left: f64 = std.f64.max(up.x, low.x)
             let right: f64 = std.f64.min(up.x + up.w, low.x + low.w)
             if right > left && low.y > up.y + up.h && low.y - s.outline <= up.y + up.h + s.outline { add_box(mut inner, Rect { x: left, y: up.y, w: right - left, h: low.y + low.h - up.y }, Corners {}) }
@@ -1729,7 +1776,7 @@ priv fn own_reach(f: Flow, id: u32) -> f64 {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.look(id)
     if one.pieces > 0 || one.rules > 0 || one.again.len() > 0 || s.count_edging() > 0 || one.strokes.len() > 0 || one.guests.len() > 0 || one.mark_box != NO_NODE { return 1e30 }
-    let far: f64 = 4.0 + std.f64.max(0.0, s.outline + s.outline_offset())
+    let far: f64 = 4.0 + outline_reach(s)
     for x in s.shadows { far = std.f64.max(far, 4.0 + x.blur * 3.0 + std.f64.max(0.0, x.spread) + std.f64.max(x.x.abs(), x.y.abs())) }
     far
 }
@@ -1796,7 +1843,7 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
         let shape: str = s.decoration_style().to_owned()
         let high: f64 = match shape { "double" => thick * 2.0 + 1.0, "wavy" => thick * 3.0 + 1.0, _ => thick }
         if s.text.shadows.len() == 0 && !near_canvas(p, Rect { x: x0 - 2.0, y: y - high * 3.0 - 2.0, w: x1 - x0 + 4.0, h: high * 7.0 + 4.0 }) { continue }
-        if kind == "underline" && !s.text.through() { crossed(mut p.bands, 1.0, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); gaps.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+        if kind == "underline" && !s.text.through() { crossed(mut p.bands, 1.0, f, cells, l, ox, oy, y, high, thick, x0, x1, mut gaps); leech.js.arrange(mut gaps) { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
         gaps.push((x1 + 1e6, x1 + 1e6))
         let at: f64 = x0
         let all: svg.PathBuf = svg.path_buf_new(8)

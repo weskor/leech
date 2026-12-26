@@ -13,6 +13,7 @@ To use it from another program, build the library; [cabi/leech.h](cabi/leech.h) 
 
     blood build cabi --emit cdylib --rt-prefix leech -o libleech.so
     blood build cabi --emit staticlib --rt-prefix leech -o libleech.a
+    sh bench/still.sh libleech.so    # without scripts, some 5 MB smaller
     BLOOD_CPU=-mno-simd128 blood build cabi --target wasm32-unknown-unknown --emit cdylib --rt-prefix leech -o leech.wasm
 
 To try a page by hand, with its scripts, in any browser: every pixel is drawn by leech, which gets the pointer and the keys passed on.
