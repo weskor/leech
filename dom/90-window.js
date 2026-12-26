@@ -328,6 +328,14 @@ tagged(Window); tagged(Location); tagged(History); tagged(Storage); tagged(Navig
 for (const k of ['local', 'session']) { let made; define(G, k + 'Storage', { get() { if (n.origin() === 'null') bad('a page without an origin keeps nothing', 'SecurityError'); return made ??= storage(k); }, enumerable: true, configurable: true }); }
 G.origin = seenOrigin(n.origin());
 
+// Where to press to hit an element, once it is in sight; nothing for one that has no box.
+function middleOf(x) {
+  if (!x?.isConnected || !x.scrollIntoView) return null;
+  x.scrollIntoView({ block: 'nearest' });
+  const r = x.getClientRects()[0];
+  return r ? (r.left + r.width / 2) + ' ' + (r.top + r.height / 2) : null;
+}
+
 // False when the page says that it has taken care of it.
 function lonely(e, p) { const ev = trust(new kinds.PromiseRejectionEvent('unhandledrejection', { promise: p, reason: e, cancelable: true })); send(G, ev); return !ev.defaultPrevented; }
-return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };
+return { over: () => { databases?.letGo(); keepers?.letGo(); }, workFor, blobAtHand, heard, joined, shareWorker, calm: () => { S.busy = 0; }, judge: at => judge(n.root(at, false)), fieldsCalled, setOption, ruleChanged, wrong: (name, text) => new DOMException(text, name), changed, writeSheets, moved: rows => inMotion().moved(rows), begin, keepAll, tick: turn, answer, pointer, touch, wheel, scrollKey: (at, k, shift) => scrollKey(at, k, shift), panBy, cursorNow, keysNow, key, text, hand, paste, dragStep, resized, filesCame, pickedNow, scroll: y => G.scrollTo(G.scrollX, y), pointIn: x => middleOf(x), choose: (at, k) => choose(at, k), checkpoint, isDue: () => soon.length > 0 || n.hasJobs(true), windowOf, frameLoaded, frameGoes, frameOpened, frameFocus, goTo, travel, runAddress, message, takeKeys, keysWent, tabOn, tabIn, leave };

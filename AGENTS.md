@@ -68,7 +68,7 @@ Done:
   drawn by today's rules, with a report, and so are attributes such as `bgcolor` left alone.
 - `tree.blood`: the tree by the steps of the HTML standard: marks that go on in the next block, what stands wrong in a table, templates. A page always
   gets its `<html>`, `<head>` and `<body>`. Nesting stops at 512, as in Chromium, with a report; what a table needs is opened past that (`need`).
-  `<title>`, `<script>` and `<style>` are in the tree without their text. Of 10,000 random pages 37 trees differ from Chromium's, those looked at by HTML inside an SVG or formula.
+  `<script>` and `<style>` are in the tree without their text. Of 10,000 random pages 37 trees differ from Chromium's, those looked at by HTML inside an SVG or formula.
 - `shadow.blood`: shadow trees from `<template shadowrootmode>`. `Dom.nodes` is the tree as it is shown: a host has the kids of its shadow, a `<slot>` what was put in it. What
   selectors go by, the tree as it is written, is beside it in `Written`, and every rule knows the tree it stands in (`Rule.tree`). `:host`, `:host()`, `:host-context()`, `::slotted()`,
   `::part()` and `exportparts`; the page goes before the shadow, but not when it is `!important`. What is not shown stands at the end of `nodes`, so those are not all in the order of the page.
@@ -322,6 +322,9 @@ Done:
   the track. A knob is dressed only when both it and the slider have `appearance: none`. Transforms, opacity, filters, clips and masks on pieces are reported. Without a report: a disabled slider still shows its track, and pulling at one reckons with a knob of 16 pixels.
 - What a layout reports about an element goes through `say_of`, so that it is said again when the element is taken over; a report may not depend on a value that moves. `Room.probe` (`Probe`) says whether a cell is only measured first, and is in `key_of`. `::details-content` has a frame without a node (`add_rest`): what it would pass down is reported and not done, and it does not move.
   In a table with shared borders `hidden` wins, then the widest, then the style (`SHARED_LOOKS`), then the first; at a corner the wider one goes on (`join_corners`).
+- `names.blood`: the page by role and name, for agents and screen readers: `leech names PAGE W H FONTS`, `Page.names`, `App.names`, `LEECH_NAMES`, the step `names`. Roles by HTML and ARIA, names by the steps of the standard, a line for each: `- link "Home" @12 url=/`. On a live page the number stays with the element: `click @12`,
+  `App.find_point`. Only what shows is told, and with a modal dialog open only that. Of the front pages of 20 sites and the ten bench pages 92% of the lines were those of Chromium's own tree, in the same order (26 December 2026). On purpose different: SVGs without a name are left out, nothing in a tab or button is told by itself, a `<figure>` is called by its caption.
+  Without a report: text of `::before` and `::after`, pages in frames, `aria-owns` and `aria-describedby`. The text of `<title>` is in the tree for this.
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
   transform moves it.
 - `page.blood`: `Page`, what a host works with: fonts, HTML, window and the files it asks for in; `report`, `inspect`, `styles`,
@@ -437,7 +440,7 @@ Done:
 - A `switch` with six or more numbers in a row is searched by halves (`Maker.sift`), behind `IfOther`, which leads what is no number past them. What `quick` can do by itself of the library stands in `easy_native` and `text_native`; `f.call(..)` and getters get a frame of their own there (`enter_called`, `enter_getter`), and
   new properties go through `put_easy`, which asks what is above the object first. Keep the long ones out of the loop with `@inline(never)`: the same code within it made every step dearer. Iterators of the library give their value to `for` without an object around it (`walk_on`), as long as nobody replaced `next`, and `usual_flags` says the flags of a pattern without asking its eight getters.
 - `js/coded.blood`: base64 and hex, `Math.sumPrecise`, and what `using` ends. A list of statements with a `using` in it stands in a `try` of its own (`using_open`); `DisposableStack` and the methods of iterators are JavaScript, in `ITERATORS` in `lib_list.blood`, read at every start (some 0.1 ms).
-- `main.blood`: `leech live`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
+- `main.blood`: `leech live`, `leech names PAGE W H FONTS`, `leech check PAGE [W H FONTS]`, `leech style PAGE W H`, `leech inspect PAGE W H FONTS`,
   `leech render PAGE OUT.png W H FONTS`, where `900+300` for H is a window of 900 scrolled 300 down, `leech text FONT TEXT OUT.png`.
 
 Not there yet, and reported as such: the scripts of India, Khmer, Myanmar and Tibetan (drawn letter by letter), Thai and Lao

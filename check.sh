@@ -35,10 +35,14 @@ seeds() {
 }
 job "sh bench/built.sh"
 if [ "${1:-}" = wide ]; then
+    seeds "frames that only paint" 1500 1000 3 --release
     for name in "styles that were kept are" "styles that are shared are" "a page changed by scripts is" "damaged values of every type"; do seeds "$name" 0 1000 2 --release; done
-    seeds "frames that only paint" 1500 1000 2 --release
 fi
-# Layouts that take over what did not change, beside new ones; half of these in a frame.
+# Frames that change only what is painted beside new layouts, and layouts that take over what did not change; half of these in a frame.
+seeds "frames that only paint" 0 200 4
+seeds "damaged live pages" 0 500 6
+seeds "workers in any order" 0 100 2
+seeds "damaged motion" 0 1500 3
 seeds "that takes over" 0 200 4
 seeds "damaged layouts" 0 2000 4
 seeds "damaged pages" 0 2000 2
@@ -46,18 +50,14 @@ seeds "damaged pages" 0 2000 2
 seeds "styles that are shared" 0 1000 2
 seeds "a page changed by scripts" 0 200 2
 seeds "a changed page has nothing" 0 200 2
-seeds "frames that only paint" 0 200 2
-seeds "damaged drawings on a canvas" 0 300 3
-seeds "damaged live pages" 0 500 2
-seeds "damaged motion" 0 1500 2
-seeds "workers in any order" 0 100 1
+seeds "damaged drawings on a canvas" 0 300 2
 seeds "damaged scripts" 0 3000 1
-seeds "damaged modules" 0 5000 1 wasm
-seeds "damaged shadows" 0 1000 1
-for name in films animations profiles labels pictures; do seeds "damaged $name" 0 2000 1; done
-for name in markup substitutions places fonts Brotli; do seeds "damaged $name" 0 5000 1; done
 job 'blood test --fuzz 10s -k "damaged input"'
 job 'blood test --fuzz 10s -k "damaged values"'
+seeds "damaged modules" 0 5000 1 wasm
+seeds "damaged shadows" 0 1000 1
+for name in films animations profiles labels pictures names; do seeds "damaged $name" 0 2000 1; done
+for name in markup substitutions places fonts Brotli; do seeds "damaged $name" 0 5000 1; done
 
 # A lane takes the next job nobody has, until there is none or one failed.
 lane() {

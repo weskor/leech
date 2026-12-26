@@ -66,7 +66,10 @@ enum {
     /* The same, and "boxes": where every element is and which rules count on it. */
     LEECH_BOXES = 3,
     /* {"elements":[...],"problems":[...]}: the computed style of every element. */
-    LEECH_STYLES = 4
+    LEECH_STYLES = 4,
+    /* The page for somebody who does not see it: a line for every heading, link, field and so on, as `- link "Home" @12 url=/`, further
+       in when it is in another one. The number is that of the element, as in LEECH_BOXES; on a live page it stays with the element. Text, not JSON. */
+    LEECH_NAMES = 12
 };
 
 /* Writes an answer as JSON in UTF-8, without a 0 at the end, and returns its length in bytes. When `out` is too
