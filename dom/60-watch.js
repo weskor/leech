@@ -141,7 +141,7 @@ function changed(came, went, set, changes) {
     if (!x.isConnected) continue;
     const tag = x.localName;
     if (tag === 'script') runWritten(x);
-    else if (tag === 'img') watchFile(x);
+    else if (tag === 'img') pictureCame(x);
     else if (tag === 'link') watchFile(x);
     else if (tag === 'details') detailsCame(x);
     else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }

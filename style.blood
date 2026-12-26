@@ -1253,8 +1253,7 @@ fn Cascade.over(d: Dom, move read: Reading, move had: Option<Places> = .None) ->
     if places.sifts.len() == 0 { places.sifts = sifts_of(d) }
     if by_place { places.among = places_among(d) }
     if !found_before {
-        find_has(mut places, d, ready.has)
-        count_nth(mut places, d, ready.nth_of)
+        find_lists(mut places, d, ready.has, ready.nth_of)
         find_roots(mut places, d, sheet)
         find_known(mut places, d, mut sheet, author)
     }
@@ -1399,6 +1398,28 @@ priv fn list_known(mut sheet: Sheet, from: u64) {
     sheet.lists = move often
 }
 
+/// Whether what stands inside a list, as `:nth-child(1 of a)` in a `:has()`, was worked out already.
+priv fn is_settled(p: Places, list: Vec<Selector>) -> bool {
+    let (all, lists): (Map<str, u64>, Vec<Vec<Selector>>) = (Map.new(), [])
+    gather_nth(list, mut all, mut lists)
+    for text in all.keys() { if !p.nth.contains_str(text) { return false } }
+    all = Map.new()
+    gather_has(list, mut all, mut lists)
+    for text in all.keys() { if !p.has.contains_str(text) { return false } }
+    true
+}
+
+/// Works out every `:has()` and `:nth-child(.. of ..)`, those that stand in others first.
+priv fn find_lists(mut p: Places, d: Dom, has: Vec<(str, Vec<Selector>)>, nth: Vec<(str, Vec<Selector>)>) {
+    loop {
+        let now: Vec<(str, Vec<Selector>)> = [x.clone() for x in has if !p.has.contains_str(x.0) && is_settled(p, x.1)]
+        let then: Vec<(str, Vec<Selector>)> = [x.clone() for x in nth if !p.nth.contains_str(x.0) && is_settled(p, x.1)]
+        if now.len() + then.len() == 0 { return }
+        find_has(mut p, d, now)
+        count_nth(mut p, d, then)
+    }
+}
+
 priv fn find_has(mut p: Places, d: Dom, all: Vec<(str, Vec<Selector>)>) {
     if all.len() == 0 { return }
     // By what the last part of a selector needs: the elements that have it.
@@ -1442,8 +1463,9 @@ priv fn count_nth(mut p: Places, d: Dom, all: Vec<(str, Vec<Selector>)>) {
 
 priv fn gather_nth(sels: Vec<Selector>, mut all: Map<str, u64>, mut lists: Vec<Vec<Selector>>) {
     for s in sels { for part in s.parts { for one in part.simples { match one {
-        .NthOf(q) => { if !all.contains_str(q[0].text) { all.insert(q[0].text.clone(), lists.len()); lists.push(q[0].list.clone()) } },
+        .NthOf(q) => { if !all.contains_str(q[0].text) { all.insert(q[0].text.clone(), lists.len()); lists.push(q[0].list.clone()); gather_nth(q[0].list, mut all, mut lists) } },
         .Is(l) | .Not(l) => gather_nth(l, mut all, mut lists),
+        .Has(q) => gather_nth(q[0].list, mut all, mut lists),
         _ => {},
     } } } }
 }
@@ -2145,7 +2167,15 @@ priv fn all_hits(me: Cascade, d: Dom, node: u32, pseudo: str, container: Option<
     find_hits(me, d, node, n.tag, pseudo, container, scope, mut hits, mut waits)
     for c in n.classes { find_hits(me, d, node, ".$c", pseudo, container, scope, mut hits, mut waits) }
     if n.attr("id") is .Some(id) { find_hits(me, d, node, "#$id", pseudo, container, scope, mut hits, mut waits) }
+    // Those of plain HTML have none.
+    let plain: bool = n.tag is "div" | "span" | "li" | "ul" | "p" | "button" | "img" | "input" | "section" | "td" | "tr" | "label" | "h2" | "h3"
     for a in n.attrs {
+        if !plain && has_capital(a.name) {
+            let name: str = lower(a.name)
+            if me.ready.attrs[0].contains(name) { find_hits(me, d, node, "[$name", pseudo, container, scope, mut hits, mut waits) }
+            if me.ready.attrs[1].contains(name) { find_hits(me, d, node, "[$name=${a.value}", pseudo, container, scope, mut hits, mut waits) }
+            continue
+        }
         if me.ready.attrs[0].contains(a.name) { find_hits(me, d, node, "[${a.name}", pseudo, container, scope, mut hits, mut waits) }
         if me.ready.attrs[1].contains(a.name) { find_hits(me, d, node, "[${a.name}=${a.value}", pseudo, container, scope, mut hits, mut waits) }
     }
@@ -2311,7 +2341,7 @@ priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32
             .Tag(t) => n.tag == t,
             .Class(c) => n.classes.contains(c),
             .Id(v) => match n.attr("id") { .Some(x) => x == v, .None => false },
-            .Attr(t) => match n.attr(t[0].name) { .Some(x) => if t[0].fold { attr_fits(lower(x), t[0].op, t[0].value) } else { attr_fits(x, t[0].op, t[0].value) }, .None => false },
+            .Attr(t) => { let has: bool = false; for a in n.attrs { if same_name(a.name, t[0].name) { has = if t[0].fold { attr_fits(lower(a.value), t[0].op, t[0].value) } else { attr_fits(a.value, t[0].op, t[0].value) }; break } }; has },
             .Is(x) => match_any(d, p, x, node, tree, root),
             .Not(x) => !match_any(d, p, x, node, tree, root),
             .Has(q) => match p.has.get_view_str(q[0].text) { .Some(set) => set[node.to_u64()], .None => false },
@@ -2547,9 +2577,12 @@ priv fn Cascade.set_custom(mut me: Cascade, own: Vec<Decl>, hints: Vec<Decl>, or
     let around: Around = me.around
     let open: Vec<str> = []
     if container is .Some(k) { let (w, h) = me.held_by(k); around.cqw = w; if h >= 0.0 { around.cqh = h } }
-    for name in raw.keys() { resolve_custom(me.scopes, me.sheet, raw, parent.scope, name, mut done, mut open, 0, around) }
+    let room: bool = false
+    for name in raw.keys() { resolve_custom(me.scopes, me.sheet, raw, parent.scope, name, mut done, mut open, 0, around, mut room) }
+    if room { out.sized = true }
     out.scope = me.scope_kept(parent.scope, move done)
-    if shared { me.scope_by.insert(mark, (move from, out.scope)) }
+    // What goes by a container is another thing in every one of them.
+    if shared && !room { me.scope_by.insert(mark, (move from, out.scope)) }
 }
 
 /// The number of a set of custom properties. Where the same is worked out again, as sixty times a second on a page that moves, it is not kept twice.
@@ -2597,8 +2630,9 @@ priv fn wide_word(scopes: Vec<Scope>, sheet: Sheet, up: u32, name: str, text: st
     }
 }
 
+/// `room` comes on when one with a type goes by the container, as its value does not show that any more.
 /// `open` are those being worked out, each needed by the one before it. Those that need each other in a circle are marked with a `!` in front, and have no value.
-priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up: u32, name: str, mut done: Map<str, Option<str>>, mut open: Vec<str>, depth: u64, around: Around) {
+priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up: u32, name: str, mut done: Map<str, Option<str>>, mut open: Vec<str>, depth: u64, around: Around, mut room: bool) {
     for k in 0..open.len() { if open[k] == name || open[k] == "!$name" { for q in k..open.len() { if !open[q].starts_with("!") { open[q] = "!${open[q]}" } }; return } }
     if done.contains_str(name) { return }
     let text: str = raw.get_cloned_str(name) ?? ""
@@ -2608,7 +2642,7 @@ priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up:
         .None => {
             let uses: Vec<str> = names_in(text)
             if uses.len() > 0 { open.push(name.clone()) }
-            for used in uses { if raw.contains_str(used) { resolve_custom(scopes, sheet, raw, up, used, mut done, mut open, depth + 1, around) } }
+            for used in uses { if raw.contains_str(used) { resolve_custom(scopes, sheet, raw, up, used, mut done, mut open, depth + 1, around, mut room) } }
             let round: bool = uses.len() > 0 && open[open.len() - 1].starts_with("!")
             if uses.len() > 0 { open.truncate(open.len() - 1) }
             let got: Option<str> = if round { .None } else { filled_in(text, [around.vw, around.vh]) { (n: str) -> Option<str> => if done.contains_str(n) { done.get_cloned_str(n) ?? .None } else { inherited(scopes, sheet, up, n, true) } } }
@@ -2617,6 +2651,7 @@ priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up:
     }
     // One with a type of its own does not take what is not of that type.
     if sheet.props.get_view_str(name) is .Some(reg) && reg.syntax != "*" && v is .Some(t) {
+        if asks_room(t) { room = true }
         let typed: Option<str> = typed_text(reg.syntax, t, around, false)
         v = move typed
         if v is .None { v = if reg.inherits { inherited(scopes, sheet, up, name, false) } else { reg.initial.clone() } }
@@ -3235,6 +3270,8 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             if n < 0.0 { return .No }
             let (word, end): (bool, str) = (v != "" && (v.byte(0) | 32) >= 'a' && (v.byte(0) | 32) <= 'z' && !v.contains("("), lower(v))
             s.text.unsized = (word && !(end is "smaller" | "larger")) || (o.text.unsized && (word || end.ends_with("%") || (end.ends_with("em") && !end.ends_with("rem") && !v.contains("("))))
+            // A share of a size nobody gave in pixels is never below six of them, as in Chromium.
+            if s.text.unsized && !word && n > 0.0 && n < 6.0 * c.zoom { n = 6.0 * c.zoom }
             // What a word stands for goes by the size in the font of the parent.
             s.text.size = if word && !(end is "smaller" | "larger") && is_mono(o.text) { n * 0.8125 } else { n }
             true

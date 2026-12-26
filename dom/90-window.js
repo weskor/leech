@@ -57,7 +57,7 @@ class Storage {
 }
 const stores = new Map();
 // The windows of one origin have the same.
-function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map((name === 'local' && savedOf('local')) || [])); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+function storage(name) { const kept = S[name] ??= new Map(), who = n.origin(); if (!kept.has(who)) kept.set(who, new Map((name === 'local' && savedOf('local')) || [])); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? t[k] : all.get(k), set(t, k, v) { all.set(String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { all.delete(k); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
 
 // ── time ──
 
@@ -252,6 +252,12 @@ function watchFile(x) {
   if (tag === 'link' && !/\bstylesheet\b/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
   files.set(x, true);
   soonFiles();
+}
+// A picture that is there already and is only put in another place does not load again. In a `<picture>` it does when that shows another file.
+const pictured = new WeakMap();
+function pictureCame(x) {
+  if (x[WAIT]) { if (x.parentNode.localName !== 'picture') return; const now = x.currentSrc; if (pictured.get(x) === now) return; pictured.set(x, now); }
+  watchFile(x);
 }
 // Many pictures at once need one look.
 let asksFiles = false;

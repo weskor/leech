@@ -45,7 +45,7 @@ bool leech_close(uint64_t handle);
    letters are left out and take half their size. */
 bool leech_add_font(uint64_t handle, const uint8_t *data, size_t len);
 
-/* Takes a page, in UTF-8, and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
+/* Takes a page, in UTF-8, UTF-16 with its mark or windows-1252 (Latin-1), and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
    and its files. */
 bool leech_load(uint64_t handle, const uint8_t *html, size_t len, double width, double height);
 bool leech_resize(uint64_t handle, double width, double height);

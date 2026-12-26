@@ -66,7 +66,7 @@ static void check_promises(Bytes font) {
     /* Nothing is loaded yet. */
     MUST(!leech_draw(l, 0, 8, px, sizeof px) && !leech_height(l) && !leech_ask(l, LEECH_REPORT, NULL, 0) && !leech_resize(l, 8, 8));
     MUST(!load(l, "<p>x", 0, 8) && !load(l, "<p>x", 8, 1e9) && !load(l, "<p>x", 0.0 / 0.0, 8));
-    MUST(!leech_load(l, (const uint8_t *)"\xff\xfe", 2, 8, 8));
+    MUST(!leech_load(l, (const uint8_t *)"<meta charset=koi8-r>\xc1", 22, 8, 8));
     MUST(!leech_add_font(l, (const uint8_t *)"not a font", 10) && !leech_add_font(l, NULL, 0));
     MUST(leech_add_font(l, font.at, font.len));
 
