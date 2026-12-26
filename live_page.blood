@@ -5,6 +5,10 @@ namespace leech
 // ── running ─────────────────────────────────────────────────────────────────────────────────
 
 /// Whether something waits for its turn, or for somebody to hear that it went wrong. With `true` only the first.
+/// Whether the host still has to bring something.
+/// app: .isAwaited
+fn app_is_awaited(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { .Bool(e.host.awaited > 0) }
+
 /// app: .hasJobs
 fn app_has_jobs(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } { .Bool(e.jobs.len() > 0 || (e.arg(c, 0) != .Bool(true) && e.lonely.len() > 0)) }
 /// The promises that went wrong unseen, each with why and the window that is to hear of it, -1 for the one at work. From here on they count as told.
@@ -69,8 +73,7 @@ fn app_kept(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fail
 priv fn script_text(mut e: leech.js.Engine<Live>, v: leech.js.Val, mine: bool) -> str fails { leech.js.Halt } {
     let .Some(b) = (if mine { leech.js.take_bytes(mut e, v) } else { leech.js.bytes_in(e, v) }) else { return text_arg(mut e, v)? }
     leech.js.spend(mut e, b.len() / 16)?
-    let out: str = std.bytes.Bytes.from_vec(move b).into_str_lossy()
-    if out.starts_with("\u{feff}") { out[3..out.len()].clone() } else { out }
+    text_from(move b)
 }
 
 /// app: .runScript
@@ -405,6 +408,7 @@ fn errand(mut l: Live, kind: str, url: str, method: str, headers: str, move body
     // Only what gets an answer has to find its way back.
     if l.pane != 0 && kind != "go" { l.sent.push((id, l.pane)) }
     if kind == "paste" { l.reads.push(id) }
+    if !(kind is "go" | "send" | "shut") { l.awaited += 1 }
     // Each is something the host has to do: thousands at once are a mistake.
     l.doc.work += 2000
     note_asked(mut l, id, kind, url)
@@ -783,7 +787,7 @@ priv fn is_shell(f: Flow, id: u32) -> bool {
     some
 }
 
-priv fn has_edges(s: Style) -> bool { let e: Edges = edges(s, 100.0); e.t != 0.0 || e.r != 0.0 || e.b != 0.0 || e.l != 0.0 || e.ml != 0.0 || e.mr != 0.0 }
+priv fn has_edges(s: Style) -> bool { let e: Edges = edges(s, 100.0); e.t != 0.0 || e.r != 0.0 || e.b != 0.0 || e.l != 0.0 || e.ml != 0.0 || e.mr != 0.0 || e.mt != 0.0 || e.mb != 0.0 }
 
 /// The inline elements in a bare one that make up its size.
 priv fn take_within(f: Flow, id: u32, mut out: Vec<u32>, deep: u32) {
@@ -1402,14 +1406,18 @@ priv fn ascii_up(c: u32) -> u32 { if c >= 'a' && c <= 'z' { c - 32 } else { c } 
 
 /// The name on the page of the file an `<img>` or `<link>` shows; empty without one.
 priv fn file_of(l: Live, k: u32) -> str {
-    let link: bool = l.doc.is(k, "link")
-    if link { return l.doc.attr(k, "href") ?? "" }
+    if l.doc.is(k, "link") { return l.doc.attr(k, "href") ?? "" }
+    file_and_dense(l, k).0
+}
+
+/// The file an `<img>` shows, and how many of its pixels go in one of the page.
+priv fn file_and_dense(l: Live, k: u32) -> (str, f64) {
     if l.doc.knots[k.to_u64()].here && l.made == l.doc.seen_here() && k.to_u64() < l.to.len() && l.to[k.to_u64()] != NO_NODE {
         let odd: Vec<(u32, str)> = []
         let c: Choice = choose_file(l.page.dom, l.to[k.to_u64()], Around { vw: l.page.w, vh: l.page.h }, mut odd)
-        return resolved(l.page.dom.base, c.name)
+        return (resolved(l.page.dom.base, c.name), c.dense)
     }
-    l.doc.attr(k, "src") ?? ""
+    (l.doc.attr(k, "src") ?? "", 1.0)
 }
 
 /// The address in the page of the file an `<img>` chose, empty when there is none.
@@ -1428,11 +1436,22 @@ priv fn size_of_file(l: Live, name: str) -> Option<[f64; 2]> {
     .None
 }
 
-/// How far from the window a picture may be that is not asked for yet, as in Chromium.
+/// How far from the window, and from what is seen of a box that scrolls, a picture may be that is not asked for yet, as in Chromium: up and down, and to the sides.
 priv const FAR_OFF: f64 = 1250.0
+priv const FAR_ASIDE: f64 = 600.0
+
+/// Whether a picture may be asked for. What an `overflow: clip` around it leaves out is far, however near it stands.
+priv fn is_nearing(mut l: Live, id: u32) -> bool {
+    if id == NO_NODE { return false }
+    let r: Rect = seen_rect(mut l, id)
+    let all: Rect = Rect { x: -FAR_ASIDE, y: -FAR_OFF, w: l.page.w + 2.0 * FAR_ASIDE, h: l.page.h + 2.0 * FAR_OFF }
+    if sight_in(r, all).w < 0.0 { return false }
+    let left: Rect = sight_by(mut l, id, NO_NODE, r, [FAR_OFF, FAR_ASIDE, FAR_OFF, FAR_ASIDE, 0.0, 0.0, 0.0, 0.0])
+    sight_in(left, all).w >= 0.0
+}
 
 /// Finds the pictures with `loading="lazy"` that are far from the window or have no box. Their files wait.
-/// Whether one came near whose file is there already: nothing else will say so to the scripts.
+/// Whether one came near whose file is there already, or lost: nothing else will say so to the scripts.
 fn put_off(mut l: Live) -> bool {
     let shows: bool = false
     let out: Vec<u32> = []
@@ -1449,13 +1468,12 @@ fn put_off(mut l: Live) -> bool {
         for k in out {
             if bare { far.push(k); continue }
             let (knot, id): (u32, u32) = (l.from[k.to_u64()], if k.to_u64() < l.frame_of.len() { l.frame_of[k.to_u64()] } else { NO_NODE })
-            let r: Rect = if id == NO_NODE { Rect { x: 1e9, y: 0.0, w: 0.0, h: 0.0 } } else { seen_rect(mut l, id) }
-            if r.x <= l.page.w + FAR_OFF && r.x + r.w >= -FAR_OFF && r.y <= l.page.h + FAR_OFF && r.y + r.h >= -FAR_OFF {
-                // The layout only has to know when the file is there already, as it comes in otherwise.
+            if is_nearing(mut l, id) {
+                // The layout only has to know when the file is there already, or lost, as it comes in otherwise.
                 l.page.dom.nodes[k.to_u64()].bits |= NEAR
                 l.doc.knots[knot.to_u64()].bits |= NEAR
                 let name: str = file_of(l, knot)
-                if name != "" && size_of_file(l, name) is .Some(_) { l.doc.saw(knot); shows = true }
+                if name != "" && (size_of_file(l, name) is .Some(_) || l.page.gone.contains(name)) { l.doc.saw(knot); shows = true }
             } else { far.push(k) }
         }
         out = move far
@@ -1472,8 +1490,8 @@ fn app_file_state(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Va
     settle_tree(mut e)?
     let name: str = file_of(e.host, k)
     if name == "" { return .Num(2.0) }
-    if e.host.page.gone.contains(name) { return .Num(2.0) }
     if !is_data(name) && is_far_off(e.host, k) { return .Num(0.0) }
+    if e.host.page.gone.contains(name) { return .Num(2.0) }
     if e.host.page.has(name) || size_of_file(e.host, name) is .Some(_) { return .Num(1.0) }
     if is_data(name) {
         if e.host.doc.is(k, "link") { return .Num(if data_bytes(name) is .Some(_) { 1.0 } else { 2.0 }) }
@@ -1517,11 +1535,13 @@ fn app_waits_for(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val
 /// app: .pictureSize
 fn app_picture_size(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
-    let name: str = file_of(e.host, k)
+    // Which file it chose is known of the page as it stands.
+    if e.host.doc.knots[k.to_u64()].here { settle_tree(mut e)? }
+    let (name, dense): (str, f64) = file_and_dense(e.host, k)
     let got: Option<[f64; 2]> = if !is_data(name) && is_far_off(e.host, k) { .None } else { size_of_file(e.host, name) }
     if got is .None && is_data(name) { let data: Vec<u8> = data_bytes(name) ?? []; if data.len() > 0 { if read_picture(name, move data) is .Some(p) { got = .Some([p.w, p.h]) } } }
     let .Some(s) = got else { return .Null }
-    number_list(mut e, s)
+    number_list(mut e, [s[0] / dense, s[1] / dense, dense])
 }
 
 // ── drawings ────────────────────────────────────────────────────────────────────────────────

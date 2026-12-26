@@ -41,7 +41,7 @@ fn view_number(h: Heap, id: u32, j: u64) -> Option<f64> {
     let .View { buffer, from, len, kind, .. } = h.more[h.things[id.to_u64()].more.to_u64()] else { return .None }
     if j >= len || is_big(kind) { return .None }
     let w: u64 = width_of(kind)
-    let b: [u8] = h.bytes[h.pool(buffer)]
+    let b: [u8] = h.bytes[h.bytes_at(buffer)]
     let at: u64 = from + j * w
     if at + w > b.len { return .None }
     .Some(if w == 1 && kind != 0 { b[at].to_f64() } else { number_in(low_bytes(b, at, w), kind) })
@@ -52,7 +52,7 @@ fn put_number(mut h: Heap, id: u32, j: u64, n: f64) -> bool {
     let .View { buffer, from, len, kind, .. } = h.more[h.things[id.to_u64()].more.to_u64()] else { return false }
     if j >= len || is_big(kind) { return false }
     let w: u64 = width_of(kind)
-    let b: u64 = h.pool(buffer)
+    let b: u64 = h.bytes_at(buffer)
     let at: u64 = from + j * w
     if at + w > h.bytes[b].len() { return false }
     let raw: u64 = raw_of(n, kind)
@@ -65,7 +65,7 @@ fn view_item<H>(mut e: Engine<H>, id: u32, j: u64) -> Val {
     let (buffer, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
     if j >= len { return .Undef }
     if !is_big(kind) { return view_get(e, id, j) ?? .Undef }
-    let raw: u64 = low_bytes(e.heap.bytes[e.heap.pool(buffer)], from + j * 8, 8)
+    let raw: u64 = low_bytes(e.heap.bytes[e.heap.bytes_at(buffer)], from + j * 8, 8)
     held(mut e, e.heap.big(if kind == 9 { std.bigint.BigInt.from_i64(signed(raw, 8)) } else { std.bigint.BigInt.from_u64(raw) }))
 }
 
@@ -97,7 +97,7 @@ pub fn view_set<H: Host>(mut e: Engine<H>, id: u32, j: u64, v: Val) fails { Halt
     let (buffer, from, len, _): (u32, u64, u64, u8) = view_of(e, id)
     if j >= len { return }
     let w: u64 = width_of(kind)
-    let b: u64 = e.heap.pool(buffer)
+    let b: u64 = e.heap.bytes_at(buffer)
     for k in 0..w { e.heap.bytes[b][from + j * w + k] = ((raw >> (8 * k)) & 255).to_u8() }
 }
 
@@ -116,7 +116,7 @@ pub fn Engine.buffer<H>(mut e: Engine<H>, move data: Vec<u8>) -> u32 {
     id
 }
 
-pub fn bytes_of<H>(e: Engine<H>, id: u32) -> [u8] { e.heap.bytes[e.heap.pool(id)] }
+pub fn bytes_of<H>(e: Engine<H>, id: u32) -> [u8] { e.heap.bytes[e.heap.bytes_at(id)] }
 
 fn new_view<H>(mut e: Engine<H>, up: u32, buffer: u32, from: u64, len: u64, kind: u8) -> Val {
     // The buffer can be gone since that was worked out.
@@ -127,6 +127,28 @@ fn new_view<H>(mut e: Engine<H>, up: u32, buffer: u32, from: u64, len: u64, kind
     // One that is made anew looks at a buffer of a fixed size.
     if elastic_at(e, buffer) is .Some(k) { e.heap.elastic[k].views.push(id); e.heap.given.insert(id, (from, .Some(len))) }
     held(mut e, .Obj(id))
+}
+
+/// A typed array with bytes of its own.
+fn lone_view<H>(mut e: Engine<H>, up: u32, move data: Vec<u8>, len: u64, kind: u8) -> Val {
+    let id: u32 = e.heap.thing(.View, up)
+    let k: u32 = e.heap.put_bytes(move data)
+    let more: u32 = e.heap.add_more(.View { buffer: LONE | k, from: 0, len, kind })
+    e.heap.things[id.to_u64()].more = more
+    held(mut e, .Obj(id))
+}
+
+/// The buffer of a view, which is made when it is asked for.
+fn buffer_of<H>(mut e: Engine<H>, id: u32) -> u32 {
+    let (buffer, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
+    if buffer & LONE == 0 { return buffer }
+    let up: u32 = e.core_id(.Buffer)
+    let out: u32 = e.heap.thing(.Buffer, up)
+    let more: u32 = e.heap.add_more(.Bytes(buffer & (LONE - 1)))
+    e.heap.things[out.to_u64()].more = more
+    let mine: u64 = e.heap.things[id.to_u64()].more.to_u64()
+    e.heap.more[mine] = .View { buffer: out, from, len, kind }
+    out
 }
 
 /// Which of the buffers that change size this is.
@@ -188,14 +210,14 @@ fn buffer_resize<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 /// A `Uint8Array` with these bytes.
 pub fn bytes_view<H>(mut e: Engine<H>, move data: Vec<u8>) -> Val {
     let len: u64 = data.len()
-    let buffer: u32 = e.buffer(move data)
     let up: u32 = view_proto(e, 1)
-    new_view(mut e, up, buffer, 0, len, 1)
+    lone_view(mut e, up, move data, len, 1)
 }
 
 /// The same taken out of its buffer, which then has none, when a view shows all of one that nobody else needs.
 pub fn take_bytes<H>(mut e: Engine<H>, v: Val) -> Option<Vec<u8>> {
     if v is .Obj(id) && e.kind(v) == .View {
+        let _ = buffer_of(mut e, id)
         let (buffer, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
         if from == 0 && kind != DATA && len > 0 && len * width_of(kind) == bytes_of(e, buffer).len {
             let k: u64 = e.heap.pool(buffer)
@@ -250,7 +272,7 @@ fn this_buffer<H>(mut e: Engine<H>, v: Val) -> u32 fails { Halt } { if e.kind(v)
 /// js: get ArrayBuffer.prototype.byteLength 0
 fn buffer_length<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_buffer(mut e, c.this)?; .Num(bytes_of(e, id).len.to_f64()) }
 
-fn is_gone<H>(e: Engine<H>, id: u32) -> bool { e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] is .Gone(_) }
+fn is_gone<H>(e: Engine<H>, id: u32) -> bool { id & LONE == 0 && e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] is .Gone(_) }
 
 /// js: get ArrayBuffer.prototype.detached 0
 fn buffer_gone<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } { let id: u32 = this_buffer(mut e, c.this)?; .Bool(is_gone(e, id)) }
@@ -342,8 +364,7 @@ fn view_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let .Obj(id) = a else {
         let n: f64 = to_whole(mut e, a)?
         if n < 0.0 || n * w.to_f64() > TOO_BIG.to_f64() { fail e.error(.RangeError, "a typed array cannot have that length") }
-        let b: u32 = e.buffer(Vec.filled<u8>(n.to_u64() * w, 0))
-        return new_view(mut e, up, b, 0, n.to_u64(), kind)
+        return lone_view(mut e, up, Vec.filled<u8>(n.to_u64() * w, 0), n.to_u64(), kind)
     }
     if e.heap.things[id.to_u64()].kind == .Buffer {
         let from: u64 = to_index(mut e, e.arg(c, 1))?
@@ -359,8 +380,7 @@ fn view_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     }
     if e.heap.things[id.to_u64()].kind == .View && view_of(e, id).3 != DATA && view_out(e, id) { fail e.type_error("the bytes of this typed array were handed on") }
     let list: Vec<Val> = if e.heap.things[id.to_u64()].kind == .View { [view_item(mut e, id, k) for k in 0..view_len(e, id)] } else { let f: Val = get_of(mut e, a, e.k.iterator)?; if is_missing(f) { array_like(mut e, a)? } else { list_from(mut e, a)? } }
-    let b: u32 = e.buffer(Vec.filled<u8>(list.len() * w, 0))
-    let out: Val = new_view(mut e, up, b, 0, list.len(), kind)
+    let out: Val = lone_view(mut e, up, Vec.filled<u8>(list.len() * w, 0), list.len(), kind)
     if out is .Obj(o) { for k in 0..list.len() { view_set(mut e, o, k, list[k])? } }
     out
 }
@@ -376,9 +396,9 @@ const DATA: u8 = 20
 /// js: get %View.prototype.buffer 0 = 3
 fn view_facts<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let id: u32 = this_view(mut e, c.this)?
-    let (buffer, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
+    let (_, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
     if c.a != .Num(3.0) && view_out(e, id) { return .Num(0.0) }
-    if c.a == .Num(0.0) { .Num(len.to_f64()) } else if c.a == .Num(1.0) { .Num((len * width_of(kind)).to_f64()) } else if c.a == .Num(2.0) { .Num(from.to_f64()) } else { .Obj(buffer) }
+    if c.a == .Num(0.0) { .Num(len.to_f64()) } else if c.a == .Num(1.0) { .Num((len * width_of(kind)).to_f64()) } else if c.a == .Num(2.0) { .Num(from.to_f64()) } else { .Obj(buffer_of(mut e, id)) }
 }
 
 /// js: get %View.prototype.@@toStringTag 0
@@ -410,8 +430,7 @@ fn view_put<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 fn view_room<H: Host>(mut e: Engine<H>, id: u32, n: u64) -> Val fails { Halt } {
     if view_own(mut e, id, [.Num(n.to_f64())], n)? is .Some(out) { return out }
     let kind: u8 = view_of(e, id).3
-    let b: u32 = e.buffer(Vec.filled<u8>(n * width_of(kind), 0))
-    new_view(mut e, view_proto(e, kind), b, 0, n, kind)
+    lone_view(mut e, view_proto(e, kind), Vec.filled<u8>(n * width_of(kind), 0), n, kind)
 }
 
 /// `slice` of a typed array. What makes the new one can take the bytes away or some of them.
@@ -425,7 +444,7 @@ fn view_cut<H: Host>(mut e: Engine<H>, id: u32, a: u64, b: u64) -> Val fails { H
     if kind != other { for k in 0..n { let v: Val = view_item(mut e, id, a + k); view_set(mut e, id_of(out), k, v)? }; return out }
     let w: u64 = width_of(kind)
     e.heap.moved += n * w / 8
-    let (p, q): (u64, u64) = (e.heap.pool(from), e.heap.pool(to))
+    let (p, q): (u64, u64) = (e.heap.bytes_at(from), e.heap.bytes_at(to))
     if p != q {
         let from: Vec<u8> = std.mem.take(mut e.heap.bytes[p])
         e.heap.bytes[q].copy_from_slice(at, from, start + a * w, n * w)
@@ -440,6 +459,7 @@ fn view_cut<H: Host>(mut e: Engine<H>, id: u32, a: u64, b: u64) -> Val fails { H
 /// js: %View.prototype.subarray 2
 fn view_part<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let id: u32 = this_view(mut e, c.this)?
+    let _ = buffer_of(mut e, id)
     let (buffer, from, len, kind): (u32, u64, u64, u8) = view_of(e, id)
     if e.heap.elastic.len() > 0 && (try e.heap.given.get(id)) is .Ok((start, _)) { from = start }
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 0), e.arg(c, 1), len)?
@@ -480,8 +500,7 @@ fn view_like_own<H: Host>(mut e: Engine<H>, id: u32, list: [Val]) -> Val fails {
 /// A typed array of the same kind with these items.
 fn view_like<H: Host>(mut e: Engine<H>, id: u32, list: [Val]) -> Val fails { Halt } {
     let kind: u8 = view_of(e, id).3
-    let b: u32 = e.buffer(Vec.filled<u8>(list.len * width_of(kind), 0))
-    let out: Val = new_view(mut e, view_proto(e, kind), b, 0, list.len, kind)
+    let out: Val = lone_view(mut e, view_proto(e, kind), Vec.filled<u8>(list.len * width_of(kind), 0), list.len, kind)
     if out is .Obj(o) { for k in 0..list.len { view_set(mut e, o, k, list[k])? } }
     out
 }
@@ -531,7 +550,7 @@ fn data_facts<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     if e.kind(c.this) != .View || view_of(e, id).3 != DATA { fail e.type_error("this is no DataView") }
     let (buffer, from, len, _): (u32, u64, u64, u8) = view_of(e, id)
     if c.a != .Num(3.0) && view_out(e, id) { return .Num(0.0) }
-    if c.a == .Num(1.0) { .Num(len.to_f64()) } else if c.a == .Num(2.0) { .Num(from.to_f64()) } else { .Obj(buffer) }
+    if c.a == .Num(1.0) { .Num(len.to_f64()) } else if c.a == .Num(2.0) { .Num(from.to_f64()) } else { .Obj(buffer_of(mut e, id)) }
 }
 
 /// js: DataView.prototype.getInt8 1 = 0
@@ -589,7 +608,7 @@ fn data_set<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     at += from
     let w: u64 = width_of(kind)
     let little: bool = truthy(e.heap, e.arg(c, 2))
-    let b: u64 = e.heap.pool(buffer)
+    let b: u64 = e.heap.bytes_at(buffer)
     for k in 0..w { e.heap.bytes[b][at + if little { k } else { w - 1 - k }] = ((raw >> (8 * k)) & 255).to_u8() }
     .Undef
 }

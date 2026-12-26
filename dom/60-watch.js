@@ -12,6 +12,8 @@ function made(d) {
     return el;
   } catch (e) { complain(e); el = n.element(d.name, 0); el[MAKES] = null; Object.setPrototypeOf(el, classes.HTMLUnknownElement.prototype); return el; } finally { S.busy--; }
 }
+// `createElement('p', { is: 'x-y' })`: what it is comes from its tag, and more from the class when there is one.
+function madeAs(tag, as) { const own = customs.get(tag.toLowerCase()), el = own && !own.tag ? made(own) : n.element(tag, 0); n.makeFor(el, as); const d = customs.get(as); if (d && d.tag && d.tag === el.localName) upgrade(el, d); return el; }
 function upgrade(el, d) {
   if (el[MAKES] !== undefined) return;
   el[MAKES] = d;
@@ -25,7 +27,7 @@ function upgrade(el, d) {
   if (on && el.isConnected) react(el, 'connectedCallback');
   if (d.own) joinForms(el);
 }
-function upgradeAll(top) { for (const x of [top, ...n.find(top, ':not(:defined)')]) if (x.nodeType === 1) { const d = customs.get(x.localName); if (d && x[MAKES] === undefined) upgrade(x, d); const s = n.shadowOf(x); if (s) upgradeAll(s); } }
+function upgradeAll(top) { for (const x of [top, ...n.find(top, ':not(:defined)')]) if (x.nodeType === 1) { const d = ownKind(x); if (d && x[MAKES] === undefined) upgrade(x, d); const s = n.shadowOf(x); if (s) upgradeAll(s); } }
 
 // Elements of the page's own that take part in forms hear which form they are in, and whether they are switched off.
 let faces = [];
@@ -45,22 +47,23 @@ class CustomElementRegistry {
     if (!isOwnName(name)) bad(`\`${name}\` cannot be the name of an element of a page's own`, 'SyntaxError');
     if (customs.has(name)) bad(`\`${name}\` was defined already`, 'NotSupportedError');
     if (madeBy.has(C)) bad('this class was used already', 'NotSupportedError');
-    if (o && o.extends !== undefined) { n.missing('`extends` for elements of a page\'s own'); return; }
+    const tag = o && o.extends !== undefined ? String(o.extends) : '';
+    if (o && o.extends !== undefined && (isOwnName(tag) || n.element(tag, 0) instanceof classes.HTMLUnknownElement)) bad(`\`${tag}\` is no element that another one can stand on`, 'NotSupportedError');
     if (defining) bad('an element is being defined already', 'NotSupportedError');
     defining = true;
     let d;
     try {
       const proto = C.prototype, on = {};
-      if (proto === null || typeof proto !== 'object') refuse('the class has no prototype');
+      if (proto === null || typeof proto !== 'object' && typeof proto !== 'function') refuse('the class has no prototype');
       const take = k => { const f = proto[k]; if (f !== undefined) { if (typeof f !== 'function') refuse(`\`${k}\` is no function`); on[k] = f; } };
       CALLBACKS.forEach(take);
       const texts = v => v === undefined ? [] : Array.from(v, String);
       const watches = on.attributeChangedCallback ? texts(C.observedAttributes) : [], without = texts(C.disabledFeatures), own = !!C.formAssociated;
       if (own) IN_FORMS.forEach(take);
-      d = { name, C, on, watches: new Set(watches), stack: [], own, noInternals: without.includes('internals'), noShadow: without.includes('shadow') };
+      d = { name, tag, C, on, watches: new Set(watches), stack: [], own, noInternals: without.includes('internals'), noShadow: without.includes('shadow') };
     } finally { defining = false; }
-    customs.set(name, d); madeBy.set(C, d);
-    for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, name)) upgrade(x, d);
+    customs.set(name, d); madeBy.set(C, d); if (tag) S.others = true;
+    for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, tag || name)) if (!tag || n.madeFor(x) === name) upgrade(x, d);
     this[WAIT]?.get(name)?.ok(C);
   }
   get(name) { return customs.get(String(name))?.C; }
@@ -143,12 +146,13 @@ function changed(came, went, set, changes) {
     else if (tag === 'details') detailsCame(x);
     else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
     else if (tag === 'style') { if (/@import/i.test(x.textContent)) { files.set(x, true); soonFiles(); } else later(() => fire(x, 'load')); }
-    else { const d = customs.get(tag); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
+    if (customs.size) { const d = ownKind(x); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
   }
   for (let i = 0; i < set.length; i += 4) {
     const x = set[i], k = set[i + 1], d = x[MAKES];
-    if (d) { if (d.watches.has(k)) react(x, 'attributeChangedCallback', k, set[i + 2], set[i + 3], null); }
-    else if (k === 'popover') { if (n.bit(x, 128) && (set[i + 3] === null || x.popover !== x[PATH])) { if (x.popover === null) { hideFrom(x, true, true); soonToggle(x, 'open', 'closed'); letDown(x); } else hidePopover(x, true, true, false); } }
+    if (d && d.watches.has(k)) react(x, 'attributeChangedCallback', k, set[i + 2], set[i + 3], null);
+    if (d && !d.tag) continue;
+    if (k === 'popover') { if (n.bit(x, 128) && (set[i + 3] === null || x.popover !== x[PATH])) { if (x.popover === null) { hideFrom(x, true, true); soonToggle(x, 'open', 'closed'); letDown(x); } else hidePopover(x, true, true, false); } }
     else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
     else if (x.localName === 'iframe') { if (x.isConnected) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc'))) loadFrame(x); else if (k === 'loading' && !isLazy(x)) comesNear(x); else if (k === 'name') n.nameFrame(x); } }
     else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);

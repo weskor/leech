@@ -148,7 +148,7 @@ function pictureIn(x) {
     let far = false;
     const u = URL.parse(x.currentSrc || x.src);
     if (u && u.protocol !== 'data:' && u.protocol !== 'blob:' && !x.hasAttribute('crossorigin')) far = u.protocol !== location.protocol || u.host !== location.host;
-    return { from: x, w: x.naturalWidth, h: x.naturalHeight, soiled: far };
+    const [w, h, d] = n.pictureSize(x); return { from: x, w: Math.round(w * d), h: Math.round(h * d), dense: d, soiled: far };
   }
   if (x instanceof HTMLCanvasElement || x instanceof OffscreenCanvas) {
     if (!x.width || !x.height) bad('the canvas has no pixels', 'InvalidStateError');
@@ -267,7 +267,7 @@ const drawn = {
     if (!p || !a.every(Number.isFinite)) return;
     const r = this[OF];
     if (p.soiled) r.of.soiled = true;
-    if (a.length === 8) n.shot(r.h, p.from, ...a); else n.shot(r.h, p.from, 0, 0, p.w, p.h, a[0], a[1], a.length === 4 ? a[2] : p.w, a.length === 4 ? a[3] : p.h);
+    const d = p.dense ?? 1; if (a.length === 8) n.shot(r.h, p.from, a[0] * d, a[1] * d, a[2] * d, a[3] * d, a[4], a[5], a[6], a[7]); else n.shot(r.h, p.from, 0, 0, p.w, p.h, a[0], a[1], a.length === 4 ? a[2] : p.w / d, a.length === 4 ? a[3] : p.h / d);
   },
 
   createImageData(a, b, o) { need(arguments.length, 1); if (!this?.[OF]) refuse('this is no canvas'); if (a instanceof ImageData && arguments.length === 1) return new ImageData(a.width, a.height); need(arguments.length, 2); a = Math.abs(wholeOf(a)); b = Math.abs(wholeOf(b)); return new ImageData(a, b, o); },

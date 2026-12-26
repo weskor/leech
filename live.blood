@@ -113,6 +113,8 @@ pub struct Live {
     menu_asked: bool = false,
     /// What goes to which window: errands of its scripts, but for those of the page itself.
     sent: Vec<(u32, u16)> = [],
+    /// How many errands the host was given and has not answered.
+    awaited: u64 = 0,
     /// The errands of scripts that want to read the clipboard.
     reads: Vec<u32> = [],
     /// What all of them share, and the keys for what nobody gets to see, by their names.
@@ -649,7 +651,7 @@ priv fn App.stopped(mut me: App) {
     let _ = tell(mut me.e, "calm", []) catch { leech.js.Halt.Thrown(_) => .Undef, leech.js.Halt.Stopped => .Undef }
     if me.e.host.halted { me.e.host.halted = false; me.e.full = false; return }
     me.stuck = true
-    me.e.host.lines.push(Said { kind: "error", text: if me.e.full { "a script took too much memory and was stopped" } else { "a script took too long and was stopped${me.e.spent}" } })
+    me.e.host.lines.push(Said { kind: "error", text: if me.e.full { "a script took too much memory and was stopped${me.e.spent}" } else { "a script took too long and was stopped${me.e.spent}" } })
     me.e.full = false
 }
 
@@ -659,8 +661,14 @@ pub fn App.at(mut me: App, now: f64) { if now > me.e.host.now { me.e.host.now = 
 /// Does all that is due at this time. Answers when there is something again, or -1 when nothing waits but for the host.
 pub fn App.run(mut me: App, now: f64) -> f64 {
     me.at(now)
-    if me.e.host.panes.len() < 2 { return match me.act("tick", []) { .Num(n) => n, _ => -1.0 } }
     let next: f64 = -1.0
+    if me.e.host.panes.len() < 2 {
+        for _ in 0..100 {
+            next = match me.act("tick", []) { .Num(n) => n, _ => -1.0 }
+            if me.e.host.panes.len() > 1 || !me.gather() { break }
+        }
+        return next
+    }
     // What one window does can give another something to do.
     for _ in 0..100 {
         next = -1.0
@@ -671,7 +679,8 @@ pub fn App.run(mut me: App, now: f64) -> f64 {
             if me.act_in(w.to_u16(), "tick", []) is .Num(n) && n >= 0.0 { next = if next < 0.0 { n } else { std.f64.min(next, n) } }
         }
         for w in 0..me.e.host.panes.len() { if me.e.host.panes[w].open && me.e.host.panes[w].runs && me.act_in(w.to_u16(), "isDue", []) == .Bool(true) { again = true } }
-        if !again { break }
+        if me.gather() { again = true }
+        if !again || (me.e.host.awaited > 0 && me.e.host.now >= now + 8.0) { break }
     }
     turn_to(mut me.e.host, 0)
     next
@@ -680,18 +689,35 @@ pub fn App.run(mut me: App, now: f64) -> f64 {
 /// What the page wants of the host since the last time. Those of the kind `file` are for the page itself: sheets, fonts and pictures; `script`, `module`,
 /// `frame` (the page in an `<iframe>`) and `fetch` are for its scripts. All of those want an `answer`; `go` does not.
 pub fn App.asks(mut me: App) -> Vec<Errand> {
+    let _ = me.gather()
+    // Sheets go first, as in browsers: a script with `async` that measures would otherwise find a page without any.
+    let (sheets, rest): (Vec<Errand>, Vec<Errand>) = ([], [])
+    let all: Vec<Errand> = std.mem.take(mut me.e.host.asks)
+    for x in move all { if x.kind == "file" && me.asks_sheet(x.id) { sheets.push(move x) } else { rest.push(move x) } }
+    sheets.append_move(move rest)
+    sheets
+}
+/// Finds out which files the page needs. That can run scripts, as those hear of a picture that came near and is there already: then `run` has to go
+/// over all once more, or what they set off waits for the host to come by for something else.
+priv fn App.gather(mut me: App) -> bool {
     if is_owed(mut me.e.host) { me.write_sheets() }
     // What the page needs of fonts is known from the last layout, so there has to be one of what it is now.
     if me.e.host.page.faced is .Some(_) { laid(mut me.e.host) } else { rooted(mut me.e.host) }
-    me.ask_files()
-    for w in 1..me.e.host.panes.len() { if me.e.host.panes[w].open && !me.e.host.panes[w].works { me.ready_in(w.to_u16()); me.ask_files() } }
+    let woke: bool = me.ask_files()
+    for w in 1..me.e.host.panes.len() { if me.e.host.panes[w].open && !me.e.host.panes[w].works { me.ready_in(w.to_u16()); if me.ask_files() { woke = true } } }
     turn_to(mut me.e.host, 0)
-    std.mem.take(mut me.e.host.asks)
+    woke
 }
-/// Of the window at work.
-priv fn App.ask_files(mut me: App) {
+/// Whether this number is that of a style sheet of the page itself.
+priv fn App.asks_sheet(me: App, id: u32) -> bool {
+    for (k, name) in me.e.host.files { if k == id { return me.e.host.page.needs_sheet(name) } }
+    false
+}
+/// Of the window at work. Whether scripts had something to hear.
+priv fn App.ask_files(mut me: App) -> bool {
+    let woke: bool = false
     if me.e.host.page.flow is .Some(_) { bring_near(mut me.e.host) }
-    if put_off(mut me.e.host) { let w: u16 = me.e.host.pane; let _ = me.act_in(w, "filesCame", []) }
+    if put_off(mut me.e.host) { let w: u16 = me.e.host.pane; let _ = me.act_in(w, "filesCame", []); woke = true }
     if me.e.host.page.may_need() { laid(mut me.e.host) }
     let names: Vec<str> = me.e.host.page.wanted()
     for x in me.e.host.loose { if !me.e.host.page.has(x) && !names.contains(x) { names.push(x.clone()) } }
@@ -704,9 +730,10 @@ priv fn App.ask_files(mut me: App) {
             me.e.host.files.push((u32.MAX, name.clone()))
             let (w, key): (u16, leech.js.Val) = (me.e.host.pane, me.e.heap.text(name))
             let got: leech.js.Val = me.act_in(w, "blobAtHand", [key])
-            let data: Vec<u8> = leech.js.bytes_in(me.e, got) ?? []
+            let data: Vec<u8> = me.e.host.page.with_something(name, leech.js.bytes_in(me.e, got) ?? [])
             if !me.e.host.page.add_file(name, move data) { let _ = me.e.host.page.add_file(name, []) }
             let _ = me.act_in(w, "filesCame", [])
+            woke = true
             continue
         }
         let at: str = match read_url(name, .Some(me.e.host.near())) { .Some(u) => u.text(), .None => name.clone() }
@@ -715,12 +742,14 @@ priv fn App.ask_files(mut me: App) {
         let last: u64 = me.e.host.fetched.len()
         if last > 0 && me.e.host.fetched[last - 1].id == id { me.e.host.fetched[last - 1].name = name.clone() }
     }
+    woke
 }
 priv fn App.write_sheets(mut me: App) { let _ = me.act_in(me.e.host.pane, "writeSheets", []); me.e.host.judged = me.e.host.doc.seen_here() }
 
 /// The answer to what was asked: `status` as in HTTP, or 0 when nothing came; `headers` as lines of `name: value`; `url` where it came from in the end.
 pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Vec<u8>, url: str) {
     turn_to(mut me.e.host, 0)
+    if me.e.host.awaited > 0 { me.e.host.awaited -= 1 }
     let (w, there): (u16, bool) = (0, true)
     for k in 0..me.e.host.sent.len() { if me.e.host.sent[k].0 == id { w = me.e.host.sent[k].1; there = me.e.host.panes[w.to_u64()].open; let _ = try me.e.host.sent.remove(k); break } }
     let reads: bool = false
@@ -734,7 +763,7 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
     for (k, had) in me.e.host.files { if k == id { name = .Some(had.clone()) } }
     if name is .Some(s) {
         // Nothing at all says that there is none.
-        let data: Vec<u8> = if status >= 200 && status < 300 { move body } else { [] }
+        let data: Vec<u8> = if status >= 200 && status < 300 { me.e.host.page.with_something(s, move body) } else { [] }
         if !me.e.host.page.add_file(s, move data) { let _ = me.e.host.page.add_file(s, []); me.e.host.lines.push(Said { kind: "error", text: "`$s` is no file this reads" }) }
         // A page without scripts of its own has the one around it wait for its files.
         while w != 0 && !me.e.host.panes[w.to_u64()].runs { w = me.e.host.panes[w.to_u64()].up }

@@ -726,3 +726,206 @@ test "`revert-layer` on a custom property goes back to the layers below, and `ov
     let said: str = played(page, "for(const p of document.querySelectorAll('p')){const c=getComputedStyle(p);console.log(['--x','--y','--z','--w'].map(k=>c.getPropertyValue(k)).join())} console.log(CSS.supports('overlay','auto'), CSS.supports('overlay','x'))")
     assert said == "b1,a2,c3,up|a1,a2,c3,up|b1,a2,a3,up|b1,a2,t,up|true false"
 }
+
+test "all scripts of a page are asked for at once, and run in their order" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><link rel=stylesheet href=s.css><script async src=n.js></script><script src=a.js></script><script src=b.js></script><script type=module src=m.js></script><script>console.log('in')</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let all: Vec<Errand> = app.asks()
+    let names: Vec<str> = [x.url[15..].clone() for x in all]
+    // The sheet stands first, whatever the scripts want.
+    assert names[0] == "s.css" && names.len() == 5
+    // The last ones first: nothing runs before what stands ahead of it.
+    let back: Vec<u64> = [4, 3, 2, 1, 0]
+    for k in back { app.answer(all[k].id, 200, "", std.bytes.of_str(if k == 0 { "p{}" } else { "console.log('${names[k]}')" }), all[k].url); let _ = app.run(0.0) }
+    let said: Vec<str> = [x.text.clone() for x in app.said()]
+    let plain: Vec<str> = [x.clone() for x in said if x != "n.js"]
+    assert std.text.join(plain, " ") == "a.js b.js in m.js"
+    assert said.len() == 5
+}
+
+test "nothing sets off from how a page was before its sheets" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><link rel=stylesheet href=s.css><p id=p>x", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let all: Vec<Errand> = app.asks()
+    let _ = app.run(5.0)
+    app.answer(all[0].id, 200, "", std.bytes.of_str("*{transition:all 1s} p{margin:3px}"), all[0].url)
+    let _ = app.run(10.0)
+    assert app.script("getComputedStyle(p).margin + ' ' + document.getAnimations().length") == "3px 0"
+    assert app.script("p.style.margin = '9px'; getComputedStyle(p).margin + ' ' + document.getAnimations().length") == "3px 4"
+}
+
+test "a function knows itself by `arguments.callee`, but not in strict code" {
+    assert played("<p>x", "(function (n) { return n < 2 ? 1 : n * arguments.callee(n - 1); })(5)\n(function () { 'use strict'; return arguments.callee === undefined; })()") == "120|true"
+}
+
+test "files in UTF-16 and with bytes that are no letters are read all the same" {
+    let wide: Vec<u8> = [0xFF, 0xFE]
+    for b in std.bytes.of_str("p{width:31px}") { wide.push(b); wide.push(0) }
+    let odd: Vec<u8> = std.bytes.of_str("/*")
+    odd.push(0xE9)
+    for b in std.bytes.of_str("*/p{height:17px}") { odd.push(b) }
+    let app: App = App.new()
+    assert app.load("<!doctype html><link rel=stylesheet href=a.css><link rel=stylesheet href=b.css><p id=p>x", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    for q in app.asks() { app.answer(q.id, 200, "", if q.url.ends_with("a.css") { wide.clone() } else { odd.clone() }, q.url) }
+    let _ = app.run(1.0)
+    assert app.script("p.offsetWidth + ' ' + p.offsetHeight") == "31 17"
+}
+
+test "elements that are there already with a class of the page's own" {
+    let page: str = "<ul is=my-list id=u><li>1</li></ul><p is=other-one id=q></p><script>class L extends HTMLUListElement { static observedAttributes = ['data-x']; constructor() { super(); console.log('new', this.children.length); } connectedCallback() { console.log('in', this.id); } attributeChangedCallback(k, a, b) { console.log(k, a, b); } } customElements.define('my-list', L, { extends: 'ul' })</script>"
+    assert played(page, "u instanceof L\nu.dataset.x = 3\nu.matches(':defined') + ' ' + q.matches(':defined')\nq instanceof L") == "new 1|in u|true|3|data-x null 3|true false|false"
+    assert played(page, "const m = document.createElement('ul', { is: 'my-list' }); m.outerHTML\nm.cloneNode() instanceof L\ndocument.body.append(m)\nnew L().localName\nconst o = document.createElement('ul'); o.setAttribute('is', 'my-list'); document.body.append(o); o instanceof L\ntry { class B extends HTMLElement {} customElements.define('b-b', B, { extends: 'p' }); new B() } catch (e) { e.name }\ntry { customElements.define('c-c', class {}, { extends: 'x-y' }) } catch (e) { e.name }")
+        == "new 1|in u|<ul is=\"my-list\"></ul>|new 0|true|new 0|in |ul|new 0|false|TypeError|NotSupportedError"
+}
+
+test "a host without lines hears of every new `WebSocket` later and later" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><script>let n = 0; const go = () => { n++; const s = new WebSocket('wss://a.test/x'); s.onclose = go; }; go()</script>", "https://a.test/", 100.0, 100.0)
+    let now: f64 = 0.0
+    for _ in 0..4000 {
+        let next: f64 = app.run(now)
+        let all: Vec<Errand> = app.asks()
+        for q in all { app.answer(q.id, 0, "", [], q.url) }
+        if all.len() > 0 { continue }
+        if next < 0.0 || next > 3000.0 { break }
+        now = std.f64.max(now, next)
+    }
+    assert app.script("n > 4 && n < 12") == "true"
+}
+
+test "a picture has the size it is meant for, and `sizes` goes by plain letters" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><style>html{font-size:10px}</style><img id=i sizes=4rem srcset='a.png 20w, b.png 64w, c.png 128w'><script>i.onload = () => console.log(i.currentSrc, i.naturalWidth, i.naturalHeight)</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    for q in app.asks() { assert q.url == "https://a.test/b.png"; app.answer(q.id, 200, "", test_png(128, 32), q.url) }
+    let _ = app.run(1.0)
+    assert app.script("i.naturalWidth + ' ' + i.naturalHeight") == "128 32"
+    assert app.script("document.body.append('x'); i.complete + ' ' + i.naturalWidth") == "true 128"
+}
+
+test "a table that comes out of a grid counts the percentages of its columns again" {
+    assert played("<style>.b{display:grid} .a{width:80%}</style><div class=b id=x><div class=a><table id=t><tr><td class=a>1<td>2</table>", "const w = t.offsetWidth; x.style.display = 'block'; const v = t.offsetWidth; const c = x.cloneNode(true); x.replaceWith(c); v === c.querySelector('table').offsetWidth") == "true"
+}
+
+test "an empty style sheet has loaded, and one that is not there has not" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><script>for (const x of ['a', 'b']) { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = x + '.css'; l.onload = () => console.log(x, 'load', !!l.sheet); l.onerror = () => console.log(x, 'error', !!l.sheet); document.head.append(l) }</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    for q in app.asks() { app.answer(q.id, if q.url.ends_with("a.css") { 200 } else { 404 }, "content-type: text/css", [], q.url) }
+    let _ = app.run(1.0)
+    let said: Vec<str> = [x.text.clone() for x in app.said()]
+    said.sort()
+    assert std.text.join(said, "|") == "a load true|b error false"
+}
+
+test "a module that is there already comes at once, however many are asked for in turn" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><script type=module>const all = []; for (let i = 0; i < 6; i++) { all.push((await import('./a.js')).v + (await import('./b.js')).v) } console.log(all.join())</script>", "https://a.test/", 100.0, 100.0)
+    let said: str = ""
+    for _ in 0..5 {
+        let _ = app.run(0.0)
+        for q in app.asks() { app.answer(q.id, 200, "content-type: text/javascript", std.bytes.of_str(if q.url.ends_with("a.js") { "export const v = 1" } else { "export const v = 2" }), q.url) }
+        for x in app.said() { said.push(x.text) }
+    }
+    assert said == "3,3,3,3,3,3"
+}
+
+test "what a picture sets off that came near is not left waiting" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><style>body{margin:0}</style><img src=a.png><div id=d style='height:9000px'></div><img id=i src=a.png loading=lazy><script>i.onload = () => setTimeout(() => console.log('there'), 5)</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    for q in app.asks() { app.answer(q.id, 200, "", test_png(4, 4), q.url) }
+    let _ = app.run(1.0)
+    assert app.said().len() == 0
+    let _ = app.script("d.style.height = '10px'")
+    // Whoever goes by what `run` says comes back in time, without another reason to.
+    let next: f64 = app.run(100.0)
+    assert app.asks().len() == 0 && next > 100.0 && next < 120.0
+    let _ = app.run(next)
+    assert [x.text.clone() for x in app.said()] == ["there"]
+}
+
+test "a picture that comes near when its file is known to be lost hears so" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><style>body{margin:0}</style><img src=a.png><div id=d style='height:9000px'></div><img id=i src=a.png loading=lazy><script>i.onerror = () => console.log('lost', i.complete)</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    for q in app.asks() { app.answer(q.id, 404, "", [], q.url) }
+    let _ = app.run(1.0)
+    assert app.said().len() == 0
+    let _ = app.script("d.style.height = '10px'")
+    let _ = app.run(100.0)
+    assert [x.text.clone() for x in app.said()] == ["lost true"] && app.inspect().contains("\"line\":1,\"text\":\"no picture was given for `a.png`\"")
+}
+
+test "a page that keeps itself busy until a file comes lets the host bring it" {
+    let app: App = App.new()
+    assert app.load("<!doctype html><script>let there = false; const c = new MessageChannel(); c.port1.onmessage = () => { for (let i = 0; i < 1e5; i++); if (!there) c.port2.postMessage(0); else console.log('came') }; fetch('a.txt').then(() => { there = true }); c.port2.postMessage(0)</script>", "https://a.test/", 100.0, 100.0)
+    let said: str = ""
+    for _ in 0..3 {
+        assert app.run(0.0) <= 0.0 || said != ""
+        for q in app.asks() { app.answer(q.id, 200, "", [], q.url) }
+        for x in app.said() { said.push(x.text) }
+    }
+    assert said == "came"
+}
+
+test "an animation that sets off anew each time it ends keeps its time without motion" {
+    let app: App = App.new()
+    app.motion(false)
+    assert app.load("<!doctype html><div id=d>x</div><script>let many = 0; const go = () => { many++; d.animate([{ opacity: 0 }, { opacity: 1 }], 100).onfinish = go }; go()</script>", "https://a.test/", 300.0, 200.0)
+    let now: f64 = 0.0
+    while now < 2000.0 { now += 10.0; let _ = app.run(now) }
+    // Eight rounds go by at once, and what follows takes its 100 ms.
+    let many: str = app.script("many > 15 && many < 40 ? 'fine' : String(many)")
+    assert many == "fine"
+}
+
+test "the page is done once its fonts and the pictures of its rules came" {
+    let app: App = App.new()
+    let page: str = "<!doctype html><style>@font-face { font-family: f; src: url(f.woff2) } p { font-family: f; background: url(b.png) }</style><p>x</p><script>const s = document.createElement('script'); s.src = 'a.js'; document.head.append(s); addEventListener('load', () => console.log('done'))</script>"
+    assert app.load(page, "https://a.test/", 300.0, 200.0)
+    let said: str = ""
+    let names: Vec<str> = []
+    // One file after the other, the script last.
+    let last: Option<u32> = .None
+    for _ in 0..6 {
+        let _ = app.run(0.0)
+        for q in app.asks() { names.push(q.url.clone()); if q.url.ends_with("a.js") { last = .Some(q.id) } else { app.answer(q.id, 404, "", [], q.url) } }
+        for x in app.said() { said.push(x.text) }
+    }
+    assert names.len() == 3
+    assert !said.contains("done")
+    if last is .Some(id) { app.answer(id, 200, "", std.bytes.of_str("console.log('ran')"), "https://a.test/a.js") }
+    for k in 0..3 { let _ = app.run(k.to_f64()); for x in app.said() { said.push(x.text) } }
+    assert said.ends_with("randone")
+}
+
+test "a page with a layout does not ask for a picture it has" {
+    let app: Page = Page.new()
+    assert app.load("<!doctype html><img src=a.png>", 100.0, 100.0)
+    assert app.wanted() == ["a.png"]
+    let dot: Vec<u8> = std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>")
+    assert app.add_file("a.png", move dot)
+    let _ = app.report()
+    assert app.wanted().len() == 0
+}
+
+test "a lost picture whose height comes from its width stands on its line as in Chromium" {
+    let page: str = "<style>p { font: 14px/22px sans-serif; margin: 0 } img { height: auto }</style><p><img alt='' width=16 height=16 src=a.png><p><img alt='' width=20 height=20 src=a.png><p><img width=40 height=30 src=a.png style='display: inline-block'><p><img alt='' width=34 height=17 src=a.png>"
+    assert played(page, "wait 50\n[...document.images].map(e => e.offsetWidth + 'x' + e.offsetHeight).join()") == "16x16,20x20,40x30,34x20"
+}
+
+test "a lazy picture far away is not lost yet, whatever is known of its file" {
+    let page: str = "<img src=a.png alt=lost><p style='height: 5000px'></p><img id=d src=a.png loading=lazy>"
+    assert played(page, "wait 50\nd.offsetWidth + ' ' + (document.images[0].offsetWidth > 15)") == "0 true"
+}
+
+test "an animation that is over and passed by moves again when it is asked to" {
+    let page: str = "<style>@keyframes k { to { left: 100px } } #a { position: absolute; left: 0; animation: k 100ms linear forwards }</style><div id=a>x</div>"
+    let steps: str = "wait 300\nglobalThis.k = a.getAnimations()[0]; [a.offsetLeft, k.playState].join()\nk.effect.updateTiming({ iterations: 3, iterationComposite: 'replace', duration: 1000 }); 0\nwait 200\n[a.offsetLeft < 100, k.playState].join()"
+    assert played(page, steps) == "100,finished|0|true,running"
+    assert played(page, "wait 300\ngetComputedStyle(a).left\na.getAnimations()[0].currentTime = 50; getComputedStyle(a).left\nwait 300\ngetComputedStyle(a).left\na.getAnimations()[0].cancel(); getComputedStyle(a).left") == "100px|50px|100px|0px"
+}

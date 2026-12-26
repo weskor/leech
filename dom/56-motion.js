@@ -338,7 +338,17 @@ function makeMotion() {
     ends(s, false, false);
   }
   // Without motion it is at its end at once.
-  function hurry(s) { if (s.start === null || s.rate === 0 || s.still || s.hold !== null) return; const e = endOf(s); if (e === Infinity) s.still = true; else { s.start = time - e / Math.abs(s.rate); if (s.rate < 0) s.start = time; } }
+  // One that sets off anew each time it ends, as a carousel that goes on by itself does, gets its time after eight rounds, or it would set off at every frame.
+  const chains = new Map();
+  function tireless(s) {
+    if (s.slow !== undefined) return s.slow;
+    const at = s.effect?.[S]?.at; if (!at) return false;
+    if (chains.size > 1000) chains.clear();
+    let r = chains.get(at); if (!r || time - r.time > 100) chains.set(at, r = { time, count: 0 });
+    if (r.time !== time) { r.time = time; r.count++; }
+    return s.slow = r.count > 8;
+  }
+  function hurry(s) { if (s.start === null || s.rate === 0 || s.still || s.hold !== null || tireless(s)) return; const e = endOf(s); if (e === Infinity) s.still = true; else { s.start = time - e / Math.abs(s.rate); if (s.rate < 0) s.start = time; } }
   function wake(s) { if (s.wait || stateOf(s) !== 'idle') live.add(s); }
   function play(s, rewind) {
     const was = s.wait, r = speed(s), at = nowOf(s), end = endOf(s); let seek = null;
@@ -535,20 +545,22 @@ function makeMotion() {
     const at = timeOf(s), p = farOf(s).phase; if (at === null || p === 'active' || (p === 'after' && !((at - s.start) * s.rate > endOf(s) + 1e-6))) return '';
     return `${p} ${stateOf(s)} ${s.gone}`;
   };
-  // One that is paused stays as it was at the last frame, until somebody does something to it (`put`).
-  const stands = s => s.stood !== null && s.stood[0] === s.hold && s.stood[1] === s.rate && s.start === null && !s.wait && s.next === null && s.clock && !s.clock[S].line;
+  // One that is paused, or that is over and holds its end, stays as it was at the last frame, until somebody does something to it (`put`).
+  const stands = s => s.stood !== null && s.stood[0] === s.hold && s.stood[1] === s.rate && s.stood[2] === s.start && !s.wait && s.next === null && s.clock && !s.clock[S].line && time >= s.stood[3] && s.stood[4] === lively;
+  let lively = true;
+  const isOver = s => s.start !== null && s.rate > 0 && s.fin.over && (!s.css || s.was === 'after') && stateOf(s) === 'finished';
   // A frame: the time goes on, and what happened by then is told, the oldest first.
   function step(t) {
     time = t; tick(); more = false; settle(true);
-    const moves = n.motion(); if (!moves) for (const s of live) if (!s.wait && !lineOf(s)) hurry(s);
+    const moves = lively = n.motion(); if (!moves) for (const s of live) if (!s.wait && !lineOf(s)) hurry(s);
     bundle = new Map();
     try { for (const s of [...live]) {
-      if (moves && stands(s)) continue;
+      if (stands(s)) continue;
       // Before and after its stretch scrolling changes nothing of it.
       if (only && s.rests && lineOf(s) && s.rests === restOf(s)) continue;
       if (glide(s)) continue;
       if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && !lineOf(s) && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s);
-      if (lineOf(s)) s.rests = restOf(s); else if (moves && s.hold !== null && s.start === null && !s.wait) s.stood = [s.hold, s.rate];
+      if (lineOf(s)) s.rests = restOf(s); else if (s.hold !== null && !s.wait && (s.start === null ? moves : isOver(s))) s.stood = [s.hold, s.rate, s.start, time, moves];
     } } finally { const l = bundle; bundle = null; for (const [, x] of l) send(...x); }
     replace();
     if (done.size && running.size === 0) { done = new Map(); tidy(); }

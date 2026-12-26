@@ -32,6 +32,7 @@ function makeLines() {
 
   // ── sockets ──
   const TOKEN = /^[\w!#$%&'*+.^`|~-]+$/;
+  const refused = new Map();
   class WebSocket extends EventTarget {
     constructor(to, names = []) {
       if (!arguments.length) refuse('a `WebSocket` needs an address');
@@ -42,10 +43,12 @@ function makeLines() {
       names = typeof names === 'object' && names !== null && Symbol.iterator in names ? Array.from(names, String) : [String(names)];
       if (names.some((k, i) => !TOKEN.test(k) || names.findIndex(w => w.toLowerCase() === k.toLowerCase()) !== i)) bad('these are no names of protocols, or one is there twice', 'SyntaxError');
       const s = this[OF] = { url: url.href, readyState: 0, bufferedAmount: 0, extensions: '', protocol: '', binaryType: 'blob', id: 0 };
-      s.id = ask('socket', s.url, 'GET', names.length ? `sec-websocket-protocol: ${names.join(', ')}` : '', null, () => { openLines.delete(s.id); n.missing('`WebSocket`, as the host opened no line,'); over(1006, ''); });
+      s.id = ask('socket', s.url, 'GET', names.length ? `sec-websocket-protocol: ${names.join(', ')}` : '', null, () => { openLines.delete(s.id); n.missing('`WebSocket`, as the host opened no line,');
+        // Who tries again and again hears ever later that it failed, up to 5 s, as in Chromium: a page that starts anew at every `close` would go round for ever.
+        const times = refused.get(url.host) ?? 0; refused.set(url.host, times + 1); setTimeout(() => over(1006, ''), times ? Math.min(5000, 50 * 2 ** (times - 1)) : 0); });
       const over = (code, reason) => { if (s.readyState === 3) return; s.readyState = 3; if (code === 1006) fire(this, 'error'); fire(this, 'close', { code, reason, wasClean: code !== 1006 }, kinds.CloseEvent); }, origin = url.origin;
       openLines.set(s.id, (what, b) => {
-        if (what === 'open') { waiting.delete(s.id); if (s.readyState !== 0) return; s.readyState = 1; s.protocol = n.decode(b, false); fire(this, 'open'); }
+        if (what === 'open') { waiting.delete(s.id); if (s.readyState !== 0) return; s.readyState = 1; refused.delete(url.host); s.protocol = n.decode(b, false); fire(this, 'open'); }
         else if (what === 'close') { waiting.delete(s.id); const m = /^(\d+) ?(.*)$/s.exec(n.decode(b, false)); over(m ? +m[1] : 1006, m ? m[2] : ''); }
         else if (s.readyState === 1) deliver(this, what === 'text' ? n.decode(b, false) : s.binaryType === 'blob' ? blobOf(b, '') : b.slice().buffer, { origin });
       });

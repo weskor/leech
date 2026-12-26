@@ -58,15 +58,15 @@ class Document extends Node {
   createElement(tag, o) {
     tag = String(tag);
     const d = customs.size > 0 && customs.get(tag.toLowerCase());
-    if (o && o.is) n.missing('`is` on elements');
-    return d ? made(d) : n.element(tag, 0);
+    if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(tag, String(o.is));
+    return d && !d.tag ? made(d) : n.element(tag, 0);
   }
-  createElementNS(space, name) {
+  createElementNS(space, name, o) {
     space = space === null || space === undefined || space === '' ? null : String(space); name = String(name);
     const cut = name.indexOf(':'), before = cut < 0 ? null : name.slice(0, cut);
     if (cut === 0 || cut === name.length - 1) bad(`\`${name}\` cannot be the name of an element`, 'InvalidCharacterError');
     if ((before !== null && space === null) || (before === 'xml' && space !== XML) || ((name === 'xmlns' || before === 'xmlns') !== (space === XMLNS))) bad(`\`${name}\` does not go with \`${space}\``, 'NamespaceError');
-    if (space === SPACES[0]) { const d = customs.size > 0 && customs.get(name); if (d) return made(d); }
+    if (space === SPACES[0]) { if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(name, String(o.is)); const d = customs.size > 0 && customs.get(name); if (d && !d.tag) return made(d); }
     return elementIn(space, name);
   }
   createTextNode(s) { return n.text(String(s)); }

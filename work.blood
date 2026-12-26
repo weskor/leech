@@ -1,0 +1,170 @@
+/// Sizes that no line with a few bends can say, as `round(down, 100%, 24px)`: a few steps on a stack, worked out once it is known what a percentage refers to (`worked_at`).
+namespace leech
+
+/// The steps. From `SMALL_PX` on stands a small whole number of pixels, and from `SMALL_PLAIN` on a plain one.
+priv const DO_WHOLE: u8 = 9
+priv const DO_PART: u8 = 10
+priv const DO_PLUS: u8 = 11
+priv const DO_MINUS: u8 = 12
+priv const DO_TIMES: u8 = 13
+priv const DO_OVER: u8 = 14
+priv const DO_LEAST: u8 = 15
+priv const DO_MOST: u8 = 16
+priv const DO_NEAR: u8 = 17
+priv const DO_UP: u8 = 18
+priv const DO_DOWN: u8 = 19
+priv const DO_TO_ZERO: u8 = 20
+priv const DO_MOD: u8 = 21
+priv const DO_REM: u8 = 22
+priv const DO_ABS: u8 = 23
+priv const DO_SIGN: u8 = 24
+priv const SMALL_PX: u8 = 128
+priv const SMALL_PLAIN: u8 = 192
+
+/// The steps while they are written. A step from 1 to 4 is one of the numbers in `with`, in pixels, and one from 5 to 8 the same as a plain number.
+priv struct Steps { priv code: [u8; 16] = [0; 16], priv n: u64 = 0, priv with: [f32; 4] = [0.0; 4], priv many: u64 = 0 }
+
+priv fn Steps.put(mut w: Steps, step: u8) -> bool { if w.n == 16 { return false }; w.code[w.n] = step; w.n += 1; true }
+
+priv fn Steps.number(mut w: Steps, v: f64, plainly: bool) -> bool {
+    if v >= 0.0 && v < 64.0 && std.f64.floor(v) == v { return w.put((if plainly { SMALL_PLAIN } else { SMALL_PX }) + v.to_u8()) }
+    let k: u64 = 0
+    while k < w.many && w.with[k] != v.to_f32() { k += 1 }
+    if k == 4 { return false }
+    if k == w.many { w.with[k] = v.to_f32(); w.many += 1 }
+    w.put((k + (if plainly { 5 } else { 1 })).to_u8())
+}
+
+/// A length with percentages as such steps; `None` when it is not valid, has something else in it, or takes more than 16.
+priv fn worked(s: str, c: Around) -> Option<Size> {
+    if !s.contains("%") { return .None }
+    let w: Steps = Steps {}
+    let i: u64 = 0
+    if work_term(s, mut i, c, 0, mut w) is .Some(kind) && kind == .Length && i == s.len() { .Some(.Worked { code: w.code, with: w.with }) } else { .None }
+}
+
+priv fn work_sum(s: str, mut i: u64, c: Around, depth: u64, mut w: Steps) -> Option<Kind> {
+    let .Some(kind) = work_product(s, mut i, c, depth, mut w) else { return .None }
+    loop {
+        skip_space(s, mut i)
+        if i >= s.len() || (s.byte(i) != '+' && s.byte(i) != '-') { return .Some(kind) }
+        if i == 0 || !is_space(s.byte(i - 1)) || i + 1 >= s.len() || !is_space(s.byte(i + 1)) { return .None }
+        let step: u8 = if s.byte(i) == '+' { DO_PLUS } else { DO_MINUS }
+        i += 1
+        let .Some(other) = work_product(s, mut i, c, depth, mut w) else { return .None }
+        if other != kind || !w.put(step) { return .None }
+    }
+}
+
+priv fn work_product(s: str, mut i: u64, c: Around, depth: u64, mut w: Steps) -> Option<Kind> {
+    let .Some(kind) = work_term(s, mut i, c, depth, mut w) else { return .None }
+    loop {
+        skip_space(s, mut i)
+        if i >= s.len() || (s.byte(i) != '*' && s.byte(i) != '/') { return .Some(kind) }
+        let over: bool = s.byte(i) == '/'
+        i += 1
+        let .Some(other) = work_term(s, mut i, c, depth, mut w) else { return .None }
+        if !w.put(if over { DO_OVER } else { DO_TIMES }) { return .None }
+        if over && other == .Length { if kind != .Length { return .None }; kind = .Number; continue }
+        if other == .Length { if kind == .Length { return .None }; kind = .Length }
+    }
+}
+
+priv fn work_term(s: str, mut i: u64, c: Around, depth: u64, mut w: Steps) -> Option<Kind> {
+    skip_space(s, mut i)
+    if depth > MAX_DEPTH || i >= s.len() { return .None }
+    let at: u64 = i
+    while at < s.len() && is_word(s.byte(at)) { at += 1 }
+    let past: u64 = if at < s.len() && s.byte(at) == '(' { past_close(s, at) } else { 0 }
+    let end: u64 = if past > 0 { inner_end(s, at, past) } else { 0 }
+    // Without percentages in it, it is a number already.
+    if past == 0 || !s[at..end].contains("%") {
+        let .Some(n) = term(s, mut i, c, depth + 1) else { return .None }
+        if n.cut || !(n.kind is .Length | .Number) || std.f64.is_nan(n.v) { return .None }
+        let ok: bool = if n.pct == 0.0 { w.number(std.f64.clamp(n.v, -MAX_PX, MAX_PX), n.kind == .Number) }
+            else if n.pct == 100.0 { w.put(DO_WHOLE) } else { w.number(if n.pct == NO_PART { 0.0 } else { n.pct }, true) && w.put(DO_PART) }
+        return if ok { .Some(n.kind) } else { .None }
+    }
+    let name: str = lower(s[i..at])
+    let step: u8 = match name { "" | "calc" | "-webkit-calc" => 0, "min" => DO_LEAST, "max" | "clamp" => DO_MOST, "round" => DO_NEAR, "mod" => DO_MOD, "rem" => DO_REM, "abs" => DO_ABS, "sign" => DO_SIGN, _ => return .None }
+    i = at
+    if name == "round" {
+        let rest: str = s[at + 1..end].clone()
+        let comma: u64 = std.bytes.find_byte(rest, 0, rest.len(), ',')
+        step = match lower(rest[0..comma].trim()) { "nearest" => DO_NEAR, "up" => DO_UP, "down" => DO_DOWN, "to-zero" => DO_TO_ZERO, _ => 0 }
+        if step == 0 { step = DO_NEAR } else { i = at + 1 + comma }
+    }
+    let (kind, n): (Kind, u64) = (.Number, 0)
+    loop {
+        i += 1
+        let .Some(one) = work_sum(s, mut i, c, depth + 1, mut w) else { return .None }
+        if n > 0 && one != kind { return .None }
+        kind = one
+        n += 1
+        if n > 1 && name is "min" | "max" && !w.put(step) { return .None }
+        skip_space(s, mut i)
+        if i >= s.len() { return .None }
+        if s.byte(i) == ')' { i += 1; break }
+        if s.byte(i) != ',' { return .None }
+    }
+    if name is "min" | "max" { return .Some(kind) }
+    if n != (match name { "clamp" => 3, "round" | "mod" | "rem" => 2, _ => 1 }) { return .None }
+    if name == "clamp" && !w.put(DO_LEAST) { return .None }
+    if step != 0 && !w.put(step) { return .None }
+    .Some(if name == "sign" { .Number } else { kind })
+}
+
+/// What the steps come to where 100% is `base`.
+@inline(never)
+priv fn worked_at(code: [u8; 16], with: [f32; 4], base: f64) -> f64 {
+    let all: [f64; 16] = [0.0; 16]
+    let n: u64 = 0
+    for step in code {
+        if step == 0 { break }
+        if step >= SMALL_PLAIN { all[n] = (step - SMALL_PLAIN).to_f64(); n += 1; continue }
+        if step >= SMALL_PX { all[n] = (step - SMALL_PX).to_f64(); n += 1; continue }
+        if step <= 8 { all[n] = with[((step - 1) % 4).to_u64()].to_f64(); n += 1; continue }
+        if step == DO_WHOLE { all[n] = base; n += 1; continue }
+        if n == 0 { return 0.0 }
+        let b: f64 = all[n - 1]
+        if step == DO_PART { all[n - 1] = b / 100.0 * base; continue }
+        if step == DO_ABS { all[n - 1] = b.abs(); continue }
+        if step == DO_SIGN { all[n - 1] = if b > 0.0 { 1.0 } else if b < 0.0 { -1.0 } else { 0.0 }; continue }
+        if n == 1 { return 0.0 }
+        n -= 1
+        let a: f64 = all[n - 1]
+        let q: f64 = a / b
+        all[n - 1] = match step {
+            DO_PLUS => a + b, DO_MINUS => a - b, DO_TIMES => a * b, DO_OVER => q, DO_LEAST => std.f64.min(a, b), DO_MOST => std.f64.max(a, b),
+            DO_UP => std.f64.ceil(q) * b, DO_DOWN => std.f64.floor(q) * b, DO_TO_ZERO => (if q < 0.0 { std.f64.ceil(q) } else { std.f64.floor(q) }) * b,
+            DO_MOD => a - std.f64.floor(q) * b, DO_REM => a - (if q < 0.0 { std.f64.ceil(q) } else { std.f64.floor(q) }) * b, _ => std.f64.floor(q + 0.5) * b,
+        }
+    }
+    if n == 0 || std.f64.is_nan(all[n - 1]) { 0.0 } else { std.f64.clamp(all[n - 1], -MAX_PX, MAX_PX) }
+}
+
+/// The steps as CSS again.
+priv fn worked_text(code: [u8; 16], with: [f32; 4]) -> str {
+    let all: Vec<str> = []
+    for step in code {
+        if step == 0 { break }
+        if step >= SMALL_PLAIN { all.push("${step - SMALL_PLAIN}"); continue }
+        if step >= SMALL_PX { all.push("${step - SMALL_PX}px"); continue }
+        if step <= 8 { all.push("${short(with[((step - 1) % 4).to_u64()].to_f64())}${if step < 5 { "px" } else { "" }}"); continue }
+        if step == DO_WHOLE { all.push("100%"); continue }
+        if all.len() == 0 { break }
+        let b: str = last_out(mut all)
+        if step == DO_PART { all.push("$b%"); continue }
+        if step is DO_ABS | DO_SIGN { all.push("${if step == DO_ABS { "abs" } else { "sign" }}($b)"); continue }
+        if all.len() == 0 { break }
+        let a: str = last_out(mut all)
+        if step >= DO_PLUS && step <= DO_OVER { all.push("($a ${match step { DO_PLUS => "+", DO_MINUS => "-", DO_TIMES => "*", _ => "/" }} $b)"); continue }
+        let name: str = match step { DO_LEAST => "min(", DO_MOST => "max(", DO_UP => "round(up, ", DO_DOWN => "round(down, ", DO_TO_ZERO => "round(to-zero, ", DO_MOD => "mod(", DO_REM => "rem(", _ => "round(" }
+        all.push("$name$a, $b)")
+    }
+    if all.len() == 0 { return "0px" }
+    let out: str = all[0].clone()
+    if out.starts_with("(") { "calc$out" } else { out }
+}
+
+priv fn last_out(mut all: Vec<str>) -> str { let k: u64 = all.len() - 1; let out: str = std.mem.replace(mut all[k], ""); all.truncate(k); out }

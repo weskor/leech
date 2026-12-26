@@ -110,7 +110,10 @@ function turn() {
     checkpoint();
     // Also those of scripts that are no modules, and on a page that has none.
     if (n.importsWait()) moreModules();
-    if (soon.length) { const l = soon; soon = []; for (const f of l) { try { f(); } catch (e) { complain(e); } checkpoint(); } if (--left < 0) break; if (++run < 20) continue; }
+    if (soon.length) { const l = soon; soon = []; for (const f of l) { try { f(); } catch (e) { complain(e); } checkpoint(); } if (--left < 0) break;
+      // One that keeps itself busy until something comes has to let the host bring it.
+      if (soon.length && n.clock() >= t0 + 8 && n.isAwaited()) break;
+      if (++run < 20) continue; }
     // Tasks that go on for ever leave room for what waits for the clock.
     run = 0;
     if (timers.length > first && timers[first].at <= t0) {
@@ -188,21 +191,45 @@ function start(x, next) {
   if (!url) return gone();
   holds++;
   const done = (status, _, body, from) => whenRead(x, () => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body, from !== undefined); fire(x, 'load'); if (next) next(); });
+  askFile('script', url, done);
+}
+// What the page is going to need is asked for as soon as it was read, all at once, and stays here until its turn.
+const early = new Map();
+function askEarly(kind, url) {
+  if (!url || early.has(url) || !/^(https?|file):/.test(url) || (kind === 'module' && n.hasModule(url))) return;
+  const e = { got: null, f: null };
+  early.set(url, e);
+  ask(kind, url, 'GET', '', null, (...a) => { if (e.f) e.f(...a); else e.got = a; });
+}
+function askFile(kind, url, done) {
+  const e = early.get(url);
+  if (e) { early.delete(url); if (e.got) done(...e.got); else e.f = done; return; }
   const near = atHand(url);
-  if (near) done(...near); else ask('script', url, 'GET', '', null, done);
+  if (near) done(...near); else ask(kind, url, 'GET', '', null, done);
 }
 // Modules ask for each other: all are there before the first of them runs.
-const asked = new Set();
-function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body, from) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, body, from !== undefined); } catch (e) { if (hired && held) n.report(e); else complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
+const asked = new Map(), lostFiles = new Set();
+// Has a module fetched, once. `then` hears when it is there, or never will be.
+function loadModule(url, then) {
+  if (n.hasModule(url)) return then && then();
+  if (asked.has(url)) { if (then) asked.get(url).push(then); return; }
+  asked.set(url, then ? [then] : []);
+  askFile('module', url, (status, _, body, from) => {
+    try { if (status === 0 || status >= 400) throw null; n.addModule(url, body, from !== undefined); } catch (e) { if (e !== null) { if (hired && held) n.report(e); else complain(e); } lostFiles.add(url); n.missModule(url); }
+    for (const f of asked.get(url).splice(0)) f();
+    moreModules();
+  });
+}
+function fetchModules() { for (const url of n.wantedModules()) loadModule(url); }
 let modules = [];
 function moreModules() {
   fetchModules();
   let again = true;
   while (again) { again = false; for (const m of modules) { let p; S.busy++; try { p = n.runModule(m[0]); } catch (e) { if (hired && held) n.report(e); else complain(e); p = undefined; } finally { S.busy--; checkpoint(); } if (p === null) continue; drop(modules, m); if (p) p.then(() => m[1](true), e => { complain(e); m[1](false); }); else m[1](null); again = true; break; } }
-  S.busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
-  fetchModules();
+  // Who gets an answer can ask for the next one at once, and what is there already comes by no other way.
+  for (let any = true; any;) { any = false; S.busy++; try { any = n.answerImports(); } catch (e) { any = true; complain(e); } finally { S.busy--; checkpoint(); } fetchModules(); }
 }
-function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body, from) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, body, from !== undefined); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
+function runModule(name, done) { loadModule(name, () => { if (lostFiles.has(name)) return done(false); modules.push([name, done]); moreModules(); }); }
 // Those that stand on the page as it came: each has its turn, however it is moved about before that. Not known before `begin`, when all of them do.
 let standing = null;
 // One that a script put on the page.
@@ -210,7 +237,7 @@ let standing = null;
 let ahead = [];
 const isLate = x => x.hasAttribute('src') && !x.hasAttribute('async') && !x.hasAttribute('defer') && kindOf(x) === 'classic';
 function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; whenStyled(x, () => start(x, () => { ahead = [...ahead, ...rest]; runAhead(next); })); }
-function runWritten(x) { if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, null); }
+function runWritten(x) { if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, loaded ? null : () => later(atEnd)); }
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
@@ -258,7 +285,9 @@ function atEnd() {
   if (loaded || state === 'loading' || opened !== null || holds > 0) return;
   for (const x of coming) if (x.isConnected && !isLazy(x) && n.homeOf(x) === document) return;
   for (const x of files.keys()) if (x.isConnected && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
+  if (n.owesLooks()) return;
   loaded = true;
+  early.clear();
   // Whoever looks at the page saw it before this.
   later(() => { n.settleMoves(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
 }
@@ -274,12 +303,29 @@ function begin(still) {
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { if (first.length) behindOf.set(x, first[first.length - 1]); quick.push(x); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
   for (const x of first) holdsUp.add(x);
+  // Where a module leads can only be said once the page has told its map.
+  const ways = () => { for (const x of after) if (kindOf(x) === 'module' && x.hasAttribute('src')) { const url = address(x.getAttribute('src')); if (url) loadModule(url); } }, mapped = first.some(x => kindOf(x) === 'importmap');
+  if (!n.isBarred('allow-scripts')) {
+    for (const x of n.find(document, 'script[src], link[rel~=modulepreload i][href], link[rel~=preload i][as=script i][href]')) { const link = x.localName === 'link', k = link ? /\bmodulepreload\b/i.test(x.getAttribute('rel')) ? 'module' : 'classic' : n.ran(x) || x.hasAttribute('nomodule') ? null : kindOf(x); if (k === 'module' || k === 'classic') askEarly(k === 'module' ? k : 'script', address(x.getAttribute(link ? 'href' : 'src'))); }
+    if (!mapped) ways();
+  }
   for (const x of quick) if (kindOf(x) === 'module') whenRead(x, () => start(x, atEnd)); else start(x, atEnd);
   // A frame starts when the scripts before it are done, as if the page were still being read.
   const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
   const framed = to => { while (inner.length && inner[0] !== to) { const x = inner.shift(); if (unread.delete(x) && x.isConnected) frameCame(x); } inner.shift(); if (!to) unread.clear(); };
-  const run = (l, end) => { const x = l.shift(); if (l === first) framed(x); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => { readPast(x); runAhead(() => run(l, end)); })); };
-  run(first, () => { setState('interactive'); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
+  // One after the other without anything in between, as long as all is there.
+  const run = (l, end) => {
+    for (let more = true; more;) {
+      more = false;
+      let here = true;
+      const x = l.shift();
+      if (l === first) framed(x);
+      if (!x) return end();
+      whenStyled(l === after ? null : x, () => start(x, () => { readPast(x); runAhead(() => { if (here) more = true; else run(l, end); }); }));
+      here = false;
+    }
+  };
+  run(first, () => { setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──

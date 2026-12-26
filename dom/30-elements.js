@@ -2,16 +2,25 @@
 
 // What an element of the page's own is made by, by its tag, and the same by the class.
 const customs = new Map(), madeBy = new Map();
+// The same for an element, which can be one that is there already with something of its own (`is`). `S.others`: whether there are any of those.
+const ownKind = x => { const d = customs.get(x.localName); if (d && !d.tag) return d; if (!S.others) return undefined; const as = n.madeFor(x), o = as === null ? undefined : customs.get(as); return o && o.tag === x.localName ? o : undefined; };
+// Whether a class stands on the one of its element, and not on another.
+function standsOn(C, d) {
+  if (d.stands === C) return true;
+  const own = d.tag ? Object.getPrototypeOf(n.element(d.tag, 0)) : HTMLElement.prototype;
+  for (let c = C; typeof c === 'function'; c = Object.getPrototypeOf(c)) { const p = c === HTMLElement ? HTMLElement.prototype : nativeClasses.get(c); if (p) { if (p === own) d.stands = C; return p === own; } }
+  return true;
+}
 const TAKEN = {};
 
 class HTMLElement extends Element {
   constructor() {
     const d = new.target === HTMLElement ? null : madeBy.get(new.target);
-    if (!d) refuse('Illegal constructor');
+    if (!d || !standsOn(new.target, d)) refuse('Illegal constructor');
     let el = d.stack.at(-1);
     if (el === TAKEN) bad('this element was made already', 'InvalidStateError');
     if (el) d.stack[d.stack.length - 1] = TAKEN;
-    else { el = n.element(d.name, 0); n.setBit(el, 256, true); el[MAKES] = d; if (d.own) { Object.setPrototypeOf(el, new.target.prototype); joinForms(el); } }
+    else { el = n.element(d.tag || d.name, 0); if (d.tag) n.makeFor(el, d.name); n.setBit(el, 256, true); el[MAKES] = d; if (d.own) { Object.setPrototypeOf(el, new.target.prototype); joinForms(el); } }
     Object.setPrototypeOf(el, new.target.prototype);
     return el;
   }
@@ -44,7 +53,7 @@ class HTMLElement extends Element {
   click() { if (n.off(this)) return; send(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 })); }
   focus(o) { if (this.localName === 'label' && (Number.isNaN(wholeIn(this.getAttribute('tabindex'))) || !n.measure(this, 6))) { const to = this.control; if (to) focusOn(to, false, o); return; } focusOn(this, false, o); }
   blur() { if (focused === this) focusOn(null, false); }
-  attachInternals() { const d = this[MAKES]; if (!d) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
+  attachInternals() { const d = this[MAKES]; if (!d || d.tag) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
   showPopover(o) { showPopover(this, true, o?.source ?? null); }
   hidePopover() { hidePopover(this, true, true, true); }
   togglePopover(o) { const on = n.bit(this, 128), want = o !== null && typeof o === 'object' ? o.force : o; if (on && !want) hidePopover(this, true, true, true); else if (!on && want !== false) showPopover(this, true, o?.source ?? null); else mayToggle(this, on, true); return n.bit(this, 128); }
@@ -127,12 +136,13 @@ also([Element, CharacterData, DocumentType], bare(Siblings));
 
 // The classes of HTML: name, tags, and what they reflect.
 const classes = { CDATASection, ProcessingInstruction, XPathResult, XPathExpression, XPathEvaluator, EventTarget, Node, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, Element, HTMLElement, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, NamedNodeMap, Attr, DOMTokenList, DOMStringMap };
+const nativeClasses = new Map();
 function element(name, tags, text, C) {
   const full = 'HTML' + name + 'Element';
   C = C || { [full]: class extends HTMLElement {} }[full];
   define(C, 'name', { value: full, configurable: true });
   if (text) reflect(C, text);
-  classes[full] = C;
+  classes[full] = C; nativeClasses.set(C, C.prototype);
   for (const t of tags.split(' ')) if (t) n.proto(t, C.prototype);
   return C;
 }

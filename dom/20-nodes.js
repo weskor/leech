@@ -199,7 +199,7 @@ class Element extends Node {
   attachShadow(o) {
     if (!o || !['open', 'closed'].includes(String(o.mode))) refuse('`attachShadow` takes a mode, `open` or `closed`');
     if (o.slotAssignment !== undefined && !['named', 'manual'].includes(String(o.slotAssignment))) refuse('`slotAssignment` is `named` or `manual`');
-    if (customs.get(this.localName)?.noShadow) bad('the class of this element wants no shadow', 'NotSupportedError');
+    if (ownKind(this)?.noShadow) bad('the class of this element wants no shadow', 'NotSupportedError');
     const s = n.attachShadow(this, String(o.mode) === 'closed', (o.delegatesFocus ? 1 : 0) | (o.clonable ? 2 : 0) | (o.serializable ? 4 : 0) | (this[MAKES] ? 16 : 0), String(o.slotAssignment) === 'manual');
     seeShades();
     return s;
