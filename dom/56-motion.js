@@ -393,7 +393,7 @@ function makeMotion() {
       if (effect !== null && !(effect instanceof AnimationEffect)) refuse('an `Animation` takes an effect');
       if (line !== null && !(line instanceof AnimationTimeline)) refuse('that is no timeline');
       calm();
-      this[S] = { me: this, id: '', effect: null, clock: line, hold: null, start: null, rate: 1, next: null, wait: null, prev: null, ready: promise(), fin: promise(), asked: false, nth: ++serial, css: null, was: 'idle', wasNth: 0, still: false, gone: false, stays: false, first: 'normal', last1: 'normal', from: 0, to: 100, align: false, spread: null, part: null };
+      this[S] = { me: this, id: '', effect: null, clock: line, hold: null, start: null, rate: 1, next: null, wait: null, prev: null, ready: promise(), fin: promise(), asked: false, nth: ++serial, css: null, was: 'idle', wasNth: 0, still: false, gone: false, stays: false, first: 'normal', last1: 'normal', from: 0, to: 100, align: false, spread: null, part: null, stood: null };
       settled(this[S]); if (effect) this.effect = effect;
     }
     get id() { return this[S].id; } set id(v) { this[S].id = String(v); }
@@ -459,7 +459,7 @@ function makeMotion() {
   function spot(e, add) { let l = spots.get(e.at); if (!l && add) spots.set(e.at, l = []); return l ? l[e.code] ??= add ? { all: new Set(), sent: '' } : undefined : undefined; }
   // Works out what an animation does now, with all others on the same element.
   function put(s) {
-    s.rests = '';
+    s.rests = ''; s.stood = null;
     const e = s.effect && s.effect[S]; if (!e || !e.at || e.code < 0) return;
     const does = live.has(s) && !s.gone && !(s.still) && !(s.css && s.css.kind === 'a' && s.css.at && !n.motion() && !lineOf(s)) && farOf(s).p !== null, at = spot(e, does);
     if (!at) return;
@@ -487,8 +487,11 @@ function makeMotion() {
   }
   // While the page is being looked at, what changes on it waits (`slow`).
   let slow = null;
+  // While all of them are gone over, an element with several is worked out once, at the end (`bundle`).
+  let bundle = null;
   function send(el, code, at) {
     if (slow) { slow.set(at, [el, code, at]); return; }
+    if (bundle) { bundle.set(at, [el, code, at]); return; }
     const rows = [];
     for (const s of [...at.all].sort(order)) { const f = farOf(s); if (f.p !== null) steps(s.effect[S], f, rank(s) === 0, rows); }
     const key = rows.length ? JSON.stringify(rows) : '';
@@ -532,17 +535,21 @@ function makeMotion() {
     const at = timeOf(s), p = farOf(s).phase; if (at === null || p === 'active' || (p === 'after' && !((at - s.start) * s.rate > endOf(s) + 1e-6))) return '';
     return `${p} ${stateOf(s)} ${s.gone}`;
   };
+  // One that is paused stays as it was at the last frame, until somebody does something to it (`put`).
+  const stands = s => s.stood !== null && s.stood[0] === s.hold && s.stood[1] === s.rate && s.start === null && !s.wait && s.next === null && s.clock && !s.clock[S].line;
   // A frame: the time goes on, and what happened by then is told, the oldest first.
   function step(t) {
     time = t; tick(); more = false; settle(true);
-    if (!n.motion()) for (const s of live) if (!s.wait && !lineOf(s)) hurry(s);
-    for (const s of [...live]) {
+    const moves = n.motion(); if (!moves) for (const s of live) if (!s.wait && !lineOf(s)) hurry(s);
+    bundle = new Map();
+    try { for (const s of [...live]) {
+      if (moves && stands(s)) continue;
       // Before and after its stretch scrolling changes nothing of it.
       if (only && s.rests && lineOf(s) && s.rests === restOf(s)) continue;
       if (glide(s)) continue;
       if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && !lineOf(s) && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s);
-      if (lineOf(s)) s.rests = restOf(s);
-    }
+      if (lineOf(s)) s.rests = restOf(s); else if (moves && s.hold !== null && s.start === null && !s.wait) s.stood = [s.hold, s.rate];
+    } } finally { const l = bundle; bundle = null; for (const [, x] of l) send(...x); }
     replace();
     if (done.size && running.size === 0) { done = new Map(); tidy(); }
     n.jobs();
@@ -569,7 +576,7 @@ function makeMotion() {
     if (more || queue.length || starting.length || (lines.length && n.lineMark(true) !== mark && (rounds < 10 || n.lineMark(false, 1) !== why))) return 0;
     let next = -1; const at = t => { next = next < 0 ? t : Math.min(next, t); };
     for (const s of live) {
-      if (s.wait || !s.effect || (s.rests && lineOf(s))) continue;
+      if (s.wait || !s.effect || (s.rests && lineOf(s)) || stands(s)) continue;
       const t = s.effect[S].t, c = farOf(s), now = nowOf(s), long = c.long;
       if (s.css && s.was !== c.phase && now !== null) return 0;
       if (s.still || stateOf(s) !== 'running' || s.rate === 0 || lineOf(s)) continue;

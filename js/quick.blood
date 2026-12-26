@@ -45,27 +45,256 @@ fn last_bits(n: f64) -> u32 { (std.f64.to_bits(n + 6755399441055744.0) & 0xFFFFF
 
 /// Whether a value counts as true, when that is easy to say: 0 no, 1 yes, 2 ask someone else.
 @inline(always)
-fn easy_truth(v: Val) -> u32 { match v { .Bool(b) => if b { 1 } else { 0 }, .Num(n) => if n == n && n != 0.0 { 1 } else { 0 }, .Undef | .Null => 0, .Obj(_) => 1, _ => 2 } }
+fn easy_truth(h: Heap, v: Val) -> u32 { match v { .Bool(b) => if b { 1 } else { 0 }, .Num(n) => if n == n && n != 0.0 { 1 } else { 0 }, .Undef | .Null => 0, .Obj(_) => 1, .Str(t) => if h.texts[t.to_u64()].len > 0 { 1 } else { 0 }, _ => 2 } }
+
+/// Whether an object has a property itself, when that is easy to say.
+@inline(never)
+fn own_there(mut h: Heap, o: u32, k: Val, length: u32) -> Option<bool> {
+    let key: u32 = match k { .Str(t) => h.key_of_text(t), .Sym(s) => SYMBOL | s, .Num(n) => { let j: u64 = whole_at(n); if j >= 0x80000000 { return .None }; j.to_u32() }, _ => return .None }
+    let i: u64 = o.to_u64()
+    if h.things[i].kind is .Proxy | .View | .Boxed || h.things[i].hooked || h.things[i].green || key == length { return .None }
+    if is_index(key) && h.things[i].kind != .Closure && key.to_u64() < h.things[i].items.len() && h.things[i].items[key.to_u64()] != .Hole { return .Some(true) }
+    .Some(h.find(o, key) is .Some(_))
+}
+
+/// `indexOf` and `includes` for a list without gaps.
+@inline(never)
+fn found_in(mut h: Heap, list: Val, v: Val, asks: bool) -> Val {
+    let .Obj(o) = list else { return .Hole }
+    let t: view Thing = h.things[o.to_u64()]
+    if t.kind != .Array || t.hooked || t.len.to_u64() != t.items.len() || v is .Big(_) { return .Hole }
+    let at: u64 = 0
+    while at < t.items.len() {
+        let w: Val = t.items[at]
+        if w == .Hole { return .Hole }
+        if v is .Num(x) { if w is .Num(y) && (x == y || (asks && x != x && y != y)) { break } } else if v == w { break } else if v is .Str(i) && w is .Str(j) { let yes: u32 = easy_same(h, i.to_u64(), j.to_u64()); if yes == 2 { return .Hole }; if yes == 1 { break } }
+        at += 1
+    }
+    let (yes, n): (bool, u64) = (at < t.items.len(), at)
+    h.moved += 4 * n
+    if asks { .Bool(yes) } else { .Num(if yes { n.to_f64() } else { -1.0 }) }
+}
+
+/// The same for the methods of texts, when `this` is one and the rest are numbers, or missing.
+@inline(never)
+fn text_native(mut h: Heap, id: u32, given: [Val]) -> Val {
+    let .Str(t) = given[0] else { return .Hole }
+    let n: f64 = h.text_len(t).to_f64()
+    if id is N_STRING_PROTOTYPE_CHARCODEAT | N_STRING_PROTOTYPE_CODEPOINTAT | N_STRING_PROTOTYPE_CHARAT {
+        let k: f64 = 0.0
+        if given.len > 1 { let .Num(x) = given[1] else { return .Hole }; k = x }
+        if !(k >= 0.0) || h.texts[t.to_u64()].left != NOTHING { return .Hole }
+        if k >= n { return if id == N_STRING_PROTOTYPE_CHARCODEAT { .Num(std.f64.NAN) } else if id == N_STRING_PROTOTYPE_CODEPOINTAT { .Undef } else { h.text("") } }
+        let at: u64 = k.to_u64()
+        if id == N_STRING_PROTOTYPE_CHARAT { return h.part(t, at, at + 1) }
+        let text: view Text = h.texts[t.to_u64()]
+        if at < text.narrow.len() { return .Num(text.narrow[at].to_f64()) }
+        let unit: u16 = h.wides[text.wide.to_u64()][at]
+        // The first half of a character that takes two.
+        if id == N_STRING_PROTOTYPE_CODEPOINTAT && unit >= 0xD800 && unit < 0xDC00 { return .Hole }
+        return .Num(unit.to_f64())
+    }
+    if id is N_STRING_PROTOTYPE_SLICE | N_STRING_PROTOTYPE_SUBSTRING {
+        let ends: [f64; 2] = [0.0, n]
+        for k in 1..std.num.min(given.len, 3) {
+            if given[k] == .Undef { continue }
+            let .Num(x) = given[k] else { return .Hole }
+            if x != x { return .Hole }
+            x = std.f64.trunc(x)
+            if x < 0.0 { x = if id == N_STRING_PROTOTYPE_SLICE { std.f64.max(x + n, 0.0) } else { 0.0 } }
+            ends[k - 1] = std.f64.min(x, n)
+        }
+        if id == N_STRING_PROTOTYPE_SUBSTRING && ends[0] > ends[1] { ends = [ends[1], ends[0]] }
+        return h.part(t, ends[0].to_u64(), ends[1].to_u64())
+    }
+    if id == N_STRING_PROTOTYPE_TOLOWERCASE {
+        // Most that is asked for this has no capitals.
+        let text: view Text = h.texts[t.to_u64()]
+        if text.left != NOTHING || text.narrow.len() != text.len.to_u64() { return .Hole }
+        for c in text.narrow { if c >= 128 || (c >= 65 && c <= 90) { return .Hole } }
+        h.moved += n.to_u64()
+        return given[0]
+    }
+    .Hole
+}
+
+/// `v instanceof c`: 0 no, 1 yes, 2 ask someone else.
+@inline(never)
+fn easy_instance(mut h: Heap, p: Program, v: Val, c: Val) -> u32 {
+    let .Obj(f) = c else { return 2 }
+    if !(h.things[f.to_u64()].kind is .Closure | .Func) { return 2 }
+    let .Obj(asks) = look_up(mut h, f, p.has_instance, p.length) else { return 2 }
+    if h.things[asks.to_u64()].kind != .Func || h.things[asks.to_u64()].len != N_FUNCTION_PROTOTYPE_HASINSTANCE { return 2 }
+    let more: u32 = h.things[f.to_u64()].more
+    if more != NOTHING { if h.more[more.to_u64()] is .Bound { to: _, this: _, args: _ } { return 2 } }
+    let .Obj(up) = look_up(mut h, f, p.prototype, p.length) else { return 2 }
+    let .Obj(o) = v else { return 0 }
+    let at: u32 = o
+    for _ in 0..100u32 {
+        if h.things[at.to_u64()].kind == .Proxy { return 2 }
+        at = h.things[at.to_u64()].proto
+        if at == up { return 1 }
+        if at == NOTHING { return 0 }
+    }
+    2
+}
+
+/// The next name of `for (k in o)` that is still there. `Hole` at the end, `Cell` when someone else has to look.
+@inline(never)
+fn next_name(mut h: Heap, mut s: [Val], i: u64, length: u32) -> Val {
+    let .Obj(list) = s[i] else { return .Cell(0) }
+    let .Obj(o) = s[i + 2] else { return .Cell(0) }
+    let .Num(k) = s[i + 1] else { return .Cell(0) }
+    let j: u64 = k.to_u64()
+    if j >= h.things[list.to_u64()].items.len() { return .Hole }
+    let v: Val = h.things[list.to_u64()].items[j]
+    if !(own_there(mut h, o, v, length) is .Some(true)) { return .Cell(0) }
+    s[i + 1] = .Num(k + 1.0)
+    v
+}
+
+/// A property under a key: written over when the object has it itself, or added when nothing above it has a say in that. False when someone else has to do it.
+@inline(never)
+fn put_easy(mut h: Heap, o: u32, key: u32, v: Val, length: u32, by_script: bool) -> bool {
+    let i: u64 = o.to_u64()
+    if key == length || h.things[i].hooked || h.things[i].green || h.things[i].kind is .Proxy | .View | .Boxed { return false }
+    let numbered: bool = is_index(key)
+    if numbered && h.things[i].kind != .Array { return false }
+    if numbered && key.to_u64() < h.things[i].items.len() {
+        if h.things[i].frozen || h.things[i].items[key.to_u64()] == .Hole { return false }
+        h.things[i].items[key.to_u64()] = v
+        return true
+    }
+    if h.find(o, key) is .Some((slot, flags)) {
+        if flags & PAIR != 0 || flags & WRITE == 0 { return false }
+        h.things[i].slots[slot.to_u64()] = v
+        return true
+    }
+    if h.things[i].shut || h.things[i].fixed || (numbered && (key.to_u64() != h.things[i].items.len() || key != h.things[i].len)) { return false }
+    let at: u32 = h.things[i].proto
+    let steps: u32 = 0
+    while at != NOTHING {
+        let t: view Thing = h.things[at.to_u64()]
+        steps += 1
+        if t.kind is .Proxy | .View | .Boxed || t.hooked || t.green || steps > 100 || (numbered && t.items.len() > 0 && t.kind != .Closure) { return false }
+        if h.find(at, key) is .Some((_, flags)) { if flags & PAIR != 0 || flags & WRITE == 0 { return false }; break }
+        at = h.things[at.to_u64()].proto
+    }
+    if numbered { h.fresh += 16; h.things[i].items.push(v); h.things[i].len = key + 1; return true }
+    let before: u32 = h.things[i].shape
+    h.put_new(o, key, ALL, v, .Undef)
+    if by_script { h.named_by_script(o, before) }
+    true
+}
+
+/// `f.call(this, ..)` is `f(..)` once all has moved up by one. False when it is not easy.
+@inline(never)
+fn enter_called(mut s: [Val], p: Program, h: Heap, mut frames: Vec<Frame>, from: (u64, u64, u64, u64, u64), me: Val) -> bool {
+    let (bottom, top, room, at, tries): (u64, u64, u64, u64, u64) = from
+    if top < bottom + 3 || frames.len() > 9990 || h.fresh > h.limit || h.moved > MOST_MOVED { return false }
+    let .Obj(g) = s[bottom + 1] else { return false }
+    if h.things[g.to_u64()].kind != .Closure || h.things[g.to_u64()].realm != h.realm { return false }
+    let code: u32 = h.things[g.to_u64()].len
+    let one: view Code = p.codes[code.to_u64()]
+    let this: Val = s[bottom + 2]
+    if one.easy == 0 { return false }
+    if one.easy == 1 && !(this is .Obj(_)) { if is_missing(this) { this = me } else { return false } }
+    let (next, end): (u64, u64) = (bottom + 2, bottom + 2 + one.places.to_u64())
+    if end >= room { return false }
+    let given: u64 = std.num.min(top - bottom - 3, one.takes.to_u64())
+    s[bottom] = .Obj(g)
+    s[bottom + 1] = this
+    for j in 0..given { s[next + j] = s[next + j + 1] }
+    for j in next + given..end { s[j] = .Undef }
+    let f: u64 = frames.len() - 1
+    frames[f].at = at
+    frames.push(Frame { code, at: one.from, base: next, floor: bottom, func: g, this, target: .Undef, tries })
+    true
+}
+
+/// What a getter of the library says, when it is an easy one, or `Hole`.
+@inline(never)
+fn ask_native(mut h: Heap, k: Found, me: u32, length: u32) -> Val {
+    if h.things[me.to_u64()].shape != k.shape || k.shape == NOTHING || k.holder == NOTHING || k.holder == ITSELF || k.turn != h.turns | ASKS { return .Hole }
+    let .Obj(o) = h.things[k.holder.to_u64()].slots[k.slot.to_u64()] else { return .Hole }
+    if h.things[o.to_u64()].kind != .Func { return .Hole }
+    easy_native(mut h, h.things[o.to_u64()].more, [.Obj(me)], length)
+}
+
+/// `{[k]: v}`, for an object that is being made.
+@inline(never)
+fn put_made(mut h: Heap, o: u32, k: Val, v: Val) -> bool {
+    let key: u32 = match k { .Str(t) => h.key_of_text(t), .Sym(s) => SYMBOL | s, _ => return false }
+    if is_index(key) || h.things[o.to_u64()].kind != .Plain { return false }
+    if h.find(o, key) is .Some((slot, flags)) { if flags != ALL { return false }; h.things[o.to_u64()].slots[slot.to_u64()] = v } else { h.put_new(o, key, ALL, v, .Undef) }
+    true
+}
+
+/// A frame for a getter, with its answer to go in `s[bottom]`. False when it is not easy to call.
+@inline(never)
+fn enter_getter(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, k: Found, me: u32, bottom: u64, room: u64, at: u64, tries: u64) -> bool {
+    if h.things[me.to_u64()].shape != k.shape || k.shape == NOTHING || k.holder == NOTHING || k.turn != h.turns | ASKS || frames.len() > 9990 || h.fresh > h.limit || h.moved > MOST_MOVED { return false }
+    let .Obj(o) = h.things[(if k.holder == ITSELF { me } else { k.holder }).to_u64()].slots[k.slot.to_u64()] else { return false }
+    if h.things[o.to_u64()].kind != .Closure || h.things[o.to_u64()].realm != h.realm { return false }
+    let code: u32 = h.things[o.to_u64()].len
+    let one: view Code = p.codes[code.to_u64()]
+    if one.easy == 0 { return false }
+    let (next, end): (u64, u64) = (bottom + 2, bottom + 2 + one.places.to_u64())
+    if end >= room { return false }
+    s[bottom] = .Obj(o)
+    s[bottom + 1] = .Obj(me)
+    for j in next..end { s[j] = .Undef }
+    let f: u64 = frames.len() - 1
+    frames[f].at = at
+    frames.push(Frame { code, at: one.from, base: next, floor: bottom, func: o, this: .Obj(me), target: .Undef, tries })
+    true
+}
 
 /// The functions of the library that scripts call most, when they get what they usually get: `this` and the arguments are in `given`. `Hole` when it takes more than that.
 @inline(never)
-fn easy_native(mut h: Heap, more: u32, given: [Val]) -> Val {
+fn easy_native(mut h: Heap, more: u32, given: [Val], length: u32) -> Val {
     let .Native { id, a, .. } = h.more[more.to_u64()] else { return .Hole }
+    if id >= N_STRING_PROTOTYPE_CHARAT && id <= N_STRING_PROTOTYPE_TOLOWERCASE { return text_native(mut h, id, given) }
+    if id is N_MAP_PROTOTYPE_SIZE | N_SET_PROTOTYPE_SIZE {
+        let .Obj(o) = given[0] else { return .Hole }
+        if h.things[o.to_u64()].kind != (if id == N_MAP_PROTOTYPE_SIZE { .Map } else { .Set }) { return .Hole }
+        return .Num(h.tables[h.pool(o)].count.to_f64())
+    }
+    if id == N_ARRAY_PROTOTYPE_POP {
+        let .Obj(o) = given[0] else { return .Hole }
+        let i: u64 = o.to_u64()
+        let n: u64 = h.things[i].items.len()
+        if h.things[i].kind != .Array || h.things[i].shut || h.things[i].fixed || h.things[i].hooked || h.things[i].len.to_u64() != n || n == 0 || h.things[i].items[n - 1] == .Hole { return .Hole }
+        let v: Val = h.things[i].items[n - 1]
+        h.things[i].items.truncate(n - 1)
+        h.things[i].len = (n - 1).to_u32()
+        return v
+    }
     if given.len < 2 { return .Hole }
+    if id >= N_NUMBER_ISNAN && id <= N_NUMBER_ISSAFEINTEGER {
+        let .Num(n) = given[1] else { return .Bool(false) }
+        if id == N_NUMBER_ISNAN { return .Bool(n != n) }
+        let whole: bool = n - n == 0.0 && n == std.f64.trunc(n)
+        return .Bool(if id == N_NUMBER_ISFINITE { n - n == 0.0 } else { whole && (id == N_NUMBER_ISINTEGER || n.abs() <= 9007199254740991.0) })
+    }
+    if id is N_OBJECT_PROTOTYPE_HASOWNPROPERTY | N_OBJECT_HASOWN {
+        let at: u64 = if id == N_OBJECT_HASOWN { 1 } else { 0 }
+        if given.len < at + 2 { return .Hole }
+        let .Obj(o) = given[at] else { return .Hole }
+        return if own_there(mut h, o, given[at + 1], length) is .Some(yes) { .Bool(yes) } else { .Hole }
+    }
+    if id == N_OBJECT_IS && given.len > 2 {
+        let (v, w): (Val, Val) = (given[1], given[2])
+        if v is .Num(x) && w is .Num(y) { return .Bool((x != x && y != y) || (x == y && (x != 0.0 || std.f64.to_bits(x) == std.f64.to_bits(y)))) }
+        let yes: u32 = easy_equal(h, v, w)
+        return if yes == 2 { .Hole } else { .Bool(yes == 1) }
+    }
+    if id is N_ARRAY_PROTOTYPE_INDEXOF | N_ARRAY_PROTOTYPE_INCLUDES && given.len == 2 { return found_in(mut h, given[0], given[1], id == N_ARRAY_PROTOTYPE_INCLUDES) }
     if id >= N_MATH_FLOOR && id <= N_MATH_F16ROUND { return if given[1] is .Num(x) && a is .Num(k) { .Num(math_of(k.to_u32(), x)) } else { .Hole } }
     if id is N_MATH_MAX | N_MATH_MIN {
         if given.len != 3 { return .Hole }
         if given[1] is .Num(x) && given[2] is .Num(y) && x == x && y == y && !(x == 0.0 && y == 0.0) { return .Num(if (x > y) == (id == N_MATH_MAX) { x } else { y }) }
         return .Hole
-    }
-    if id == N_STRING_PROTOTYPE_CHARCODEAT {
-        let .Str(t) = given[0] else { return .Hole }
-        let .Num(n) = given[1] else { return .Hole }
-        if !(n >= 0.0) || h.texts[t.to_u64()].left != NOTHING { return .Hole }
-        let k: u64 = n.to_u64()
-        let text: view Text = h.texts[t.to_u64()]
-        if k >= text.len.to_u64() { return .Num(std.f64.NAN) }
-        return .Num(if k < text.narrow.len() { text.narrow[k].to_f64() } else { h.wides[text.wide.to_u64()][k].to_f64() })
     }
     if id == N_ARRAY_ISARRAY { return if given[1] is .Obj(o) { if h.things[o.to_u64()].kind == .Proxy { .Hole } else { .Bool(h.things[o.to_u64()].kind == .Array) } } else { .Bool(false) } }
     if id is N_MAP_PROTOTYPE_GET | N_WEAKMAP_PROTOTYPE_GET | N_MAP_PROTOTYPE_HAS | N_WEAKMAP_PROTOTYPE_HAS | N_SET_PROTOTYPE_HAS | N_WEAKSET_PROTOTYPE_HAS {
@@ -144,10 +373,10 @@ pub enum Fast {
     Load, Move, Store, Keep, Int, IntTo, Const, ConstTo, Undef, Null, True, False, Pop, Dup,
     LoadIn, LoadInSure, StoreIn, LoadOut, LoadOutSure, StoreOut, NewHole, Check,
     Object, Array, Closure, Push, NeedObject, Try, EndTry, Global, SetGlobal,
-    JumpOn, JumpBack, IfTrue, IfFalse, IfTrueIn, IfFalseIn, AndJump, OrJump, GivenJump, DefinedJump, ChainJump,
+    JumpOn, JumpBack, IfTrue, IfFalse, IfTrueIn, IfFalseIn, AndJump, OrJump, GivenJump, DefinedJump, ChainJump, IfOther,
     Add, AddIn, Sub, SubIn, Mul, MulIn, MulTop, Div, Mod, BitAnd, BitAndIn, BitAndTop, BitOr, BitOrIn, BitXor, Shl, ShlTop, Shr, ShrIn, ShrTop,
     Less, LessIn, Greater, GreaterIn, LessSame, LessSameIn, GreaterSame, GreaterSameIn, Same, SameIn, NotSame, NotSameIn,
-    Inc, Dec, IncIn, DecIn, IncAfter, DecAfter, Number, Neg, Not,
+    Inc, Dec, IncIn, DecIn, IncAfter, DecAfter, Number, Neg, Not, BitNot, InstanceOf, KeysStep, PutAt,
     Get, GetIn, Length, Method, MethodIn, GetKeep, Set, Put, GetAt, GetAtIn, SetAt,
     GetAtKeep, MethodAt, Hole, Swap, BoxUp, NewCell, Callee, Target, TypeOf, Like, Ushr, UshrTop, JoinText, ToKey, PushAll,
     IterStart, IterNext, IterClose, IterStep, This, New, Call, Return,
@@ -174,14 +403,14 @@ fn fast_of(x: Ins, at: u64, sure: bool, length: u32) -> Fast {
         .Global => .Global, .SetGlobal => .SetGlobal,
         .Jump => if x.a.to_u64() > at { .JumpOn } else { .JumpBack },
         .IfTrue => if x.b == 0 { .IfTrue } else { .IfTrueIn }, .IfFalse => if x.b == 0 { .IfFalse } else { .IfFalseIn },
-        .AndJump => .AndJump, .OrJump => .OrJump, .GivenJump => .GivenJump, .DefinedJump => .DefinedJump, .ChainJump => .ChainJump,
+        .AndJump => .AndJump, .OrJump => .OrJump, .GivenJump => .GivenJump, .DefinedJump => .DefinedJump, .ChainJump => .ChainJump, .IfOther => .IfOther,
         .Add => if into { .AddIn } else { .Add }, .Sub => if into { .SubIn } else { .Sub }, .Mul => if into { .MulIn } else if over { .MulTop } else { .Mul }, .Div => .Div, .Mod => .Mod,
         .BitAnd => if into { .BitAndIn } else if over { .BitAndTop } else { .BitAnd }, .BitOr => if into { .BitOrIn } else { .BitOr }, .BitXor => .BitXor, .Shl => if over { .ShlTop } else { .Shl }, .Shr => if into { .ShrIn } else if over { .ShrTop } else { .Shr },
         .Less => if into { .LessIn } else { .Less }, .Greater => if into { .GreaterIn } else { .Greater },
         .LessSame => if into { .LessSameIn } else { .LessSame }, .GreaterSame => if into { .GreaterSameIn } else { .GreaterSame },
         .Same => if into { .SameIn } else { .Same }, .NotSame => if into { .NotSameIn } else { .NotSame },
         .Inc => if x.a != 0 && x.a == x.c { .IncIn } else { .Inc }, .Dec => if x.a != 0 && x.a == x.c { .DecIn } else { .Dec },
-        .IncAfter => .IncAfter, .DecAfter => .DecAfter, .Numeric | .Plus => .Number, .Neg => .Neg, .Not => .Not,
+        .IncAfter => .IncAfter, .DecAfter => .DecAfter, .Numeric | .Plus => .Number, .Neg => .Neg, .Not => .Not, .BitNot => .BitNot, .InstanceOf => .InstanceOf, .KeysStep => .KeysStep, .PutAt => .PutAt,
         .Get => if x.a == length { .Length } else if x.c == 0 { .Get } else { .GetIn }, .Method => if x.a == length { .Slow } else if x.c == 0 { .Method } else { .MethodIn },
         .GetKeep => if x.a == length { .Slow } else { .GetKeep },
         .Set => .Set, .Put => .Put, .GetAt => if into { .GetAtIn } else { .GetAt }, .SetAt => .SetAt, .IterStep => .IterStep,
@@ -245,17 +474,30 @@ fn far_get(mut h: Heap, k: Found, v: Val, key: u32, length: u32) -> Val {
 
 /// A property of an object or of those above it, wherever that is, when no function has to be called or asked for it. `Cell` else.
 fn look_up(mut h: Heap, id: u32, key: u32, length: u32) -> Val {
-    if key == length || is_index(key) { return .Cell(0) }
+    let odd: bool = key == length || is_index(key)
     let at: u32 = id
     for _ in 0..100u32 {
         let i: u64 = at.to_u64()
         let t: view Thing = h.things[i]
         if t.kind == .Proxy || t.hooked || t.green || (t.kind == .View && !is_symbol(key)) { return .Cell(0) }
+        if odd {
+            // Items and lengths stand beside the properties.
+            if t.kind == .Boxed { return .Cell(0) }
+            if key == length { if t.kind == .Array { return .Num(t.len.to_f64()) } } else if t.kind != .Closure && key.to_u64() < t.items.len() && t.items[key.to_u64()] != .Hole { return apart(t.items[key.to_u64()]) }
+        }
         if h.find(at, key) is .Some((slot, flags)) { return if flags & PAIR == 0 { h.things[i].slots[slot.to_u64()] } else { .Cell(0) } }
         at = h.things[i].proto
         if at == NOTHING { return .Undef }
     }
     .Cell(0)
+}
+
+/// `o[n]` where no item is, or for what is no array.
+@inline(never)
+fn far_number(mut h: Heap, v: Val, n: f64, length: u32) -> Val {
+    let .Obj(o) = v else { return .Cell(0) }
+    let j: u64 = whole_at(n)
+    if j >= 0x80000000 { .Cell(0) } else { look_up(mut h, o, j.to_u32(), length) }
 }
 
 /// `o[k]` for a text or a symbol.
@@ -265,16 +507,11 @@ fn far_item(mut h: Heap, v: Val, k: Val, length: u32) -> Val {
     match k { .Str(t) => { let key: u32 = h.key_of_text(t); look_up(mut h, o, key, length) }, .Sym(s) => look_up(mut h, o, SYMBOL | s, length), _ => .Cell(0) }
 }
 
-/// `o[k] = v` for a text or a symbol, when the object has that property itself and it may be written to.
+/// `o[k] = v` for a text or a symbol.
 @inline(never)
 fn far_put(mut h: Heap, o: u32, k: Val, v: Val, length: u32) -> bool {
     let key: u32 = match k { .Str(t) => h.key_of_text(t), .Sym(s) => SYMBOL | s, _ => return false }
-    let i: u64 = o.to_u64()
-    if key == length || is_index(key) || h.things[i].hooked || h.things[i].green || h.things[i].kind is .Proxy | .View { return false }
-    let .Some((slot, flags)) = h.find(o, key) else { return false }
-    if flags & PAIR != 0 || flags & WRITE == 0 { return false }
-    h.things[i].slots[slot.to_u64()] = v
-    true
+    put_easy(mut h, o, key, v, length, true)
 }
 
 /// Puts all there is in one array in another, when it has no gaps.
@@ -415,7 +652,7 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
             .JumpBack => { if fuel <= 1 || h.fresh > h.limit || h.moved > MOST_MOVED { break }; fuel -= 1; at = a.to_u64(); continue },
             .IfTrue | .IfFalse | .IfTrueIn | .IfFalseIn => {
                 let t: u64 = if b == 0 { top - 1 } else { top }
-                let yes: u32 = easy_truth(s[if b == 0 { t } else { low + b.to_u64() }])
+                let yes: u32 = easy_truth(h, s[if b == 0 { t } else { low + b.to_u64() }])
                 if yes == 2 { break }
                 if (yes == 1) == (fast is .IfTrue | .IfTrueIn) {
                     if a.to_u64() < at { if fuel <= 1 || h.fresh > h.limit || h.moved > MOST_MOVED { break }; fuel -= 1 }
@@ -425,11 +662,12 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
                 }
                 top = t
             },
-            .AndJump => { let yes: u32 = easy_truth(s[top - 1]); if yes == 2 { break }; if yes == 0 { at = a.to_u64(); continue }; top -= 1 },
-            .OrJump => { let yes: u32 = easy_truth(s[top - 1]); if yes == 2 { break }; if yes == 1 { at = a.to_u64(); continue }; top -= 1 },
+            .AndJump => { let yes: u32 = easy_truth(h, s[top - 1]); if yes == 2 { break }; if yes == 0 { at = a.to_u64(); continue }; top -= 1 },
+            .OrJump => { let yes: u32 = easy_truth(h, s[top - 1]); if yes == 2 { break }; if yes == 1 { at = a.to_u64(); continue }; top -= 1 },
             .GivenJump => { if !is_missing(s[top - 1]) { at = a.to_u64(); continue }; top -= 1 },
             .DefinedJump => { if s[top - 1] != .Undef { at = a.to_u64(); continue }; top -= 1 },
             .ChainJump => if is_missing(s[top - 1]) { s[top - 1] = .Undef; at = a.to_u64(); continue },
+            .IfOther => if !(s[low + b.to_u64()] is .Num(_)) { at = a.to_u64(); continue },
             .Add => {
                 let u: u64 = under(b, top)
                 let t: u64 = under(a, u)
@@ -746,17 +984,45 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
             .IncAfter | .DecAfter => { let .Num(x) = s[low + 1 + a.to_u64()] else { break }; s[low + 1 + a.to_u64()] = .Num(if fast == .IncAfter { x + 1.0 } else { x - 1.0 }); s[top] = .Num(x); top += 1 },
             .Number => if !(s[top - 1] is .Num(_)) { break },
             .Neg => { let .Num(x) = s[top - 1] else { break }; s[top - 1] = .Num(-x) },
-            .Not => { let yes: u32 = easy_truth(s[top - 1]); if yes == 2 { break }; s[top - 1] = .Bool(yes == 0) },
+            .BitNot => { let .Num(x) = s[top - 1] else { break }; s[top - 1] = .Num((-1 - whole32(x).to_i64()).to_f64()) },
+            .InstanceOf => { let yes: u32 = easy_instance(mut h, p, s[top - 2], s[top - 1]); if yes == 2 { break }; top -= 1; s[top - 1] = .Bool(yes == 1) },
+            .KeysStep => {
+                let v: Val = next_name(mut h, mut s, low + 1 + a.to_u64(), p.length)
+                if v is .Cell(_) { break }
+                if v == .Hole { at = b.to_u64(); continue }
+                s[top] = v
+                top += 1
+            },
+            .PutAt => { let .Obj(o) = s[top - 3] else { break }; if !put_made(mut h, o, s[top - 2], apart(s[top - 1])) { break }; top -= 2 },
+            .Not => { let yes: u32 = easy_truth(h, s[top - 1]); if yes == 2 { break }; s[top - 1] = .Bool(yes == 0) },
             .Get => {
                 let k: Found = p.found[b.to_u64()]
                 let v: Val = if s[top - 1] is .Obj(o) { easy_get(h, k, o.to_u64()) } else { .Cell(0) }
-                if v is .Cell(_) { v = far_get(mut h, k, s[top - 1], a, p.length); if v is .Cell(_) { break } }
+                if v is .Cell(_) {
+                    v = far_get(mut h, k, s[top - 1], a, p.length)
+                    if v is .Cell(_) {
+                        if k.turn & ASKS == 0 || fuel <= 1 { break }
+                        let .Obj(o) = s[top - 1] else { break }
+                        if enter_getter(mut s, p, mut h, mut frames, k, o, top - 1, room, at, tries.len()) { f += 1; fuel -= 1; low = frames[f].base - 1; func = frames[f].func.to_u64(); at = frames[f].at; top = frames[f].base + p.codes[frames[f].code.to_u64()].places.to_u64(); continue }
+                        v = ask_native(mut h, k, o, p.length)
+                        if v == .Hole { break }
+                    }
+                }
                 s[top - 1] = v
             },
             .GetIn => {
                 let k: Found = p.found[b.to_u64()]
                 let v: Val = if s[low + to.to_u64()] is .Obj(o) { easy_get(h, k, o.to_u64()) } else { .Cell(0) }
-                if v is .Cell(_) { v = far_get(mut h, k, s[low + to.to_u64()], a, p.length); if v is .Cell(_) { break } }
+                if v is .Cell(_) {
+                    v = far_get(mut h, k, s[low + to.to_u64()], a, p.length)
+                    if v is .Cell(_) {
+                        if k.turn & ASKS == 0 || fuel <= 1 { break }
+                        let .Obj(o) = s[low + to.to_u64()] else { break }
+                        if enter_getter(mut s, p, mut h, mut frames, k, o, top, room, at, tries.len()) { f += 1; fuel -= 1; low = frames[f].base - 1; func = frames[f].func.to_u64(); at = frames[f].at; top = frames[f].base + p.codes[frames[f].code.to_u64()].places.to_u64(); continue }
+                        v = ask_native(mut h, k, o, p.length)
+                        if v == .Hole { break }
+                    }
+                }
                 s[top] = v
                 top += 1
             },
@@ -802,24 +1068,26 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
                 if a >= FIXED { break }
                 let (o, k): (Val, Val) = (s[if a == 0 { t } else { low + a.to_u64() }], value_at(s, c, low, b, u))
                 let v: Val = if k is .Num(n) { easy_item(h, o, n) } else { far_item(mut h, o, k, p.length) }
-                if v is .Cell(_) { break }
+                if v is .Cell(_) { if k is .Num(n) { v = far_number(mut h, o, n, p.length) }; if v is .Cell(_) { break } }
                 if to == 0 { s[t] = v; top = t + 1 } else { s[low + to.to_u64()] = v; top = t }
             },
             .GetAtIn => {
                 let (o, k): (Val, Val) = (s[low + a.to_u64()], beside(s, c, low, b))
                 let v: Val = if k is .Num(n) { easy_item(h, o, n) } else { far_item(mut h, o, k, p.length) }
-                if v is .Cell(_) { break }
+                if v is .Cell(_) { if k is .Num(n) { v = far_number(mut h, o, n, p.length) }; if v is .Cell(_) { break } }
                 if to == 0 { s[top] = v; top += 1 } else { s[low + to.to_u64()] = v }
             },
             .Set => {
                 let .Obj(o) = s[top - 2] else { break }
                 let k: Found = p.found[b.to_u64()]
                 let i: u64 = o.to_u64()
-                if h.things[i].shape != k.shape { break }
                 let v: Val = apart(s[top - 1])
-                if k.holder == NOTHING { h.things[i].slots[k.slot.to_u64()] = v } else {
+                if h.things[i].shape != k.shape || (k.holder != NOTHING && (k.turn != h.turns || h.things[i].above || h.things[i].shut)) {
+                    // Now and then `quick_set` remembers another place.
+                    if h.things[i].dict == NOTHING { if k.shape == NOTHING { break }; h.missed = (h.missed + 1) & 15; if h.missed == 0 { break } }
+                    if !put_easy(mut h, o, a, v, p.length, false) { break }
+                } else if k.holder == NOTHING { h.things[i].slots[k.slot.to_u64()] = v } else {
                     // It gets one property more, as another like it did.
-                    if k.turn != h.turns || h.things[i].above || h.things[i].shut { break }
                     h.things[i].shape = k.holder
                     h.things[i].slots.push(v)
                     h.fresh += 16
@@ -847,14 +1115,16 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
                     continue
                 }
                 let (i, j): (u64, u64) = (o.to_u64(), whole_at(n))
-                if h.things[i].kind == .Array { if j >= h.things[i].items.len() || h.things[i].frozen || h.things[i].items[j] == .Hole { break }; h.things[i].items[j] = v } else if h.things[i].kind == .View { let .Num(w) = v else { break }; if !put_number(mut h, o, j, w) { break } } else { break }
+                if h.things[i].kind == .Array {
+                    if j < h.things[i].items.len() && !h.things[i].frozen && h.things[i].items[j] != .Hole { h.things[i].items[j] = v } else if j >= 0x80000000 || !put_easy(mut h, o, j.to_u32(), v, p.length, true) { break }
+                } else if h.things[i].kind == .View { let .Num(w) = v else { break }; if !put_number(mut h, o, j, w) { break } } else { break }
                 top -= 3
                 if to == 0 { s[top] = v; top += 1 }
             },
             .GetAtKeep | .MethodAt => {
                 let (o, k): (Val, Val) = (s[top - 2], s[top - 1])
                 let v: Val = if k is .Num(n) { easy_item(h, o, n) } else { far_item(mut h, o, k, p.length) }
-                if v is .Cell(_) { break }
+                if v is .Cell(_) { if k is .Num(n) { v = far_number(mut h, o, n, p.length) }; if v is .Cell(_) { break } }
                 if fast == .MethodAt { s[top - 2] = v; s[top - 1] = o } else { s[top] = v; top += 1 }
             },
             .Hole => { s[top] = .Hole; top += 1 },
@@ -890,7 +1160,13 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
                 s[from] = v
                 top = from + 1
             },
-            .ToKey => { let .Str(t) = s[top - 1] else { break }; let key: u32 = h.key_of_text(t); if is_index(key) { break }; s[top - 1] = .Str(h.names[(key & 0x3FFFFFFF).to_u64()]) },
+            .ToKey => {
+                // A number that is an index is as good as its text.
+                if s[top - 1] is .Num(n) { if whole_at(n) >= 0x80000000 { break }; continue }
+                let .Str(t) = s[top - 1] else { break }
+                let key: u32 = h.key_of_text(t)
+                if !is_index(key) { s[top - 1] = .Str(h.names[(key & 0x3FFFFFFF).to_u64()]) }
+            },
             .PushAll => {
                 let .Obj(o) = s[top - 1] else { break }
                 let .Obj(l) = s[top - 2] else { break }
@@ -975,11 +1251,12 @@ fn quick(mut s: [Val], p: Program, mut h: Heap, mut frames: Vec<Frame>, from: Re
                 let .Obj(o) = s[bottom] else { break }
                 if h.things[o.to_u64()].realm != h.realm { break }
                 if h.things[o.to_u64()].kind == .Func && fuel > 1 {
-                    if h.things[o.to_u64()].len == N_STRING_PROTOTYPE_CHARCODEAT && a == 1 && s[bottom + 1] is .Str(t) && s[bottom + 2] is .Num(n) {
+                    if h.things[o.to_u64()].len is N_STRING_PROTOTYPE_CHARCODEAT | N_STRING_PROTOTYPE_CODEPOINTAT && a == 1 && s[bottom + 1] is .Str(t) && s[bottom + 2] is .Num(n) {
                         let k: u64 = whole_at(n)
                         if k < h.texts[t.to_u64()].narrow.len() { s[bottom] = .Num(h.texts[t.to_u64()].narrow[k].to_f64()); top = bottom + 1; fuel -= 1; continue }
                     }
-                    let v: Val = easy_native(mut h, h.things[o.to_u64()].more, s[bottom + 1..top])
+                    if h.things[o.to_u64()].len == N_FUNCTION_PROTOTYPE_CALL && enter_called(mut s, p, h, mut frames, (bottom, top, room, at, tries.len()), me) { f += 1; fuel -= 1; low = frames[f].base - 1; func = frames[f].func.to_u64(); at = frames[f].at; top = frames[f].base + p.codes[frames[f].code.to_u64()].places.to_u64(); continue }
+                    let v: Val = easy_native(mut h, h.things[o.to_u64()].more, s[bottom + 1..top], p.length)
                     if v == .Hole { break }
                     fuel -= 1
                     s[bottom] = v
