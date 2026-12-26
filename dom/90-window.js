@@ -173,13 +173,13 @@ function start(x, next) {
   const url = address(src);
   if (!url) return gone();
   holds++;
-  const done = (status, _, body) => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, new TextDecoder().decode(body)); fire(x, 'load'); if (next) next(); };
+  const done = (status, _, body) => { holds--; if (status === 0 || status >= 400) return gone(); runText(x, url, body); fire(x, 'load'); if (next) next(); };
   const near = atHand(url);
   if (near) done(...near); else ask('script', url, 'GET', '', null, done);
 }
 // Modules ask for each other: all are there before the first of them runs.
 const asked = new Set();
-function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, new TextDecoder().decode(body)); } catch (e) { if (hired && held) n.report(e); else complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
+function fetchModules() { for (const url of n.wantedModules()) { if (asked.has(url)) continue; asked.add(url); const done = (status, h, body) => { try { if (status === 0 || status >= 400) n.missModule(url); else n.addModule(url, body); } catch (e) { if (hired && held) n.report(e); else complain(e); n.missModule(url); } moreModules(); }; const near = atHand(url); if (near) done(...near); else ask('module', url, 'GET', '', null, done); } }
 let modules = [];
 function moreModules() {
   fetchModules();
@@ -188,7 +188,7 @@ function moreModules() {
   S.busy++; try { n.answerImports(); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
   fetchModules();
 }
-function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, new TextDecoder().decode(body)); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
+function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, body); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
 // One that a script put on the page.
 function runWritten(x) { if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
 

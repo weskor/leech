@@ -414,6 +414,9 @@ Done:
 - `shut_again` in `js/pack.blood` packs all functions again while none runs, once 60,000 steps are open, so whoever keeps a place in the steps beyond a call has to count it from the start of the function, as `put_away` does. `js/squeeze.blood` packs the texts of scripts, which only `toString` of a function asks for.
 - A script of 4 KB or more that another window has read already, by the same name and with the same text, is not read again (`read_before` in `js/module.blood`); modules are. A page with two frames that all load one long script took half the work and 24 MB less (26 December 2026); of the saved sites it does next to nothing. What is kept per script has to be plain numbers: small pieces that stay behind after each script kept
   freed pages from going back, 6 MB on two sites, though the heap held no more.
+- `Cascade.picked` remembers which fonts a look takes for `ch`, `ex`, `ic` and `lh`. What `font_gap` newly goes by has to go in `Picked`, and what belongs to the fonts of a cascade goes along in `renew.blood`: a mark that stayed behind there gave wrong sizes on changed pages with a font that has `opsz`.
+- For texts of some ten letters a plain loop beats `contains` and `find` of the library, which are quick on long ones only (`has_word` has both).
+- The text of a script is handed on, never copied: from the bytes that came (`script_text`) to `run_given` or `add_module`, and `compile` packs it and lets it go before it makes the code. The peak of a page with one large script is right there: shadcn went from 213 to 175 MB.
 - `Doc.called` has every `id` and `name` there ever was: scripts ask for many globals that are nowhere, and each took a walk over the whole page.
 - `js/order.blood`: `arrange(mut list) { (a, b) => .. }` sorts a list in place, and leaves alike things as they stood. Use it in place of `sort_by`, which takes some 15 KB of program for every call.
 - `Heap.lately` remembers the last 1,024 properties that were looked for in a shape. `may_ask` in `style.blood` says at one look whether a value may hold a function or a word such as `inherit`: a new word that `made_ready` or `is_lonely` looks for has to get past it.
@@ -684,6 +687,7 @@ and net, providers supplied by the host, a very fast cold start.
 - A `Vec` grows to powers of two, and its spare room is not resident: what counts for memory is how many records there are and how large, and real copies.
 - In tests without fonts letters stand lower than their box, so what is at a point can be the text of the line above.
 - When something is due and whether its time has come have to be the same sum: `t >= last + 16`, never `t - last >= 16`. By rounding a page once stood still for ever.
+- Another compiler gets an empty `BLOOD_DB` for every try: with a used one it said "ok: built" and had built older code (26 December 2026).
 - A gain of half the work is more likely a script that stopped: compare the console and the pictures of a site before believing it (26 December 2026: Nuxt took 13 in place of 30 thousand million instructions, by a name that was missing).
 - `leech live` lets 40 ms go by after every step, so a step is several frames. Don't time one frame with it.
 - A view of a local inside a loop often fails with `view_escapes`. Take an owned copy first:

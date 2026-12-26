@@ -764,6 +764,9 @@ pub struct Cascade {
     zeros: Vec<f64> = [],
     /// The same for `ic`: how wide 水 is, below 0 in a font without it.
     waters: Vec<f64> = [],
+    /// What `picked_for` found for these fonts, and whether any of them was made for one size of text.
+    picked: Vec<Picked> = [],
+    fitted: bool = false,
     /// Whether the page has lengths that go by the font.
     by_font: bool = false,
     /// Whether anything counts its siblings.
@@ -1162,7 +1165,11 @@ priv fn asks_font(v: str) -> bool {
 }
 
 /// Whether there are lengths in it that go by the container.
-fn asks_room(v: str) -> bool { if !v.contains("cq") { return false }; for x in ["cqw", "cqh", "cqi", "cqb", "cqm"] { if v.contains(x) { return true } }; false }
+fn asks_room(v: str) -> bool {
+    let b: [u8] = v
+    for k in 2..std.num.max(b.len, 2) { if b[k - 1] == 'q' && b[k - 2] == 'c' && b[k] is 'w' | 'h' | 'i' | 'b' | 'm' { return true } }
+    false
+}
 
 /// Whether a length by the font, and the choice of one, comes out the same.
 priv fn same_face(a: Font, b: Font) -> bool {
@@ -1188,24 +1195,42 @@ fn Cascade.meet_fonts(mut me: Cascade, fonts: Vec<Font>) {
     me.kept = Map.new()
     me.faces = [Font { family: f.family.clone(), weight: f.weight, top: f.top, paged: f.paged, stretch: f.stretch, size: f.size, vary: f.vary.clone(), coords: f.coords.clone(), axes: f.axes.clone(), ranges: f.ranges.clone(), italic: f.italic, upem: f.upem, ascent: f.ascent, descent: f.descent, gap: f.gap, x_height: f.x_height, cap_height: f.cap_height } for f in fonts]
     me.zeros = move zeros
+    me.picked = []
+    me.fitted = false
+    for one in fonts { if one.size > 0.0 { me.fitted = true } }
     me.waters = [if type_at(fonts, k).glyph(0x6C34) == 0 { -1.0 } else { one_width(fonts, k, 0x6C34) } for k in 0..fonts.len()]
 }
 
+/// The fonts that a text of this look takes for a space, for `0` and for the letter that `ic` goes by.
+struct Picked { family: Vec<str>, vary: str, slant: str, weight: f64, stretch: f64, size: f64, face: u64, zero: u64, water: Option<u64> }
+
+/// Looks that up once for all of `font_gap` goes by, as nearly every style asks and a page has few such looks.
+priv fn Cascade.picked_for(mut me: Cascade, t: TextStyle) -> Picked {
+    let size: f64 = if me.fitted { if t.optical() { t.size } else { -1.0 } } else { 0.0 }
+    for one in me.picked { if one.weight == t.weight && one.stretch == t.stretch() && one.size == size && one.slant == t.slant && one.family == t.family && one.vary == t.vary() { return one.clone() } }
+    let face: u64 = face_for(me.faces, t).to_u64()
+    let out: Picked = Picked { family: t.family.clone(), vary: t.vary().to_owned(), slant: t.slant.clone(), weight: t.weight, stretch: t.stretch(), size, face, zero: face_with(me.faces, t, '0') ?? face, water: face_with(me.faces, t, 0x6C34) }
+    if me.picked.len() >= MOST_PICKED { me.picked = [] }
+    me.picked.push(out.clone())
+    out
+}
+priv const MOST_PICKED: u64 = 64
+
 /// The lengths that go by the font of this text.
 @inline(never)
-priv fn Cascade.font_units(me: Cascade, t: TextStyle, mut c: Around) {
+priv fn Cascade.font_units(mut me: Cascade, t: TextStyle, mut c: Around) {
     let up: f64 = t.size
     let extra: f64 = 0.0
     c.ch = t.size / 2.0
     c.ex = t.size / 2.0
     if me.faces.len() > 0 {
-        let k: u64 = face_for(me.faces, t).to_u64()
+        let got: Picked = me.picked_for(t)
+        let (k, z): (u64, u64) = (got.face, got.zero)
         let one: view Font = me.faces[k]
         let by: f64 = t.size / one.upem
-        let z: u64 = face_with(me.faces, t, '0') ?? k
         c.ch = me.zeros[z] * cut_size(t.size) / me.faces[z].upem
         c.ic = -1.0
-        if face_with(me.faces, t, 0x6C34) is .Some(q) { if q < me.waters.len() && me.waters[q] >= 0.0 { c.ic = me.waters[q] * cut_size(t.size) / me.faces[q].upem } }
+        if got.water is .Some(q) { if q < me.waters.len() && me.waters[q] >= 0.0 { c.ic = me.waters[q] * cut_size(t.size) / me.faces[q].upem } }
         c.ex = one.x_height * by
         up = std.f64.round(one.ascent * by) + std.f64.round(one.descent * by)
         extra = one.gap * by
@@ -3585,14 +3610,27 @@ priv fn by_safety(mut to: str, v: str, across: bool) -> bool {
 }
 
 priv fn has_word(list: str, w: str) -> bool {
-    let (all, n): (u64, u64) = (list.len(), w.len())
-    if n == 0 { return false }
+    let b: [u8] = list
+    let x: [u8] = w
+    if x.len == 0 { return false }
     let at: u64 = 0
-    while at + n <= all {
-        let k: u64 = std.bytes.find(list, at, all, w)
-        if k + n > all { return false }
-        if (k == 0 || list.byte(k - 1) == ' ') && (k + n == all || list.byte(k + n) == ' ') { return !w.contains(" ") }
-        at = k + 1
+    // A long list is searched many bytes at a time, which takes too long to set off for a short one.
+    if b.len > 24 {
+        while at + x.len <= b.len {
+            let k: u64 = std.bytes.find(list, at, b.len, w)
+            if k + x.len > b.len { return false }
+            if (k == 0 || b[k - 1] == ' ') && (k + x.len == b.len || b[k + x.len] == ' ') { return !w.contains(" ") }
+            at = k + 1
+        }
+        return false
+    }
+    while at + x.len <= b.len {
+        let n: u64 = 0
+        while n < x.len && b[at + n] == x[n] && x[n] != ' ' { n += 1 }
+        if n == x.len && (at + n == b.len || b[at + n] == ' ') { return true }
+        at += n
+        while at < b.len && b[at] != ' ' { at += 1 }
+        at += 1
     }
     false
 }
