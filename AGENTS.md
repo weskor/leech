@@ -256,8 +256,9 @@ Done:
 - A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
 - `Page.apart` and `Cascade.apart` work every style out by itself, for tests only. `sturdy_tests.blood` holds shared styles against single ones, and pages changed by scripts against their own markup loaded afresh: sweep them with `--seeds --release` after changes in the cascade or in `dom/`.
 - `clip.blood`: the order of drawing and what cuts what off. What sticks out is cut off per phase and per positioned box, so
-  A clip keeps only the pixels it leaves out, by rows (`Fringe`, `Painter.fringes`), not the whole canvas; what is cut off at round corners is usually a few dozen of them. Work over canvases goes by rows and passes over what is empty or covered 32 bytes at a time (`fringe_of`, `pour_over`): a third of all work on the front page of GitHub was in those, pixel by pixel. A drawing is made on a piece of the size of its box, turned or not.
+  A clip keeps only the pixels it leaves out, by rows (`Fringe`, `Painter.fringes`), not the whole canvas; outside the shape (`reach_of`) it does not even look. What is cut off at round corners is usually a few dozen of them. Work over canvases goes by rows and passes over what is empty or covered 32 bytes at a time (`fringe_of`, `pour_over`): a third of all work on the front page of GitHub was in those, pixel by pixel. A drawing is made on a piece of the size of its box, turned or not.
   A group without filters, masks and shapes (`Way.Inside`) is drawn where it will be: `lift` takes away what is there, rows of one colour as only that, and `slip_under` puts it under again. Of canvases that hardly anything is drawn on Linux counts little, WebAssembly all: the front page of Linear asks for 35 MB in place of 68.
+  Wide blurs of layers go right from the canvas to the smaller copy and back, all colours in one go (`blur_wide`), and colours that are the same everywhere are blurred once: `blur` is the plain way, with the same result.
   The direction of a gradient at 45 degrees and the like is exact (`heading`), as the edge of an arrow made of one runs through the middle of pixels: another compiler gave another arrow. Chromium goes either way there.
   a box out of the flow goes free of what it does not go by. Dashes and dots go around round corners as in Chromium, by the middle of the border (`bent_dashes`). `paint.blood`: borders, shadows, transforms, layers, text, list markers, SVG
   cut off at its box.
@@ -717,7 +718,7 @@ and net, providers supplied by the host, a very fast cold start.
 - `svg` gradients are linear, mix in sRGB and have 256 colours, so give oklab ones many stops worked out beforehand. Chromium mixes in Oklab as
   soon as one stop has a newer notation (`is_vivid`), in an SVG as well. `path_bbox` goes around the points that steer a curve: `box_over` does not.
 - Don't hand whole SVGs to `svg`: it knows no CSS, clips, masks, radial gradients or dashes, and says nothing about that.
-- `blood test` can end with `unreadable ELF input` and `refused=1` when two builds write the same object at once. `check.sh` tries those of its sweeps that end so once more.
+- `blood test` can end with `unreadable ELF input` and `refused=1` when two builds write the same object at once. That was seen when they shared a store, before 26 December 2026.
 - Fuzzing runs in a VM with a memory limit, so a fuzz test that builds a whole `Cascade` stops after some
   30 cases. Take a plain `seed` for those and sweep them natively, as `style_tests.blood` does.
 - `flex: 1` has a basis of `0%`, which counts as `content` where the height is open. `Style.basis` holds
@@ -741,9 +742,9 @@ and net, providers supplied by the host, a very fast cold start.
 - What is in a frame comes a moment after `load`: call `run` before looking at it.
 - New lists that point at frames must be named in `let_go`, or their frames can be taken back too early.
 - Chromium hints text on this machine whatever `--font-render-hinting` says; turn it off with a fontconfig file. Take `loading="lazy"` and `decoding="async"` out before a screenshot.
-- `./check.sh` runs a dozen test builds side by side. Never run two at a time: on 25 December 2026 several of them together took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
-- `check.sh` runs its tests in three groups and "that takes over" by itself at the end, as together they take more memory than there may be. A new sweep goes in a group that has room.
-- `./check.sh` can end with 1 on a busy machine by timeouts of 30 s: run the sweep it names by itself. The first failure ends the script while other sweeps go on, so wait for those before reading its output.
+- Blood holds one lock per store for as long as a test runs, so tests started side by side wait for each other. `./check.sh` builds in one store, gives each of four lanes (`LANES`) a copy of it, and lets them take jobs from one list; `./check.sh wide` adds the longer sweeps for changes in the cascade, the layout or `dom/`. All 52 jobs of that take six minutes and 9 GB at the peak (26 December 2026; one after another it was 24 minutes). Never run two checks at a time: on 25 December 2026 several of them together with other work took all 31 GB of memory and the 22 GB of swap, and the system stopped everything.
+- A new sweep gets a line in `check.sh`: `seeds NAME FROM COUNT PIECES`. Pieces try the same seeds as one run would; the long ones stand first. Try it with `LANES=1` when memory is short.
+- A job of `check.sh` can fail on a busy machine by a timeout of 30 s: run the command it names by itself. After the first failure the lanes take up nothing new, and what was said stands in `bench/out/jobs`.
 - What `slots.blood` knows of frames (`Flow.broad`, `spots`, `across`, `loose`, `inside`) is let go in `forget_columns`: a new map that points at frames has to go in there.
 - The last line of a block can hold nothing but what is out of the flow (`hollow_rest`): it has no height and doesn't count for `widows`.
 - Reports must be true: say what was measured, where, and what was not tried.
