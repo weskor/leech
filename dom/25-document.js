@@ -96,7 +96,8 @@ class Document extends Node {
   queryCommandIndeterm() { return false; }
   queryCommandValue(name) { return this === document ? edits().query.value(name) : ''; }
   exitFullscreen() { return Promise.resolve(); }
-  startViewTransition(f) { const o = typeof f === 'function' ? f : f?.update, done = Promise.resolve(o ? out(o) : undefined); return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {} }; }
+  startViewTransition(f) { return inSwaps().start(f); }
+  get activeViewTransition() { return swaps && this === document ? swaps.now : null; }
   write(...list) {
     if (this === document && (opened !== null || state !== 'loading')) { writePage(list.join('')); return; }
     // While a script of the page runs, what it writes comes right after it.

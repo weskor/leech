@@ -116,7 +116,9 @@ function turn() {
     }
     if (!soon.length) break;
   }
-  const seen = n.seen(), wants = frames.length > 0 || stirs(t0) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen));
+  // While a view transition has the page changed there are no frames.
+  const held = !!swaps && swaps.held;
+  const seen = n.seen(), wants = !held && (frames.length > 0 || stirs(t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
   // The same sum as below, or by its rounding the frame is due and never comes.
   if (wants && t0 >= lastFrame + 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
@@ -126,6 +128,7 @@ function turn() {
     if (motion) motion.again();
     if (focused) fixFocus();
     for (const x of [...lookers]) x[NOW]();
+    if (swaps) { swaps.frame(); checkpoint(); }
   }
   // One that asks for the next waits a little, or no time would ever go by.
   if (idle.length && !soon.length && t0 >= restful) { restful = t0 + 4; const l = idling = idle; idle = []; for (const x of l) if (!x.gone) out(x.f, G, new IdleDeadline(WAIT, false)); }
@@ -135,8 +138,8 @@ function turn() {
   if (soon.length) return t0;
   let next = timers.length > first ? timers[first].at : -1;
   if (idle.length) next = next < 0 ? restful : Math.min(next, restful);
-  if (frames.length || (lookers.size && looks)) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
-  const move = motion ? motion.due() : -1;
+  if (!(swaps && swaps.held) && (frames.length || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
+  const move = motion && !(swaps && swaps.held) ? motion.due() : -1;
   if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
   return next < 0 ? -1 : Math.max(next, t0);
 }

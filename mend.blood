@@ -1,0 +1,169 @@
+/// When scripts add rules to a page or take some away, only what is new is read, and goes in its place between the rules there are.
+/// A text with more in it than rules in layers, `@media` and the like, or new `@keyframes`, has all sheets read again, and so has one that changes the order of the layers.
+namespace leech
+
+/// What becomes of one text of a page: it stays, goes, or has these rules at its end or as a whole.
+struct Mend { stays: bool, goes: bool, rules: Vec<Rule>, moves: Map<str, Keyframes>, piece: Read }
+
+/// All that is to be done, and what the sheet as a whole has after it.
+struct Mends { all: Vec<Mend>, layers: Vec<str>, files: Vec<str> }
+
+/// Whether nothing is open at the end of a sheet, so that what is written behind it is read as if it stood alone.
+priv fn ends_closed(s: str) -> bool {
+    let b: [u8] = s
+    let (deep, i): (i64, u64) = (0, 0)
+    let last: u8 = '}'
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; last = c; continue }
+        if c == '/' && i + 1 < b.len && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < b.len && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+            if i + 1 >= b.len { return false }
+            i += 2
+            continue
+        }
+        if c is '"' | '\'' {
+            i += 1
+            while i < b.len && b[i] != c { if b[i] == '\n' { return false }; i += if b[i] == '\\' { 2u64 } else { 1u64 } }
+            if i >= b.len { return false }
+        }
+        // An address without quotes can have anything in it.
+        if c == '(' && i >= 3 && lower(s[i - 3..i].clone()) == "url" { while i < b.len && b[i] != ')' { i += if b[i] == '\\' { 2u64 } else { 1u64 } }; if i >= b.len { return false }; last = ')'; i += 1; continue }
+        if c is '{' | '(' | '[' { deep += 1 } else if c is '}' | ')' | ']' { deep -= 1; if deep < 0 { return false } }
+        if !is_space(c) { last = c }
+        i += 1
+    }
+    deep == 0 && last is '}' | ';'
+}
+
+/// Reads a text of the page from `from` on by itself; nothing when there is more in it than rules can say. `out` has the layers and files there are, and gets the new ones.
+priv fn read_alone(s: StyleText, from: u64, given: Vec<Given>, base: str, moving: bool, mut out: Mends, vw: f64, vh: f64) -> Option<Mend> {
+    let sheet: Sheet = Sheet { moving, layers: out.layers.clone(), files: out.files.clone() }
+    let piece: Read = read_text(mut sheet, given, s, from, base, vw, vh)
+    if sheet.props.len() + sheet.tries.len() + sheet.counts.len() + sheet.faces.len() + sheet.forms.len() + sheet.zones.len() > 0 { return .None }
+    for r in mut sheet.rules { for x in mut r.decls { if has_if(x.value) { return .None }; modernize(mut x) } }
+    out.layers = std.mem.take(mut sheet.layers)
+    out.files = std.mem.take(mut sheet.files)
+    .Some(Mend { stays: from > 0, goes: false, rules: std.mem.take(mut sheet.rules), moves: std.mem.replace(mut sheet.moves, Map.new()), piece })
+}
+
+/// Whether the rules of a text that was read by itself can go in; `names` are those of the `@keyframes` that came before.
+priv fn goes_in(one: Mend, sheet: Sheet, mut names: Set<str>) -> bool {
+    for x in one.moves.keys() {
+        if !names.insert(x.clone()) { return false }
+        if sheet.moves.get_view_str(x) is .Some(had) { if one.moves.get_view_str(x) is .Some(now) { if had != now { return false } } }
+    }
+    true
+}
+
+/// What to do to the rules of `me`, which are in `sheet`, for those of the page as it is now. `came` are the files that the host gave since.
+fn Reading.mends(me: Reading, sheet: Sheet, d: Dom, given: Vec<Given>, came: Vec<str>, vw: f64, vh: f64) -> Option<Mends> {
+    let (n, m): (u64, u64) = (me.css.len(), d.css.len())
+    // A file without a name is one that is another one now.
+    if me.parts.len() != n || came.contains("") { return .None }
+    let out: Mends = Mends { all: [], layers: sheet.layers.clone(), files: sheet.files.clone() }
+    let names: Set<str> = Set.new()
+    let (i, k): (u64, u64) = (0, 0)
+    while i < n || k < m {
+        let there: bool = i < n && k < m && same_text(me.css[i], d.css[k])
+        let filled: bool = false
+        if i < n { for x in me.parts[i].lacks { if came.contains(x) { filled = true } } }
+        if there && !filled { out.all.push(Mend { stays: true, goes: false, rules: [], moves: Map.new(), piece: no_read() }); i += 1; k += 1; continue }
+        let goes: bool = i < n && (k >= m || there)
+        if i < n && k < m && !there {
+            let (a, b): (view StyleText, view StyleText) = (me.css[i], d.css[k])
+            if !filled && a.line == b.line && a.within == b.within && a.link == "" && b.link == "" && a.media == b.media && a.text != "" && b.text.len() > a.text.len() && b.text.starts_with(a.text) && ends_closed(a.text) {
+                let .Some(one) = move read_alone(b, a.text.len(), given, d.base, sheet.moving, mut out, vw, vh) else { return .None }
+                if !goes_in(one, sheet, mut names) { return .None }
+                out.all.push(move one)
+                i += 1
+                k += 1
+                continue
+            }
+            for j in i + 1..std.num.min(n, i + 60) { if same_text(me.css[j], b) { goes = true; break } }
+        }
+        if goes {
+            // It may have said more than its rules. What it lacked it could not say.
+            if me.parts[i].rules > 0 || me.css[i].link == "" {
+                let had: Mends = Mends { all: [], layers: [], files: [] }
+                let .Some(one) = move read_alone(me.css[i], 0, given, d.base, sheet.moving, mut had, vw, vh) else { return .None }
+                if one.moves.len() > 0 { return .None }
+            }
+            out.all.push(Mend { stays: false, goes: true, rules: [], moves: Map.new(), piece: no_read() })
+            i += 1
+            if !there { continue }
+        }
+        let .Some(one) = move read_alone(d.css[k], 0, given, d.base, sheet.moving, mut out, vw, vh) else { return .None }
+        if !goes_in(one, sheet, mut names) { return .None }
+        out.all.push(move one)
+        k += 1
+    }
+    // The layers have to stand in the order in which the texts name them now.
+    let order: Vec<str> = []
+    i = 0
+    for one in out.all {
+        if one.goes { i += 1; continue }
+        if one.stays { for x in me.parts[i].named { if !order.contains(x) { order.push(x.clone()) } }; i += 1 }
+        for x in one.piece.named { if !order.contains(x) { order.push(x.clone()) } }
+    }
+    if order != out.layers { return .None }
+    .Some(move out)
+}
+
+priv fn no_read() -> Read { Read { rules: 0, said: [], named: [], lacks: [] } }
+
+/// Does so, and tells which rule has which number now. The answer has the rules that are gone as well.
+fn Reading.mend(mut me: Reading, move mends: Mends, d: Dom) -> (Turned, Vec<Rule>) {
+    let (n, author): (u64, u64) = (me.sheet.rules.len(), me.author)
+    let turned: Turned = Turned { to: Vec.filled<u32>(n, NO_NODE), gone: [], came: [] }
+    let gone: Vec<Rule> = []
+    let old: Vec<Rule> = std.mem.take(mut me.sheet.rules)
+    let new: Vec<Rule> = []
+    let Mends { all, layers, files } = move mends
+    me.sheet.layers = move layers
+    me.sheet.files = move files
+    me.sheet.wants = []
+    // What was said of no text in particular stays at the end.
+    let said: Vec<Problem> = std.mem.take(mut me.sheet.problems)
+    let known: u64 = 0
+    for p in me.parts { known += p.said.len() }
+    let had: Vec<Read> = std.mem.take(mut me.parts)
+    had.reverse()
+    // How many of the old rules a step is for, whether they go, and the new ones behind them.
+    let steps: Vec<(u64, bool, Vec<Rule>)> = [(author, false, [])]
+    for one in move all {
+        let Mend { stays, goes, rules, moves, piece } = move one
+        let before: Read = no_read()
+        if stays || goes { let top: Option<Read> = try had.pop(); if move top is .Some(x) { before = move x } }
+        let from: u64 = before.rules
+        for name in moves.keys() { if moves.get_cloned_str(name) is .Some(x) { me.sheet.moves.insert(name.clone(), x) } }
+        if !goes {
+            before.rules += piece.rules
+            for x in piece.said { before.said.push(x.clone()) }
+            for x in piece.named { if !before.named.contains(x) { before.named.push(x.clone()) } }
+            for x in piece.lacks { before.lacks.push(x.clone()) }
+            for x in before.said { me.sheet.problems.push(x.clone()) }
+            for x in before.lacks { if !me.sheet.wants.contains(x) { me.sheet.wants.push(x.clone()) } }
+            me.parts.push(move before)
+        }
+        steps.push((from, goes, move rules))
+    }
+    for k in known..said.len() { me.sheet.problems.push(said[k].clone()) }
+    me.told = me.sheet.problems.len()
+    let (at, step, left): (u64, u64, u64) = (0, 0, steps[0].0)
+    for r in move old {
+        while left == 0 && step < steps.len() { put_rules(mut new, mut turned, std.mem.take(mut steps[step].2)); step += 1; if step < steps.len() { left = steps[step].0 } }
+        if step < steps.len() && steps[step].1 { turned.gone.push(at.to_u32()); gone.push(move r) } else { turned.to[at] = new.len().to_u32(); new.push(move r) }
+        at += 1
+        if left > 0 { left -= 1 }
+    }
+    while step < steps.len() { put_rules(mut new, mut turned, std.mem.take(mut steps[step].2)); step += 1 }
+    me.sheet.rules = move new
+    me.css = d.css.clone()
+    me.movers = .None
+    me.eyes = .None
+    (move turned, move gone)
+}
+
+priv fn put_rules(mut new: Vec<Rule>, mut turned: Turned, move more: Vec<Rule>) { for r in move more { turned.came.push(new.len().to_u32()); new.push(move r) } }

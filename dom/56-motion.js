@@ -4,13 +4,13 @@
 // `n.moveSet` as steps between two ends, and the cascade works out what lies between them (`moves.blood`). All but these lines is read when a page first moves something.
 kind('AnimationPlaybackEvent', 'Event', { currentTime: null, timelineTime: null });
 let motion = null;
-const inMotion = () => motion ??= makeMotion();
+const inMotion = () => motion ??= makeMotion(), motionOn = () => motion;
 const MOTIONS = 'Animation CSSAnimation CSSTransition AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline ScrollTimeline ViewTimeline'.split(' ');
 for (const k of MOTIONS) define(G, k, { get() { return inMotion().classes[k]; }, set(value) { define(G, k, { value, writable: true, configurable: true }); }, configurable: true });
 // All that moves on the page, or on one element and what is in it.
 function motionsOf(at, o) { n.settleMoves(); return motion ? motion.list(at, o) : []; }
 
-// later: n G define make refuse bad hidden tagged listed handlers fire isHeard later kinds kebab camel complain EventTarget DOMException Element CSS inUnits
+// later: n G define make refuse bad hidden tagged listed handlers fire isHeard later kinds kebab camel complain EventTarget DOMException Element CSS inUnits swapped swapNode swapText document
 function makeMotion() {
   const S = hidden('moves'), KEY = {}, PSEUDO = ['', '::before', '::after', '::marker', '::backdrop'];
   let time = n.clock(), serial = 0, queue = [], starting = [];
@@ -174,21 +174,24 @@ function makeMotion() {
   }
   const targetOf = (at, p) => { if (at === null || at === undefined) return null; if (!(at instanceof Element)) refuse('what moves is an element'); return at; };
   const pseudoOf = p => { if (p === null || p === undefined) return 0; p = String(p); if (p === ':before' || p === ':after') p = ':' + p; const k = PSEUDO.indexOf(p); if (k > 0) return k; if (!/^::[\w-]+(\(.*\))?$/.test(p)) bad(`\`${p}\` is no pseudo-element`, 'SyntaxError'); n.missing(`animations on \`${p}\``); return -1; };
+  // A part of a view transition is an element by itself, which only scripts know as something of the root.
+  const isPart = p => p != null && /^::view-transition/i.test(p);
+  function aimAt(e, p) { e.part = null; if (!isPart(p)) { e.code = pseudoOf(p); return; } e.part = String(p); const at = e.at === document.documentElement ? swapNode(e.part) : null; if (at) { e.at = at; e.code = 0; } else e.code = -1; }
   class KeyframeEffect extends AnimationEffect {
     constructor(target, frames, o) {
       super(KEY);
       if (target instanceof KeyframeEffect) { const e = target[S]; this[S] = { ...e, t: { ...e.t }, by: null, own: new Set(), css: null }; return; }
       const s = typeof o === 'object' && o !== null ? o : {};
       this[S] = { at: targetOf(target), code: 0, frames: [], tracks: null, t: timed(o, TIMES), composite: s.composite === undefined ? 'replace' : oneOf(s.composite, JOINS, 'way to put it together'), pile: s.iterationComposite === undefined ? 'replace' : oneOf(s.iterationComposite, ['replace', 'accumulate'], 'way to put rounds together'), by: null, own: new Set(), css: null };
-      if (s.pseudoElement != null) this[S].code = pseudoOf(s.pseudoElement);
+      if (s.pseudoElement != null) aimAt(this[S], s.pseudoElement);
       if (this[S].pile === 'accumulate') n.missing('`iterationComposite: accumulate`');
       this[S].frames = readFrames(frames);
     }
-    get target() { return this[S].at; } set target(v) { const e = this[S]; v = targetOf(v); leave(e); e.at = v; touched(e); }
-    get pseudoElement() { return this[S].code ? PSEUDO[this[S].code] ?? null : null; } set pseudoElement(v) { const e = this[S], k = pseudoOf(v); leave(e); e.code = k; touched(e); }
+    get target() { const { at } = this[S]; return at && swapped(at) ? document.documentElement : at; } set target(v) { const e = this[S]; v = targetOf(v); leave(e); e.at = v; if (e.part) aimAt(e, e.part); touched(e); }
+    get pseudoElement() { const { at, part } = this[S]; return at && swapped(at) ? swapText(at) : part ? part : this[S].code ? PSEUDO[this[S].code] ?? null : null; } set pseudoElement(v) { const e = this[S]; if (!isPart(v)) pseudoOf(v); leave(e); if (e.at && swapped(e.at)) e.at = document.documentElement; aimAt(e, v); touched(e); }
     get composite() { return this[S].composite; } set composite(v) { const e = this[S]; v = String(v); if (!JOINS.includes(v)) return; e.composite = v; e.own.add('composite'); touched(e); }
     get iterationComposite() { return this[S].pile; } set iterationComposite(v) { v = String(v); if (v === 'accumulate') n.missing('`iterationComposite: accumulate`'); if (v === 'replace' || v === 'accumulate') this[S].pile = v; }
-    getKeyframes() { n.settleMoves(); const e = this[S]; return e.frames.map(f => { const o = { offset: f.at !== null && typeof f.at === 'object' ? { rangeName: f.at.name, offset: inUnits().percent(f.at.pct) } : f.at, computedOffset: f.far, easing: f.ease, composite: f.join }; for (const [k, v] of f.says) o[said(k)] = typeof v === 'number' ? n.heldWord(v, k) : v; return o; }); }
+    getKeyframes() { n.settleMoves(); const e = this[S]; return e.frames.map(f => { const o = { offset: f.at !== null && typeof f.at === 'object' ? { rangeName: f.at.name, offset: inUnits().percent(f.at.pct) } : f.at, computedOffset: f.far, easing: f.ease, composite: f.join }; for (const [k, v] of f.goal ? groupAt(f.goal, true) ?? [] : f.says) o[said(k)] = typeof v === 'number' ? n.heldWord(v, k) : v; return o; }); }
     setKeyframes(v) { const e = this[S]; e.frames = readFrames(v); e.tracks = null; e.own.add('frames'); if (e.by) steady(e.by[S]); touched(e); }
   }
   // Something about it was changed by a script.
@@ -245,8 +248,9 @@ function makeMotion() {
   // A frame: where everything is scrolled to now. What moves may also move what it goes by, so it is measured again after a layout, but not for ever.
   // `only`: nothing but the scrolling is another since the last look.
   let why = 0, rounds = 0, slid = 0, rest = -1, more = false, only = false;
+  function anyLost() { for (const s of live) if (s.css && s.css.lost) return true; return false; }
   function tick() {
-    if (!lines.length && ![...live].some(s => s.css?.lost)) return;
+    if (!lines.length && !anyLost()) return;
     n.settleMoves(); const now = n.lineMark(lines.length > 0); if (now === mark) return; mark = now; const by = n.lineMark(false, 1); if (by === why) rounds++; else { why = by; rounds = 0; } slid = n.lineMark(false, 2); only = now - slid === rest; rest = now - slid;
     if (!only) for (const s of live) if (s.css?.at && s.css.word) rewire(s);
     lines = lines.filter(r => { const x = r.deref(); if (x) measure(x[S]); return x; });
@@ -459,8 +463,27 @@ function makeMotion() {
     const e = s.effect && s.effect[S]; if (!e || !e.at || e.code < 0) return;
     const does = live.has(s) && !s.gone && !(s.still) && !(s.css && s.css.kind === 'a' && s.css.at && !n.motion() && !lineOf(s)) && farOf(s).p !== null, at = spot(e, does);
     if (!at) return;
-    if (does) at.all.add(s); else at.all.delete(s);
+    if (does) { at.all.add(s); if (at.all.size > 1) crowded = true; } else at.all.delete(s);
     send(e.at, e.code, at);
+  }
+  // Whether more than one ever stood on the same element.
+  let crowded = false;
+  // One that is on its way, stays in the same round and has its element for itself: all that changes is how far it is.
+  function glide(s) {
+    const e = s.effect && s.effect[S], c = s.css;
+    if (!e || !e.at || e.code < 0 || slow || s.wait || s.hold !== null || s.start === null || !(s.rate > 0) || s.next !== null || !s.clock || s.clock[S].line || s.fin.over || s.gone || s.still || (c && (s.was !== 'active' || !n.motion()))) return false;
+    const t = e.t, d = t.duration, at = (time - s.start) * s.rate, x = at - t.delay, long = d * t.iterations;
+    if (!(d > 0) || d === Infinity || !(x > 0 && x < long) || at <= 0 || at >= t.delay + long + t.endDelay) return false;
+    const far = x / d + t.iterationStart, nth = Math.floor(far), one = far - nth;
+    if (one === 0 || (c && nth !== s.wasNth)) return false;
+    const l = spots.get(e.at), there = l && l[e.code];
+    if (!there || there.all.size !== 1 || !there.all.has(s)) return false;
+    s.prev = at; s.last = x; s.rests = '';
+    const back = t.direction === 'reverse' || (t.direction !== 'normal' && (nth + (t.direction === 'alternate-reverse' ? 1 : 0)) % 2 === 1), rows = [];
+    steps(e, { p: n.ease(t.easing, back ? 1 - one : one, false), left: false }, rank(s) === 0, rows);
+    const key = rows.length ? JSON.stringify(rows) : '';
+    if (key !== there.sent) { there.sent = key; n.moveSet(e.at, e.code, rows.length ? rows : null); }
+    return true;
   }
   // While the page is being looked at, what changes on it waits (`slow`).
   let slow = null;
@@ -482,7 +505,7 @@ function makeMotion() {
     if (!s.effect) return;
     const e = s.effect[S], c = s.css, at = nowOf(s), t = timingOf(s), line = lineOf(s), f = gone ? { phase: 'idle', long: lasts(t) } : computed(t, at, speed(s) < 0, edgeOf(s)), was = s.was, long = f.long;
     let now = f.phase; if (c.kind === 't' && s.wait && (was === 'idle' || was === 'before') && now === 'active' && at <= Math.max(0, t.delay)) now = 'before';
-    const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: line ? 0 : x / 1000, pseudoElement: PSEUDO[e.code], animation: s.me }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => { if (isHeard(type)) fire(e.at, type, o, kinds[C]); }]); };
+    const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: line ? 0 : x / 1000, pseudoElement: swapped(e.at) ? swapText(e.at) : PSEUDO[e.code], animation: s.me }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => { if (isHeard(type)) fire(swapped(e.at) ? document.documentElement : e.at, type, o, kinds[C]); }]); };
     const place = x => s.start === null || s.rate === 0 || line ? time : s.start + x / s.rate, A = place(t.delay), Z = place(t.delay + long);
     if (c.kind === 't') {
       if (was === 'idle' && now !== 'idle') on('transitionrun', from, s.start ?? time);
@@ -516,6 +539,7 @@ function makeMotion() {
     for (const s of [...live]) {
       // Before and after its stretch scrolling changes nothing of it.
       if (only && s.rests && lineOf(s) && s.rests === restOf(s)) continue;
+      if (glide(s)) continue;
       if (!s.wait) ends(s, false, false); if (s.css && s.effect) tell(s, false); put(s); if (stateOf(s) === 'finished' && !lineOf(s) && (!s.effect || farOf(s).p === null) && (s.css?.kind === 'a' || (!s.wait && !s.css?.at))) live.delete(s);
       if (lineOf(s)) s.rests = restOf(s);
     }
@@ -526,9 +550,10 @@ function makeMotion() {
     l.map((x, i) => [x, i]).sort((a, b) => a[0][0] - b[0][0] || order(a[0][1], b[0][1]) || a[0][2] - b[0][2] || a[1] - b[1]).forEach(([x]) => x[3]());
   }
   // Once more at the end of a frame, when a layout since moved what something goes by. What was scrolled meanwhile waits for the next.
-  function again() { if ((!lines.length && ![...live].some(s => s.css?.lost)) || n.lineMark(true) === mark || n.lineMark(false, 2) !== slid) return; tick(); settle(true); for (const s of live) if (lineOf(s)) put(s); more = true; }
+  function again() { if ((!lines.length && !anyLost()) || n.lineMark(true) === mark || n.lineMark(false, 2) !== slid) return; tick(); settle(true); for (const s of live) if (lineOf(s)) put(s); more = true; }
   // One that stays where it ended is let go of when a later one does the same all over.
   function replace() {
+    if (!crowded) return;
     for (const [, l] of spots) for (const at of l) {
       if (!at || at.all.size < 2) continue;
       const over = new Set(), all = [...at.all].sort(order).reverse(); let some = false;
@@ -593,8 +618,17 @@ function makeMotion() {
       else go(el, code, name, now, to, now, 1, Math.max(m[0], 0), m[1], m[2]);
     } else if (can && !done.get(el)?.some(x => x[0] === code && x[1] === name && n.sameHeld(x[2], to, name))) go(el, code, name, was, to, was, 1, Math.max(m[0], 0), m[1], m[2]);
   }
+  // The animations of the browser itself, for view transitions. A group goes to where the element is by then (`goal`).
+  const groupAt = (name, last) => { const l = n.swapWas(name, last); return l && [['transform', l[0]], ['width', l[1]], ['height', l[2]], ...l[3] === 'none' ? [] : [['backdrop-filter', l[3]]]]; };
+  function ownFrames(name, ease) {
+    const m = /^-ua-(?:view-transition-(fade-out|fade-in|group-anim-(.*))|mix-blend-mode-plus-lighter)$/s.exec(name); if (!m) return null;
+    const at = (far, ...says) => ({ at: far, far, ease, join: 'auto', says });
+    if (!m[1]) return [at(0, ['mix-blend-mode', 'plus-lighter']), at(1, ['mix-blend-mode', 'plus-lighter'])];
+    if (m[1] === 'fade-out') return [at(1, ['opacity', '0'])]; if (m[1] === 'fade-in') return [at(0, ['opacity', '0'])];
+    const was = groupAt(m[2], false); return was && [at(0, ...was), { ...at(1), goal: m[2] }];
+  }
   function framesOf(name, ease) {
-    const all = n.keyframes(name); if (!all) return null;
+    const all = n.keyframes(name); if (!all) return ownFrames(name, ease);
     const by = new Map();
     for (const [far, span, ...l] of all) { const key = span ? `${span} ${far}` : far; if (!by.has(key)) by.set(key, { at: span ? { name: span, pct: far * 100 } : far, far: span ? null : far, ease, join: 'auto', says: [] }); const f = by.get(key); for (let i = 0; i < l.length; i += 2) { if (l[i] === 'animation-timing-function') f.ease = n.easeText(l[i + 1]) ?? f.ease; else if (l[i] === 'animation-composition') f.join = JOINS.includes(l[i + 1]) ? l[i + 1] : 'auto'; else if (partsOf(l[i]).length) { f.says = f.says.filter(x => x[0] !== l[i]); f.says.push([l[i], l[i + 1]]); } } }
     const l = [...by.values()]; return [...l.filter(f => f.far !== null).sort((a, b) => a.far - b.far), ...l.filter(f => f.far === null)];
@@ -645,15 +679,17 @@ function makeMotion() {
   }
 
   function list(at, o) {
-    const inside = o?.subtree, p = o?.pseudoElement, code = p === undefined || p === null ? -1 : pseudoOf(p), out = [];
+    const inside = o?.subtree, p = o?.pseudoElement, part = isPart(p), code = part || p === undefined || p === null ? -1 : pseudoOf(p), out = [], top = document.documentElement;
     for (const s of live) {
       const e = s.effect && s.effect[S]; if (!e || !e.at || s.gone) continue;
       const st = stateOf(s), lines = lineOf(s) || (s.css?.at && s.css.word && s.css.word !== 'auto'); if (st === 'idle' || (!lines && ((st === 'finished' && farOf(s).p === null) || (st !== 'finished' && farOf(s).phase === 'after' && farOf(s).p === null)))) continue;
+      if (swapped(e.at)) { if (part ? at !== top || swapNode(p) !== e.at : at !== document && !(at === top && inside && code < 0)) continue; out.push(s); continue; }
+      if (part) continue;
       if (at.nodeType === 9 || at.nodeType === 11 ? !(e.at.isConnected && e.at.getRootNode() === at) : inside ? !at.contains(e.at) : e.at !== at || e.code !== Math.max(code, 0)) continue;
       if (inside && code >= 0 && e.code !== code) continue;
       out.push(s);
     }
-    const place = (a, b) => { const x = a.effect[S], y = b.effect[S]; if (rank(a) !== rank(b) || rank(a) === 2 || x.at === y.at) return rank(a) - rank(b) || (x.at === y.at ? x.code - y.code : 0) || (rank(a) === 0 && a.start === b.start ? (a.css.name < b.css.name ? -1 : 1) : a.nth - b.nth); return x.at.compareDocumentPosition(y.at) & 4 ? -1 : 1; };
+    const place = (a, b) => { const x = a.effect[S], y = b.effect[S]; if (rank(a) !== rank(b) || rank(a) === 2 || x.at === y.at) return rank(a) - rank(b) || (x.at === y.at ? x.code - y.code : 0) || (rank(a) === 0 && a.start === b.start ? (a.css.name < b.css.name ? -1 : 1) : a.nth - b.nth); if (swapped(x.at) !== swapped(y.at)) return swapped(x.at) ? 1 : -1; return x.at.compareDocumentPosition(y.at) & 4 ? -1 : 1; };
     return out.sort(place).map(s => s.me);
   }
   function animate(el, frames, o) {
@@ -662,5 +698,7 @@ function makeMotion() {
     if (typeof o === 'object' && o) { if (o.id !== undefined) a.id = o.id; if (o.rangeStart !== undefined) a.rangeStart = o.rangeStart; if (o.rangeEnd !== undefined) a.rangeEnd = o.rangeEnd; }
     play(a[S], true); return a;
   }
-  return { classes, clock, animate, list, moved, step, again, settle, calm, due, get time() { return time; } };
+  // Whether anything still moves in a view transition, or stands still halfway.
+  const swapping = () => { for (const s of live) { const e = s.effect && s.effect[S]; if (e && e.at && swapped(e.at) && (s.wait || ['running', 'paused'].includes(stateOf(s)))) return true; } return queue.some(x => { const e = x[1].effect && x[1].effect[S]; return e && e.at && swapped(e.at); }); };
+  return { swapping, classes, clock, animate, list, moved, step, again, settle, calm, due, get time() { return time; } };
 }

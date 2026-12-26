@@ -28,6 +28,8 @@ struct Moving {
     novel: Set<u64> = Set.new(),
     /// The custom properties as they were at the last look, when all was styled again since.
     scopes: Vec<Scope> = [],
+    /// Only time went on since the last look (`Watch.woken`): what text and custom properties hand down goes along.
+    alone: bool = false,
 }
 
 /// The value of a custom property for a style from the last look.
@@ -83,6 +85,12 @@ priv fn Cascade.end_of(me: Cascade, x: End, over: u8, under: Style, base: Style,
     out
 }
 
+/// While something moves, or stays where that left it, its element stands apart, as with `will-change`.
+priv fn stand_apart(mut s: Style, name: str) {
+    if name is "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "offset" { s.marks = s.marks | 8 }
+    if name is "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "opacity" | "mask" | "clip-path" | "mix-blend-mode" { s.marks = s.marks | 16 }
+}
+
 /// Puts what moves over what the rules say. With `letters` only what other values go by: the size and the colour of text.
 @inline(never)
 fn Cascade.move_pieces(mut me: Cascade, key: u64, letters: bool, own: Vec<Decl>, hints: Vec<Decl>, order: Vec<(u32, u32, bool)>, mut out: Style, base: Style, c: Around, n: Node, mut bad: Vec<(u32, str)>, mut tried: Map<str, bool>) {
@@ -103,9 +111,7 @@ fn Cascade.move_pieces(mut me: Cascade, key: u64, letters: bool, own: Vec<Decl>,
         modernize(mut one)
         if one.turns && out.text.rtl { to = turned(to) }
         for p in moved_parts(to) { let _ = lies_between(p, mut out, a, b, midway(x.t)) }
-        // While it moves it stands apart, as with `will-change`.
-        if to is "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "offset" { out.marks = out.marks | 8 }
-        if to is "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter" | "opacity" | "mask" | "clip-path" | "mix-blend-mode" { out.marks = out.marks | 16 }
+        stand_apart(mut out, to)
         if slides { ends.push(BothEnds { a: x.a.clone(), b: x.b.clone(), from: a.clone(), to: b.clone() }) }
     }
     if letters { return }
@@ -275,6 +281,11 @@ struct Watch {
     /// Whose moves scripts keep, and what elements in drawings looked like, which have no boxes.
     mine: Set<u64> = Set.new(),
     inner: Map<u64, Style> = Map.new(),
+    /// The elements in which something with a `transition` takes over more than text by itself, as with `opacity: inherit`, and whether something moved around those:
+    /// then a frame is looked at as a page that changed is, as it sets such a `transition` off.
+    heirs: Set<u32> = Set.new(), woken: bool = false,
+    /// `Ready.takes`, with `all` when an element says something of the kind itself.
+    takes: Vec<str> = [],
 }
 
 /// The properties a style lets go slowly, by their longhands, and whether those may jump.
@@ -322,6 +333,7 @@ priv fn changes_of(mut f: Flow, d: Dom, node: u32, code: u8, old: Style, new: St
     let scratch: Style = new.clone()
     let held: [u32; 3] = [0, 0, 0]
     for (p, k) in list {
+        if f.css.moving.alone && (p.starts_with("--") || has_word(HANDED, p)) { continue }
         if p.starts_with("--") {
             let (a, b): (str, str) = (was_custom(f, old.scope, p), inherited(f.css.scopes, f.css.sheet, new.scope, p, false) ?? "")
             if a == b { continue }
@@ -363,10 +375,16 @@ fn due_moves(mut l: Live) -> Vec<Due> {
     let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return out }
     let before: Option<Before> = std.mem.replace(mut l.page.before, .None)
     l.page.aged = false
-    if l.watch.epoch != l.page.epoch {
+    // One that waited for a sheet may have heard that there is none.
+    if l.watch.epoch != l.page.epoch || l.watch.woken || l.page.blank {
+        f.css.moving.alone = l.watch.epoch == l.page.epoch
         l.watch.epoch = l.page.epoch
+        l.watch.woken = false
+        l.watch.heirs = Set.new()
+        l.watch.takes = f.css.ready.takes.clone()
         look_around(mut l, mut f, mut before, mut out)
         l.watch.reads = l.page.reads
+        f.css.moving.alone = false
     }
     f.css.moving.was = Map.new()
     f.css.moving.novel = Set.new()
@@ -381,6 +399,7 @@ fn due_moves(mut l: Live) -> Vec<Due> {
 priv fn look_around(mut l: Live, mut f: Flow, mut before: Option<Before>, mut out: Vec<Due>) {
     if f.css.read.movers is .None { f.css.read.movers = .Some(movers_of(f.css.sheet, f.css.author)) }
     let (runs, starts): (bool, bool) = match f.css.read.movers { .Some(m) => (m.runs, m.starts), .None => (false, false) }
+    if l.page.dom.swap != NO_NODE { runs = true }
     if !runs { for n in l.page.dom.nodes { if n.attr("style") is .Some(s) && (s.contains("transition") || s.contains("animation")) { runs = true; break } } }
     l.page.stirs = runs || l.watch.mine.len() > 0
     // A page that waits for its sheets was not seen yet.
@@ -403,6 +422,7 @@ priv fn look_around(mut l: Live, mut f: Flow, mut before: Option<Before>, mut ou
     for (id, node, code) in all {
         let s: view Style = f.look(id)
         if s.transits.len() == 0 && s.motions.len() == 0 && l.watch.mine.len() == 0 { continue }
+        if has_runs(s) && f.css.takes_all(node, MOVERS[code.to_u64()]) { l.watch.note_heir(l.page.dom, node, code) }
         let knot: u32 = f.css.names[node.to_u64()]
         if knot == NO_NODE { continue }
         let key: u64 = knot.to_u64() * 8 + code.to_u64()
@@ -432,6 +452,16 @@ priv fn look_closer(mut l: Live, mut f: Flow, before: Option<Before>, id: u32, n
     let new: Style = goal_of(f.css, key, now).to_owned()
     let up: Style = if f.frames[id.to_u64()].up == NO_NODE { Style {} } else { f.look(f.frames[id.to_u64()].up).to_owned() }
     let old: Option<Style> = match goal_before(f, before, key) { .Some(s) => .Some(s.to_owned()), .None => .None }
+    // Of what moves the style is known as the rules have it, of all else as the layout left it: some sizes are its own there, and did not become others.
+    let (had, has): (bool, bool) = (f.css.moving.was.contains(key) || (f.css.moving.over.contains(key) && !f.css.moving.novel.contains(key)), f.css.moving.over.contains(key))
+    let old: Option<Style> = match move old {
+        .Some(s) => {
+            if had != has && new.text.collapse() == "collapse" && new.display.contains("table") { s.border = new.border; s.padding = new.padding }
+            if had != has && f.frames[id.to_u64()].control != "" { s.width = new.width; s.height = new.height }
+            .Some(move s)
+        },
+        .None => .None,
+    }
     look_between(mut l, mut f, old, new, now, up, node, code, key, busy, fresh, starts, mut out)
 }
 
@@ -486,21 +516,42 @@ priv fn look_for_gone(mut l: Live, mut f: Flow, before: Option<Before>, mut ther
     }
 }
 
+/// The style of an element that has no box, as `style_alone` gives it. `way` keeps those of the elements around the last one that was asked for.
+priv fn style_after(d: Dom, mut f: Flow, node: u32, mut way: Vec<(u32, Style)>) -> Style {
+    let ups: Vec<u32> = [node]
+    let up: u32 = d.nodes[node.to_u64()].parent
+    while up != NO_NODE { if d.nodes[up.to_u64()].tag != "" { ups.push(up) }; up = d.nodes[up.to_u64()].parent }
+    ups.reverse()
+    let same: u64 = 0
+    while same < way.len() && same + 1 < ups.len() && way[same].0 == ups[same] { same += 1 }
+    way.truncate(same)
+    for i in same..ups.len() {
+        if i == 0 { way.push((ups[0], f.css.style(d, ups[0], "", .None, .None))); continue }
+        let above: Style = way[i - 1].1.clone()
+        let room: Option<u32> = f.css.holder_around(d, ups[i])
+        way.push((ups[i], f.css.style(d, ups[i], "", .Some(above), room)))
+    }
+    way[ups.len() - 1].1.clone()
+}
+
 /// The parts of drawings have no boxes, so that they are looked up by their rules.
 @inline(never)
 priv fn look_in_drawings(mut l: Live, mut f: Flow, starts: bool, mut there: Set<u64>, mut out: Vec<Due>) {
     let all: Vec<u32> = []
     if f.css.read.movers is .Some(m) { for i in 0..l.page.dom.nodes.len() { if l.frame_of[i] == NO_NODE && f.css.names[i] != NO_NODE && l.page.dom.nodes[i].tag != "" && is_inner_mover(m, l.page.dom, l.page.dom.nodes[i]) { all.push(i.to_u32()) } } }
     let kept: Map<u64, Style> = std.mem.replace(mut l.watch.inner, Map.new())
+    let way: Vec<(u32, Style)> = []
     for i in all {
         let at: u32 = l.page.dom.nodes[i.to_u64()].parent
         while at != NO_NODE && l.frame_of[at.to_u64()] == NO_NODE { at = l.page.dom.nodes[at.to_u64()].parent }
         if at == NO_NODE || l.page.dom.nodes[at.to_u64()].tag != "svg" { continue }
         let key: u64 = f.css.names[i.to_u64()].to_u64() * 8
-        let now: Style = style_alone(l.page.dom, mut f, i)
+        let now: Style = style_after(l.page.dom, mut f, i, mut way)
         let new: Style = goal_of(f.css, key, now).to_owned()
         let busy: bool = l.watch.mine.contains(key)
         let old: Option<Style> = move kept.remove(key)
+        // Those that take over more than text are not kept.
+        if has_runs(new) && (f.css.takes_all(i, "") || !f.css.kept.contains(f.css.kept_key(i, ""))) { l.watch.note_heir(l.page.dom, i, 0) }
         let same: bool = match old { .Some(s) => s == new, .None => false }
         if !same && (busy || has_runs(new) || new.motions.len() > 0) { look_between(mut l, mut f, old, new, now, f.look(l.frame_of[at.to_u64()]).to_owned(), i, 0, key, busy, false, starts, mut out) }
         if busy { let _ = there.insert(key) }
@@ -508,6 +559,15 @@ priv fn look_in_drawings(mut l: Live, mut f: Flow, starts: bool, mut there: Set<
         l.watch.inner.insert(key, move new)
     }
 }
+
+/// From the element or, for a pseudo-element, the one it is of.
+priv fn Watch.note_heir(mut me: Watch, d: Dom, node: u32, code: u8) {
+    if d.nodes[node.to_u64()].attr("style") is .Some(v) && v.contains("inherit") && !me.takes.contains("all") { me.takes.push("all") }
+    let from: u32 = if code > 0 { node } else { d.nodes[node.to_u64()].parent }
+    let k: u32 = from; while k != NO_NODE && me.heirs.insert(k) { k = d.nodes[k.to_u64()].parent }
+}
+
+priv fn Watch.goes_by(me: Watch, list: Vec<Stride>) -> bool { for x in list { for t in me.takes { if t == "all" || overlap(t, modern_name(x.name)) { return true } } }; false }
 
 fn Moving.keep_only(mut me: Moving, wanted: Set<u32>) {
     let gone: Vec<u32> = [k for k in me.held.keys() if !wanted.contains(k)]
@@ -518,7 +578,9 @@ fn Moving.keep_only(mut me: Moving, wanted: Set<u32>) {
 fn set_moves(mut l: Live, key: u64, move list: Vec<Stride>) {
     let m: Moving = l.page.lend_moving()
     let same: bool = match m.over.get_view(key) { .Some(had) => had == list, .None => list.len() == 0 }
+    let wakes: bool = !same && l.watch.heirs.len() > 0 && key / 8 < l.to.len() && l.watch.heirs.contains(l.to[key / 8]) && (l.watch.goes_by(list) || (match m.over.get_view(key) { .Some(had) => l.watch.goes_by(had), .None => false }))
     l.page.give_moving(move m, .None)
+    if wakes { l.watch.woken = true }
     for i in 0..l.owed.len() { if l.owed[i].0 == key { l.owed[i].1 = move list; l.doc.inked += 1; return } }
     if same { return }
     l.doc.inked += 1

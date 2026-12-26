@@ -1,0 +1,426 @@
+/// View transitions on a live page: which elements take part, their pictures before and after, and the tree of `::view-transition` for as long as it is there. The old
+/// pictures are kept as pixels, the new ones are drawn anew with every picture of the page, so that they go on living. `dom/83-swaps.js` says when what happens.
+namespace leech
+
+/// An element with a name, as it stood when it was looked at: its box, and where that is in the window. `code` is above 0 for a pseudo-element, by its place in `MOVERS`.
+struct Taken {
+    name: str, kinds: str = "", at: u32 = NO_NODE, code: u8 = 0, behind: str = "none", size: [f64; 2] = [0.0, 0.0], moves: str = "none", look: str = "",
+    pixels: Option<svg.Canvas> = .None, ink: [f64; 4] = [0.0, 0.0, 0.0, 0.0],
+}
+
+/// What is shown of one name: what was there, what is there now, and the parts it has in the tree.
+struct Swapping { name: str, was: Option<Taken> = .None, now: Option<Taken> = .None, group: u32 = NO_NODE, old: u32 = NO_NODE, new: u32 = NO_NODE, said: str = "" }
+
+/// The transition of a window. While the page is changed the window shows what it did before: `still` are its rows from `top` down.
+struct Swap { list: Vec<Swapping> = [], tree: u32 = NO_NODE, still: Option<svg.Canvas> = .None, top: f64 = 0.0, hung: Vec<(u64, u32)> = [], first: u64 = 0 }
+
+/// The largest picture of an element, in pixels. Of a larger one only what is in the window or a window away from it is taken.
+priv const MOST_SHOT: f64 = 16_000_000.0
+priv const MOST_SIDE_SHOT: f64 = 8000.0
+/// How many elements may take part.
+priv const MOST_SHOTS: u64 = 300
+
+// ── who takes part ──────────────────────────────────────────────────────────────────────────
+
+/// The elements with a name, the lowest on the page first; the name that two have as the mistake.
+fn named_ones(mut l: Live) -> Result<Vec<Taken>, str> {
+    let out: Vec<Taken> = []
+    let all: Vec<u32> = []
+    if l.page.flow is .Some(f) {
+        // Every one with a name is drawn as one, so what is on top of what is told by those alone.
+        let todo: Vec<u32> = [0]
+        while todo.len() > 0 {
+            let id: u32 = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            if id != 0 { all.push(id) }
+            let more: Vec<u32> = [k for (_, k) in raised_in(f, id) if k != f.layer && f.frames[k.to_u64()].up != NO_NODE && (is_context(f, k) || f.look(k).swaps.len() > 0 && f.look(k).swaps[0].name != "none")]
+            more.reverse()
+            for k in more { todo.push(k) }
+        }
+        let root: u32 = NO_NODE
+        for i in 0..l.frame_of.len() { if l.frame_of[i] != NO_NODE && l.page.dom.nodes[i].tag == "html" && l.page.dom.nodes[i].parent == 0 { root = l.frame_of[i] } }
+        if root != NO_NODE { let more: Vec<u32> = [k for k in all if k != root]; all = [root]; for k in more { all.push(k) } }
+    }
+    let had: Set<str> = Set.new()
+    let parts: Map<u32, (u32, u8)> = Map.new()
+    if l.page.flow is .Some(f) { for (id, node, code) in f.movers { parts.insert(id, (node, code)) } }
+    for id in all {
+        let (node, name, kinds): (u32, str, str) = match l.page.flow { .Some(f) => swap_name(l.page.dom, f, id), .None => (NO_NODE, "", "") }
+        let code: u8 = 0
+        if node == NO_NODE { let (of, c): (u32, u8) = parts.get(id) ?? (NO_NODE, 0); node = of; code = c }
+        if name == "" || node.to_u64() >= l.from.len() { continue }
+        let k: u32 = l.from[node.to_u64()]
+        if k == NO_NODE { continue }
+        // Such a name is nobody's business, so that of an `id` is no name a page could guess either.
+        if name is "auto" | "match-element" { let own: str = l.doc.attr(k, "id") ?? ""; name = if name == "auto" && own != "" && code == 0 { "-ua-id-$own" } else { "-ua-element-$k-$code" } }
+        if had.contains(name) { return .Err(name) }
+        let _ = had.insert(name.clone())
+        if out.len() >= MOST_SHOTS { miss(mut l, "more than $MOST_SHOTS elements in a view transition"); break }
+        out.push(Taken { name, kinds, at: k, code })
+    }
+    .Ok(move out)
+}
+
+/// The name a frame has, with its classes: none when it is only a part of its element.
+priv fn swap_name(d: Dom, f: Flow, id: u32) -> (u32, str, str) {
+    let one: view Frame = f.frames[id.to_u64()]
+    let s: view Style = f.look(id)
+    if one.share_of != NO_NODE || one.pieces > 0 || one.what == .Text || (one.node != NO_NODE && is_swap(d.nodes[one.node.to_u64()].tag)) { return (NO_NODE, "", "") }
+    let root: bool = one.node != NO_NODE && d.nodes[one.node.to_u64()].tag == "html" && d.nodes[one.node.to_u64()].parent == 0
+    if s.swaps.len() == 0 || (root && s.swaps[0].name == "") { return if root { (one.node, "root", "") } else { (NO_NODE, "", "") } }
+    if s.swaps[0].name == "none" { return (NO_NODE, "", "") }
+    (one.node, s.swaps[0].name.clone(), if s.swaps[0].kinds == "none" { "" } else { s.swaps[0].kinds.clone() })
+}
+
+// ── where they are and what they look like ──────────────────────────────────────────────────
+
+priv fn is_page(l: Live, f: Flow, id: u32) -> bool { let n: u32 = f.frames[id.to_u64()].node; n != NO_NODE && l.page.dom.nodes[n.to_u64()].parent == 0 }
+
+/// Where a box stands in the window. Seen askew it is taken as it is around its middle.
+priv fn flat_stand(f: Flow, id: u32, r: Rect) -> svg.Transform {
+    let h: [f64; 9] = pose_over(f, id)
+    let (x, y): (f64, f64) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let w: f64 = h[6] * x + h[7] * y + h[8]
+    if w.abs() < 1e-9 { return svg.tf_identity() }
+    let (u, v): (f64, f64) = ((h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w)
+    let (a, b, c, d): (f64, f64, f64, f64) = ((h[0] - u * h[6]) / w, (h[3] - v * h[6]) / w, (h[1] - u * h[7]) / w, (h[4] - v * h[7]) / w)
+    svg.Transform { a, b, c, d, e: u - a * x - c * y, f: v - b * x - d * y }
+}
+
+/// Fills in where an element is. False when it has no box.
+priv fn stands_at(mut l: Live, mut one: Taken) -> bool {
+    let id: u32 = part_frame(l, one.at, one.code)
+    let .Some(f) = l.page.flow else { return false }
+    // One that is cut over columns has no single place.
+    if id == NO_NODE || f.frames[id.to_u64()].pieces > 0 { return false }
+    if is_page(l, f, id) { one.size = [l.page.w, l.page.h]; one.moves = "matrix(1, 0, 0, 1, 0, 0)"; one.look = ""; return true }
+    let r: Rect = frame_rect(f, id)
+    let t: svg.Transform = flat_stand(f, id, r)
+    // It turns around its middle, as every box does.
+    let (cx, cy): (f64, f64) = (r.w / 2.0, r.h / 2.0)
+    let m: svg.Transform = svg.tf_mul(svg.tf_translate(-cx, -cy - f.scroll), svg.tf_mul(t, svg.tf_translate(r.x + cx, r.y + cy)))
+    one.size = [r.w, r.h]
+    one.moves = "matrix(${fine_text(m.a)}, ${fine_text(m.b)}, ${fine_text(m.c)}, ${fine_text(m.d)}, ${fine_text(m.e)}, ${fine_text(m.f)})"
+    let s: view Style = f.look(id)
+    one.look = ""
+    // What works on what is behind it works from the group.
+    one.behind = filters_text(s.backdrop())
+    if one.behind != "none" { one.look.push("; backdrop-filter: ${one.behind}") }
+    if s.blend() != "normal" { one.look.push("; mix-blend-mode: ${s.blend()}") }
+    if s.text.rtl { one.look.push("; direction: rtl") }
+    if s.text.dark { one.look.push("; color-scheme: dark") }
+    true
+}
+
+/// A number for a declaration, with six decimals at most.
+priv fn fine_text(v: f64) -> str { let s: str = "${std.f64.round(v * 1e6) / 1e6}"; if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s } }
+
+/// The part of a stretch that is `size` long, the nearest to `at`.
+priv fn part_near(a: f64, b: f64, at: f64, size: f64) -> (f64, f64) { let from: f64 = std.f64.max(a, std.f64.min(at, b - size)); (from, std.f64.min(b, from + size)) }
+
+/// Draws an element by itself on a canvas without a background, without what moves it and without others that take part.
+priv fn take_shot(mut l: Live, mut one: Taken, away: Set<u32>) {
+    let id: u32 = part_frame(l, one.at, one.code)
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return }
+    if id == NO_NODE { l.page.flow = .Some(move f); return }
+    let had: Set<u32> = std.mem.replace(mut f.away, away.clone())
+    if f.layer != NO_NODE { let _ = f.away.insert(f.layer) }
+    let (w, h): (f64, f64) = (l.page.w, l.page.h)
+    if is_page(l, f, id) {
+        let _ = f.away.remove(id)
+        let marks: Vec<Mark> = []
+        f.over = l.pane != 0
+        one.pixels = paint_part(l.page.dom, mut f, w.to_u64(), h.to_u64(), std.f64.floor(f.scroll), .Drawn, mut marks)
+        f.over = false
+        one.ink = [0.0, 0.0, w.to_u64().to_f64(), h.to_u64().to_f64()]
+    } else {
+        let r: Rect = frame_rect(f, id)
+        let pieces: Vec<u32> = with_pieces(f, id)
+        let all: Rect = ink_of(f, id, svg.tf_identity(), false, false, NO_NODE)
+        for k in pieces { all = around_both(all, ink_of(f, k, svg.tf_identity(), false, false, NO_NODE)) }
+        for x in f.look(id).filters() { all = grown(all, if x.name == "blur" { x.amount * 3.0 } else if x.name == "drop-shadow" { x.shadow.blur * 3.0 + std.f64.max(x.shadow.x.abs(), x.shadow.y.abs()) } else { 0.0 }) }
+        let (x0, y0, x1, y1): (f64, f64, f64, f64) = (std.f64.floor(all.x), std.f64.floor(all.y), std.f64.ceil(all.x + all.w), std.f64.ceil(all.y + all.h))
+        let t: svg.Transform = flat_stand(f, id, r)
+        if (x1 - x0) * (y1 - y0) > MOST_SHOT || x1 - x0 > MOST_SIDE_SHOT || y1 - y0 > MOST_SIDE_SHOT {
+            // The part that is the nearest to the window, three of those high and wide.
+            let near: Rect = Rect { x: -w, y: f.scroll - h, w: 3.0 * w, h: 3.0 * h }
+            if t.invert() is .Some(back) { near = bounds(back, near) }
+            let (xa, xb): (f64, f64) = part_near(x0, x1, std.f64.floor(near.x), std.f64.ceil(std.f64.min(near.w, MOST_SIDE_SHOT)))
+            x0 = xa; x1 = xb
+            let (ya, yb): (f64, f64) = part_near(y0, y1, std.f64.floor(near.y), std.f64.ceil(std.f64.min(near.h, MOST_SIDE_SHOT)))
+            y0 = ya; y1 = yb
+        }
+        let area: f64 = (x1 - x0) * (y1 - y0)
+        if x1 > x0 && y1 > y0 && area <= MOST_SHOT * 4.0 {
+            // As many pixels as it takes up in the window.
+            let k: f64 = std.f64.max(1.0, std.f64.min(std.f64.min(t.max_scale(), 4.0), std.f64.sqrt(MOST_SHOT / area)))
+            let made: Option<svg.Canvas> = try svg.canvas_try_new(std.f64.ceil((x1 - x0) * k).to_u64(), std.f64.ceil((y1 - y0) * k).to_u64())
+            if move made is .Some(cv) {
+                let (cw, ch): (u64, u64) = (cv.width, cv.height)
+                let p: Painter = Painter {
+                    cv: move cv, sc: svg.raster_scratch_new(cw, ch), spare: [], art: new_art(cw, ch), kept: [], words: .Drawn, marks: [],
+                    cut: Rect { x: 0.0, y: 0.0, w: cw.to_f64(), h: ch.to_f64() }, tf: svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: -x0 * k, f: -y0 * k }, w: cw, h: ch,
+                }
+                svg.canvas_clear(mut p.cv, 0)
+                let known: Vec<Extent> = std.mem.take(mut f.reach)
+                // What cuts it off where it stands does not cut off its picture, so nothing further out counts.
+                for k in pieces { if !f.frames[k.to_u64()].left_out { p.base = k; paint_group(mut p, l.page.dom, mut f, k, true) } }
+                f.reach = move known
+                let Painter { cv: out, .. } = move p
+                one.ink = [x0 - r.x, y0 - r.y, cw.to_f64() / k, ch.to_f64() / k]
+                one.pixels = .Some(move out)
+            }
+        }
+    }
+    f.away = move had
+    l.page.flow = .Some(move f)
+}
+
+/// The frames that are drawn by themselves.
+priv fn apart_from(l: Live, list: Vec<(u32, u8)>) -> Set<u32> {
+    let out: Set<u32> = Set.new()
+    let .Some(f) = l.page.flow else { return out }
+    for (k, code) in list { let id: u32 = part_frame(l, k, code); if id != NO_NODE { for z in with_pieces(f, id) { let _ = out.insert(z) } } }
+    out
+}
+
+/// Does something with the canvases and frames of the page in their places.
+priv fn shoot(mut l: Live, mut list: Vec<Taken>) {
+    let away: Set<u32> = apart_from(l, [(one.at, one.code) for one in list])
+    let (first, slates): (u64, Vec<(u64, u32)>) = hang_slates(mut l)
+    let left: u64 = MOST_FRAMED
+    let top: f64 = l.scroll
+    let frames: Vec<(u32, u32)> = hang_frames(mut l, std.f64.max(0.0, top - l.page.h), top + 2.0 * l.page.h, mut left)
+    for i in 0..list.len() { take_shot(mut l, mut list[i], away) }
+    take_frames(mut l, frames)
+    take_slates(mut l, first, slates)
+}
+
+// ── what the scripts ask for ────────────────────────────────────────────────────────────────
+
+/// Takes the pictures of all that has a name and keeps the window as it is. Answers with the name that is there twice, if there is one.
+/// app: .swapOld
+fn app_swap_old(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let _ = c.n
+    settle_page(mut e)?
+    let list: Vec<Taken> = []
+    match move named_ones(mut e.host) { .Ok(all) => { list = move all }, .Err(name) => return e.heap.text(name) }
+    for i in 0..list.len() { let _ = stands_at(mut e.host, mut list[i]) }
+    shoot(mut e.host, mut list)
+    let sw: Swap = Swap { top: std.f64.floor(e.host.scroll) }
+    list.reverse()
+    while list.len() > 0 { let next: Option<Taken> = try list.pop(); let .Some(one) = move next else { break }; let n: u64 = match one.pixels { .Some(cv) => cv.width * cv.height, .None => 0 }; e.host.doc.work += n / 4; sw.list.push(Swapping { name: one.name.clone(), was: .Some(move one) }) }
+    let (top, high): (f64, u64) = (sw.top, e.host.page.h.to_u64())
+    let (first, slates): (u64, Vec<(u64, u32)>) = hang_slates(mut e.host)
+    let left: u64 = MOST_FRAMED
+    let frames: Vec<(u32, u32)> = hang_frames(mut e.host, top, top + high.to_f64(), mut left)
+    sw.still = if e.host.pane == 0 { e.host.page.draw(top.to_u64(), high) } else { e.host.page.draw_over(top.to_u64(), high) }
+    take_frames(mut e.host, frames)
+    take_slates(mut e.host, first, slates)
+    e.host.swap = .Some(move sw)
+    .Undef
+}
+
+/// Makes the tree, now that the page is as it will be. The same answer.
+/// app: .swapNew
+fn app_swap_new(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let _ = c.n
+    settle_page(mut e)?
+    let list: Vec<Taken> = []
+    match move named_ones(mut e.host) { .Ok(all) => { list = move all }, .Err(name) => return e.heap.text(name) }
+    for i in 0..list.len() { let _ = stands_at(mut e.host, mut list[i]) }
+    let .Some(sw) = move std.mem.replace(mut e.host.swap, .None) else { return .Undef }
+    sw.still = .None
+    list.reverse()
+    while list.len() > 0 {
+        let next: Option<Taken> = try list.pop()
+        let .Some(one) = move next else { break }
+        let at: Option<u64> = .None
+        for i in 0..sw.list.len() { if sw.list[i].name == one.name { at = .Some(i) } }
+        if at is .Some(i) { sw.list[i].now = .Some(move one) } else { sw.list.push(Swapping { name: one.name.clone(), now: .Some(move one) }) }
+    }
+    raise_tree(mut e.host, move sw)
+    .Undef
+}
+
+priv fn raise_tree(mut l: Live, move sw: Swap) {
+    let top: u32 = part(mut l.doc, NO_NODE, "::view-transition", "", "", "position: absolute; inset: 0")
+    let taken: Vec<(u32, u8)> = []
+    for i in 0..sw.list.len() {
+        build_part(mut l.doc, top, mut sw.list[i], mut taken)
+    }
+    sw.tree = top
+    l.doc.swaps.push(Swapped { home: l.pane, top, taken })
+    l.doc.turn += 1
+    l.doc.saw_all()
+    l.swap = .Some(move sw)
+}
+
+/// A group with what is in it.
+priv fn build_part(mut d: Doc, top: u32, mut one: Swapping, mut taken: Vec<(u32, u8)>) {
+    let both: bool = one.was is .Some(_) && one.now is .Some(_)
+    let kinds: str = match one.now { .Some(s) => s.kinds.clone(), .None => match one.was { .Some(s) => s.kinds.clone(), .None => "" } }
+    one.said = group_look(one)
+    let goes: str = "animation-duration: inherit; animation-fill-mode: inherit; animation-delay: inherit; animation-timing-function: inherit; animation-iteration-count: inherit; animation-direction: inherit; animation-play-state: inherit"
+    one.group = part(mut d, top, "::view-transition-group", one.name, kinds, one.said)
+    let pair: u32 = part(mut d, one.group, "::view-transition-image-pair", one.name, kinds, "position: absolute; inset: 0; $goes${if both { "; isolation: isolate" } else { "" }}")
+    let shown: str = "position: absolute; inset-block-start: 0; inline-size: 100%; block-size: auto; $goes; animation-name: -ua-view-transition-fade"
+    let mixed: str = if both { ", -ua-mix-blend-mode-plus-lighter" } else { "" }
+    if one.was is .Some(s) { one.old = part(mut d, pair, "::view-transition-old", one.name, kinds, "$shown-out$mixed"); tell_size(mut d, one.old, s.size) }
+    if one.now is .Some(s) { one.new = part(mut d, pair, "::view-transition-new", one.name, kinds, "$shown-in$mixed"); tell_size(mut d, one.new, s.size); taken.push((s.at, s.code)) }
+}
+
+/// A part of the tree.
+priv fn part(mut d: Doc, up: u32, tag: str, name: str, kinds: str, look: str) -> u32 {
+    let attrs: Vec<Attr> = [Attr { name: SWAP_LOOK, value: look.clone() }]
+    if name != "" { attrs.push(Attr { name: "id", value: name.clone() }) }
+    if kinds != "" { attrs.push(Attr { name: "class", value: kinds.clone() }) }
+    let k: u32 = d.add(Knot { sort: .Element, tag: tag.clone(), attrs, here: true })
+    if up != NO_NODE { d.link(k, up, NO_NODE) }
+    k
+}
+
+priv fn say_attr(mut d: Doc, k: u32, name: str, value: str) {
+    for i in 0..d.knots[k.to_u64()].attrs.len() { if d.knots[k.to_u64()].attrs[i].name == name { d.knots[k.to_u64()].attrs[i].value = value.clone(); return } }
+    d.knots[k.to_u64()].attrs.push(Attr { name: name.clone(), value: value.clone() })
+}
+priv fn tell_size(mut d: Doc, k: u32, size: [f64; 2]) { say_attr(mut d, k, SWAP_W, "${size[0]}"); say_attr(mut d, k, SWAP_H, "${size[1]}") }
+
+/// What the browser says of a group: the place and size of the element as it is now, or as it was when there is none any more.
+priv fn group_look(one: Swapping) -> str {
+    let out: str = "position: absolute; top: 0; left: 0; animation-duration: 0.25s; animation-fill-mode: both"
+    let s: Option<view Taken> = match one.now { .Some(s) => .Some(s), .None => match one.was { .Some(s) => .Some(s), .None => .None } }
+    if s is .Some(s) { out.push("; width: ${fine_text(s.size[0])}px; height: ${fine_text(s.size[1])}px; transform: ${s.moves}${s.look}") }
+    if one.was is .Some(_) && one.now is .Some(_) { out.push("; animation-name: -ua-view-transition-group-anim-${as_ident(one.name)}") }
+    out
+}
+priv fn as_ident(s: str) -> str {
+    let out: str = ""
+    for u in s.chars() { if !(u >= 0x80 || (u >= 48 && u <= 57) || ((u | 32) >= 97 && (u | 32) <= 122) || u == 45 || u == 95) { out.push("\\") }; out.push_char(std.text.Char(u)) }
+    out
+}
+
+/// Has the groups go where the elements are now. False when one of those is not shown any more.
+/// app: .swapFollow
+fn app_swap_follow(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let _ = c.n
+    settle_page(mut e)?
+    let fine: bool = swap_follow(mut e.host)
+    .Bool(fine)
+}
+
+priv fn swap_follow(mut l: Live) -> bool {
+    let .Some(sw) = move std.mem.replace(mut l.swap, .None) else { return true }
+    let (fine, new): (bool, bool) = (true, false)
+    for i in 0..sw.list.len() {
+        let .Some(s) = move std.mem.replace(mut sw.list[i].now, .None) else { continue }
+        let size: [f64; 2] = s.size
+        if !stands_at(mut l, mut s) { fine = false }
+        if s.size != size { tell_size(mut l.doc, sw.list[i].new, s.size); new = true }
+        sw.list[i].now = .Some(move s)
+        let said: str = group_look(sw.list[i])
+        if said != sw.list[i].said { say_attr(mut l.doc, sw.list[i].group, SWAP_LOOK, said); sw.list[i].said = said; new = true }
+    }
+    if new { l.doc.turn += 1; l.doc.saw_all() }
+    l.swap = .Some(move sw)
+    fine
+}
+
+/// The page is as any other again.
+/// app: .swapEnd
+fn app_swap_end(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let _ = c.n
+    let .Some(sw) = move std.mem.replace(mut e.host.swap, .None) else { return .Undef }
+    if sw.tree != NO_NODE {
+        let me: u16 = e.host.pane
+        e.host.doc.swaps.retain(|x: Swapped| -> bool { x.home != me })
+        // Scripts may still have a part in hand, as what an animation moves, so the nodes stay until nobody does.
+        e.host.doc.settle_here(sw.tree, false)
+        e.host.doc.saw_all()
+    }
+    e.host.inked_now()
+    .Undef
+}
+fn Live.inked_now(mut l: Live) { l.doc.inked += 1 }
+
+/// The part a selector such as `::view-transition-group(name)` stands for, or null.
+/// app: .swapNode
+fn app_swap_node(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let (tag, name): (str, str) = (text_arg(mut e, e.arg(c, 0))?, text_arg(mut e, e.arg(c, 1))?)
+    let k: u32 = match e.host.swap { .Some(sw) => sw.tree, .None => NO_NODE }
+    let top: u32 = k
+    while k != NO_NODE { let n: view Knot = e.host.doc.knots[k.to_u64()]; if n.tag == tag && (n.attr("id") ?? "") == name { return node_value_of(mut e, k) }; k = e.host.doc.after(top, k, true) }
+    .Null
+}
+
+/// How a group begins, or with `true` where it ends: transform, width, height and `backdrop-filter`.
+/// app: .swapWas
+fn app_swap_was(mut e: leech.js.Engine<Live>, c: leech.js.Call) -> leech.js.Val fails { leech.js.Halt } {
+    let name: str = text_arg(mut e, e.arg(c, 0))?
+    let last: bool = e.arg(c, 1) == .Bool(true)
+    let got: Vec<str> = []
+    if e.host.swap is .Some(sw) { for one in sw.list { if as_ident(one.name) == name || one.name == name { if (if last { one.now } else { one.was }) is .Some(s) { got = [s.moves.clone(), "${fine_text(s.size[0])}px", "${fine_text(s.size[1])}px", s.behind.clone()] } } } }
+    if got.len() == 0 { .Null } else { text_list(mut e, got) }
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+/// The window as it was, while the page is being changed.
+fn held_picture(l: Live, top: f64, rows: u64) -> Option<svg.Canvas> {
+    let .Some(sw) = l.swap else { return .None }
+    let .Some(cv) = sw.still else { return .None }
+    let made: Option<svg.Canvas> = try svg.canvas_try_new(cv.width, rows)
+    let .Some(out) = move made else { return .None }
+    svg.canvas_clear(mut out, 0xFFFFFFFF)
+    // Whatever the window is scrolled to by now, it shows the same.
+    let down: i64 = (top - std.f64.floor(l.scroll)).to_i64()
+    for y in 0..rows { let from: i64 = y.to_i64() + down; if from < 0 || from >= cv.height.to_i64() { continue }; for x in 0..cv.width { px_put(mut out, x, y, px_at(cv, x, from.to_u64())) } }
+    .Some(move out)
+}
+
+/// Puts the pictures of a transition in their places, for as long as the page is being drawn.
+fn hang_swaps(mut l: Live) {
+    let .Some(sw) = move std.mem.replace(mut l.swap, .None) else { return }
+    if sw.tree == NO_NODE { l.swap = .Some(move sw); return }
+    let news: Vec<Taken> = []
+    let at: Vec<u64> = []
+    for i in 0..sw.list.len() { if move std.mem.replace(mut sw.list[i].now, .None) is .Some(s) { news.push(move s); at.push(i) } }
+    shoot(mut l, mut news)
+    let back: Vec<Taken> = []
+    while news.len() > 0 { let one: Option<Taken> = try news.pop(); if move one is .Some(s) { back.push(move s) } }
+    for i in at { let one: Option<Taken> = try back.pop(); sw.list[i].now = move one }
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { l.swap = .Some(move sw); return }
+    sw.first = f.pictures.len()
+    sw.hung = []
+    for i in 0..sw.list.len() { for new in [false, true] {
+        let id: u32 = frame_for(l, if new { sw.list[i].new } else { sw.list[i].old })
+        if id == NO_NODE { continue }
+        let held: Option<Taken> = if new { std.mem.replace(mut sw.list[i].now, .None) } else { std.mem.replace(mut sw.list[i].was, .None) }
+        let .Some(s) = move held else { continue }
+        let (size, ink): ([f64; 2], [f64; 4]) = (s.size, s.ink)
+        let got: Option<svg.Canvas> = std.mem.replace(mut s.pixels, .None)
+        if new { sw.list[i].now = .Some(move s) } else { sw.list[i].was = .Some(move s) }
+        let .Some(cv) = move got else { continue }
+        f.frames[id.to_u64()].shows = f.pictures.len().to_u32()
+        sw.hung.push((i * 2 + (if new { 1 } else { 0 }), id))
+        f.pictures.push(Picture { name: SWAPPED, w: size[0], h: size[1], ratio: if size[1] > 0.0 { size[0] / size[1] } else { 0.0 }, ink, raw: .Some(move cv) })
+    } }
+    l.page.flow = .Some(move f)
+    l.swap = .Some(move sw)
+}
+
+fn take_swaps(mut l: Live) {
+    let .Some(sw) = move std.mem.replace(mut l.swap, .None) else { return }
+    if move std.mem.replace(mut l.page.flow, .None) is .Some(f) {
+        for k in 0..sw.hung.len() {
+            let (which, id): (u64, u32) = sw.hung[k]
+            f.frames[id.to_u64()].shows = NO_NODE
+            let cv: Option<svg.Canvas> = std.mem.replace(mut f.pictures[sw.first + k].raw, .None)
+            if which % 2 == 0 { if move std.mem.replace(mut sw.list[which / 2].was, .None) is .Some(s) { s.pixels = move cv; sw.list[which / 2].was = .Some(move s) } }
+        }
+        if sw.hung.len() > 0 { f.pictures.truncate(sw.first) }
+        l.page.flow = .Some(move f)
+    }
+    sw.hung = []
+    l.swap = .Some(move sw)
+}

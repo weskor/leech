@@ -44,6 +44,7 @@ priv fn set_layer(mut to: Layers, from: Layers, part: str, v: str, c: Around, ma
         "composite" if mask => if up { to.joins = from.joins.clone(); true } else { word_list(mut to.joins, low, "add subtract intersect exclude") },
         _ => return .Unknown,
     }
+    if !mask { to.drop_usual() }
     if ok { .Yes } else { .No }
 }
 
@@ -59,6 +60,8 @@ priv fn word_list(mut to: Vec<str>, v: str, allowed: str) -> bool {
 /// All of `background` or `mask`: every layer an image with its place, size, repeat and boxes. The last one of a background
 /// can have a colour.
 priv fn set_layers(mut to: Layers, mut base: Color, v: str, c: Around, mask: bool) -> bool {
+    // Most only give a colour, or take it away.
+    if !mask && (lower(v) == "none" || parse_color(v, c) is .Some(_)) { base = parse_color(v, c) ?? Color { a: 0.0 }; to = Layers {}; return true }
     let out: Layers = Layers {}
     let back: Color = Color { a: 0.0 }
     let all: Vec<str> = split_top(v, ',')
@@ -110,7 +113,19 @@ priv fn set_layers(mut to: Layers, mut base: Color, v: str, c: Around, mask: boo
     if out.pics.len() == 1 && out.pics[0].kind == "none" { out.pics.clear() }
     base = back
     to = move out
+    if !mask { to.drop_usual() }
     true
+}
+
+/// A list for a single layer that says only what counts without it goes, so that most backgrounds without pictures take no room.
+priv fn Layers.drop_usual(mut l: Layers) {
+    if l.sizes.len() == 1 && l.sizes[0] == (BackSize {}) { l.sizes = [] }
+    if l.places.len() == 1 && l.places[0] == [AT_START, AT_START] { l.places = [] }
+    if l.repeats.len() == 1 && l.repeats[0] == [.Repeat, .Repeat] { l.repeats = [] }
+    if l.origins.len() == 1 && l.origins[0] == "padding-box" { l.origins = [] }
+    if l.clips.len() == 1 && l.clips[0] == "border-box" { l.clips = [] }
+    if l.holds.len() == 1 && l.holds[0] == "scroll" { l.holds = [] }
+    if l.mixes.len() == 1 && l.mixes[0] == "normal" { l.mixes = [] }
 }
 
 priv fn images(mut to: Vec<Gradient>, from: Vec<Gradient>, v: str, c: Around) -> bool {
@@ -301,7 +316,7 @@ priv fn paint_layer(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: 
     let (nw, nh, ratio): (f64, f64, f64) = (0.0, 0.0, 0.0)
     if g.kind == "url" {
         let line: u32 = line_of(f, d, id)
-        which = find_shot(mut f, g.url, line, f.look(id).text.as_shot)
+        which = find_shot(mut f, g.url, line, f.look(id).text.as_shot())
         if which == NO_NODE { return false }
         let own: view Picture = f.pictures[which.to_u64()]
         let by: f64 = g.dense / f.look(id).text.zoom
@@ -342,26 +357,28 @@ priv fn paint_layer(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: 
 
 /// The pictures of a background, the first on top. `path` is for what is not cut off by a box: the page, or the text.
 priv fn backdrop(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, boxes: Boxes, whole: Option<(svg.PathBuf, Rect)>) {
-    for n in 0..s.back.pics.len() {
-        let k: u64 = s.back.pics.len() - 1 - n
-        let mode: str = if s.back.mixes.len() == 0 { "normal" } else { s.back.mixes[k % s.back.mixes.len()].clone() }
+    if s.count_back() == 0 { return }
+    let back: view Layers = s.ground[0].back
+    for n in 0..back.pics.len() {
+        let k: u64 = back.pics.len() - 1 - n
+        let mode: str = if back.mixes.len() == 0 { "normal" } else { back.mixes[k % back.mixes.len()].clone() }
         if mode != "normal" {
             // It mixes with what lies under it in this background only.
             let one: svg.Canvas = fresh(mut p)
             std.mem.swap(mut p.cv, mut one)
-            paint_one(mut p, d, mut f, id, s.back, k, boxes, whole)
+            paint_one(mut p, d, mut f, id, back, k, boxes, whole)
             std.mem.swap(mut p.cv, mut one)
             let a: Area = reach_of(p, grown(match whole { .Some((_, r)) => r, .None => boxes.rect("border-box") }, 1.0))
             if !no_area(a) { merge(mut p.cv, one, a, 1.0, mode) }
             hand_back(mut p, move one, a)
             continue
         }
-        paint_one(mut p, d, mut f, id, s.back, k, boxes, whole)
+        paint_one(mut p, d, mut f, id, back, k, boxes, whole)
     }
 }
 
 /// Whether the background of a box has to be put together apart from what lies behind it.
-priv fn mixes_inside(s: Style) -> bool { for x in s.back.mixes { if x != "normal" { return s.back.pics.len() > 0 } }; false }
+priv fn mixes_inside(s: Style) -> bool { if s.ground.len() > 0 { for x in s.ground[0].back.mixes { if x != "normal" { return s.count_back() > 0 } } }; false }
 
 priv fn paint_one(mut p: Painter, d: Dom, mut f: Flow, id: u32, l: Layers, k: u64, boxes: Boxes, whole: Option<(svg.PathBuf, Rect)>) {
     if whole is .Some((path, r)) { let _ = paint_layer(mut p, d, mut f, id, l, k, path, r, boxes, "padding-box"); return }
@@ -440,7 +457,7 @@ priv fn keep_by_masks(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, mu
 /// How much every layer of a mask leaves of a box at `r`.
 @inline(never)
 priv fn mask_over(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, a: Area, r: Rect, boxes: Boxes) -> svg.Canvas {
-    let l: view Layers = s.mask[0]
+    let l: view Layers = s.effect[0].mask[0]
     let sum: svg.Canvas = fresh(mut p)
     let n: u64 = l.pics.len()
     for m in 0..n {
