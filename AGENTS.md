@@ -5,8 +5,8 @@ agents: small, and it lives in a host. The question it answers is whether Blood 
 build it rather than re-argue whether to. What was learned before the code is in
 [docs/findings.md](docs/findings.md); read it before starting a new module.
 
-Written against Blood 0.0.20 (`sh install.sh --version 0.0.20`); newer versions are
-untried. Run `blood guide` for syntax, `blood guide list` for topics.
+Written against Blood 0.0.23, and to stay on its latest version. `workspace.blood` names the one that is used; `blood toolchain install VERSION`, `blood toolchain use VERSION` and
+`blood pkg update` go to another, in a commit of its own, with the speed before and after. Run `blood guide` for syntax, `blood guide list` for topics.
 `./check.sh` must pass before any change lands.
 
 The renderer is the first part. It is to grow into a full engine, JavaScript included: a small,
@@ -701,7 +701,7 @@ and net, providers supplied by the host, a very fast cold start.
 - `leech live` lets 40 ms go by after every step, so a step is several frames. Don't time one frame with it.
 - A view of a local inside a loop often fails with `view_escapes`. Take an owned copy first:
   `let part: str = s[a..b].clone()`, then pass `part`.
-- What a pattern binds is a copy: `if me.x is .Some(v) { v.change() }` changes nothing and says nothing. Take it out with `std.mem.replace` and put it back.
+- What a pattern binds is a copy: `if me.x is .Some(v) { v.change() }` changes nothing, which the compiler refuses since 0.0.23. Take it out with `std.mem.replace` and put it back.
 - Closures only work as direct call arguments. `priv fn Type.method` is private to its file.
 - `f.look(id)` borrows all of `f`. Before a call that takes `mut f`, copy with `.to_owned()`.
 - Two outlines on top of each other leave slivers with the even-odd rule: draw a ring with `ring_of`.
