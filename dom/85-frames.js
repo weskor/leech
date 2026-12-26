@@ -82,7 +82,7 @@ function goFrame(x, to, how = 'get', body = '', kind = null, from = -1) {
   if (near) { later(() => done(...near, to)); return; }
   ask('frame', to, how === 'post' ? 'POST' : 'GET', kind ? `content-type: ${kind}` : '', typeof body === 'string' ? body === '' ? null : n.encode(body) : body, done);
 }
-function fillFrame(x, markup, url, from) { if (n.fillFrame(x, markup, url, from)) return; files.set(x, true); later(lookAtFiles); }
+function fillFrame(x, markup, url, from) { if (n.fillFrame(x, markup, url, from)) return; files.set(x, true); soonFiles(); }
 const plainly = s => s.replace(/[&<"]/g, c => ({ '&': '&amp;', '<': '&lt;', '"': '&quot;' })[c]);
 // What came is a page, or a picture or text that gets one around it.
 function markupOf(headers, body, url) {
@@ -102,7 +102,7 @@ function frameFocus(x) { if (focused !== x) focusOn(x, false, WAIT, true); }
 // This window goes somewhere: a frame by the one around it, the page itself by the host.
 function travel(to, how, body = '', kind = null) { const w = n.thisFrame(); if (w === 0) n.go(to, how, body, kind); else if (w > 0) n.tellHolder(w, 'frameGoes', to, how, body, kind, w); }
 // Which window a `target` means: -1 for a new one.
-function aimAt(name) { name = name ?? document.querySelector('base[target]')?.getAttribute('target') ?? ''; const k = name.toLowerCase(); return k === '' || k === '_self' ? n.thisFrame() : k === '_parent' ? n.frameAround() : k === '_top' ? 0 : k[0] === '_' ? -1 : n.frameNamed(name); }
+function aimAt(name) { name = name ?? (n.based() ? document.querySelector('base[target]')?.getAttribute('target') : '') ?? ''; const k = name.toLowerCase(); return k === '' || k === '_self' ? n.thisFrame() : k === '_parent' ? n.frameAround() : k === '_top' ? 0 : k[0] === '_' ? -1 : n.frameNamed(name); }
 function sendWindow(w, to, instead) {
   if (!maySend(w)) return;
   if (/^javascript:/i.test(to) && !n.isNear(w)) return;

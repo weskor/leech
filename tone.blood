@@ -1,0 +1,359 @@
+/// Colours as they are written: the space they are in, the parts that are `none`, and what comes of them when they are mixed or made
+/// from another. For drawing all of them become a `Color`; this is for what goes on between, and for how a colour is read back.
+namespace leech
+
+/// Three parts of a colour in the measures of its space (percentages for `hsl` and `hwb`, degrees for a hue), and which of them and of alpha
+/// are `none`: those are 0 here. `old` is a colour that is told as `rgb()`.
+struct Tone { space: str, v: [f64; 3], a: f64 = 1.0, off: [bool; 4] = [false, false, false, false], old: bool = false }
+
+priv const TONE_SPACES: str = " srgb srgb-linear display-p3 display-p3-linear a98-rgb prophoto-rgb rec2020 xyz-d50 xyz-d65 "
+
+/// A name as it is written, as one of those here.
+priv fn tone_space(s: str) -> Option<str> {
+    let name: str = lower(s)
+    if name == "xyz" { return .Some("xyz-d65") }
+    if TONE_SPACES.contains(" $name ") && !name.contains(" ") { .Some(name) } else { .None }
+}
+
+/// Which part is the hue; 9 without one.
+priv fn hue_at(space: str) -> u64 { match space { "oklch" | "lch" => 2, "hsl" | "hwb" => 0, _ => 9 } }
+
+priv fn tone_of(c: Color) -> Tone { Tone { space: "srgb", v: [c.r, c.g, c.b], a: c.a, old: true } }
+priv fn tone_color(t: Tone) -> Color { from_space(t.space, t.v[0], t.v[1], t.v[2], t.a) }
+
+priv fn tone_in(s: str, c: Around, depth: u64) -> Option<Tone> {
+    if s.len() == 0 || depth > MAX_DEPTH { return .None }
+    let open: u64 = std.bytes.find_byte(s, 0, s.len(), '(')
+    if open >= s.len() || s.byte(0) == '#' { return match plain_color(s, c) { .Some(x) => .Some(tone_of(x)), .None => .None } }
+    if s.byte(s.len() - 1) != ')' { return .None }
+    let name: str = lower(s[0..open])
+    let inner: str = s[open + 1..s.len() - 1].trim().clone()
+    if name == "color-mix" { return tone_mix(inner, c, depth) }
+    if name == "contrast-color" {
+        // Black or white, whichever stands out most by WCAG 2.
+        let .Some(under) = tone_in(inner, c, depth + 1) else { return .None }
+        let light: f64 = luminance(tone_color(under))
+        return .Some(tone_of(if 1.05 / (light + 0.05) >= (light + 0.05) / 0.05 { Color { r: 1.0, g: 1.0, b: 1.0 } } else { Color {} }))
+    }
+    if name == "light-dark" { let two: Vec<str> = split_top(inner, ','); if two.len() != 2 { return .None }; let (.Some(a), .Some(b)) = (tone_in(two[0], c, depth + 1), tone_in(two[1], c, depth + 1)) else { return .None }; return .Some(if c.dark { b } else { a }) }
+    let from: bool = inner.len() > 5 && same_word(inner, 0, "from") && is_space(inner.byte(4))
+    if name == "alpha" { return if from { other_alpha(inner[5..inner.len()].trim(), c, depth) } else { .None } }
+    if from { let .Some(plain) = from_other(name, inner[5..inner.len()].trim(), c, depth) else { return .None }; inner = plain }
+    if inner.ends_with(",") || inner.ends_with("/") { return .None }
+    let parts: Vec<str> = split_top(inner, ',')
+    if parts.len() > 1 && !takes_commas(name, parts) { return .None }
+    if parts.len() == 1 {
+        let halves: Vec<str> = split_top(inner, '/')
+        if halves.len() > 2 { return .None }
+        parts = split_top(halves[0], ' ')
+        if halves.len() == 2 { parts.push(halves[1].clone()) } else { parts.push("1") }
+    } else if parts.len() == 3 { parts.push("1") }
+    let space: str = match name { "rgb" | "rgba" => "srgb", "hsla" => "hsl", _ => name.clone() }
+    if name == "color" { if parts.len() != 5 { return .None }; let .Some(one) = tone_space(parts[0]) else { return .None }; space = one; let _ = std.Vec.try_remove(mut parts, 0) }
+    if parts.len() != 4 { return .None }
+    // How much a full percentage is in each part.
+    let whole: [f64; 3] = match name {
+        "rgb" | "rgba" => [255.0, 255.0, 255.0],
+        "hsl" | "hsla" | "hwb" => [TAU_DEG, 100.0, 100.0],
+        "oklab" => [1.0, 0.4, 0.4],
+        "oklch" => [1.0, 0.4, TAU_DEG],
+        "lab" => [100.0, 125.0, 125.0],
+        "lch" => [100.0, 150.0, TAU_DEG],
+        "color" => [1.0, 1.0, 1.0],
+        _ => return .None,
+    }
+    let out: Tone = Tone { space, v: [0.0, 0.0, 0.0] }
+    for k in 0..4 {
+        if parts[k].len() == 4 && lower(parts[k]) == "none" { out.off[k] = true; continue }
+        let .Some(x) = channel(parts[k], c, if k < 3 { whole[k] } else { 1.0 }) else { return .None }
+        if x != x { x = 0.0 }
+        if k < 3 { out.v[k] = x } else { out.a = x }
+    }
+    out.a = if out.off[3] { 0.0 } else { std.f64.clamp(out.a, 0.0, 1.0) }
+    let gaps: bool = out.off[0] || out.off[1] || out.off[2] || out.off[3]
+    let at: u64 = hue_at(out.space)
+    if at < 3 { out.v[at] = if out.v[at].abs() < MAX_PX { std.f64.rem_euclid(out.v[at], TAU_DEG) } else { 0.0 } }
+    match name {
+        "rgb" | "rgba" => for k in 0..3 { out.v[k] = if from { out.v[k] } else { std.f64.clamp(out.v[k], 0.0, 255.0) } / 255.0 },
+        // More colour than there is only comes from working with that of another.
+        "hsl" | "hsla" => out.v[1] = std.f64.clamp(out.v[1], 0.0, if from || gaps { 1e30 } else { 100.0 }),
+        "lab" | "oklab" => out.v[0] = std.f64.clamp(out.v[0], 0.0, whole[0]),
+        "lch" | "oklch" => { out.v[0] = std.f64.clamp(out.v[0], 0.0, whole[0]); out.v[1] = std.f64.max(out.v[1], 0.0) },
+        _ => {},
+    }
+    if name is "rgb" | "rgba" | "hsl" | "hsla" | "hwb" { if from && !gaps { return .Some(tone_flat(out)) }; out.old = !gaps }
+    .Some(out)
+}
+
+/// `hsl` and `hwb` that were worked out are told in sRGB, as long as nothing is missing.
+priv fn tone_flat(t: Tone) -> Tone {
+    if !(t.space is "hsl" | "hwb") || t.off[0] || t.off[1] || t.off[2] || t.off[3] { return Tone { space: t.space.clone(), v: t.v, a: t.a, off: t.off } }
+    let c: Color = tone_color(t)
+    Tone { space: "srgb", v: [c.r, c.g, c.b], a: c.a }
+}
+
+/// `alpha(from red / 50%)`: the same colour with another alpha.
+priv fn other_alpha(rest: str, c: Around, depth: u64) -> Option<Tone> {
+    let halves: Vec<str> = split_top(rest, '/')
+    if halves.len() != 2 { return .None }
+    let .Some(out) = tone_in(halves[0].trim().clone(), c, depth + 1) else { return .None }
+    if out.old { let x: Color = tone_color(out); out = Tone { space: "srgb", v: [x.r, x.g, x.b], a: x.a } }
+    let word: str = with_parts(halves[1].trim().clone(), "", [0.0, 0.0, 0.0], out.a, [false, false, false, out.off[3]])
+    out.off[3] = lower(word) == "none"
+    if out.off[3] { out.a = 0.0; return .Some(out) }
+    let .Some(a) = channel(word, c, 1.0) else { return .None }
+    out.a = if a == a { std.f64.clamp(a, 0.0, 1.0) } else { 0.0 }
+    .Some(out)
+}
+
+/// The names of parts in a word as numbers. Whole words only: the `c` in `calc` is none. A part that is `none` stays that when it stands by itself.
+priv fn with_parts(s: str, names: str, has: [f64; 3], alpha: f64, off: [bool; 4]) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if !is_word(s.byte(i)) { let n: u64 = i + std.text.scalar_len(s.byte(i)); out.push(s[i..n]); i = n; continue }
+        let end: u64 = i
+        while end < s.len() && is_word(s.byte(end)) { end += 1 }
+        let word: str = lower(s[i..end])
+        let k: u64 = 9
+        if word == "alpha" { k = 3 } else if word.len() == 1 { for q in 0..names.len() { if names.byte(q) == word.byte(0) { k = q } } }
+        if k > 3 { out.push(s[i..end]) } else if off[k] && end - i == s.len() { out.push("none") } else { out.push("${if k == 3 { alpha } else { has[k] }}") }
+        i = end
+    }
+    out
+}
+
+/// The values of a colour that goes out from another one, as in `oklch(from red l c h)`, with numbers in place of its parts.
+priv fn from_other(name: str, rest: str, c: Around, depth: u64) -> Option<str> {
+    let words: Vec<str> = split_top(slashes_apart(rest), ' ')
+    if words.len() < 4 { return .None }
+    let .Some(old) = tone_in(words[0], c, depth + 1) else { return .None }
+    let first: u64 = 1
+    let space: str = match name { "rgb" | "rgba" => "srgb", "hsla" => "hsl", _ => name.clone() }
+    if name == "color" { let .Some(one) = tone_space(words[1]) else { return .None }; space = one; first = 2 }
+    let names: str = match space { "hsl" => "hsl", "hwb" => "hwb", "lab" | "oklab" => "lab", "lch" | "oklch" => "lch", "xyz-d50" | "xyz-d65" => "xyz", _ => "rgb" }
+    if name != "color" && !(name is "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "oklab" | "lch" | "oklch") { return .None }
+    let t: Tone = tone_to(space, old, false)
+    let whole: f64 = if name is "rgb" | "rgba" { 255.0 } else { 1.0 }
+    let has: [f64; 3] = [t.v[0] * whole, t.v[1] * whole, t.v[2] * whole]
+    let out: str = if first == 2 { space.clone() } else { "" }
+    let slash: bool = false
+    for k in first..words.len() {
+        if words[k] == "/" { slash = true }
+        if k > 1 { out.push(" ") }
+        out.push(with_parts(words[k], names, has, t.a, t.off))
+    }
+    if !slash { out.push(if t.off[3] { " / none" } else { " / ${t.a}" }) }
+    .Some(out)
+}
+
+/// What each part of a space is, so that a `none` can go along to a space that has the same: colours, lightness, how much colour, hue, and the two axes of `lab`.
+priv fn part_kinds(space: str) -> str { match space { "hsl" => "HCL", "hwb" => "HWK", "lab" | "oklab" => "LAO", "lch" | "oklch" => "LCH", _ => "RGB" } }
+
+/// So little colour that the hue says nothing.
+priv fn least_colour(space: str) -> f64 { match space { "lch" => 0.0015, "oklch" => 0.000004, _ => 0.001 } }
+
+/// The same colour in another space. A grey one has no hue there. With `mixing` one that is nearly grey has none in `oklch` either, as in Chromium, unless it was written that way.
+priv fn tone_to(space: str, t: Tone, mixing: bool) -> Tone {
+    if t.space == space { return t.clone() }
+    let from: Tone = t.clone()
+    let grey: bool = false
+    if from.space is "lch" | "oklch" | "hsl" { grey = from.v[1] <= least_colour(from.space) * 1.000001; if grey { from.v[1] = 0.0 } }
+    if from.space == "hwb" { grey = from.v[1] + from.v[2] >= 99.999 }
+    let (x, y, z) = to_space(space, tone_color(from))
+    let out: Tone = Tone { space: space.clone(), v: [x, y, z], a: t.a, off: [false, false, false, t.off[3]] }
+    if space is "lch" | "oklch" | "hsl" {
+        if grey || y <= least_colour(space) { out.v[1] = 0.0; grey = true } else if mixing && space == "oklch" && y < 0.02 { grey = true }
+    }
+    if space == "hwb" && y + z >= 99.999 { grey = true }
+    if grey && hue_at(space) < 3 { out.off[hue_at(space)] = true }
+    let (a, b): (str, str) = (part_kinds(t.space), part_kinds(space))
+    for i in 0..3 { if t.off[i] { for j in 0..3 { if a.byte(i) == b.byte(j) { out.off[j] = true } } } }
+    // Two parts that together say the same as two others.
+    let missing: str = ""
+    for i in 0..3 { if t.off[i] { missing.push(a[i..i + 1]) } }
+    let too: str = match missing { "AO" => "CH", "CH" => "AO", "WK" => "CL", "CL" => "WK", _ if missing.len() == 3 => b.clone(), _ => "" }
+    if too != "" && b.contains(too[0..1]) && b.contains(too[1..2]) { for j in 0..3 { if too.contains(b[j..j + 1]) { out.off[j] = true } } }
+    for j in 0..3 { if out.off[j] { out.v[j] = 0.0 } }
+    out
+}
+
+/// `color-mix()` of any number of colours, in every space and either way round the hues.
+priv fn tone_mix(inner: str, c: Around, depth: u64) -> Option<Tone> {
+    let args: Vec<str> = split_top(inner, ',')
+    if args.len() == 0 { return .None }
+    let (space, way, first): (str, str, u64) = ("oklab", "shorter", 0)
+    if args[0].len() > 3 && same_word(args[0], 0, "in") && is_space(args[0].byte(2)) {
+        let words: Vec<str> = words_of(lower(args[0]))
+        if words.len() != 2 && words.len() != 4 { return .None }
+        space = if words[1] is "oklab" | "oklch" | "lab" | "lch" | "hsl" | "hwb" { words[1].clone() } else if tone_space(words[1]) is .Some(one) { one } else { return .None }
+        if words.len() == 4 { if hue_at(space) > 2 || words[3] != "hue" || !(words[2] is "shorter" | "longer" | "increasing" | "decreasing") { return .None }; way = words[2].clone() }
+        first = 1
+    }
+    if args.len() <= first || inner.ends_with(",") { return .None }
+    let list: Vec<Tone> = []
+    let shares: Vec<f64> = []
+    let (given, open): (f64, f64) = (0.0, 0.0)
+    for k in first..args.len() {
+        let .Some((t, p)) = mix_part(args[k], c, depth) else { return .None }
+        if p < 0.0 { open += 1.0 } else { given += p }
+        list.push(tone_to(space, t, true))
+        shares.push(p)
+    }
+    for k in 0..shares.len() { if shares[k] < 0.0 { shares[k] = std.f64.max(1.0 - given, 0.0) / open } }
+    let sum: f64 = 0.0
+    for p in shares { sum += p }
+    let out: Tone = list[0].clone()
+    let so_far: f64 = shares[0]
+    for k in 1..list.len() {
+        let both: f64 = so_far + shares[k]
+        out = tones_met(way, out, list[k], if both > 0.0 { shares[k] / both } else { 0.5 })
+        so_far = both
+    }
+    out.old = false
+    if sum < 1.0 - 1e-12 && !out.off[3] { out.a = out.a * sum }
+    .Some(tone_flat(out))
+}
+
+/// A colour and its share, or -1 where none is given.
+priv fn mix_part(s: str, c: Around, depth: u64) -> Option<(Tone, f64)> {
+    let at: f64 = -1.0
+    let found: Option<Tone> = .None
+    for t in split_top(s, ' ') {
+        if tone_in(t, c, depth + 1) is .Some(x) { if found is .Some(_) { return .None }; found = .Some(x); continue }
+        if !t.contains("%") && !t.contains("(") { return .None }
+        let .Some(p) = share(t, c, 1.0) else { return .None }
+        if at >= 0.0 { return .None }
+        if t.contains("(") { p = std.f64.clamp(p, 0.0, 1.0) }
+        if p < 0.0 || p > 1.0 { return .None }
+        at = p
+    }
+    match found { .Some(x) => .Some((x, at)), .None => .None }
+}
+
+/// The colour `t` of the way from `a` to `b`, both in the same space, with alpha taken into account. What one of them does not have comes from the other.
+priv fn tones_met(way: str, a: Tone, b: Tone, t: f64) -> Tone {
+    let from: f64 = if a.off[3] { if b.off[3] { 1.0 } else { b.a } } else { a.a }
+    let to: f64 = if b.off[3] { from } else { b.a }
+    let alpha: f64 = from * (1.0 - t) + to * t
+    let ka: f64 = if alpha > 0.0 { from * (1.0 - t) / alpha } else { 0.0 }
+    let kb: f64 = if alpha > 0.0 { to * t / alpha } else { 0.0 }
+    let out: Tone = Tone { space: a.space.clone(), v: [0.0, 0.0, 0.0], a: alpha }
+    out.off[3] = a.off[3] && b.off[3]
+    if out.off[3] { out.a = 0.0 }
+    let at: u64 = hue_at(a.space)
+    for k in 0..3 {
+        if a.off[k] && b.off[k] { out.off[k] = true; continue }
+        let p: f64 = if a.off[k] { b.v[k] } else { a.v[k] }
+        let q: f64 = if b.off[k] { p } else { b.v[k] }
+        if k != at { out.v[k] = p * ka + q * kb; continue }
+        out.v[k] = std.f64.rem_euclid(p + hue_turn(way, q - p) * t, TAU_DEG)
+    }
+    out
+}
+
+// ── how it is read back ─────────────────────────────────────────────────────────────────────
+
+priv fn tone_num(v: f64) -> str { if v.abs() < MAX_PX { six_digits(v) } else if v > 0.0 { "calc(infinity)" } else { "calc(-infinity)" } }
+
+/// As a browser tells it: `rgb()` for the old notations, all others in their own.
+priv fn tone_words(t: Tone) -> str {
+    if t.old { return rgb_words(tone_color(t)) }
+    let said: Vec<str> = []
+    for k in 0..3 { said.push(if t.off[k] { "none" } else { "${tone_num(t.v[k])}${if k > 0 && t.space is "hsl" | "hwb" { "%" } else { "" }}" }) }
+    let last: str = if t.off[3] { " / none" } else if t.a < 1.0 { " / ${tone_num(t.a)}" } else { "" }
+    if t.space is "hsl" | "hwb" | "lab" | "lch" | "oklab" | "oklch" { "${t.space}(${std.text.join(said, " ")}$last)" } else { "color(${t.space} ${std.text.join(said, " ")}$last)" }
+}
+
+/// Whether a colour function starts here.
+priv fn colour_starts(s: str, i: u64) -> bool {
+    let end: u64 = i
+    while end < s.len() && (is_word(s.byte(end)) && s.byte(end) != '(') { end += 1 }
+    end < s.len() && s.byte(end) == '(' && s[i..end] is "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix" | "contrast-color" | "light-dark" | "alpha"
+}
+
+/// A colour as it is read back from a style: one that hangs on nothing is worked out, the others keep their form, with the colours in them told the same way.
+/// In small letters only. Nothing where it is to stay as it is.
+priv fn colour_said(s: str, depth: u64) -> Option<str> {
+    if depth > MAX_DEPTH { return .None }
+    let open: u64 = std.bytes.find_byte(s, 0, s.len(), '(')
+    if s.starts_with("#") { return match hex_color(s[1..s.len()]) { .Some(c) => .Some(rgb_words(c)), .None => .None } }
+    if open >= s.len() { return .Some(s.clone()) }
+    if !s.ends_with(")") { return .None }
+    let name: str = s[0..open].clone()
+    let inner: str = s[open + 1..s.len() - 1].trim().clone()
+    if name is "contrast-color" | "light-dark" {
+        let out: Vec<str> = []
+        for x in split_top(inner, ',') { let .Some(one) = colour_said(x.trim().clone(), depth + 1) else { return .None }; out.push(one) }
+        return .Some("$name(${std.text.join(out, ", ")})")
+    }
+    if name == "color-mix" { return mix_said(inner, depth) }
+    if inner.starts_with("from ") {
+        let rest: str = inner[5..inner.len()].clone()
+        let words: Vec<str> = split_top(slashes_apart(rest), ' ')
+        if words.len() < 2 { return .None }
+        let .Some(base) = colour_said(words[0], depth + 1) else { return .None }
+        let out: str = "${match name { "rgba" => "rgb", "hsla" => "hsl", _ => name.clone() }}(from $base"
+        for k in 1..words.len() { out.push(" "); let one: str = if name == "color" && k == 1 && words[k] == "xyz" { "xyz-d65" } else { words[k].clone() }; plain_numbers(one, mut out) }
+        out.push(")")
+        return .Some(out)
+    }
+    // A sum stays one, but not in the old notations, unless it goes by something of the element.
+    if inner.contains("(") && (!(name is "rgb" | "rgba" | "hsl" | "hsla" | "hwb") || goes_by_page(inner)) { return .None }
+    match tone_in(s, Around {}, 0) { .Some(t) => .Some(tone_words(t)), .None => .None }
+}
+
+/// A slash that is in no brackets as a word of its own.
+priv fn slashes_apart(s: str) -> str {
+    let (out, deep): (str, i64) = ("", 0)
+    let b: [u8] = s
+    let from: u64 = 0
+    for i in 0..b.len { if b[i] == '(' { deep += 1 } else if b[i] == ')' { deep -= 1 } else if b[i] == '/' && deep == 0 { out.push("${s[from..i]} / "); from = i + 1 } }
+    out.push(s[from..])
+    out
+}
+
+priv fn mix_said(inner: str, depth: u64) -> Option<str> {
+    let args: Vec<str> = split_top(inner, ',')
+    let out: Vec<str> = []
+    let first: u64 = 0
+    if args.len() > 0 && args[0].starts_with("in ") {
+        let how: str = std.text.join(words_of(args[0]), " ").replace(" shorter hue", "")
+        if how == "in xyz" { how = "in xyz-d65" }
+        if how != "in oklab" { out.push(how) }
+        first = 1
+    }
+    let colours: Vec<str> = []
+    let shares: Vec<str> = []
+    for k in first..args.len() {
+        let (one, p): (str, str) = ("", "")
+        for w in split_top(args[k], ' ') { if w.ends_with("%") || w.starts_with("calc(") || w.starts_with("min(") || w.starts_with("max(") || w.starts_with("clamp(") { p = w.clone() } else { let .Some(x) = colour_said(w, depth + 1) else { return .None }; one = x } }
+        if one == "" { return .None }
+        colours.push(one)
+        shares.push(p)
+    }
+    if shares.len() == 2 {
+        // Halves go without saying, and one share says the other.
+        let a: Option<f64> = if shares[0].ends_with("%") { plain(shares[0][0..shares[0].len() - 1], Around {}) } else { .None }
+        let b: Option<f64> = if shares[1].ends_with("%") { plain(shares[1][0..shares[1].len() - 1], Around {}) } else { .None }
+        if shares[1] == "" && a is .Some(x) { shares = if x == 50.0 { ["", ""] } else { [shares[0].clone(), "${six_digits(100.0 - x)}%"] } }
+        else if shares[0] == "" && b is .Some(x) { shares = if x == 50.0 { ["", ""] } else { ["${six_digits(100.0 - x)}%", shares[1].clone()] } }
+        else if a is .Some(x) { if b is .Some(y) { if x == y && x >= 50.0 { shares = ["", ""] } } }
+    }
+    if shares.len() == 1 && shares[0] == "100%" { shares[0] = "" }
+    for k in 0..colours.len() { let one: str = colours[k].clone(); if shares[k] != "" { one.push(" "); plain_numbers(shares[k], mut one) }; out.push(one) }
+    .Some("color-mix(${std.text.join(out, ", ")})")
+}
+
+/// Whether a sum has a unit in it that hangs on the font, the window or a container.
+priv fn goes_by_page(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if !(s.byte(i) >= '0' && s.byte(i) <= '9') { i += 1; continue }
+        while i < s.len() && (s.byte(i) >= '0' && s.byte(i) <= '9' || s.byte(i) == '.') { i += 1 }
+        let from: u64 = i
+        while i < s.len() && s.byte(i) >= 'a' && s.byte(i) <= 'z' { i += 1 }
+        if i > from && !(s[from..i] is "deg" | "grad" | "rad" | "turn" | "px" | "cm" | "mm" | "in" | "pt" | "pc" | "q" | "e") { return true }
+    }
+    s.contains("sibling-")
+}

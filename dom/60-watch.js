@@ -60,8 +60,7 @@ class CustomElementRegistry {
       d = { name, C, on, watches: new Set(watches), stack: [], own, noInternals: without.includes('internals'), noShadow: without.includes('shadow') };
     } finally { defining = false; }
     customs.set(name, d); madeBy.set(C, d);
-    const all = r => { for (const x of n.tagged(r, name)) upgrade(x, d); for (const x of n.find(r, ':defined')) { const s = n.shadowOf(x); if (s) all(s); } };
-    all(document);
+    for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, name)) upgrade(x, d);
     this[WAIT]?.get(name)?.ok(C);
   }
   get(name) { return customs.get(String(name))?.C; }
@@ -142,7 +141,7 @@ function changed(came, went, set, changes) {
     else if (tag === 'link') watchFile(x);
     else if (tag === 'details') detailsCame(x);
     else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
-    else if (tag === 'style') { if (/@import/i.test(x.textContent)) { files.set(x, true); later(lookAtFiles); } else later(() => fire(x, 'load')); }
+    else if (tag === 'style') { if (/@import/i.test(x.textContent)) { files.set(x, true); soonFiles(); } else later(() => fire(x, 'load')); }
     else { const d = customs.get(tag); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
   }
   for (let i = 0; i < set.length; i += 4) {
@@ -207,33 +206,36 @@ class IntersectionObserver {
   get thresholds() { return this[OF].steps; }
   get delay() { return this[OF].late; }
   get trackVisibility() { return this[OF].sees; }
-  observe(at) { if (!isNode(at) || at.nodeType !== 1) refuse('this takes an element'); if (!this[IN].has(at)) this[IN].set(at, -1); lookers.add(this); soonFrame(); }
-  unobserve(at) { if (!isNode(at) || at.nodeType !== 1) refuse('this takes an element'); this[IN].delete(at); if (!this[IN].size) lookers.delete(this); }
-  disconnect() { this[IN].clear(); lookers.delete(this); }
+  observe(at) { if (!isNode(at) || at.nodeType !== 1) refuse('this takes an element'); if (!this[IN].has(at)) { this[IN].set(at, -1); this[OF].pack = null; } lookers.add(this); soonFrame(); }
+  unobserve(at) { if (!isNode(at) || at.nodeType !== 1) refuse('this takes an element'); this[IN].delete(at); this[OF].pack = null; if (!this[IN].size) lookers.delete(this); }
+  disconnect() { this[IN].clear(); this[OF].pack = null; lookers.delete(this); }
   takeRecords() { return this[OF].list.splice(0); }
   [NOW]() {
     const o = this[OF], { root, steps, margin, inner } = o, boxed = root?.nodeType === 1;
     let edge = null;
     // Not more often than was asked for.
     if (o.late) { const t = n.clock(); if (t < o.next) return; o.next = t + o.late; setTimeout(soonFrame, o.late); }
+    const bare = margin.every(m => !m[0]) && (boxed || inner.every(m => !m[0]));
     if (boxed) { edge = root.getBoundingClientRect(); if (getComputedStyle(root).overflow !== 'visible') edge = new DOMRect(edge.x + root.clientLeft, edge.y + root.clientTop, root.clientWidth, root.clientHeight); }
-    for (const [at, was] of this[IN]) {
-      if (at === root) continue;
-      const got = at.isConnected ? n.uncut(at, root, ...o.more) : null, b = got ? at.getBoundingClientRect() : new DOMRect();
+    // Blood says which of them stand otherwise than before: mostly none.
+    const pack = o.pack ??= [[...this[IN].keys()], [...this[IN].values()]], zero = [0, 0, 0, 0];
+    for (const i of n.sights(pack[0], pack[1], root, [...(o.more.length ? o.more : [...zero, ...zero]), +boxed, ...(edge ? [edge.x, edge.y, edge.width, edge.height] : zero), ...margin.map(m => m[0]), ...margin.map(m => +m[1]), ...steps])) {
+      const at = pack[0][i], was = pack[1][i];
+      const got = at.isConnected ? n.uncut(at, root, ...o.more) : null, wx = got?.[4], wy = got?.[5], [bx, by, bw, bh] = got ? got.slice(8) : [0, 0, 0, 0];
       let r = null, part = 0, meets = false, cut = null;
       if (got) {
-        const [vx, vy, vw, vh, wx, wy, ww, wh] = got, near = boxed || ww > 0;
-        if (near) { const e = edge ?? new DOMRect(wx, wy, ww, wh), by = ([v, pct], i) => pct ? v / 100 * (i % 2 ? e.width : e.height) : v, m = margin.map(by); if (!boxed) inner.map(by).forEach((v, i) => { m[i] += v; }); r = new DOMRect(e.x - m[3], e.y - m[0], e.width + m[1] + m[3], e.height + m[0] + m[2]); }
-        const x0 = r ? Math.max(vx, r.left) : vx, y0 = r ? Math.max(vy, r.top) : vy, x1 = r ? Math.min(vx + vw, r.right) : vx + vw, y1 = r ? Math.min(vy + vh, r.bottom) : vy + vh, area = b.width * b.height;
+        const [vx, vy, vw, vh, , , ww, wh] = got, near = boxed || ww > 0;
+        if (near) { const e = edge ? [edge.x, edge.y, edge.width, edge.height] : [wx, wy, ww, wh], far = ([v, pct], i) => pct ? v / 100 * (i % 2 ? e[2] : e[3]) : v; if (bare) r = e; else { const m = margin.map(far); if (!boxed) inner.map(far).forEach((v, i) => { m[i] += v; }); r = [e[0] - m[3], e[1] - m[0], e[2] + m[1] + m[3], e[3] + m[0] + m[2]]; } }
+        const x0 = r ? Math.max(vx, Math.min(r[0], r[0] + r[2])) : vx, y0 = r ? Math.max(vy, Math.min(r[1], r[1] + r[3])) : vy, x1 = r ? Math.min(vx + vw, Math.max(r[0], r[0] + r[2])) : vx + vw, y1 = r ? Math.min(vy + vh, Math.max(r[1], r[1] + r[3])) : vy + vh, area = bw * bh;
         meets = vw >= 0 && x1 >= x0 && y1 >= y0;
-        if (meets) { cut = new DOMRect(x0, y0, x1 - x0, y1 - y0); part = area ? Math.min(1, (x1 - x0) * (y1 - y0) / area) : 1; }
-      } else r = new DOMRect();
+        if (meets) { cut = [x0, y0, x1 - x0, y1 - y0]; part = area ? Math.min(1, (x1 - x0) * (y1 - y0) / area) : 1; }
+      } else r = [0, 0, 0, 0];
       let k = 0;
       if (meets) while (k < steps.length && steps[k] <= part) k++;
       if (k === was) continue;
-      this[IN].set(at, k);
+      this[IN].set(at, pack[1][i] = k);
       if (!o.list.length) later(() => { const list = o.list.splice(0); if (list.length) out(o.f, this, list, this); });
-      o.list.push(row(IntersectionObserverEntry, { target: at, isIntersecting: k > 0, isVisible: false, intersectionRatio: part, boundingClientRect: b, intersectionRect: cut ?? new DOMRect(), rootBounds: r && got && !edge ? new DOMRect(r.x - got[4], r.y - got[5], r.width, r.height) : r, time: n.clock() }));
+      o.list.push(row(IntersectionObserverEntry, { target: at, isIntersecting: k > 0, isVisible: false, intersectionRatio: part, boundingClientRect: new DOMRect(bx, by, bw, bh), intersectionRect: cut ? new DOMRect(...cut) : new DOMRect(), rootBounds: r && (got && !edge ? new DOMRect(r[0] - wx, r[1] - wy, r[2], r[3]) : new DOMRect(...r)), time: n.clock() }));
     }
   }
 }

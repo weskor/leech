@@ -146,6 +146,8 @@ const { ErrorEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEv
 // Moving a finger or a wheel over the whole page scrolls it at once, so nobody can keep that from happening without asking for it.
 const EAGER = new Set(['touchstart', 'touchmove', 'wheel', 'mousewheel']);
 const isPassive = (me, type, asked) => asked !== undefined ? !!asked : EAGER.has(type) && (me === G || me === document || (isNode(me) && (me === document.documentElement || me === document.body)));
+const hears = make(null);
+function toHear(type) { if (!hears[type]) { hears[type] = true; n.hear(type); } }
 class EventTarget {
   addEventListener(type, f, o) {
     if (arguments.length < 2) refuse('`addEventListener` takes a type and a function');
@@ -155,6 +157,7 @@ class EventTarget {
     if (f === null || f === undefined || (signal && signal.aborted)) return;
     const all = me[HEARS] || (me[HEARS] = make(null));
     type = String(type);
+    toHear(type);
     const list = all[type] || (all[type] = []);
     for (const x of list) if (x.f === f && x.capture === capture && !x.on) return;
     list.push({ f, capture, once, passive: isPassive(me, type, asked), on: false, gone: false });
@@ -237,6 +240,7 @@ function send(target, ev, act) {
 
 // The names some events had before they were agreed on.
 const OLDER = { animationend: 'webkitAnimationEnd', animationiteration: 'webkitAnimationIteration', animationstart: 'webkitAnimationStart', transitionend: 'webkitTransitionEnd' };
+const isHeard = type => n.heard(type) || (OLDER[type] !== undefined && n.heard(OLDER[type]));
 let hearing;
 define(G, 'event', { get() { return hearing; }, set(v) { define(G, 'event', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 function hearAt(at, target, related, ev, capture, phase) {
@@ -281,7 +285,7 @@ function handlers(proto, names) {
     function () { const me = this ?? G, list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type) || null; },
     function (f) {
       const me = this ?? G, all = me[HEARS] || (me[HEARS] = make(null)), list = all[type] || (all[type] = []);
-      if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null;
+      if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null; else toHear(type);
       // One that was set stands where the first stood, and covers what is written.
       const at = list.findIndex(x => x.on);
       if (at >= 0) { if (f) list[at].f = f; else { list[at].gone = true; all[type] = list.toSpliced(at, 1); } }
@@ -292,7 +296,7 @@ function handlers(proto, names) {
 
 const compiled = new Map();
 function writtenHandler(at, type) {
-  if (n.isBarred('allow-scripts')) return null;
+  if (!n.heard(type) || n.isBarred('allow-scripts')) return null;
   let from = at;
   if (at === G) { if (!ofWindow.has(type)) return null; from = document.body; if (!from) return null; }
   else if (!isNode(at) || at.nodeType !== 1 || (ofWindow.has(type) && at === document.body)) return null;

@@ -201,8 +201,11 @@ function watchFile(x) {
   x[WAIT] = undefined;
   if (tag === 'link' && !/\bstylesheet\b/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
   files.set(x, true);
-  later(lookAtFiles);
+  soonFiles();
 }
+// Many pictures at once need one look.
+let asksFiles = false;
+function soonFiles() { if (!asksFiles) { asksFiles = true; later(() => { asksFiles = false; lookAtFiles(); }); } }
 function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if (x.localName === 'iframe' && !x.isConnected) { files.delete(x); continue; } const s = own ? 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); x[WAIT] = s === 1 ? 'load' : 'error'; coming.delete(x); fire(x, x[WAIT]); } if (unstyled) unstyled(); atEnd(); }
 // A script waits for the sheets that stand before it, and one that runs at the end for all of them.
 let unstyled = null;

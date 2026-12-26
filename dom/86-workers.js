@@ -133,7 +133,7 @@ function wanted(what, key, ...how) {
 let asks = 0;
 function atOnce(...how) { return wanted('an `XMLHttpRequest` that is waited for', `${++asks} ${how[0]}`, 'fetch', ...how); }
 // Takes away what only a window has, and gives what only a worker has.
-// later: n G shown define tagged handlers make EventTarget navigator refuse bringScripts shutWorker sendUp
+// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp
 function workerMaker() {
   return h => {
   const gone = /^(HTML|SVG|CSS|MathML|XPath|XML(Doc|Ser)|on|inner|outer|screen|scroll|page|DOM(Impl|Par|Tok|StringM)|(Mouse|Pointer|Wheel|Drag|Keyboard|Input|Focus|Composition|Text|Touch|UI|PopState|HashChange|PageTransition|BeforeUnload|Submit|FormData|Toggle|Command|Storage|Transition|Animation|AnimationPlayback|MediaQueryList|Clipboard|Device\w+|ContentVis\w+|Navigat\w+|Track)Event$)/;

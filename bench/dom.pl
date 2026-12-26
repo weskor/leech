@@ -75,7 +75,7 @@ print "]\n\n/// What a function of a WebAssembly module is for scripts.\nconst D
 for (@calls) { my $ids = join ' | ', @{ $arm{$_} }; print "        $ids => { $_ },\n" }
 print "        _ => .Undef,\n    }\n}\n\n";
 my $src = '';
-my @late;
+my (@late, @wants);
 for my $file (sort glob 'dom/*.js') {
   open my $f, '<', $file or die $file;
   # Comments that have a line for themselves and the space before a line do nothing for a machine.
@@ -84,12 +84,31 @@ for my $file (sort glob 'dom/*.js') {
   while (<$f>) {
     if (m{^// later: (.+)$}) { $later = $1; next }
     if (defined $later && !defined $body && /^function (\w+)\(\) \{$/) { $src .= "function $1() { return new Later("; $body = ''; next }
-    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $body =~ s/([\\"])/\\$1/g; $body =~ s/\$/\$\$/g; $body =~ s/\n/\\n/g; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; undef $later; undef $body; next }
+    if (defined $body && /^\}$/) { my $names = join ', ', split / /, $later; $body =~ s/([\\"])/\\$1/g; $body =~ s/\$/\$\$/g; $body =~ s/\n/\\n/g; $src .= "'$names', n.latent(" . @late . "))($names); }\n"; push @late, $body; push @wants, $later; undef $later; undef $body; next }
     next if m{^\s*//} || /^\s*$/;
     s/^\s+//;
     if (defined $body) { $body .= $_ } else { $src .= $_ }
   }
   die "$file: what comes later has no end" if defined $later;
+}
+# A name of this scope that a later part uses without taking it is only found out when a page gets there, so look now.
+{
+  my %top;
+  while ($src =~ /^(?:const|let|function\*?|class) (\w+)/mg) { $top{$1} = 1 }
+  while ($src =~ /^const (.*?);?$/mg) { my $l = $1; 1 while $l =~ s/\([^()]*\)|\{[^{}]*\}|\[[^\[\]]*\]//g; $top{$1} = 1 while $l =~ /, (\w+) = /g }
+  for my $k (0..$#late) {
+    my $b = $late[$k]; $b =~ s/\\n/\n/g; $b =~ s/\\(.)/$1/g; $b =~ s/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/''/g; $b =~ s/(?<=[:=] )`[^`\$]*`/''/g; $b =~ s{(?<=[=(] )/(?:[^/\\\n]|\\.)+/}{''}g; $b =~ s{(?<=\()/(?:[^/\\\n]|\\.)+/}{''}g;
+    my %has = map { $_ => 1 } split / /, $wants[$k];
+    # What it declares itself anywhere, as a variable, a parameter or a part of one.
+    $has{$1} = 1 while $b =~ /(?:\b(?:const|let|var|function\*?|class) |[\[{(,] ?)(\w+)(?= ?(?:=|,|\)|\]|\}| of ))/g;
+    $has{$1} = 1 while $b =~ /, (\w+) = /g;
+    $has{$1} = 1 while $b =~ /\b(\w+)(?= => )/g;
+    $has{$1} = 1 while $b =~ /\b(?:function\*?|class|const|let|static|get|set|async) (\w+)/g;
+    $has{$1} = 1 while $b =~ /(?<![\w.])(\w+)(?=\((?:[^()]|\([^()]*\))*\) \{)/g;
+    my %miss; while ($b =~ /(?<![\w.\$#])(\w+)(?=\()/g) { $miss{$1} = 1 if $top{$1} && !$has{$1} }
+    while ($b =~ /(?<![\w.\$#|(])([A-Z]{3,})(?![\w:|)(])/g) { $miss{$1} = 1 if $top{$1} && !$has{$1} }
+    die "dom: what comes later (part $k) uses " . join(', ', sort keys %miss) . " without taking it\n" if %miss;
+  }
 }
 select($old);
 print $src if $script;

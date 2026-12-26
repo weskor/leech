@@ -8,7 +8,7 @@ class Document extends Node {
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(); }
   get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
   get documentURI() { return this.URL; }
-  get baseURI() { const b = this.querySelector('base[href]'); return (b && URL.parse(b.getAttribute('href'), n.near())?.href) || n.near(); }
+  get baseURI() { if (!n.based()) return n.near(); const b = n.find(this, 'base[href]')[0]; return (b && URL.parse(b.getAttribute('href'), n.near())?.href) || n.near(); }
   get compatMode() { return 'CSS1Compat'; }
   get characterSet() { return 'UTF-8'; }
   get charset() { return 'UTF-8'; }

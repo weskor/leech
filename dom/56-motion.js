@@ -10,7 +10,7 @@ for (const k of MOTIONS) define(G, k, { get() { return inMotion().classes[k]; },
 // All that moves on the page, or on one element and what is in it.
 function motionsOf(at, o) { n.settleMoves(); return motion ? motion.list(at, o) : []; }
 
-// later: n G define make refuse bad hidden tagged listed handlers fire later kinds kebab camel complain EventTarget DOMException Element CSS inUnits
+// later: n G define make refuse bad hidden tagged listed handlers fire isHeard later kinds kebab camel complain EventTarget DOMException Element CSS inUnits
 function makeMotion() {
   const S = hidden('moves'), KEY = {}, PSEUDO = ['', '::before', '::after', '::marker', '::backdrop'];
   let time = n.clock(), serial = 0, queue = [], starting = [];
@@ -482,7 +482,7 @@ function makeMotion() {
     if (!s.effect) return;
     const e = s.effect[S], c = s.css, at = nowOf(s), t = timingOf(s), line = lineOf(s), f = gone ? { phase: 'idle', long: lasts(t) } : computed(t, at, speed(s) < 0, edgeOf(s)), was = s.was, long = f.long;
     let now = f.phase; if (c.kind === 't' && s.wait && (was === 'idle' || was === 'before') && now === 'active' && at <= Math.max(0, t.delay)) now = 'before';
-    const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: line ? 0 : x / 1000, pseudoElement: PSEUDO[e.code], animation: s.me }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => fire(e.at, type, o, kinds[C])]); };
+    const from = Math.max(Math.min(-t.delay, long), 0), on = (type, x, when) => { const o = { bubbles: true, elapsedTime: line ? 0 : x / 1000, pseudoElement: PSEUDO[e.code], animation: s.me }, C = c.kind === 't' ? 'TransitionEvent' : 'AnimationEvent'; o[c.kind === 't' ? 'propertyName' : 'animationName'] = c.shown ?? c.name; queue.push([when, s, 2, () => { if (isHeard(type)) fire(e.at, type, o, kinds[C]); }]); };
     const place = x => s.start === null || s.rate === 0 || line ? time : s.start + x / s.rate, A = place(t.delay), Z = place(t.delay + long);
     if (c.kind === 't') {
       if (was === 'idle' && now !== 'idle') on('transitionrun', from, s.start ?? time);
