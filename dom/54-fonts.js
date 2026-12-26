@@ -75,7 +75,7 @@ function facesFor(font, text, wanted) {
 }
 const fontSet = make(FontFaceSet.prototype);
 fontSet[LISTS] = new Set(); fontSet[WAIT] = false; fontSet[STOP] = Promise.withResolvers(); fontSet[STOP].resolve(fontSet);
-class FontFaceSetLoadEvent extends Event { constructor(type, o = {}) { super(type, o); this[OF] = [...(o?.fontfaces ?? [])]; } get fontfaces() { return this[OF]; } }
+class FontFaceSetLoadEvent extends Event { constructor(type, o = {}) { super(type, o); this[OF].fontfaces = [...(o?.fontfaces ?? [])]; } get fontfaces() { return this[OF].fontfaces; } }
 
 // After files came, and when somebody asks: whether fonts are still on their way.
 function lookAtFonts() {

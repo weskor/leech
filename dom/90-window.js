@@ -45,8 +45,6 @@ class History {
   back() { this.go(-1); }
   forward() { this.go(1); }
 }
-S.cookies ??= new Map();
-function setCookie(s) { const [first, ...rest] = s.split(';').map(x => x.trim()), k = first.indexOf('='), name = k < 0 ? '' : first.slice(0, k).trim(), v = k < 0 ? first : first.slice(k + 1).trim(), o = Object.fromEntries(rest.map(x => { const i = x.indexOf('='); return [(i < 0 ? x : x.slice(0, i)).toLowerCase(), i < 0 ? '' : x.slice(i + 1)]; })); if ((o['max-age'] !== undefined && +o['max-age'] <= 0) || (o['max-age'] === undefined && o.expires && Date.parse(o.expires) <= Date.now())) S.cookies.delete(name); else S.cookies.set(name, v); }
 
 class Storage {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); }
@@ -76,19 +74,24 @@ function timer(f, ms, again, args) {
 }
 // Those before `first` are done with.
 function putTimer(t) { let k = timers.length; while (k > first && timers[k - 1].at > t.at) k--; if (k === timers.length) timers.push(t); else timers.splice(k, 0, t); }
-function setTimeout(f, ms, ...args) { return timer(f, ms, false, args); }
-function setInterval(f, ms, ...args) { return timer(f, ms, true, args); }
-function clearTimeout(id) { const k = timers.findIndex(t => t?.id === id); if (k >= first) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
+// A function that a script took from one window and calls on another belongs to that other one: many take a clean `setTimeout` from a frame they put in and out.
+S.calls ??= new WeakMap();
+const callsOf = w => w === undefined || w === null || w === G ? undefined : S.calls.get(w);
+function setTimeout(f, ms, ...args) { const w = callsOf(this); return w ? w.timer(f, ms, false, args) : timer(f, ms, false, args); }
+function setInterval(f, ms, ...args) { const w = callsOf(this); return w ? w.timer(f, ms, true, args) : timer(f, ms, true, args); }
+function clearTimeout(id) { const w = callsOf(this); if (w) w.untimed(id); else untimed(id); }
+function clearInterval(id) { const w = callsOf(this); if (w) w.untimed(id); else untimed(id); }
+function untimed(id) { const k = timers.findIndex(t => t?.id === id); if (k >= first) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
 let now = null;
 const later = f => { soon.push(f); };
-function requestAnimationFrame(f) { if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
-function cancelAnimationFrame(id) { frames = frames.filter(x => x.id !== id); }
+function requestAnimationFrame(f) { const w = callsOf(this); if (w) return w.requestAnimationFrame(f); if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
+function cancelAnimationFrame(id) { const w = callsOf(this); if (w) return w.cancelAnimationFrame(id); frames = frames.filter(x => x.id !== id); }
 class IdleDeadline {
   constructor(key, late) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = { late, end: n.clock() + 50 }; }
   get didTimeout() { return this[OF].late; }
   timeRemaining() { return this[OF].late ? 0 : Math.max(0, Math.min(this[OF].end, timers.length > first ? timers[first].at : Infinity, frames.length ? n.clock() + 16 : Infinity) - n.clock()); }
 }
-function requestIdleCallback(f, o) { if (typeof f !== 'function') refuse('`requestIdleCallback` takes a function'); const x = { id: ++serial, f, late: false }; idle.push(x); if (o?.timeout > 0) setTimeout(() => { if (!idle.includes(x)) return; cancelIdleCallback(x.id); x.late = true; out(f, G, new IdleDeadline(WAIT, true)); }, o.timeout); return x.id; }
+function requestIdleCallback(f, o) { const w = callsOf(this); if (w) return w.requestIdleCallback(f, o); if (typeof f !== 'function') refuse('`requestIdleCallback` takes a function'); const x = { id: ++serial, f, late: false }; idle.push(x); if (o?.timeout > 0) setTimeout(() => { if (!idle.includes(x)) return; cancelIdleCallback(x.id); x.late = true; out(f, G, new IdleDeadline(WAIT, true)); }, o.timeout); return x.id; }
 let idling = [];
 function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); for (const x of idling) if (x.id === id) x.gone = true; }
 let looks = false;
@@ -313,7 +316,7 @@ n.hang(shown);
 for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get: () => inSecret()[k], set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
 n.hang({
   clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
-  setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
+  setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
   alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() { nav?.stop(); }, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
@@ -326,6 +329,7 @@ n.hang({
   reportError(e) { complain(e); }, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(n.thisFrame(), list, n.callingFrame()); },
 }, true);
 G.scroll = G.scrollTo;
+S.calls.set(G, { timer, untimed, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, fetch, matchMedia });
 hangFrames();
 for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => n.scrollX()], ['scrollY', () => n.scrollY()], ['pageXOffset', () => n.scrollX()], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 G.visualViewport = Object.assign(new EventTarget(), { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, scale: 1, offsetLeft: 0, offsetTop: 0, get pageLeft() { return G.scrollX; }, get pageTop() { return G.scrollY; } });

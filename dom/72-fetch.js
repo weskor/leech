@@ -36,7 +36,7 @@ function bodyOf(b) {
   if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return [bytesOf(b).slice(), null];
   return [n.encode(usv(b)), 'text/plain;charset=UTF-8'];
 }
-function fetch(from) { return inFetch().get(...arguments); }
+function fetch(from) { const w = callsOf(this); return w ? w.fetch(...arguments) : inFetch().get(...arguments); }
 let fetches = null;
 const inFetch = () => fetches ??= makeFetch();
 lazily(inFetch, 'Headers Request Response');

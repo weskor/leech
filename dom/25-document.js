@@ -47,8 +47,8 @@ class Document extends Node {
   get pictureInPictureElement() { return null; }
   get designMode() { return this === document && n.design() ? 'on' : 'off'; }
   set designMode(v) { v = String(v).toLowerCase(); if (this === document && (v === 'on' || v === 'off')) { const was = n.design(); if (was !== (v === 'on')) n.design(!was); if (!was && v === 'on') selection.collapse(this, 0); } }
-  get cookie() { if (n.origin() === 'null') bad('a page without an origin has no cookies', 'SecurityError'); return [...S.cookies].map(([k, v]) => k ? `${k}=${v}` : v).join('; '); }
-  set cookie(s) { if (n.origin() === 'null') bad('a page without an origin has no cookies', 'SecurityError'); setCookie(String(s)); }
+  get cookie() { return cookieText(); }
+  set cookie(s) { setCookie(String(s)); }
   get fonts() { return fontSet; }
   get styleSheets() { return sheetsIn(this); }
   get adoptedStyleSheets() { return adoptedFor(this); }
