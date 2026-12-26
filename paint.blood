@@ -8,8 +8,10 @@ priv struct Painter {
     priv sc: svg.RasterScratch,
     /// Canvases to use again, all of them empty.
     priv spare: Vec<svg.Canvas>,
-    /// What waits for the boxes around to be done: canvases behind a layer, and what a clip puts back.
+    /// What waits for the boxes around to be done: canvases behind a layer, what clips put back, and what is under groups.
     priv under: Vec<svg.Canvas> = [],
+    priv fringes: Vec<Fringe> = [],
+    priv lifted: Vec<Lifted> = [],
     priv art: Art,
     /// Pictures unpacked before, by their number and size, while they are small enough to keep.
     priv kept: Vec<Unpacked>,
@@ -169,6 +171,7 @@ priv fn paint_group(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
         .Plain => paint_box(mut p, d, mut f, id, own),
         // Drawn on a canvas of its own first; the one before it waits in `under`.
         .Apart(a) => { paint_box(mut p, d, mut f, id, own); leave_whole(mut p, d, mut f, id, a) },
+        .Inside(a) => { paint_box(mut p, d, mut f, id, own); leave_inside(mut p, f, id, a) },
     }
 }
 
@@ -196,7 +199,7 @@ priv fn paint_wide(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool, on: 
         cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: new_art(w, h), kept: std.mem.take(mut p.kept), base: p.base, wait: std.mem.take(mut p.wait), solo: p.solo, level: p.level + 1,
         words: p.words, ground: std.mem.replace(mut p.ground, .None), marks: [], cut: Rect { x: p.cut.x + x, y: p.cut.y + y, ..p.cut }, tf: svg.tf_mul(svg.tf_translate(x, y), p.tf), w, h,
     }
-    match enter_whole(mut q, d, mut f, id) { .Apart(a) => { paint_box(mut q, d, mut f, id, own); leave_whole(mut q, d, mut f, id, a) }, _ => {} }
+    match enter_whole(mut q, d, mut f, id) { .Apart(a) => { paint_box(mut q, d, mut f, id, own); leave_whole(mut q, d, mut f, id, a) }, .Inside(a) => { paint_box(mut q, d, mut f, id, own); leave_inside(mut q, f, id, a) }, _ => {} }
     let Painter { cv: out, kept, marks, .. } = move q
     p.kept = move kept
     for m in marks { p.marks.push(Mark { frame: m.frame, x: m.x - x, y: m.y - y }) }
@@ -213,10 +216,17 @@ priv fn paint_wide(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool, on: 
 priv const DEEP_EFFECTS: str = "too many clips and effects inside each other: this one is left out"
 
 /// Every clip and layer around what is drawn keeps canvases as large as the page.
-priv fn too_many(p: Painter) -> bool { p.under.len() >= 16 && p.under.len() * p.w * p.h * 4 > 256_000_000 }
+priv fn too_many(p: Painter) -> bool {
+    if p.under.len() + p.fringes.len() + p.lifted.len() < 16 { return false }
+    let all: u64 = 0
+    for x in p.under { all += x.pixels.len() }
+    for x in p.fringes { all += Fringe.bulk(x) }
+    for x in p.lifted { all += Lifted.bulk(x) }
+    all > 256_000_000
+}
 
 @derive(Copy)
-priv enum Way { Nothing, Plain, Apart(Area) }
+priv enum Way { Nothing, Plain, Apart(Area), Inside(Area) }
 
 /// Whether something right in this stacking context is mixed with what is behind it, which then goes no further than the context.
 @inline(never)
@@ -280,11 +290,24 @@ priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
     if below is .Some(_) { a = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }; p.ground = .None }
     if no_area(a) { return .Nothing }
     if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return .Plain }
+    if below is .None && s.count_filters() == 0 && s.count_mask() == 0 && s.count_clip() == 0 && !is_cut(s) {
+        // Only its own piece of what is there has to be kept, and it is drawn where it will be.
+        p.lifted.push(lift(mut p.cv, a))
+        return .Inside(a)
+    }
     let layer: svg.Canvas = fresh(mut p)
     std.mem.swap(mut p.cv, mut layer)
     p.under.push(move layer)
     if move below is .Some(g) { paint_ground(mut p, d, mut f, g) }
     .Apart(a)
+}
+
+/// The same for one that was drawn in its place.
+@inline(never)
+priv fn leave_inside(mut p: Painter, f: Flow, id: u32, a: Area) {
+    let got: Option<Lifted> = try p.lifted.pop()
+    let .Some(old) = move got else { return }
+    slip_under(mut p.cv, old, a, byte_of(f.look(id).opacity), f.look(id).blend())
 }
 
 @inline(never)
@@ -2094,30 +2117,26 @@ priv fn paint_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let round: Corners = shrunk(corners(s, whole), [e.t, e.r, e.b, e.l])
     let seen: Rect = shared_part(p.cut, bounds(p.tf, one))
     let out: Rect = Rect { x: std.f64.round(seen.x), y: std.f64.round(seen.y), w: std.f64.round(seen.x + seen.w) - std.f64.round(seen.x), h: std.f64.round(seen.y + seen.h) - std.f64.round(seen.y) }
-    let canvas: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
-    if p.tf.b == 0.0 && p.tf.c == 0.0 && round.x == [0.0, 0.0, 0.0, 0.0] {
-        // Most of them are upright: then a piece of the canvas of that size does the clipping.
-        let a: Area = area_of(out.x, out.y, out.x + out.w, out.y + out.h, p.w, p.h)
-        if no_area(a) { return }
-        p.art.look(f, d)
-        // What lies outside can be blurred into it.
-        let more: u64 = if p.art.blurs { 128 } else { 0 }
-        let (w, h): (u64, u64) = (a.x1 - a.x0 + 2 * more, a.y1 - a.y0 + 2 * more)
-        let part: svg.Canvas = svg.Canvas { width: w, height: h, pixels: Vec.filled<u8>(w * h * 4, 0) }
-        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut part, x - a.x0 + more, y - a.y0 + more, px_at(p.cv, x, y)) } }
-        draw_svg(mut part, mut p.art, d, mut f, node, s, svg.tf_mul(svg.tf_translate(more.to_f64() - a.x0.to_f64(), more.to_f64() - a.y0.to_f64()), tf), one.w, one.h, [one.w, one.h], line)
-        take_marks(mut p, a.x0.to_f64() - more.to_f64(), a.y0.to_f64() - more.to_f64())
-        for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut p.cv, x, y, px_at(part, x - a.x0 + more, y - a.y0 + more)) } }
-        return
-    }
-    if too_many(p) { report(mut f, d, id, DEEP_EFFECTS); return }
+    // Most of them are upright: then a piece of the canvas of that size does the clipping. The others have a mask besides.
+    let bare: bool = p.tf.b == 0.0 && p.tf.c == 0.0 && round.x == [0.0, 0.0, 0.0, 0.0]
+    let a: Area = if bare { area_of(out.x, out.y, out.x + out.w, out.y + out.h, p.w, p.h) } else { area_of(seen.x - 1.0, seen.y - 1.0, seen.x + seen.w + 1.0, seen.y + seen.h + 1.0, p.w, p.h) }
+    if no_area(a) { return }
+    p.art.look(f, d)
+    // What lies outside can be blurred into it.
+    let more: u64 = if p.art.blurs { 128 } else { 0 }
+    let (w, h): (u64, u64) = (a.x1 - a.x0 + 2 * more, a.y1 - a.y0 + 2 * more)
+    let part: svg.Canvas = svg.Canvas { width: w, height: h, pixels: Vec.filled<u8>(w * h * 4, 0) }
+    copy_piece(mut part, more, more, p.cv, a)
+    draw_svg(mut part, mut p.art, d, mut f, node, s, svg.tf_mul(svg.tf_translate(more.to_f64() - a.x0.to_f64(), more.to_f64() - a.y0.to_f64()), tf), one.w, one.h, [one.w, one.h], line)
+    take_marks(mut p, a.x0.to_f64() - more.to_f64(), a.y0.to_f64() - more.to_f64())
+    if bare { copy_piece(mut p.cv, a.x0, a.y0, part, Area { x0: more, y0: more, x1: more + a.x1 - a.x0, y1: more + a.y1 - a.y0 }); return }
     let mask: svg.Canvas = mask_of(mut p, box_path(one, round))
-    let old: svg.Canvas = fresh(mut p)
-    copy_area(mut old, p.cv, canvas)
-    draw_svg(mut p.cv, mut p.art, d, mut f, node, s, tf, one.w, one.h, [one.w, one.h], line)
-    take_marks(mut p, 0.0, 0.0)
-    restore_outside(mut p.cv, old, mask, canvas)
-    hand_back(mut p, move old, canvas)
-    hand_back(mut p, move mask, canvas)
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let m: u32 = px_at(mask, x, y) >> 24
+        if m == 0 { continue }
+        let v: u32 = px_at(part, x - a.x0 + more, y - a.y0 + more)
+        px_put(mut p.cv, x, y, if m == 255 { v } else { dim(v, m) + dim(px_at(p.cv, x, y), 255 - m) })
+    } }
+    hand_back(mut p, move mask, reach_of(p, grown(one, 2.0)))
 }
 

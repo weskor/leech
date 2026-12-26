@@ -45,6 +45,13 @@ priv fn copy_area(mut to: svg.Canvas, from: svg.Canvas, a: Area) {
     for y in a.y0..a.y1 { to.pixels.copy_from_slice((y * to.width + a.x0) * 4, from.pixels, (y * from.width + a.x0) * 4, n) }
 }
 
+/// The same between canvases that start somewhere else: `a` is on `from`, and its corner comes at `x` and `y` of `to`.
+priv fn copy_piece(mut to: svg.Canvas, x: u64, y: u64, from: svg.Canvas, a: Area) {
+    if no_area(a) { return }
+    let n: u64 = (a.x1 - a.x0) * 4
+    for k in 0..a.y1 - a.y0 { to.pixels.copy_from_slice(((y + k) * to.width + x) * 4, from.pixels, ((a.y0 + k) * from.width + a.x0) * 4, n) }
+}
+
 /// The alpha of two pixels next to each other.
 priv const TWO_ALPHAS: u64 = 0xFF000000FF000000
 
@@ -64,19 +71,60 @@ priv fn keep_masked(mut c: svg.Canvas, mask: svg.Canvas, a: Area) {
     }
 }
 
-/// Puts `old` back wherever `mask` does not cover.
-priv fn restore_outside(mut c: svg.Canvas, old: svg.Canvas, mask: svg.Canvas, a: Area) {
+/// The pixels in an area that a clip leaves out in whole or in part, as they were before it: most clips cover nearly all of theirs.
+priv struct Fringe {
+    /// Row, first column, how many, and whether `cover` has something of these: 1 for some, 0 for all left out.
+    priv runs: Vec<[u32; 4]> = [],
+    priv was: Vec<u8> = [],
+    priv cover: Vec<u8> = [],
+}
+
+fn Fringe.bulk(me: Fringe) -> u64 { me.runs.len() * 16 + me.was.len() + me.cover.len() }
+
+@inline(never)
+priv fn fringe_of(c: svg.Canvas, mask: svg.Canvas, a: Area) -> Fringe {
+    let out: Fringe = Fringe {}
     for y in a.y0..a.y1 {
         let cover: view [u8] = mask.pixels[(y * mask.width + a.x0) * 4..(y * mask.width + a.x1) * 4]
-        let was: view [u8] = old.pixels[(y * old.width + a.x0) * 4..(y * old.width + a.x1) * 4]
-        let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4)
+        let was: view [u8] = c.pixels[(y * c.width + a.x0) * 4..(y * c.width + a.x1) * 4]
         let at: u64 = 0
         while at < cover.len {
-            if at + 8 <= cover.len && std.bytes.load_u64_le(cover, at) & TWO_ALPHAS == TWO_ALPHAS { at += 8; continue }
+            if at + 32 <= cover.len && std.bytes.load_u64_le(cover, at) & std.bytes.load_u64_le(cover, at + 8) & std.bytes.load_u64_le(cover, at + 16) & std.bytes.load_u64_le(cover, at + 24) & TWO_ALPHAS == TWO_ALPHAS { at += 32; continue }
             let m: u32 = std.bytes.load_u32_le(cover, at) >> 24
-            if m != 255 { let v: u32 = std.bytes.load_u32_le(was, at); std.bytes.store_u32_le_slice(mut row, at, if m == 0 { v } else { dim(std.bytes.load_u32_le(row, at), m) + dim(v, 255 - m) }) }
-            at += 4
+            if m == 255 { at += 4; continue }
+            let from: u64 = at
+            if m == 0 {
+                while at + 32 <= cover.len && (std.bytes.load_u64_le(cover, at) | std.bytes.load_u64_le(cover, at + 8) | std.bytes.load_u64_le(cover, at + 16) | std.bytes.load_u64_le(cover, at + 24)) & TWO_ALPHAS == 0 { at += 32 }
+                while at < cover.len && std.bytes.load_u32_le(cover, at) >> 24 == 0 { at += 4 }
+            } else {
+                while at < cover.len {
+                    let k: u32 = std.bytes.load_u32_le(cover, at) >> 24
+                    if k == 0 || k == 255 { break }
+                    out.cover.push(k.to_u8())
+                    at += 4
+                }
+            }
+            out.was.push_bytes(was[from..at])
+            out.runs.push([y.to_u32(), (a.x0 + from / 4).to_u32(), ((at - from) / 4).to_u32(), if m == 0 { 0 } else { 1 }])
         }
+    }
+    out
+}
+
+/// Puts back what a clip left out.
+@inline(never)
+priv fn put_back(mut c: svg.Canvas, had: Fringe) {
+    let (at, part): (u64, u64) = (0, 0)
+    for r in had.runs {
+        let (y, x, n): (u64, u64, u64) = (r[0].to_u64(), r[1].to_u64(), r[2].to_u64())
+        let from: u64 = (y * c.width + x) * 4
+        if r[3] == 0 { c.pixels.copy_from_slice(from, had.was, at, n * 4) }
+        else {
+            let row = c.pixels.slice_mut(from, from + n * 4)
+            for k in 0..n { let m: u32 = had.cover[part + k].to_u32(); std.bytes.store_u32_le_slice(mut row, k * 4, dim(std.bytes.load_u32_le(row, k * 4), m) + dim(std.bytes.load_u32_le(had.was, at + k * 4), 255 - m)) }
+            part += n
+        }
+        at += n * 4
     }
 }
 
@@ -97,6 +145,17 @@ priv struct Ramp {
 
 priv const STEPS: u64 = 256
 
+/// The direction of an angle in degrees, 0 being up. Those of half a quarter are exact: arrows are often made of gradients whose edge runs right through the middle of pixels.
+priv fn heading(angle: f64) -> (f64, f64) {
+    let turn: f64 = angle * std.f64.PI / 180.0
+    let part: f64 = std.f64.rem_euclid(angle, 360.0) / 45.0
+    if part != std.f64.floor(part) { return (std.f64.sin(turn), -std.f64.cos(turn)) }
+    let k: u64 = part.to_u64() % 8
+    let both: [f64; 8] = [0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, -1.0]
+    let half: f64 = if k % 2 == 1 { std.f64.sqrt(0.5) } else { 1.0 }
+    (both[k] * half, -both[(k + 2) % 8] * half)
+}
+
 /// `x`, `y`, `w`, `h` is the box the gradient fills; outside it the picture repeats.
 priv fn ramp_for(g: Gradient, x: f64, y: f64, w: f64, h: f64) -> Ramp {
     let cx: f64 = x + w / 2.0
@@ -105,9 +164,9 @@ priv fn ramp_for(g: Gradient, x: f64, y: f64, w: f64, h: f64) -> Ramp {
     let dy: f64 = 0.0
     let long: f64 = 1.0
     if g.kind == "linear" {
-        let turn: f64 = g.angle * std.f64.PI / 180.0
-        dx = std.f64.sin(turn)
-        dy = -std.f64.cos(turn)
+        let to: (f64, f64) = heading(g.angle)
+        dx = to.0
+        dy = to.1
         if g.corner[0] != 0.0 || g.corner[1] != 0.0 {
             // Towards a corner, the middle line runs through the two other corners.
             dx = if g.corner[1] == 0.0 { g.corner[0] } else { g.corner[0] * h }
@@ -180,7 +239,7 @@ priv fn ramp_for(g: Gradient, x: f64, y: f64, w: f64, h: f64) -> Ramp {
 
 /// The colour at a place in the box. `near` is the pair of stops that the last one was between, as the next is mostly there too.
 priv fn Ramp.color(r: Ramp, kind: u8, x: f64, y: f64, mut near: u64) -> u32 {
-    let t: f64 = if kind == 0 { (x - r.cx) * r.dx + (y - r.cy) * r.dy + 0.5 } else if kind == 1 { std.f64.hypot((x - r.cx) * r.dx, (y - r.cy) * r.dy) } else { std.f64.rem_euclid(std.f64.atan2(x - r.cx, r.cy - y) / std.f64.TAU - r.dx, 1.0) }
+    let t: f64 = if kind == 0 { (x - r.cx) * r.dx + (y - r.cy) * r.dy + 0.5 } else if kind == 1 { { let (p, q): (f64, f64) = ((x - r.cx) * r.dx, (y - r.cy) * r.dy); std.f64.sqrt(p * p + q * q) } } else { std.f64.rem_euclid(std.f64.atan2(x - r.cx, r.cy - y) / std.f64.TAU - r.dx, 1.0) }
     let n: u64 = r.at.len()
     if n < 2 { return 0 }
     let from: f64 = r.at[0]
@@ -443,15 +502,76 @@ priv fn mixed(mode: str, b: f64, s: f64) -> f64 {
 /// Puts a layer on the canvas, with an opacity and a blend mode.
 priv fn merge(mut c: svg.Canvas, top: svg.Canvas, a: Area, opacity: f64, mode: str) {
     let by: u32 = byte_of(opacity)
-    let plain: bool = !is_blend(mode)
+    if no_area(a) { return }
+    if !is_blend(mode) { pour_over(mut c, top, a, by); return }
     for y in a.y0..a.y1 { for x in a.x0..a.x1 {
         let p: u32 = px_at(top, x, y)
         if p == 0 { continue }
-        p = dim(p, by)
-        let under: u32 = px_at(c, x, y)
-        if plain { px_put(mut c, x, y, over(under, p)); continue }
-        px_put(mut c, x, y, blended_px(under, p, mode))
+        px_put(mut c, x, y, blended_px(px_at(c, x, y), dim(p, by), mode))
     } }
+}
+
+/// Puts one canvas over another. Much of most layers is empty.
+@inline(never)
+priv fn pour_over(mut c: svg.Canvas, top: svg.Canvas, a: Area, by: u32) {
+    for y in a.y0..a.y1 {
+        let from: view [u8] = top.pixels[(y * top.width + a.x0) * 4..(y * top.width + a.x1) * 4]
+        let row = c.pixels.slice_mut((y * c.width + a.x0) * 4, (y * c.width + a.x1) * 4)
+        let at: u64 = 0
+        while at < from.len {
+            if at + 32 <= from.len && (std.bytes.load_u64_le(from, at) | std.bytes.load_u64_le(from, at + 8) | std.bytes.load_u64_le(from, at + 16) | std.bytes.load_u64_le(from, at + 24)) == 0 { at += 32; continue }
+            let p: u32 = dim(std.bytes.load_u32_le(from, at), by)
+            if p != 0 { std.bytes.store_u32_le_slice(mut row, at, over(std.bytes.load_u32_le(row, at), p)) }
+            at += 4
+        }
+    }
+}
+
+/// What was in an area before something else was drawn there. Rows of one colour, as most of a page has, are only that colour.
+priv struct Lifted {
+    /// Per row its colour, or where it starts in `pixels`, and which of the two.
+    priv rows: Vec<(u64, bool)> = [],
+    priv pixels: Vec<u8> = [],
+}
+
+fn Lifted.bulk(me: Lifted) -> u64 { me.rows.len() * 16 + me.pixels.len() }
+
+/// Takes an area off a canvas, which is empty there afterwards.
+@inline(never)
+priv fn lift(mut c: svg.Canvas, a: Area) -> Lifted {
+    let out: Lifted = Lifted {}
+    for y in a.y0..a.y1 {
+        let row: view [u8] = c.pixels[(y * c.width + a.x0) * 4..(y * c.width + a.x1) * 4]
+        let first: u32 = std.bytes.load_u32_le(row, 0)
+        let two: u64 = first.to_u64() | (first.to_u64() << 32)
+        let at: u64 = 0
+        while at + 32 <= row.len && ((std.bytes.load_u64_le(row, at) ^ two) | (std.bytes.load_u64_le(row, at + 8) ^ two) | (std.bytes.load_u64_le(row, at + 16) ^ two) | (std.bytes.load_u64_le(row, at + 24) ^ two)) == 0 { at += 32 }
+        while at < row.len && std.bytes.load_u32_le(row, at) == first { at += 4 }
+        if at == row.len { out.rows.push((first.to_u64(), true)); continue }
+        out.rows.push((out.pixels.len(), false))
+        out.pixels.push_bytes(row)
+    }
+    wipe(mut c, a)
+    out
+}
+
+/// Puts that under what was drawn there since.
+@inline(never)
+priv fn slip_under(mut c: svg.Canvas, had: Lifted, a: Area, by: u32, mode: str) {
+    let plain: bool = !is_blend(mode)
+    let n: u64 = (a.x1 - a.x0) * 4
+    for y in 0..had.rows.len() {
+        let (v, flat): (u64, bool) = had.rows[y]
+        let was: view [u8] = if flat { had.pixels[0..0] } else { had.pixels[v..v + n] }
+        let start: u64 = ((a.y0 + y) * c.width + a.x0) * 4
+        let row = c.pixels.slice_mut(start, start + n)
+        for x in 0..n / 4 {
+            let p: u32 = std.bytes.load_u32_le(row, x * 4)
+            let under: u32 = if flat { v.to_u32() } else { std.bytes.load_u32_le(was, x * 4) }
+            let now: u32 = if p == 0 { under } else if plain { over(under, dim(p, by)) } else { blended_px(under, dim(p, by), mode) }
+            if now != p { std.bytes.store_u32_le_slice(mut row, x * 4, now) }
+        }
+    }
 }
 
 /// One pixel over another by a blend mode.

@@ -346,7 +346,8 @@ text { display: block; white-space: nowrap; text-indent: 0 } svg a:any-link { co
 
 /// Custom properties set on one element, on top of those of the element at `up`.
 /// `names` are those of the element as a container.
-struct Scope { priv up: u32, priv own: Map<str, Option<str>>, priv names: str = "" }
+/// `early` once it is known that no value in it waits for the font or the colour of an element.
+struct Scope { priv up: u32, priv own: Map<str, Option<str>>, priv names: str = "", priv early: bool = false }
 
 /// Where an element stands among its siblings.
 @derive(Copy)
@@ -763,7 +764,7 @@ priv fn Cascade.text_at(mut me: Cascade, t: TextStyle) -> u32 {
 
 @inline(never)
 priv fn Cascade.keep_twin(mut me: Cascade, key: u64, n: Node, extra: str, pseudo: str, hits: Vec<Hit>, room: [f64; 3], base: Style, out: Style) {
-    if me.twins.len() >= MOST_TWINS || (out.motions.len() > 0 && !me.sheet.moving) || out.display == "-webkit-box" { return }
+    if me.twins.len() >= MOST_TWINS || (out.motions.len() > 0 && !me.sheet.moving && out.motions[0].moves_some()) || out.display == "-webkit-box" { return }
     for h in hits { if me.ready.lonely[h.rule.to_u64()] { return } }
     // Reports have the line of the element in them, and what stands on one element only is not worth a place.
     if extra != "" && (me.odd_one || me.heard.len() > 0 || me.once.insert(key)) { return }
@@ -1795,7 +1796,7 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
         hits.sort_by { (a: Hit, b: Hit) -> Ordering => { let x: u64 = hit_key(a, strong, author); let y: u64 = hit_key(b, strong, author); if x == y { if a.far == b.far { a.rule.cmp(b.rule) } else { b.far.cmp(a.far) } } else { x.cmp(y) } } }
         for h in hits {
             let list: [Decl] = decls_of(me.sheet, own, hints, h.rule)
-            for k in 0..list.len { if list[k].important == strong { order.push((h.rule, k.to_u32(), list[k].name.starts_with("--"))) } }
+            for k in 0..list.len { if list[k].important == strong { order.push((h.rule, k.to_u32(), is_custom(list[k].name))) } }
         }
     }
     if me.watched {
@@ -1871,7 +1872,7 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
         if pseudo == "first-line" && !for_first_line(name) { bad.push((dec.line, "`${dec.name}` does nothing in `::first-line`")); continue }
         match me.take(mut out, base, c, dec, name, n, rule, hits, mut tried) {
             .Fine => {
-                if (name.starts_with("border") || name.starts_with("background")) && rule.to_u64() >= me.author && dec.value != "revert" { out.dressed = true }
+                if rule.to_u64() >= me.author && name.byte(0) == 'b' && (name.starts_with("border") || name.starts_with("background")) && dec.value != "revert" { out.dressed = true }
                 if name == "all" && dec.value == "revert" && rule.to_u64() >= me.author { out.dressed = false }
                 if name == "all" { me.won.clear() }
                 // Names from a shadow are not seen on the page.
@@ -1915,6 +1916,9 @@ priv fn Cascade.style_anew(mut me: Cascade, d: Dom, node: u32, pseudo: str, base
     if alike && !own_line && !out.placed { me.keep_twin(key, n, extra, pseudo, as_found, room, whole, out) }
     .Some(move out)
 }
+
+/// Whether a name is that of a custom property.
+priv fn is_custom(name: str) -> bool { let b: [u8] = name; b.len > 1 && b[0] == '-' && b[1] == '-' }
 
 /// What a rule for a first line can change.
 priv fn for_first_line(name: str) -> bool {
@@ -2455,6 +2459,7 @@ priv fn Cascade.scope_kept(mut me: Cascade, up: u32, move own: Map<str, Option<s
 
 /// Custom properties with a type that go by the font or the colour of the element, once those are known: what is in it takes over what they came to.
 priv fn Cascade.settle_typed(mut me: Cascade, scope: u32, up: u32, c: Around) -> u32 {
+    if me.scopes[scope.to_u64()].early { return scope }
     let late: Vec<(str, Option<str>)> = []
     for name in me.scopes[scope.to_u64()].own.keys() {
         let .Some(reg) = me.sheet.props.get_view_str(name) else { continue }
@@ -2466,7 +2471,7 @@ priv fn Cascade.settle_typed(mut me: Cascade, scope: u32, up: u32, c: Around) ->
             late.push((name.clone(), move got))
         }
     }
-    if late.len() == 0 { return scope }
+    if late.len() == 0 { me.scopes[scope.to_u64()].early = true; return scope }
     let own: Map<str, Option<str>> = me.scopes[scope.to_u64()].own.clone()
     for (name, v) in late { own.insert(name.clone(), v.clone()) }
     me.scope_kept(up, move own)
@@ -2580,6 +2585,9 @@ priv fn next_if(s: str, from: u64) -> u64 {
     s.len()
 }
 
+/// Whether there is a bracket in it.
+priv fn has_call(s: str) -> bool { let b: [u8] = s; for k in 0..b.len { if b[k] == '(' { return true } }; false }
+
 priv fn has_if(s: str) -> bool { s.contains("f(") && next_if(s, 0) < s.len() }
 
 /// A value with its `if()` and `var()` filled in, for a window of size `seen`.
@@ -2677,7 +2685,9 @@ priv enum Took { Fine, Value(str), Name }
 priv fn apply(mut out: Style, parent: Style, c: Around, dec: Decl, name: str, scopes: Vec<Scope>, sheet: Sheet, n: Node, mut tried: Map<str, bool>) -> Took {
     let value: str = dec.value.clone()
     let filled: bool = false
-    if value.contains("var(") || has_if(value) {
+    // Nearly all values are short words and lengths, in which there is nothing to fill in.
+    let calls: bool = has_call(value)
+    if calls && (value.contains("var(") || has_if(value)) {
         filled = true
         let scope: u32 = out.scope
         let own: bool = scope != parent.scope
@@ -2685,7 +2695,7 @@ priv fn apply(mut out: Style, parent: Style, c: Around, dec: Decl, name: str, sc
         value = filled_in(value, [c.vw, c.vh]) { (n: str) -> Option<str> => var_at(scopes, sheet, scope, own, n) } ?? "unset"
         if value == "" { value = "unset" } else { value = parted(value) }
     }
-    if value.contains("attr(") { filled = true; value = replace_attrs(value, n, 0) ?? "unset" }
+    if calls && value.contains("attr(") { filled = true; value = replace_attrs(value, n, 0) ?? "unset" }
     if asks_room(value) { out.sized = true }
     if c.nth > 0.0 && value.contains("sibling-") { out.placed = true }
     let word: str = if value.len() <= 12 { lower(value) } else { "" }
