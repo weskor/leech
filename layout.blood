@@ -1961,6 +1961,7 @@ priv fn spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         let floor_ceil: (f64, f64) = span_limits(d, mut f, id)
         let own: Option<(f64, f64)> = own_spans(d, mut f, id)
         settle_spans(mut f, id, floor_ceil, own ?? inner_spans(d, mut f, id), own is .None)
+        if f.look(id).min_width() == .FitContent { let most: f64 = content_limit(d, mut f, id, .MaxContent, .None, base_high(f, id)); f.frames[i].max_w = std.f64.max(f.frames[i].max_w, most) }
     }
     (f.frames[i].min_w, f.frames[i].max_w)
 }
@@ -1969,7 +1970,8 @@ priv fn spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
 priv fn span_limits(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let high: Option<f64> = base_high(f, id)
     let (floor, ceil) = limits_of(d, mut f, id, 0.0, high)
-    if f.look(id).min_width() == .FitContent { floor = std.f64.max(floor, content_limit(d, mut f, id, .FitContent, .None, base_high(f, id))) }
+    // In no room that is as narrow as it gets; `settle_spans` has it wider where there is all room.
+    if f.look(id).min_width() == .FitContent { floor = std.f64.max(floor, content_limit(d, mut f, id, .MinContent, .None, base_high(f, id))) }
     if f.look(id).max_width() == .FitContent { ceil = HUGE }
     // Percentages have nothing to refer to yet.
     if asks_part(f.look(id).width) && has_shape(f, id) { let (_, a, b) = shaped_width(f, id, 0.0, high); ceil = std.f64.min(ceil, b); floor = std.f64.max(floor, std.f64.min(a, ceil)) }
@@ -2839,6 +2841,7 @@ priv fn leans_on_height(mut f: Flow, id: u32) -> bool {
 /// Blocks below each other. `top` and `bottom` say whether margins may leave on that side.
 priv fn lay_blocks(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>, top: bool, bottom: bool) -> Flowed {
     let g: Vec<Stack> = stack_begin(f, e, cw, ch, top, bottom)
+    if f.frames[id.to_u64()].node != NO_NODE { g[0].trim = f.look(id).margin_trim() }
     let cut: f64 = -1.0
     for n in 0..f.frames[id.to_u64()].kids.len() {
         let k: u32 = f.frames[id.to_u64()].kids[n]
@@ -2860,6 +2863,8 @@ priv struct Stack {
     priv y: f64 = 0.0, priv gap: Meet = Meet {}, priv start: bool = true, priv out: Flowed = Flowed {},
     /// Whether the margins that wait are those of an empty block that was moved below floats.
     priv held: bool = false,
+    /// Its `margin-trim`: margins that meet the edge at the start (1) or the end (2) are left out.
+    priv trim: u8 = 0,
 }
 
 /// A list of one, to keep it on the heap: blocks go as deep as the page.
@@ -2867,12 +2872,12 @@ priv struct Stack {
 priv fn stack_begin(f: Flow, e: Edges, cw: f64, ch: Option<f64>, top: bool, bottom: bool) -> Vec<Stack> { [Stack { e, cw, ch, top, bottom, at: f.at }] }
 
 @inline(never)
-priv fn stack_one(d: Dom, mut f: Flow, id: u32, k: u32, mut g: Stack) { let ask: ToLay = stack_ask(d, mut f, id, k, g); stack_put(mut f, k, mut g, lay(d, mut f, k, ask.w, ask.h, ask.room)) }
+priv fn stack_one(d: Dom, mut f: Flow, id: u32, k: u32, mut g: Stack) { let ask: ToLay = stack_ask(d, mut f, id, k, g); let told: Flowed = lay(d, mut f, k, ask.w, ask.h, ask.room); stack_put(mut f, k, mut g, mut told) }
 
 @inline(never)
-priv fn stack_beside(d: Dom, mut f: Flow, id: u32, k: u32, mut g: Stack) { stack_near(mut f, k, mut g, lay_near(d, mut f, k, beside_of(id, g))) }
+priv fn stack_beside(d: Dom, mut f: Flow, id: u32, k: u32, mut g: Stack) { let n: Near = lay_near(d, mut f, k, beside_of(id, g)); stack_near(mut f, k, mut g, mut n) }
 
-priv fn beside_of(id: u32, g: Stack) -> Beside { Beside { id, e: g.e, cw: g.cw, ch: g.ch, y: g.y, gap: g.gap, first: g.start && g.top, at: g.at } }
+priv fn beside_of(id: u32, g: Stack) -> Beside { Beside { id, e: g.e, cw: g.cw, ch: g.ch, y: g.y, gap: g.gap, first: g.start && (g.top || (g.trim & 1) != 0), at: g.at } }
 
 @inline(never)
 priv fn stack_float(d: Dom, mut f: Flow, id: u32, k: u32, g: Stack) {
@@ -2913,8 +2918,9 @@ priv fn start_beside(mut f: Flow, id: u32, at: [f64; 2], y: f64, e: Edges, cw: f
 }
 
 @inline(never)
-priv fn stack_near(mut f: Flow, k: u32, mut g: Stack, n: Near) {
+priv fn stack_near(mut f: Flow, k: u32, mut g: Stack, mut n: Near) {
     let i: u64 = k.to_u64()
+    if g.start && (g.trim & 1) != 0 { n.told.top = Meet {}; if n.told.through && !n.cleared { n.told.bottom = Meet {} } }
     let first: bool = g.start && g.top
     f.frames[i].x = g.e.l + n.x
     f.frames[i].y = g.e.t + n.y
@@ -2976,13 +2982,18 @@ priv fn stack_ask(d: Dom, mut f: Flow, id: u32, k: u32, g: Stack) -> ToLay {
     let (left, right) = auto_sides(f, id, k)
     let free: f64 = std.f64.max(0.0, open - w)
     // A `<center>` also puts the blocks in it in the middle.
-    if !left && !right && free > 0.0 && f.look(id).text.align == "-webkit-center" { how = "center" }
+    if !left && !right && free > 0.0 { taken_along(f, id, mut how) }
     f.frames[i].x = g.e.l + (if left && right { free / 2.0 } else if left { free } else if right { m.ml } else { m.ml + share_at(how) * safely(f, id, k, false, open - w) })
     let (kh, room) = told_height(d, mut f, k, w, cw, ch)
     if f.look(k).fills[3] || f.look(k).fills[4] || f.look(k).fills[5] { fill_down(mut kh, mut room, f, id, k, g.e, m) }
     // A block that only holds lines is not there for percentages.
     if f.frames[i].node == NO_NODE && f.frames[i].what == .Block { room.base = ch }
     ToLay { id: k, w, h: kh, room }
+}
+
+/// `align` on `<div>` and the like also moves the blocks in it.
+priv fn taken_along(f: Flow, id: u32, mut how: str) {
+    match f.look(id).text.align { "-webkit-center" => { how = "center" }, "-webkit-right" => { how = if starts_right(f, id) { "start" } else { "end" } }, "-webkit-left" => { how = if starts_right(f, id) { "end" } else { "start" } }, _ => {} }
 }
 
 /// For a block with `stretch` for a height: margins that may leave the box around it take no room from it.
@@ -3006,9 +3017,10 @@ priv fn stack_width(d: Dom, mut f: Flow, k: u32, cw: f64, ch: Option<f64>, open:
 }
 
 @inline(never)
-priv fn stack_put(mut f: Flow, k: u32, mut g: Stack, told: Flowed) {
+priv fn stack_put(mut f: Flow, k: u32, mut g: Stack, mut told: Flowed) {
     let i: u64 = k.to_u64()
     let first: bool = g.start && g.top
+    if g.start && (g.trim & 1) != 0 { told.top = Meet {}; if told.through { told.bottom = Meet {} } }
     g.gap = g.gap.with(told.top)
     // An empty block stands where it would with something in it: above its own bottom margin.
     if told.through { f.frames[i].y = g.e.t + g.y + (if first { 0.0 } else { g.gap.value() }); g.gap = g.gap.with(told.bottom); return }
@@ -3020,6 +3032,7 @@ priv fn stack_put(mut f: Flow, k: u32, mut g: Stack, told: Flowed) {
 
 @inline(never)
 priv fn stack_end(mut g: Stack) {
+    if (g.trim & 2) != 0 { g.gap = Meet {}; if g.start { g.out.top = g.gap } }
     if g.start && g.top { g.out.top = g.gap; if g.bottom { g.out.bottom = g.gap }; g.out.through = g.bottom } else if g.bottom && !g.held { g.out.bottom = g.gap } else { g.y += g.gap.value() }
     g.out.h = std.f64.max(0.0, g.y)
 }
@@ -3497,7 +3510,7 @@ priv fn lay_beside(d: Dom, mut f: Flow, k: u32, cw: f64, ch: Option<f64>) {
 /// Where a line with nothing in it starts, as a part of its width counted from the side the text starts on.
 priv fn empty_start(f: Flow, id: u32) -> f64 {
     let rtl: bool = starts_right(f, id)
-    match f.look(id).text.align { "center" | "-webkit-center" => 0.5, "end" => 1.0, "right" => if rtl { 0.0 } else { 1.0 }, "left" => if rtl { 1.0 } else { 0.0 }, _ => 0.0 }
+    match f.look(id).text.align { "center" | "-webkit-center" => 0.5, "end" => 1.0, "right" | "-webkit-right" => if rtl { 0.0 } else { 1.0 }, "left" | "-webkit-left" => if rtl { 1.0 } else { 0.0 }, _ => 0.0 }
 }
 
 /// Whether a float comes after the first word, or after the first line.
@@ -3617,7 +3630,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let left: f64 = free - tail
         let align: str = if ends_it && f.look(id).text.align_last() != "auto" { f.look(id).text.align_last().to_owned() } else if ends_it && align == "justify" { "start" } else { align.clone() }
         // How far the line is from where it would start.
-        let shift: f64 = if left <= 0.0 { 0.0 } else { match align { "right" => if rtl { 0.0 } else { left }, "left" => if rtl { left } else { 0.0 }, "end" => left, "center" | "-webkit-center" => left / 2.0, _ => 0.0 } }
+        let shift: f64 = if left <= 0.0 { 0.0 } else { match align { "right" | "-webkit-right" => if rtl { 0.0 } else { left }, "left" | "-webkit-left" => if rtl { left } else { 0.0 }, "end" => left, "center" | "-webkit-center" => left / 2.0, _ => 0.0 } }
         let filling: Filling = if align == "justify" && free > 0.0 { filling_of(cells, from, end, free) } else { Filling {} }
         let lifts: Vec<(u32, f64)> = []
         let (up, down) = line_ends(f, id, cells, from, to, cw, mut lifts)

@@ -235,9 +235,13 @@ let standing = null;
 // One that a script put on the page.
 // Those it wrote run right away, but for files and what comes after them: they go before all else that is still to be read.
 let ahead = [];
+// Those that run once the page was read, while it still is. One that a script writes with `defer` goes among them, by its place.
+let atLast = null;
+const isLast = x => { const k = kindOf(x); return !x.hasAttribute('async') && (k === 'module' || k === 'classic' && x.hasAttribute('src') && x.hasAttribute('defer')); };
+function runLast(x) { const k = atLast.findIndex(y => x.compareDocumentPosition(y) & 4); atLast.splice(k < 0 ? atLast.length : k, 0, x); }
 const isLate = x => x.hasAttribute('src') && !x.hasAttribute('async') && !x.hasAttribute('defer') && kindOf(x) === 'classic';
 function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; whenStyled(x, () => start(x, () => { ahead = [...ahead, ...rest]; runAhead(next); })); }
-function runWritten(x) { if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, loaded ? null : () => later(atEnd)); }
+function runWritten(x) { if (writes && opened === null && atLast && isLast(x)) { if (!n.ran(x)) runLast(x); return; } if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, loaded ? null : () => later(atEnd)); }
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
@@ -304,7 +308,7 @@ function begin(still) {
   seeShades(document, true);
   // A page in a frame that had nothing to run was there before anyone looked into it.
   if (still) { loaded = true; state = 'complete'; return; }
-  const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = [], quick = [];
+  const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = atLast = [], quick = [];
   standing = new Set(list);
   for (const x of n.find(document, 'img, link')) watchFile(x);
   for (const x of list) { const k = kindOf(x), far = x.hasAttribute('src'); if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { if (first.length) behindOf.set(x, first[first.length - 1]); quick.push(x); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
@@ -331,7 +335,7 @@ function begin(still) {
       here = false;
     }
   };
-  run(first, () => { setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
+  run(first, () => { atLast = null; setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──
@@ -390,8 +394,9 @@ const shown = {
   WebKitMutationObserver: MutationObserver, Performance, Navigator, PluginArray, MimeTypeArray, Screen, ScreenOrientation, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
+n.openly(shown);
 n.hang(shown);
-for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get: () => inSecret()[k], set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
+for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get() { const C = inSecret()[k]; n.openly({ C }); return C; }, set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
 n.hang({
   clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,

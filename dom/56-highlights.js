@@ -3,7 +3,7 @@
 // Classes that few pages use hang on the window as something that makes all of them at the first look: `load` answers with an object that has them by name.
 function lazily(load, names) {
   names = names.split(' ');
-  const put = (k, v) => define(G, k, { value: v, writable: true, configurable: true }), take = k => { const all = load(); for (const x of names) if (!waits.has(x)) continue; else { waits.delete(x); put(x, all[x]); } return all[k]; }, waits = new Set(names);
+  const put = (k, v) => define(G, k, { value: v, writable: true, configurable: true }), take = k => { const all = load(); n.openly(Object.fromEntries(names.map(x => [x, all[x]]))); for (const x of names) if (!waits.has(x)) continue; else { waits.delete(x); put(x, all[x]); } return all[k]; }, waits = new Set(names);
   for (const k of names) n.pair(G, k, () => take(k), v => { waits.delete(k); put(k, v); }, true);
 }
 let glows = null;

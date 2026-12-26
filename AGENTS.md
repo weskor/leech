@@ -22,7 +22,7 @@ pages run their scripts with `App` (`live.blood`), from C and WebAssembly too. W
   with its source line. This is the main thing Blitz gets wrong.
 - **Answers, not only pixels.** JSON with boxes, computed styles, which rule won and the source line
   of every element; a check for overflow, clipped text and low contrast; stable element references.
-- **Modern only.** Standards mode, today's CSS as Tailwind 4 writes it. No quirks, no legacy layout.
+- **Modern only.** Standards mode, today's CSS as Tailwind 4 writes it. No quirks, no legacy layout, but for a few attributes that pages of today still have (`is_read`).
 - First targets: under 15 MB of binary, under 50 ms cold start, under 30 MB of memory per page.
 
 ## Where it stands (26 December 2026)
@@ -36,7 +36,7 @@ Done:
   Which fonts and instances a page needs is found out once, by styling all of it (`Faced`, `wishes_of`), and added to after a layout when that had other text (`Faced.more`); then it is laid out once more. Names on the page start from its first `<base href>` (`Dom.base`).
 - `woff.blood`, `brotli.blood`, `brotli_data.blood`: WOFF and WOFF2. No collections. Checked: 66 fonts packed with `woff2_compress` came back with the same
   127,590 glyphs, and 96 texts packed with `brotli` byte for byte.
-- `vary.blood`: variable fonts with `glyf` or CFF2 outlines (`gvar`, `blend`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a font of its own without the bytes, at most 100 a page.
+- `vary.blood`: variable fonts with `glyf` or CFF2 outlines (`gvar`, `blend`, `HVAR`, `MVAR`, `avar`, the other features of GSUB, kerning by weight); an instance is a font of its own without the bytes, at most 500 a page (rtings.com asks for more than 100).
   The bytes of every file stand once in a list of fonts: in the font of the host, or in an entry no text can get (`file_entry`), and `Font.from` says where. So all that reads letters takes a `Type`, which `type_at(fonts, k)` gives: `own` is the font, `d` the bytes. A font taken out of its list cannot draw. `opsz` follows the size of text. Bold letters for a font without them are made here too, as Skia does.
 - `shape.blood`: which glyphs a text takes, from GSUB, as HarfBuzz does it: accents joined or parted, the forms of
   letters that join, ligatures, and `tnum` when asked. Every kind of lookup, in the rules of the text's own script and
@@ -67,7 +67,7 @@ Done:
 - `direction`, `dir`, `unicode-bidi` and all names for the start and end of a line. A box from right to left is laid out as one from
   left to right with its sides swapped, and `turn_kids` turns the places around at the end.
 - `html.blood`: tokenizer with source lines. Knows the 252 characters HTML 4 has names for and reports others. A page without a doctype is
-  drawn by today's rules, with a report, and so are attributes such as `bgcolor` left alone.
+  drawn by today's rules, with a report, and attributes such as `bgcolor` are left alone.
 - `tree.blood`: the tree by the steps of the HTML standard: marks that go on in the next block, what stands wrong in a table, templates. A page always
   gets its `<html>`, `<head>` and `<body>`. Nesting stops at 512, as in Chromium, with a report; what a table needs is opened past that (`need`).
   `<script>` and `<style>` are in the tree without their text. Of 10,000 random pages 37 trees differ from Chromium's, those looked at by HTML inside an SVG or formula.
@@ -299,6 +299,11 @@ Done:
 - In columns a block in an inline element, as a card in a link, counts as one line for `widows`, and Chromium takes one more along than it needs (`with_line`). The link is as wide as its column.
 - An item of a flex column with a ratio and a height may shrink to its ratio, and when nothing stretches it its width goes by the height it gets. `max-width` in percent is no limit where a flex box asks how wide its items want to be. Of 894 random columns with ratios 46 have an item off (299 before, 26 December 2026), those looked at by heights in percent of nothing.
 - Lines past a `line-clamp` have their places, for scripts and for `scrollHeight`, by which pages see that a text was cut (`Frame.below`); `getClientRects` and ranges still know only those that are seen.
+- `is_read` in `style.blood` has the few attributes of old that are still read, as rules any other goes over (`read_old`): `align`, `width` on tables, cells, `<col>` and `<hr>`, `cellspacing` and `cellpadding`; decided with the user on 26 December 2026, as 12 of 425 saved front pages use them. They are reported as out of date, and all others (`is_old`) do nothing. `-webkit-center`, `-left` and `-right` for `text-align` take blocks along (`taken_along`), and stop at a table. Pages for quirks mode, such as Hacker News, still come out wrong.
+- What stands on the classes of `dom/` can be listed, as `for .. in` over a `MutationObserver` has to give its methods: Angular wraps classes that way. `n.openly` does it for all that hang on the window; a class that is made later has to go through it too.
+- A script written with `defer` or as a module goes among those that wait, by its place (`runLast`).
+- A track of `auto-fit` that comes to nothing counts as a pixel when they are counted, so `repeat(auto-fit, minmax(0, 1fr))` has one for every item.
+- `margin-trim` works on blocks only, for `block`, `block-start` and `block-end`, as in Chromium: `Stack.trim`.
 - What can be scrolled under a transform that only moves is drawn on whole pixels (`cut_on`), as it is a layer of its own in Chromium.
 - Not there, and pages show it: `EyeDropper`, `Translator`, and columns in the stack of an error, only lines.
 - `work.blood`: `round()`, `mod()`, `rem()`, `abs()`, `sign()` and the like with percentages in them stay open as `Size.Worked`, a few steps and at most four numbers, until the base is known. `hypot()` with percentages is reported.
@@ -607,8 +612,8 @@ Of grids with names: 360 random ones with areas, named lines, the shorthands and
 ask for lines it does not have. Of transforms: 1,804 random boxes in boxes, in three dimensions too: none is off.
 
 Of tables: 540 random ones with `<col>`, spans, percentages and fixed columns, a third from right to left: 20 are off, and 16 of 180 wilder ones. Before the
-steps were redone 111 of 360 were. What is left is mostly shared borders in rows that have fewer cells than others. Obsolete attributes such as `bgcolor` and
-`cellpadding` are reported and not read.
+steps were redone 111 of 360 were. What is left is mostly shared borders in rows that have fewer cells than others. Attributes such as `bgcolor` and
+`valign` are reported and not read.
 
 Of boxes in space: 500 random scenes of 200 by 200, up to 7 boxes with `perspective`, `preserve-3d`, hidden backs and three functions each. 56 have more than 40 pixels off by over a quarter of the
 scale; the boxes themselves are where Chromium says but for four. Those looked at were a hidden back of which Chromium still shows the children, and boxes it draws shorter than its own
