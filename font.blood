@@ -11,6 +11,8 @@ pub struct Font {
     /// For an instance of a variable font with an axis for it: whether that was set for slanted text.
     pub leans: bool = false,
     data: Vec<u8> = [],
+    /// Which one of the list it is in has the bytes, when it has none itself.
+    from: u32 = NO_FONT,
     pub upem: f64 = 1000.0,
     pub ascent: f64 = 0.0,
     pub descent: f64 = 0.0,
@@ -56,6 +58,20 @@ pub struct Font {
     paged: bool = false,
     ranges: Vec<(u32, u32)> = [],
 }
+
+/// The file is held once in a list of fonts, in an entry that no text can get (`file_entry`), and those made from it say in `from` which one that is.
+/// So whatever reads letters gets both: `own` is what the font says of itself, `d` the bytes of the file.
+@derive(Copy)
+struct Type { own: view Font, d: [u8] }
+fn type_at(fonts: Vec<Font>, k: u64) -> Type {
+    let from: u32 = fonts[k].from
+    if from == NO_FONT { return Type { own: fonts[k], d: fonts[k].data.view_of() } }
+    Type { own: fonts[k], d: fonts[from.to_u64()].data.view_of() }
+}
+/// A font that has its bytes itself.
+fn Font.whole(f: Font) -> Type { Type { own: f, d: f.data.view_of() } }
+const NO_FONT: u32 = 0xFFFFFFFF
+fn file_entry(move data: Vec<u8>) -> Font { Font { data: move data, paged: true, ranges: [(1, 0)] } }
 
 @derive(Copy)
 /// Offsets in the outlines: the letters, what they share, and for a font in parts which part each letter goes by (`pick`) and the list of
@@ -139,19 +155,19 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
     if f.axis(WIDTH) is .Some(a) { f.stretch = [a.min, a.max] }
     f.data = move data
     // Older fonts do not say how high their letters are.
-    if f.x_height <= 0.0 { f.x_height = letter_top(f, 'x') ?? f.upem / 2.0 }
-    if f.cap_height <= 0.0 { f.cap_height = letter_top(f, 'H') ?? f.ascent }
+    if f.x_height <= 0.0 { f.x_height = letter_top(f.whole(), 'x') ?? f.upem / 2.0 }
+    if f.cap_height <= 0.0 { f.cap_height = letter_top(f.whole(), 'H') ?? f.ascent }
     .Some(move f)
 }
 
 /// How far a letter reaches above the baseline.
-priv fn letter_top(f: Font, c: u32) -> Option<f64> {
+priv fn letter_top(f: Type, c: u32) -> Option<f64> {
     let g: u64 = f.glyph(c)
     if g == 0 { return .None }
     let out: svg.PathBuf = svg.path_buf_new(64)
     f.outline(g, 0.0, 0.0, 1.0, mut out)
     let top: f64 = -box_over(out).min_y
-    if top > 0.0 && top <= f.upem * 4.0 { .Some(top) } else { .None }
+    if top > 0.0 && top <= f.own.upem * 4.0 { .Some(top) } else { .None }
 }
 
 /// The typographic family (name 16), else the legacy one (name 1).
@@ -171,18 +187,18 @@ priv fn family_name(d: [u8], t: u64) -> str {
 }
 
 /// Whether it is for this letter at all.
-fn Font.covers(f: Font, c: u32) -> bool {
-    if f.ranges.len() == 0 { return true }
-    for (a, b) in f.ranges { if c >= a && c <= b { return true } }
+fn Type.covers(f: Type, c: u32) -> bool {
+    if f.own.ranges.len() == 0 { return true }
+    for (a, b) in f.own.ranges { if c >= a && c <= b { return true } }
     false
 }
 
-pub fn Font.glyph(f: Font, c: u32) -> u64 {
+pub fn Type.glyph(f: Type, c: u32) -> u64 {
     if !f.covers(c) { return 0 }
-    let d: [u8] = f.data.view_of()
+    let d: [u8] = f.d
     let ch: u64 = c.to_u64()
-    let t: u64 = f.cmap
-    if f.cmap_format == 12 {
+    let t: u64 = f.own.cmap
+    if f.own.cmap_format == 12 {
         let lo: u64 = 0
         let hi: u64 = b32(d, t + 12)
         while lo < hi {
@@ -192,7 +208,7 @@ pub fn Font.glyph(f: Font, c: u32) -> u64 {
         }
         return 0
     }
-    if f.cmap_format != 4 || ch > 0xFFFF { return 0 }
+    if f.own.cmap_format != 4 || ch > 0xFFFF { return 0 }
     let x2: u64 = b16(d, t + 6)
     let lo: u64 = 0
     let hi: u64 = x2 / 2
@@ -208,10 +224,10 @@ pub fn Font.glyph(f: Font, c: u32) -> u64 {
     if g == 0 { 0 } else { (g + delta) & 0xFFFF }
 }
 
-pub fn Font.advance(f: Font, g: u64) -> f64 {
-    if f.long_metrics == 0 { return 0.0 }
-    let own: f64 = b16(f.data.view_of(), f.hmtx + std.num.min(g, f.long_metrics - 1) * 4).to_f64()
-    if f.coords.len() == 0 { own } else { std.f64.max(0.0, own + wider(f, g)) }
+pub fn Type.advance(f: Type, g: u64) -> f64 {
+    if f.own.long_metrics == 0 { return 0.0 }
+    let own: f64 = b16(f.d, f.own.hmtx + std.num.min(g, f.own.long_metrics - 1) * 4).to_f64()
+    if f.own.coords.len() == 0 { own } else { std.f64.max(0.0, own + wider(f, g)) }
 }
 
 // ── tables that shaping uses ────────────────────────────────────────────────────────────────
@@ -242,36 +258,37 @@ priv fn class_of(d: [u8], t: u64, g: u64) -> u64 {
 }
 
 /// Works out what the font does for a script and the features asked for, once, and says which plan that is.
-fn Font.ready(mut f: Font, script: u64, backward: bool, wish: str) -> u64 {
-    for i in 0..f.plans.len() { if f.plans[i].script == script && f.plans[i].backward == backward && f.plans[i].wish == wish { return i } }
-    let p: Plan = make_plan(f, script, backward, wish)
-    f.plans.push(move p)
-    f.plans.len() - 1
+fn ready_plan(mut fonts: Vec<Font>, k: u64, script: u64, backward: bool, wish: str) -> u64 {
+    let n: u64 = fonts[k].plans.len()
+    for i in 0..n { let p: view Plan = fonts[k].plans[i]; if p.script == script && p.backward == backward && p.wish == wish { return i } }
+    let p: Plan = make_plan(type_at(fonts, k), script, backward, wish)
+    fonts[k].plans.push(move p)
+    n
 }
 
 // ── outlines ────────────────────────────────────────────────────────────────────────────────
 
 /// Appends the outline of `g` at `x`, `y` scaled by `s`, y pointing down.
-pub fn Font.outline(f: Font, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
-    if g >= f.glyphs { return }
-    if f.cff.on { run_cff(f, g, x, y, s, mut out) } else { glyf_outline(f, g, x, y, s, s, 0, mut out) }
+pub fn Type.outline(f: Type, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
+    if g >= f.own.glyphs { return }
+    if f.own.cff.on { run_cff(f, g, x, y, s, mut out) } else { glyf_outline(f, g, x, y, s, s, 0, mut out) }
 }
 
 /// Where a glyph starts and ends in `glyf`.
-fn Font.glyph_at(f: Font, g: u64) -> (u64, u64) {
-    let d: [u8] = f.data.view_of()
-    if f.loca_long { (f.glyf + b32(d, f.loca + g * 4), f.glyf + b32(d, f.loca + g * 4 + 4)) } else { (f.glyf + b16(d, f.loca + g * 2) * 2, f.glyf + b16(d, f.loca + g * 2 + 2) * 2) }
+fn Type.glyph_at(f: Type, g: u64) -> (u64, u64) {
+    let d: [u8] = f.d
+    if f.own.loca_long { (f.own.glyf + b32(d, f.own.loca + g * 4), f.own.glyf + b32(d, f.own.loca + g * 4 + 4)) } else { (f.own.glyf + b16(d, f.own.loca + g * 2) * 2, f.own.glyf + b16(d, f.own.loca + g * 2 + 2) * 2) }
 }
 
-priv fn glyf_outline(f: Font, g: u64, x: f64, y: f64, sx: f64, sy: f64, depth: u64, mut out: svg.PathBuf) {
-    if g >= f.glyphs || depth > 5 { return }
-    let d: [u8] = f.data.view_of()
+priv fn glyf_outline(f: Type, g: u64, x: f64, y: f64, sx: f64, sy: f64, depth: u64, mut out: svg.PathBuf) {
+    if g >= f.own.glyphs || depth > 5 { return }
+    let d: [u8] = f.d
     let (at, end): (u64, u64) = f.glyph_at(g)
     if end <= at || end > d.len { return }
     let contours: f64 = s16(d, at)
     let p: u64 = at + 10
     if contours < 0.0 {
-        let moves: Vec<(f64, f64)> = if f.coords.len() > 0 { glyph_moves(f, g, [], [], [], points_in(f, g)) } else { [] }
+        let moves: Vec<(f64, f64)> = if f.own.coords.len() > 0 { glyph_moves(f, g, [], [], [], points_in(f, g)) } else { [] }
         let k: u64 = 0
         loop {
             let flags: u64 = b16(d, p)
@@ -322,7 +339,7 @@ priv fn glyf_outline(f: Font, g: u64, x: f64, y: f64, sx: f64, sy: f64, depth: u
         else if (flags[i] & 32) == 0 { v += s16(d, p); p += 2 }
         ys.push(v)
     }
-    if f.coords.len() > 0 {
+    if f.own.coords.len() > 0 {
         let stops: Vec<u64> = [b16(d, ends + c * 2) for c in 0..n_contours]
         let moves: Vec<(f64, f64)> = glyph_moves(f, g, xs, ys, stops, n)
         for i in 0..std.num.min(n, moves.len()) { xs[i] += moves[i].0; ys[i] += moves[i].1 }
@@ -455,18 +472,18 @@ priv struct Pen { priv x: f64, priv y: f64, priv ox: f64, priv oy: f64, priv s: 
 /// More than this no letter needs.
 priv const MOST_STEPS: u64 = 200_000
 
-priv fn run_cff(f: Font, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
-    let d: [u8] = f.data.view_of()
-    let (from, to) = index_item(d, f.cff.chars, g, f.cff.new)
-    let (subrs, which): (u64, u64) = (f.cff.subrs, 0)
-    if f.cff.parts > 0 { let (a, b) = index_item(d, f.cff.parts, cff_part(d, f.cff.pick, g), f.cff.new); let (own, list) = private_of(d, f.cff.start, a, b); subrs = own; which = list }
+priv fn run_cff(f: Type, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
+    let d: [u8] = f.d
+    let (from, to) = index_item(d, f.own.cff.chars, g, f.own.cff.new)
+    let (subrs, which): (u64, u64) = (f.own.cff.subrs, 0)
+    if f.own.cff.parts > 0 { let (a, b) = index_item(d, f.own.cff.parts, cff_part(d, f.own.cff.pick, g), f.own.cff.new); let (own, list) = private_of(d, f.own.cff.start, a, b); subrs = own; which = list }
     let pen: Pen = Pen { x: 0.0, y: 0.0, ox: x, oy: y, s, open: false, hints: 0, done: false, st: [], left: MOST_STEPS, which, shares: .None }
     charstring(f, subrs, from, to, 0, mut pen, mut out)
     if pen.open { out.close() }
 }
 
 /// Numbers with their changes along the axes become numbers: the first ones on the stack, then for each its changes, then how many there are.
-priv fn blend_cff(f: Font, mut p: Pen) {
+priv fn blend_cff(f: Type, mut p: Pen) {
     if p.shares is .None { p.shares = .Some(region_shares(f, p.which)) }
     let n: u64 = p.st.len()
     let .Some(shares) = p.shares.clone() else { return }
@@ -501,9 +518,9 @@ priv fn pen_move(mut p: Pen, dx: f64, dy: f64, mut out: svg.PathBuf) {
 
 priv fn subr_bias(n: u64) -> f64 { if n < 1240 { 107.0 } else if n < 33900 { 1131.0 } else { 32768.0 } }
 
-priv fn charstring(f: Font, subrs: u64, from: u64, to: u64, depth: u64, mut p: Pen, mut out: svg.PathBuf) {
+priv fn charstring(f: Type, subrs: u64, from: u64, to: u64, depth: u64, mut p: Pen, mut out: svg.PathBuf) {
     if depth > 10 { return }
-    let d: [u8] = f.data.view_of()
+    let d: [u8] = f.d
     let i: u64 = from
     while i < to && !p.done {
         if p.left == 0 { p.done = true; return }
@@ -520,19 +537,19 @@ priv fn charstring(f: Font, subrs: u64, from: u64, to: u64, depth: u64, mut p: P
             continue
         }
         if b == 10 || b == 29 {
-            let at: u64 = if b == 10 { subrs } else { f.cff.gsubrs }
+            let at: u64 = if b == 10 { subrs } else { f.own.cff.gsubrs }
             let n: u64 = p.st.len()
             if n == 0 || at == 0 { p.done = true; return }
-            let ix: f64 = p.st[n - 1] + subr_bias(index_len(d, at, f.cff.new).0)
+            let ix: f64 = p.st[n - 1] + subr_bias(index_len(d, at, f.own.cff.new).0)
             p.st.truncate(n - 1)
             if ix < 0.0 { p.done = true; return }
-            let (sf, sto) = index_item(d, at, ix.to_u64(), f.cff.new)
+            let (sf, sto) = index_item(d, at, ix.to_u64(), f.own.cff.new)
             charstring(f, subrs, sf, sto, depth + 1, mut p, mut out)
             continue
         }
         if b == 11 { return }
-        if f.cff.new && b == 16 { blend_cff(f, mut p); continue }
-        if f.cff.new && b == 15 { let last: Option<f64> = try p.st.pop(); if last is .Some(v) { p.which = if v > 0.0 { v.to_u64() } else { 0 }; p.shares = .None }; continue }
+        if f.own.cff.new && b == 16 { blend_cff(f, mut p); continue }
+        if f.own.cff.new && b == 15 { let last: Option<f64> = try p.st.pop(); if last is .Some(v) { p.which = if v > 0.0 { v.to_u64() } else { 0 }; p.shares = .None }; continue }
         let a: Vec<f64> = std.mem.take(mut p.st)
         let n: u64 = a.len()
         if b == 1 || b == 3 || b == 18 || b == 23 { p.hints += n / 2 }

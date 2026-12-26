@@ -512,12 +512,11 @@ priv fn rules_for(css: Cascade, w: Wished, letters: Vec<u32>) -> Vec<u64> {
 /// The file a rule for a font asks the host for: the first that is no font of the machine.
 fn file_of_face(f: FaceRule) -> Option<str> { for name in f.files { if !name.starts_with("local:") { return .Some(name.clone()) } }; .None }
 
-/// The most instances of variable fonts a page gets, and the most bytes they take together.
+/// The most instances of variable fonts a page gets.
 priv const MOST_INSTANCES: u64 = 100
-priv const MOST_COPIES: u64 = 60_000_000
 
 /// Makes the fonts of the page and puts them behind those of the host, each under the name and for the weights and letters its rule says, and
-/// the instances of variable fonts that the page needs.
+/// the instances of variable fonts that the page needs. The files themselves are held once, in entries before those that go by them.
 priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given: Vec<(str, Font)>) {
     let from: u64 = css.heard.len()
     let own: u64 = fonts.len()
@@ -526,7 +525,7 @@ priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given:
     let read: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
     let bases: Vec<Option<Font>> = [.None for _ in 0..css.sheet.faces.len()]
     let made: Set<str> = Set.new()
-    let bytes: u64 = 0
+    let files: Map<str, u32> = Map.new()
     let old: Map<str, Font> = Map.new()
     let had: Vec<Font> = std.mem.replace(mut me.fonts, [])
     for f in move had { if me.names.len() > old.len() { old.insert(me.names[old.len()].clone(), move f) } }
@@ -542,29 +541,45 @@ priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given:
         if fonts[i].axes.len() == 0 { continue }
         let key: str = "$i ${instance_key(fonts[i], w.text)}"
         if made.contains(key) { continue }
-        if made.len() >= MOST_INSTANCES || bytes > MOST_COPIES { too_varied(mut css, fonts[i].family); me.short = true; continue }
+        if made.len() >= MOST_INSTANCES { too_varied(mut css, fonts[i].family); me.short = true; continue }
         let _ = made.insert(key.clone())
-        bytes += fonts[i].data.len()
         let had: Option<Font> = old.remove(key)
-        fonts.push(match move had { .Some(f) => move f, .None => instance_for(fonts[i], w.text, fonts[i].weight.to_f64(), fonts[i].top.to_f64(), fonts[i].stretch) })
+        let one: Font = match move had { .Some(f) => move f, .None => instance_for(type_at(fonts, i), w.text, fonts[i].weight.to_f64(), fonts[i].top.to_f64(), fonts[i].stretch) }
+        one.from = if fonts[i].from == NO_FONT { i.to_u32() } else { fonts[i].from }
+        fonts.push(move one)
         me.names.push(key)
     }
     for w in me.wishes {
         for k in rules_for(css, w, letters) {
             let rule: FaceRule = css.sheet.faces[k].clone()
-            if !read[k] { read[k] = true; bases[k] = move font_behind(rule, fonts, own, given, mut css) }
+            if !read[k] {
+                read[k] = true
+                if move font_behind(rule, k, fonts, own, given, mut css) is .Some(x) {
+                    let (one, file): (Font, str) = move x
+                    if file != "" {
+                        if files.get_view_str(file) is .None {
+                            files.insert(file.clone(), fonts.len().to_u32())
+                            let bytes: Vec<u8> = std.mem.take(mut one.data)
+                            fonts.push(match move old.remove(file) { .Some(f) => move f, .None => file_entry(move bytes) })
+                            me.names.push(file.clone())
+                        }
+                        let there: Option<u32> = try files.get(file)
+                        one.from = there ?? NO_FONT
+                    }
+                    bases[k] = .Some(one.bare())
+                }
+            }
             let base: view Option<Font> = bases[k]
             if base is .Some(f) {
                 let key: str = "@$k ${if f.axes.len() > 0 { instance_key(f, w.text) } else { "" }}"
                 if made.contains(key) { continue }
                 let name: str = rule.family.clone()
-                if f.axes.len() > 0 && (made.len() >= MOST_INSTANCES || bytes > MOST_COPIES) { too_varied(mut css, name); me.short = true; continue }
+                if f.axes.len() > 0 && made.len() >= MOST_INSTANCES { too_varied(mut css, name); me.short = true; continue }
                 let _ = made.insert(key.clone())
-                if f.axes.len() > 0 { bytes += f.data.len() }
                 me.names.push(key.clone())
-                if move old.remove(key) is .Some(x) { fonts.push(move x); continue }
+                if move old.remove(key) is .Some(x) { x.from = f.from; fonts.push(move x); continue }
                 let one: Font = f.clone()
-                if f.axes.len() > 0 { one = instance_for(f, w.text, if rule.any_weight { f.weight.to_f64() } else { rule.weight }, if rule.any_weight { f.top.to_f64() } else { rule.top }, if rule.any_stretch { f.stretch } else { rule.stretch }) }
+                if f.axes.len() > 0 { one = instance_for(Type { own: f, d: fonts[f.from.to_u64()].data.view_of() }, w.text, if rule.any_weight { f.weight.to_f64() } else { rule.weight }, if rule.any_weight { f.top.to_f64() } else { rule.top }, if rule.any_stretch { f.stretch } else { rule.stretch }) }
                 fit_to(mut one, rule)
                 fonts.push(move one)
             }
@@ -576,12 +591,12 @@ priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given:
 
 priv fn too_varied(mut css: Cascade, name: str) { css.say(0, "the variable font `$name` is asked for in too many weights and sizes, so some look like others") }
 
-/// The font a rule stands for, from the first of its files that is there.
-priv fn font_behind(rule: FaceRule, fonts: Vec<Font>, own: u64, given: Vec<(str, Font)>, mut css: Cascade) -> Option<Font> {
+/// The font a rule stands for, from the first of its files that is there, with a name for that file; none when it is one of the host's.
+priv fn font_behind(rule: FaceRule, nth: u64, fonts: Vec<Font>, own: u64, given: Vec<(str, Font)>, mut css: Cascade) -> Option<(Font, str)> {
     for name in rule.files {
-        if name.starts_with("local:") { let who: str = lower(name[6..].clone()); for i in 0..own { if lower(fonts[i].family) == who && fonts[i].weight <= 400 && fonts[i].top >= 400 && !fonts[i].italic { return .Some(fonts[i].clone()) } } }
-        else if is_data(name) { if move data_bytes(name) is .Some(b) { if move read_font(move b) is .Some(f) { return .Some(move f) } } }
-        else { for (called, f) in given { if called == name { return .Some(f.clone()) } } }
+        if name.starts_with("local:") { let who: str = lower(name[6..].clone()); for i in 0..own { if lower(fonts[i].family) == who && fonts[i].weight <= 400 && fonts[i].top >= 400 && !fonts[i].italic { let one: Font = fonts[i].bare(); one.from = if fonts[i].from == NO_FONT { i.to_u32() } else { fonts[i].from }; return .Some((move one, "")) } } }
+        else if is_data(name) { if move data_bytes(name) is .Some(b) { if move read_font(move b) is .Some(f) { return .Some((move f, "#data $nth")) } } }
+        else { for (called, f) in given { if called == name { return .Some((f.clone(), "#$name")) } } }
     }
     let name: str = ""
     for x in rule.files { if name == "" && !x.starts_with("local:") { name = if is_data(x) { "data:" } else { x.clone() } } }
@@ -610,14 +625,15 @@ priv fn fit_to(mut f: Font, rule: FaceRule) {
 priv fn instance_key(f: Font, t: TextStyle) -> str { "${t.weight} ${t.stretch()} ${t.slant != "normal"} ${t.vary()} ${if f.axis(OPTICAL) is .Some(_) && t.optical() { t.size } else { 0.0 }}" }
 
 /// The font as a style wants it, within the weights and widths it is for.
-priv fn instance_for(f: Font, t: TextStyle, lo: f64, hi: f64, stretch: [f64; 2]) -> Font {
+priv fn instance_for(from: Type, t: TextStyle, lo: f64, hi: f64, stretch: [f64; 2]) -> Font {
+    let f: view Font = from.own
     let weight: f64 = std.f64.clamp(t.weight, lo, hi)
     let wide: f64 = std.f64.clamp(t.stretch(), stretch[0], stretch[1])
     let places: Vec<(u32, f64)> = [(WEIGHT, weight), (WIDTH, wide)]
     if t.optical() { places.push((OPTICAL, t.size)) }
     if t.slant != "normal" { places.push((SLANT, -14.0)); places.push((ITALIC, 1.0)) }
     if t.vary() != "normal" { for x in read_places(t.vary()) { places.push(x) } }
-    let out: Font = f.set_to(places)
+    let out: Font = from.set_to(places)
     out.weight = std.f64.round(weight).to_u32()
     out.top = out.weight
     if f.axis(WEIGHT) is .None { out.weight = lo.to_u32(); out.top = hi.to_u32() }
