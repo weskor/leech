@@ -26,13 +26,25 @@ fn Maker.put(mut m: Maker, does: Do, a: u32, b: u32) -> u64 {
 }
 fn Maker.do(mut m: Maker, does: Do) {
     if is_sum(does) || is_test(does) || does == .GetAt {
-        let b: u32 = m.given()
+        let b: u32 = if any_goes(does) { m.given_any() } else { m.given() }
         let a: u32 = if b != 0 { m.given() } else { m.given_under() }
-        let _ = m.put(does, a, b)
+        // What is written as it is comes last, as most steps of `quick` want that.
+        let turned: Do = if a >= FIXED && b != 0 && b < FIXED { turned_round(does) } else { .Nothing }
+        let _ = if turned != .Nothing { m.put(turned, b, a) } else { m.put(does, a, b) }
         return
     }
-    let _ = m.put(does, if does is .Return | .Inc | .Dec { m.given_place() } else { 0 }, 0)
+    let _ = m.put(does, if does == .Return { m.given_any() } else if does is .Inc | .Dec { m.given_place() } else { 0 }, 0)
 }
+
+/// The step that says the same of `y, x` as this one of `x, y`, or `Nothing`.
+fn turned_round(d: Do) -> Do {
+    match d { .BitAnd | .BitOr | .BitXor | .Mul | .Same | .NotSame | .Like | .Unlike => d, .Less => .Greater, .Greater => .Less, .LessSame => .GreaterSame, .GreaterSame => .LessSame, _ => .Nothing }
+}
+/// It takes any constant as it is, not only numbers.
+fn any_goes(d: Do) -> bool { d is .Same | .NotSame | .Like | .Unlike }
+
+/// Which constant the last step puts on the stack, for the four that are always there: see `Program.consts`.
+fn plain_constant(d: Do) -> u32 { match d { .Undef => FIXED, .Null => FIXED | 1, .True => FIXED | 2, .False => FIXED | 3, _ => 0 } }
 fn Maker.do_a(mut m: Maker, does: Do, a: u32) {
     if does is .IfTrue | .IfFalse { let at: u64 = m.leap(does); m.aim(at, a); return }
     if does == .Store && m.lands_in(a) { return }
@@ -59,6 +71,16 @@ fn Maker.given(mut m: Maker) -> u32 {
     out
 }
 
+/// The same, with every kind of constant.
+fn Maker.given_any(mut m: Maker) -> u32 {
+    let x: Ins = m.last()
+    let out: u32 = if x.does == .Const && x.c == 0 { FIXED | x.a } else { plain_constant(x.does) }
+    if out == 0 { return m.given() }
+    let n: u64 = m.works[m.now].code.len() - 1
+    m.cut(n)
+    out
+}
+
 fn Maker.given_place(mut m: Maker) -> u32 { if m.last().does == .Load { m.given() } else { 0 } }
 
 fn Maker.write_global(mut m: Maker, mut p: Program, key: u32, strict: u32) { let at: u64 = m.put(.SetGlobal, key, strict); m.works[m.now].code[at].c = SPOT }
@@ -82,7 +104,9 @@ fn Maker.given_under(mut m: Maker) -> u32 {
 /// Lets the last step put its answer in a place at once.
 fn Maker.lands_in(mut m: Maker, place: u32) -> bool {
     let x: Ins = m.last()
-    if x.c != 0 || !(is_sum(x.does) || x.does is .GetAt | .Inc | .Dec | .Load | .Int | .Const) { return false }
+    let fixed: u32 = plain_constant(x.does)
+    if fixed != 0 { let k: u64 = m.works[m.now].code.len() - 1; m.works[m.now].code[k] = Ins { does: .Const, a: fixed & 0x7FFFFFFF, c: place + 1 }; return true }
+    if x.c != 0 || !(is_sum(x.does) || x.does is .GetAt | .Inc | .Dec | .Load | .Int | .Const | .This) { return false }
     let k: u64 = m.works[m.now].code.len() - 1
     m.works[m.now].code[k].c = place + 1
     true
@@ -113,6 +137,14 @@ fn Maker.drop(mut m: Maker) {
         if last.does == .Keep { m.cut(k); m.do_a(.Store, last.a); return }
         if last.does is .Set | .SetAt { m.works[m.now].code[k].c = 1; return }
         if last.does is .Undef | .Null | .True | .False | .Int | .Const | .Dup | .Load { m.cut(k); return }
+    }
+    // `x = 1;` for a variable that others hold on to.
+    let n: u64 = m.works[m.now].code.len()
+    if last.does is .StoreOut | .StoreIn | .SetGlobal && m.landed + 2 <= n && m.works[m.now].code[n - 2].does == .Dup {
+        m.cut(n - 2)
+        let at: u64 = m.put(last.does, last.a, last.b)
+        m.works[m.now].code[at].c = last.c
+        return
     }
     m.do(.Pop)
 }
@@ -393,10 +425,10 @@ fn Maker.function(mut m: Maker, mut p: Program, mut h: Heap, id: u32, name: u32)
     }
     m.functions(mut p, mut h, list)
     if flag & GENERATOR != 0 { m.do(.Begin) }
-    if flag & SHORT != 0 { m.expr_as(mut p, mut h, body, if flag & FIELD != 0 { name } else { 0 }); m.do(.Return) } else {
+    if flag & SHORT != 0 && m.just_leaves() && m.leaves[body.to_u64()].op is .Cond | .Logic { m.give(mut p, mut h, body) } else if flag & SHORT != 0 { m.expr_as(mut p, mut h, body, if flag & FIELD != 0 { name } else { 0 }); m.do(.Return) } else {
         m.list(mut p, mut h, list)
-        if flag & DERIVED != 0 { m.own(mut p, mut h, W_THIS) } else { m.do(.Undef) }
-        m.do(.Return)
+        if flag & DERIVED != 0 { m.own(mut p, mut h, W_THIS) } else if m.last().does != .Return { m.do(.Undef) }
+        if m.last().does != .Return { m.do(.Return) }
     }
     m.now = me.to_u64()
     let made: u32 = m.done(mut p)
@@ -509,6 +541,7 @@ fn Maker.statement(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
         .Expr => if m.value != NOTHING && m.now == 0 { m.expr(mut p, mut h, a); m.do_a(.Store, m.value) } else { m.effect(mut p, mut h, a) },
         .Var | .Let | .Const => { for kid_k in m.first_kid(i)..m.past_kids(i) { let k: u32 = m.kids[kid_k]; m.declared(mut p, mut h, k, op, m.using_in(id)) } },
         .Return => {
+            if a != 0 && m.just_leaves() { m.give(mut p, mut h, a); return }
             if a == 0 { m.do(.Undef) } else { m.expr(mut p, mut h, a); if m.works[m.now].flag & (ASYNC | GENERATOR) == (ASYNC | GENERATOR) { m.do(.Await) } }
             m.go_back(mut p, mut h)
         },
@@ -623,31 +656,113 @@ fn Maker.declared(mut m: Maker, mut p: Program, mut h: Heap, id: u32, how: Op, u
 }
 
 /// The jumps to take when something is not so; otherwise it goes on.
-fn Maker.unless(mut m: Maker, mut p: Program, mut h: Heap, id: u32) -> Vec<u64> {
-    let i: u64 = id.to_u64()
-    if m.leaves[i].op == .Logic && m.leaves[i].c == sign("&&") {
-        let out: Vec<u64> = m.unless(mut p, mut h, m.leaves[i].a)
-        let more: Vec<u64> = m.unless(mut p, mut h, m.leaves[i].b)
-        for x in more { out.push(x) }
-        return out
-    }
-    if m.leaves[i].op == .Unary && m.leaves[i].c == sign("!") { m.expr(mut p, mut h, m.leaves[i].a); return [m.leap(.IfTrue)] }
-    m.expr(mut p, mut h, id)
-    [m.leap(.IfFalse)]
-}
+fn Maker.unless(mut m: Maker, mut p: Program, mut h: Heap, id: u32) -> Vec<u64> { let out: Vec<u64> = []; m.jumps(mut p, mut h, id, false, mut out); out }
 
 /// Goes back to `to` when something is so; otherwise it goes on.
 fn Maker.again_if(mut m: Maker, mut p: Program, mut h: Heap, id: u32, to: u32) {
+    let out: Vec<u64> = []
+    m.jumps(mut p, mut h, id, true, mut out)
+    for at in out { m.aim(at, to) }
+}
+
+/// Jumps when something is so, or with `so` false when it is not, and goes on otherwise. Of `&&`, `||` and `!` no value is made on the way.
+fn Maker.jumps(mut m: Maker, mut p: Program, mut h: Heap, id: u32, so: bool, mut out: Vec<u64>) {
     let i: u64 = id.to_u64()
-    if m.leaves[i].op == .Logic && m.leaves[i].c == sign("&&") {
-        let no: Vec<u64> = m.unless(mut p, mut h, m.leaves[i].a)
-        m.again_if(mut p, mut h, m.leaves[i].b, to)
-        for at in no { m.land(at) }
+    if m.leaves[i].op == .Unary && m.leaves[i].c == sign("!") { m.jumps(mut p, mut h, m.leaves[i].a, !so, mut out); return }
+    if m.decides(id) is .Some(ends) {
+        let row: Vec<u32> = m.row_of(id)
+        if ends == so { for x in row { m.jumps(mut p, mut h, x, so, mut out) }; return }
+        let past: Vec<u64> = []
+        for k in 0..row.len() - 1 { m.jumps(mut p, mut h, row[k], ends, mut past) }
+        m.jumps(mut p, mut h, row[row.len() - 1], so, mut out)
+        for at in past { m.land(at) }
         return
     }
-    if m.leaves[i].op == .Unary && m.leaves[i].c == sign("!") { m.expr(mut p, mut h, m.leaves[i].a); m.do_a(.IfFalse, to); return }
     m.expr(mut p, mut h, id)
-    m.do_a(.IfTrue, to)
+    out.push(m.leap(if so { .IfTrue } else { .IfFalse }))
+}
+
+/// For `||` and `&&`: with which answer the rest of the row is passed by.
+fn Maker.decides(m: Maker, id: u32) -> Option<bool> {
+    let i: u64 = id.to_u64()
+    if m.leaves[i].op != .Logic { .None } else if m.leaves[i].c == sign("||") { .Some(true) } else if m.leaves[i].c == sign("&&") { .Some(false) } else { .None }
+}
+
+/// All of `a || b || c`, which leans to the left.
+fn Maker.row_of(m: Maker, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (k, which): (u64, u32) = (id.to_u64(), m.leaves[id.to_u64()].c)
+    while m.leaves[k].op == .Logic && m.leaves[k].c == which { out.push(m.leaves[k].b); k = m.leaves[k].a.to_u64() }
+    out.push(k.to_u32())
+    out.reverse()
+    out
+}
+
+/// Whether something is always `true` or `false`, as far as that is easy to see.
+fn Maker.is_yes_no(m: Maker, id: u32, deep: u32) -> bool {
+    let i: u64 = id.to_u64()
+    match m.leaves[i].op {
+        .True | .False => true,
+        .Unary => m.leaves[i].c == sign("!"),
+        .Binary => { let d: Do = sign_does(m.leaves[i].c); is_test(d) || d is .In | .InstanceOf },
+        .Logic => { if deep > 3 || m.decides(id) is .None { return false }; for x in m.row_of(id) { if !m.is_yes_no(x, deep + 1) { return false } }; true },
+        _ => false,
+    }
+}
+
+/// `a || b || c` when some of what decides is `true` or `false`: only the last one, and what is something else, puts its value on the stack.
+/// The first list has the jumps to where the answer is that `true` or `false`, the other those with a value.
+fn Maker.short_row(mut m: Maker, mut p: Program, mut h: Heap, row: Vec<u32>, ends: bool) -> (Vec<u64>, Vec<u64>) {
+    let (sure, valued): (Vec<u64>, Vec<u64>) = ([], [])
+    for k in 0..row.len() - 1 {
+        if m.is_yes_no(row[k], 0) { m.jumps(mut p, mut h, row[k], ends, mut sure); continue }
+        m.expr(mut p, mut h, row[k])
+        valued.push(m.leap(if ends { .OrJump } else { .AndJump }))
+    }
+    (move sure, move valued)
+}
+
+fn Maker.logic(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
+    let .Some(ends) = m.decides(id) else { m.binary(mut p, mut h, id); return }
+    let row: Vec<u32> = m.row_of(id)
+    let short: bool = false
+    for k in 0..row.len() - 1 { if m.is_yes_no(row[k], 0) { short = true; break } }
+    if !short { m.binary(mut p, mut h, id); return }
+    let (sure, valued): (Vec<u64>, Vec<u64>) = m.short_row(mut p, mut h, row, ends)
+    m.expr(mut p, mut h, row[row.len() - 1])
+    let on: u64 = m.leap(.Jump)
+    for at in sure { m.land(at) }
+    m.do(if ends { .True } else { .False })
+    m.land(on)
+    for at in valued { m.land(at) }
+}
+
+/// Whether `return` only has to leave the function here.
+fn Maker.just_leaves(m: Maker) -> bool { m.works[m.now].exits.len() == 0 && m.works[m.now].flag & (ASYNC | GENERATOR | DERIVED) == 0 }
+
+/// `return` of something, where `just_leaves` holds. Every way through it leaves by itself.
+fn Maker.give(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
+    let k: u32 = id
+    loop {
+        let i: u64 = k.to_u64()
+        if m.leaves[i].op != .Cond { break }
+        let no: Vec<u64> = m.unless(mut p, mut h, m.leaves[i].a)
+        m.give(mut p, mut h, m.leaves[i].b)
+        for at in no { m.land(at) }
+        k = m.leaves[i].c
+    }
+    if m.decides(k) is .Some(ends) {
+        let row: Vec<u32> = m.row_of(k)
+        let (sure, valued): (Vec<u64>, Vec<u64>) = m.short_row(mut p, mut h, row, ends)
+        m.give(mut p, mut h, row[row.len() - 1])
+        for at in sure { m.land(at) }
+        if sure.len() > 0 { m.do(if ends { .True } else { .False }); m.do(.Return) }
+        for at in valued { m.land(at) }
+        if valued.len() > 0 { m.do(.Return) }
+        return
+    }
+    m.expr(mut p, mut h, k)
+    m.do(.Return)
 }
 
 /// Tells the `continue`s of the innermost loop where they go.
@@ -1111,6 +1226,23 @@ fn Maker.effect(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
     let i: u64 = id.to_u64()
     if m.leaves[i].op == .Update { m.update(mut p, mut h, id, false); m.drop(); return }
     if m.leaves[i].op == .Comma { for kid_k in m.first_kid(i)..m.past_kids(i) { let k: u32 = m.kids[kid_k]; m.effect(mut p, mut h, k) }; return }
+    if m.leaves[i].op == .Unary && m.leaves[i].c == sign("!") { m.effect(mut p, mut h, m.leaves[i].a); return }
+    if m.leaves[i].op == .Cond {
+        let no: Vec<u64> = m.unless(mut p, mut h, m.leaves[i].a)
+        m.effect(mut p, mut h, m.leaves[i].b)
+        let end: u64 = m.leap(.Jump)
+        for at in no { m.land(at) }
+        m.effect(mut p, mut h, m.leaves[i].c)
+        m.land(end)
+        return
+    }
+    if m.decides(id) is .Some(ends) {
+        let (row, past): (Vec<u32>, Vec<u64>) = (m.row_of(id), [])
+        for k in 0..row.len() - 1 { m.jumps(mut p, mut h, row[k], ends, mut past) }
+        m.effect(mut p, mut h, row[row.len() - 1])
+        for at in past { m.land(at) }
+        return
+    }
     m.expr(mut p, mut h, id)
     m.drop()
 }
@@ -1181,7 +1313,8 @@ fn Maker.expr(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
         .Class => m.class(mut p, mut h, id, 0),
         .Unary => m.unary(mut p, mut h, id),
         .Update => m.update(mut p, mut h, id, true),
-        .Binary | .Logic => m.binary(mut p, mut h, id),
+        .Binary => m.binary(mut p, mut h, id),
+        .Logic => m.logic(mut p, mut h, id),
         .Assign => m.assign(mut p, mut h, id),
         .Cond => {
             let no: Vec<u64> = m.unless(mut p, mut h, a)
@@ -1319,6 +1452,7 @@ fn Maker.unary(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
         return
     }
     if which == sign("-") && m.leaves[a.to_u64()].op == .Num { m.number(mut p, -m.num_of(a.to_u64())); return }
+    if which == sign("!") && m.leaves[a.to_u64()].op == .Num { m.do(if m.num_of(a.to_u64()) == 0.0 { .True } else { .False }); return }
     m.expr(mut p, mut h, a)
     if which == sign("void") { m.drop(); m.do(.Undef); return }
     m.do(if which == sign("!") { .Not } else if which == sign("-") { .Neg } else if which == sign("+") { .Plus } else if which == sign("~") { .BitNot } else { .TypeOf })
@@ -1440,13 +1574,13 @@ fn Maker.binary(mut m: Maker, mut p: Program, mut h: Heap, id: u32) {
             continue
         }
         let does: Do = sign_does(m.leaves[i].c)
-        // `255 & x` is `x & 255`, which needs the stack less. A number as it is written changes nothing on the way.
-        let first: u32 = if does is .BitAnd | .BitOr | .BitXor | .Mul && m.last().does is .Int | .Const { m.given() } else { 0 }
+        // `255 & x` is `x & 255`, which needs the stack less. What is written as it is changes nothing on the way.
+        let first: u32 = if turned_round(does) == .Nothing || m.last().does == .Load { 0 } else if any_goes(does) { m.given_any() } else { m.given() }
         m.expr(mut p, mut h, m.leaves[i].b)
         m.line = m.leaves[i].line
         if first == 0 { m.do(does); continue }
         let a: u32 = m.given()
-        let _ = m.put(does, a, first)
+        let _ = m.put(turned_round(does), a, first)
     }
 }
 

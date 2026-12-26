@@ -46,7 +46,8 @@ priv fn note_one(mut f: Facts, one: Simple, lists: Vec<Vec<Selector>>) {
         .Lang(_) => { f.langs = true },
         .Slotted(l) => note_facts(mut f, l, lists),
         // What is asked of everything a host stands in, changes what is in the shadow of that host.
-        .Host { list, around } => { note_facts(mut f, list, lists); if around { for i in 0..list.len() { let k: u64 = list[i].parts.len() - 1; add_part(mut f, list[i].parts[k].simples) } } },
+        .Host(list) => note_facts(mut f, list, lists),
+        .HostAround(list) => { note_facts(mut f, list, lists); for i in 0..list.len() { let k: u64 = list[i].parts.len() - 1; add_part(mut f, list[i].parts[k].simples) } },
         _ => {},
     }
 }
@@ -118,8 +119,19 @@ priv fn fits_nth(s: Spot, a: i64, b: i64, last: bool, of_type: bool) -> bool {
     if a == 0 { at == b } else { (at - b) % a == 0 && (at - b) / a >= 0 }
 }
 
+/// Whether a state of an element whose attributes are the same can be another one. With `calm` nothing above it changed.
+priv fn may_turn(s: State, n: Node, calm: bool) -> bool {
+    match s {
+        // These go by the element and what it is in.
+        .Disabled | .Enabled | .ReadWrite | .ReadOnly | .Back | .Forth | .Defined | .InRange | .OutOfRange => !calm,
+        // These by other fields as well, and by what is in a form; for anything else there is no such thing.
+        .Invalid | .Valid | .TriedGood | .TriedBad | .Indeterminate | .Default => n.tag is "input" | "select" | "textarea" | "form" | "fieldset" | "button" | "option" | "progress" || n.bits & FACE != 0,
+        _ => true,
+    }
+}
+
 /// What an element is itself, and how rules see it by what is around it.
-priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32, placed: bool) -> bool {
+priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32, n: u32, placed: bool, calm: bool, held: bool) -> bool {
     let (i, k): (u64, u64) = (o.to_u64(), n.to_u64())
     let (a, b): (view Node, view Node) = (od.nodes[i], nd.nodes[k])
     if a.bits != b.bits || a.full != b.full || a.line != b.line || a.marks != b.marks || (a.kids.len() == 0) != (b.kids.len() == 0) || !same_attrs(a.attrs, b.attrs) { return false }
@@ -128,9 +140,9 @@ priv fn alike_itself(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, o: u32,
     if nd.split() && (od.kids_of(o).len() == 0) != (nd.kids_of(n).len() == 0) { return false }
     // `sibling-index()` and `sibling-count()`.
     if placed && op.among[i] != np.among[k] { return false }
-    for r in f.nth { if fits_nth(op.spots[i], r.0, r.1, r.2, r.3) != fits_nth(np.spots[k], r.0, r.1, r.2, r.3) { return false } }
-    for s in f.states { if in_state(od, a, o, s) != in_state(nd, b, n, s) { return false } }
-    for j in 0..np.known.len() { if op.known[j][i] != np.known[j][k] { return false } }
+    if !held { for r in f.nth { if fits_nth(op.spots[i], r.0, r.1, r.2, r.3) != fits_nth(np.spots[k], r.0, r.1, r.2, r.3) { return false } } }
+    for s in f.states { if may_turn(s, b, calm) && in_state(od, a, o, s) != in_state(nd, b, n, s) { return false } }
+    if !held { for j in 0..np.known.len() { if op.known[j][i] != np.known[j][k] { return false } } }
     // These go by what is in them, or beside them.
     if (b.tag == "bdi" || b.attr("dir") == .Some("auto")) && reads_back(od, o) != reads_back(nd, n) { return false }
     b.tag != "img" || nd.nodes[b.parent.to_u64()].tag != "picture" || same_sources(od, o, nd, n)
@@ -159,7 +171,7 @@ priv fn same_owner(od: Dom, was: Vec<u32>, o: u32, nd: Dom, now: Vec<u32>, n: u3
 }
 
 /// Goes through the new page. The answer has the old element for each new one, and how much of it is as it was; nothing when all has to be styled again.
-priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: Vec<u32>, now: Vec<u32>, placed: bool, mut stirred: Vec<Compound>) -> Option<Vec<Same>> {
+priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: Vec<u32>, now: Vec<u32>, placed: bool, held: bool, mut stirred: Vec<Compound>) -> Option<Vec<Same>> {
     let most: u32 = 0
     for k in was { if k != NO_NODE && k > most { most = k } }
     let old: Vec<u32> = Vec.filled<u32>(most.to_u64() + 1, NO_NODE)
@@ -173,8 +185,11 @@ priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: V
     let from: Vec<u32> = [if k == NO_NODE || k > most { NO_NODE } else { old[k.to_u64()] } for k in now]
     // Of which `:has()` and `:nth-child(.. of ..)` say something else, selector by selector, as there may be hundreds.
     let told: Vec<bool> = Vec.filled<bool>(out.len(), false)
-    for text in np.has.keys() { if np.has.get_view_str(text) is .Some(b) { if op.has.get_view_str(text) is .Some(a) { for i in 1..out.len() { if from[i] != NO_NODE && a[from[i].to_u64()] != b[i] { told[i] = true } } } } }
-    for text in np.nth.keys() { if np.nth.get_view_str(text) is .Some(b) { if op.nth.get_view_str(text) is .Some(a) { for i in 1..out.len() { if from[i] != NO_NODE && a[from[i].to_u64()] != b[i] { told[i] = true } } } } }
+    // In which nothing changed from the top down to what is in them. A `<fieldset>` never is: which of its legends is the first goes by its kids.
+    let calm: Vec<bool> = Vec.filled<bool>(out.len(), false)
+    calm[0] = true
+    if !held { for text in np.has.keys() { if np.has.get_view_str(text) is .Some(b) { if op.has.get_view_str(text) is .Some(a) { for i in 1..out.len() { if from[i] != NO_NODE && a[from[i].to_u64()] != b[i] { told[i] = true } } } } }
+    for text in np.nth.keys() { if np.nth.get_view_str(text) is .Some(b) { if op.nth.get_view_str(text) is .Some(a) { for i in 1..out.len() { if from[i] != NO_NODE && a[from[i].to_u64()] != b[i] { told[i] = true } } } } } }
     for i in 1..out.len() {
         let n: view Node = nd.nodes[i]
         if n.tag == "" { continue }
@@ -182,7 +197,7 @@ priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: V
         let o: u32 = from[i]
         let kept: bool = o != NO_NODE && od.nodes[o.to_u64()].tag == n.tag && was[od.nodes[o.to_u64()].parent.to_u64()] == now[n.parent.to_u64()]
         if kept && nd.split() { kept = same_owner(od, was, o, nd, now, k) }
-        let how: Same = if !kept || (n.parent != 0 && out[n.parent.to_u64()] == .Whole) { .Whole } else if !told[i] && alike_itself(od, op, nd, np, f, o, k, placed) { .Good } else { .Own }
+        let how: Same = if !kept || (n.parent != 0 && out[n.parent.to_u64()] == .Whole) { .Whole } else if !told[i] && alike_itself(od, op, nd, np, f, o, k, placed, n.parent != NO_NODE && calm[n.parent.to_u64()], held) { .Good } else { .Own }
         if how == .Own && (seen_apart(od, op, nd, np, f, o, k, if nd.split() { hosted[i] } else { 0 }, mut stirred) || (f.langs && od.nodes[o.to_u64()].attr("lang") != n.attr("lang"))) { how = .Whole }
         if n.parent == 0 && (how == .Whole || (how == .Own && nd.split())) { return .None }
         if f.next {
@@ -193,6 +208,7 @@ priv fn compare_pages(od: Dom, op: Places, nd: Dom, np: Places, f: Facts, was: V
             pushes[i] = how == .Whole
         }
         out[i] = how
+        calm[i] = how == .Good && n.tag != "fieldset" && n.parent != NO_NODE && calm[n.parent.to_u64()]
     }
     .Some(move out)
 }
@@ -243,6 +259,33 @@ priv fn what_became(a: Sheet, b: Sheet, author: u64) -> Option<Turned> {
     .Some(move out)
 }
 
+/// Whether what these attributes have that the others have not is nothing that goes into `Places`. Classes are looked at by themselves.
+priv fn quiet_beside(list: Vec<Attr>, other: Vec<Attr>, e: Eyes) -> bool {
+    for x in list {
+        let quiet: bool = x.name is "style" | "class" | "src" | "srcset" | "alt" | "title" | "role" | "width" | "height" | "d" | "transform" | "fill" | "stroke" | "opacity" || x.name.starts_with("data-") || x.name.starts_with("aria-")
+        if quiet && !e.see(x.name) { continue }
+        let same: bool = false
+        for y in other { if y.name == x.name { same = y.value == x.value; break } }
+        if !same { return false }
+    }
+    true
+}
+
+/// Whether all that goes into `Places` stands as it stood: the same elements in the same places, with the same states, and the same attributes and classes but for
+/// those that `inner_eyes` does not see. Then it holds; when classes are others, all but the `sifts`: that is what `.Some(false)` says.
+priv fn same_shape(od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u32>, e: Eyes) -> Option<bool> {
+    if od.nodes.len() != nd.nodes.len() || od.split() != nd.split() || (nd.split() && od.written != nd.written) { return .None }
+    let all: bool = true
+    for i in 0..nd.nodes.len() {
+        let (a, b): (view Node, view Node) = (od.nodes[i], nd.nodes[i])
+        // Another text in the place of the one before is the same to all of them.
+        if a.tag != b.tag || (b.tag != "" && was[i] != now[i]) || a.parent != b.parent || a.bits != b.bits || a.full != b.full || a.owner != b.owner || a.marks != b.marks || a.kids != b.kids { return .None }
+        if a.classes != b.classes { if e.see_classes(a.classes, b.classes) { return .None }; all = false }
+        if !same_attrs(a.attrs, b.attrs) && (!quiet_beside(a.attrs, b.attrs, e) || !quiet_beside(b.attrs, a.attrs, e)) { return .None }
+    }
+    .Some(all)
+}
+
 /// The same cascade for the page as it is now: `was` and `now` say which element is which, by numbers that stay. With `other` the page has these sheets now.
 fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u32>, move other: Option<Reading> = .None, move mends: Option<Mends> = .None) -> Cascade {
     let plain: bool = me.lasting && same_trees(od, was, nd, now, other.is_some() || mends.is_some()) && me.sheet.zones.len() == 0 && was.len() == od.nodes.len() && now.len() == nd.nodes.len() && me.scopes.len() < 20_000 + 4 * nd.nodes.len() && me.scoped < MOST_SCOPED && me.marks.len() < 10_000 && me.twins.len() < MOST_TWINS
@@ -250,6 +293,7 @@ fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u
     let (rem, rlh): (f64, f64) = (me.around.rem, me.around.rlh)
     let places: Places = std.mem.replace(mut me.places, Places { spots: [] })
     let twins: Vec<Twin> = std.mem.take(mut me.twins)
+    let warm: Warm = std.mem.replace(mut me.warm, Warm {})
     let texts: Vec<TextStyle> = std.mem.take(mut me.texts)
     let slots: Vec<(u32, u32)> = std.mem.take(mut me.slots)
     let since: Option<Set<u32>> = std.mem.replace(mut me.since, .None)
@@ -274,11 +318,18 @@ fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u
     let past: Option<Reading> = .None
     // What followed from the rules before, what became of them, and those that are gone.
     let (seen, moved, lost): (Option<Ready>, Option<Turned>, Vec<Rule>) = (.None, .None, [])
+    // Whether what was found out about the page as a whole still holds.
+    let held: bool = false
     let new: Cascade = match move other {
         .Some(r) => { seen = std.mem.replace(mut back.ready, .None); r.facts = std.mem.replace(mut back.facts, .None); r.same_faces = r.sheet.faces == back.sheet.faces; past = .Some(move back); Cascade.over(nd, move r) },
         .None => {
             if move mends is .Some(all) { seen = std.mem.replace(mut back.ready, .None); let (t, l): (Turned, Vec<Rule>) = back.mend(move all, nd); moved = .Some(move t); lost = move l; back.same_faces = true }
-            Cascade.over(nd, move back)
+            let holds: Option<Places> = .None
+            if moved is .None && back.sheet.zones.len() == 0 && was.len() == places.spots.len() {
+                if back.inner is .None { if back.ready is .Some(r) { back.inner = .Some(inner_eyes(r, back.sheet)) } }
+                if back.inner is .Some(e) { if same_shape(od, was, nd, now, e) is .Some(all) { let p: Places = places.clone(); if !all { p.sifts = [] }; holds = .Some(move p); held = true } }
+            }
+            Cascade.over(nd, move back, move holds)
         },
     }
     new.moving = move moving
@@ -310,7 +361,7 @@ fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u
     }
     let .Some(facts) = std.mem.replace(mut new.read.facts, .None) else { return move new }
     let stirred: Vec<Compound> = []
-    let all: Option<Vec<Same>> = compare_pages(od, places, nd, new.places, facts, was, now, new.by_place, mut stirred)
+    let all: Option<Vec<Same>> = compare_pages(od, places, nd, new.places, facts, was, now, new.by_place, held, mut stirred)
     new.read.facts = .Some(move facts)
     let .Some(how) = move all else { return move new }
     if moved.is_some() || stirred.len() > 0 {
@@ -348,6 +399,7 @@ fn Cascade.renewed(move me: Cascade, od: Dom, was: Vec<u32>, nd: Dom, now: Vec<u
         new.since = .Some(move all)
     }
     new.twins = move twins
+    new.warm = move warm
     new.texts = move texts
     new.slots = move slots
     new.twin_at = move twin_at

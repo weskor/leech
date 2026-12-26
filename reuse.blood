@@ -11,7 +11,7 @@ struct Spent {
     priv frames: Vec<Frame>, priv spare: Vec<Frame>, styles: Vec<Style>, priv faces: Vec<u32>,
     /// The pictures behind those of the host.
     priv pictures: Vec<Picture>,
-    priv made: Map<u64, str>, priv scaled: Map<u32, Scaled>, priv unjoined: Map<u32, [f64; 2]>, priv grids: Vec<GridLines>, priv grid_at: Map<u32, u64>, priv marked: bool, priv first: u64, priv overflow: [str; 2],
+    priv made: Map<u64, str>, priv scaled: Map<u32, Scaled>, priv unjoined: Map<u32, [f64; 2]>, priv grids: Vec<GridLines>, priv pieces: Vec<Pieces>, priv grid_at: Map<u32, u64>, priv marked: bool, priv first: u64, priv overflow: [str; 2],
     priv movers: Vec<(u32, u32, u8)>, priv tinted: Set<u32>, priv sprites: Vec<(u32, Cascade)>,
     /// `Cascade.last`, `Cascade.whose` and the problems that those are the places of.
     priv last: Vec<[u64; 3]>, priv whose: Vec<[u32; 2]>, priv problems: Vec<Problem>,
@@ -29,8 +29,10 @@ priv struct Old {
     /// By element of the old page, which one it is now.
     priv to: Vec<u32>,
     /// By twice the number of an element, and one more for its `::first-line`: the frame from which to look on for the text its first letter or line is in, or
-    /// `NO_NODE` once that is there or there is no such rule.
+    /// where that is, and `NO_NODE` when there is no such rule.
     priv firsts: Map<u64, u32>,
+    /// Frames that were in a container before it was made anew and are still in the list, from where to where.
+    priv dead: Vec<(u32, u32)> = [],
 }
 
 /// Drops the styles that no frame has any more, and none had at the last look at what moves (`Page.before`). The others stay in their order.
@@ -72,7 +74,7 @@ fn spent_of(d: Dom, mut f: Flow, given: u64, mut before: Option<Before>) -> Opti
     f.css.whose.truncate(f.laid)
     .Some(Spent {
         frames: std.mem.take(mut f.frames), spare: std.mem.take(mut f.spare), styles: std.mem.take(mut f.styles), faces: std.mem.take(mut f.faces), pictures: move more,
-        made: std.mem.replace(mut f.made, Map.new()), scaled: std.mem.replace(mut f.scaled, Map.new()), unjoined: std.mem.replace(mut f.unjoined, Map.new()), grids: std.mem.take(mut f.grids), grid_at: std.mem.replace(mut f.grid_at, Map.new()), marked: f.marked, first: f.first, overflow: f.page_overflow.clone(),
+        made: std.mem.replace(mut f.made, Map.new()), scaled: std.mem.replace(mut f.scaled, Map.new()), unjoined: std.mem.replace(mut f.unjoined, Map.new()), grids: std.mem.take(mut f.grids), pieces: std.mem.take(mut f.pieces), grid_at: std.mem.replace(mut f.grid_at, Map.new()), marked: f.marked, first: f.first, overflow: f.page_overflow.clone(),
         movers: std.mem.take(mut f.movers), tinted: std.mem.replace(mut f.tinted, Set.new()), sprites: std.mem.take(mut f.sprites),
         last: std.mem.take(mut f.last), whose: std.mem.take(mut f.css.whose), problems: f.css.sheet.problems.clone(), fonts: f.fonts.len(),
     })
@@ -99,11 +101,26 @@ priv fn take_up(mut f: Flow, mut spent: Option<Spent>) -> Set<str> {
 }
 
 /// Whether a frame, or what is in it, goes by more than itself and the room it gets.
-priv fn stays_out(one: Frame, s: Style) -> bool {
+priv fn stays_out(one: Frame, s: Style) -> bool { one.pieces() > 0 || s.column_count() > 0.0 || s.column_width() != .Auto || stays_apart(one, s) }
+
+/// The same for all but columns.
+priv fn stays_apart(one: Frame, s: Style) -> bool {
     one.grown_for() >= 0.0 || one.shoved || one.lent || one.count_guests() + one.count_again() > 0
-        || one.pieces() + one.rules() + one.outline() > 0 || one.limit() > 0 || one.stops() || one.veiled() || one.trim()[0] || one.trim()[1]
+        || one.rules() + one.outline() > 0 || one.limit() > 0 || one.stops() || one.veiled() || one.trim()[0] || one.trim()[1]
         || one.count_given_rows() + one.count_given_cols() + one.count_row_names() + one.count_col_names() > 0
-        || s.container() != "normal" || s.ties.len() + s.count_sums() + s.count_trail() > 0 || s.clamps || s.column_count() > 0.0 || s.column_width() != .Auto
+        || s.container() != "normal" || s.ties.len() + s.count_sums() + s.count_trail() > 0 || s.clamps
+}
+
+/// Whether a box with columns can go along as a whole, cut as it is: nothing in it is out of the flow, has columns of its own or is a table, whose cells are moved when it is parted.
+priv fn columns_hold(f: Flow, frames: Vec<Frame>, k: u64) -> bool {
+    let root: view Frame = frames[k]
+    if root.out || root.ends.to_u64() <= k || stays_apart(root, f.styles[root.style.to_u64()]) || f.styles[root.style.to_u64()].span_all() { return false }
+    for i in k + 1..root.ends.to_u64() {
+        let one: view Frame = frames[i]
+        let s: view Style = f.styles[one.style.to_u64()]
+        if one.out || s.column_count() > 0.0 || s.column_width() != .Auto || s.display.contains("table") || s.position != "static" || stays_apart(one, s) { return false }
+    }
+    true
 }
 
 /// Finds out which elements are what they were, with all that is in them.
@@ -140,10 +157,13 @@ priv fn compare_old(d: Dom, mut f: Flow, move was: Spent) {
     }
     for key in f.made.keys() { let o: u32 = from[key / 4]; if o == NO_NODE || !was.made.contains(o.to_u64() * 4 + key % 4) { same[key / 4] = false } }
     let odd: Vec<u32> = [0]
+    // Up to where the frames are in columns that go along as they are.
+    let held: u64 = 0
     for k in 0..was.frames.len() {
         let one: view Frame = was.frames[k]
         let s: view Style = f.styles[one.style.to_u64()]
-        odd.push(odd[k] + (if stays_out(one, s) { 1 } else { 0 }))
+        if k >= held && (s.column_count() > 0.0 || s.column_width() != .Auto) && columns_hold(f, was.frames, k) { held = one.ends.to_u64() }
+        odd.push(odd[k] + (if k >= held && stays_out(one, s) { 1 } else { 0 }))
         if one.node == NO_NODE || one.what == .Text || s.display != "list-item" || to[one.node.to_u64()] == NO_NODE { continue }
         // Only a number can be another one by what is before it.
         let (now, nth, kind): (u32, i64, str) = (to[one.node.to_u64()], one.nth(), if one.mark() == NO_NODE { s.text.list_type.clone() } else { f.styles[one.mark().to_u64()].text.list_type.clone() })
@@ -225,14 +245,30 @@ priv fn wants_first(d: Dom, mut f: Flow, id: u32) -> bool {
             if node != NO_NODE && node != 0 {
                 let key: u64 = node.to_u64() * 2 + (if line { 1 } else { 0 })
                 let from: u32 = f.old[0].firsts.get(key) ?? (if f.css.speaks_of(d, node, what, holder_around(f, f.frames[up.to_u64()].up)) { up + 1 } else { NO_NODE })
-                while from != NO_NODE && from.to_u64() < f.frames.len() { from = if is_first(f, from, up, line) { NO_NODE } else { from + 1 } }
+                while from != NO_NODE && from.to_u64() < f.frames.len() {
+                    let past: u32 = from
+                    for (a, b) in f.old[0].dead { if past >= a && past < b { past = b } }
+                    if past != from { from = past; continue }
+                    if is_first(f, from, up, line) { break }
+                    from += 1
+                }
                 f.old[0].firsts.insert(key, from)
-                if from != NO_NODE { return true }
+                if from != NO_NODE && from.to_u64() >= f.frames.len() { return true }
             }
             up = f.frames[up.to_u64()].up
         }
     }
     false
+}
+
+/// What was in a container, from frame `from` on, is gone, and with it perhaps the first letter of a box further out. So that is looked for again.
+@inline(never)
+priv fn look_anew(mut f: Flow, from: u64) {
+    let n: u32 = f.frames.len().to_u32()
+    f.old[0].dead.retain { (r: (u32, u32)) -> bool => r.0 < n }
+    if from < f.frames.len() { f.old[0].dead.push((from.to_u32(), n)) }
+    let was: Map<u64, u32> = std.mem.replace(mut f.old[0].firsts, Map.new())
+    for key in was.keys() { let at: u32 = was.get(key) ?? NO_NODE; if at != NO_NODE { f.old[0].firsts.insert(key, std.num.min(at, n)) } }
 }
 
 /// Whether a frame is text in the flow of `top`, or for a first line anything that makes one.
@@ -247,7 +283,8 @@ priv fn is_first(f: Flow, id: u32, top: u32, line: bool) -> bool {
         if one.up != NO_NODE && f.frames[one.up.to_u64()].mark_box() == k { return false }
         k = one.up
     }
-    true
+    // What is in a container is made late, so others may stand in between that are not in `top`.
+    k == top
 }
 
 /// Whether what is around a frame of the last layout is of the same kind as what is around it now.
@@ -284,6 +321,7 @@ priv fn move_over(mut f: Flow, i: u64, by: i64) {
     f.taken += 1
     if f.old[0].was.scaled.len() > 0 { let s: Option<Scaled> = try f.old[0].was.scaled.get(i.to_u32()); if s is .Some(x) { let _ = f.scaled.insert(f.frames.len().to_u32(), x) } }
     if f.old[0].was.grid_at.len() > 0 { let at: u64 = f.old[0].was.grid_at.get(i.to_u32()) ?? u64.MAX; if at != u64.MAX { let lines: GridLines = f.old[0].was.grids[at].clone(); f.grid_at.insert(f.frames.len().to_u32(), f.grids.len()); f.grids.push(move lines) } }
+    if one.pieces() > 0 { let p: Pieces = f.old[0].was.pieces[one.pieces().to_u64() - 1].clone(); f.pieces.push(move p); one.set_pieces(f.pieces.len().to_u32()) }
     one.x = one.rest[0]
     one.y = one.rest[1]
     if one.count_shares() > 0 { if f.old[0].was.unjoined.get_view(i.to_u32()) is .Some(r) { one.w = r[0]; one.h = r[1] } }
