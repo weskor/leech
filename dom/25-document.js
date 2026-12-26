@@ -101,8 +101,7 @@ class Document extends Node {
   get activeViewTransition() { return swaps && this === document ? swaps.now : null; }
   write(...list) {
     if (this === document && (opened !== null || state !== 'loading')) { writePage(list.join('')); return; }
-    // While a script of the page runs, what it writes comes right after it.
-    if (this === document && current && state === 'loading') { const p = n.read(current.parentNode?.nodeType === 1 ? current.parentNode : this.body, list.join(''), true, true); current.after(p); return; }
+    if (this === document && current && state === 'loading') { writeBehind(list.join('')); return; }
     n.missing('`document.write` into a document without a window');
   }
   writeln(...list) { this.write(...list, '\n'); }

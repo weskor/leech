@@ -2,7 +2,8 @@
 
 // Descriptors of a font: the name in scripts, the name in a sheet, and what it is when nobody says.
 const FACE_WORDS = [['style', 'font-style', 'normal'], ['weight', 'font-weight', 'normal'], ['stretch', 'font-stretch', 'normal'], ['unicodeRange', 'unicode-range', 'U+0-10FFFF'], ['featureSettings', 'font-feature-settings', 'normal'], ['variationSettings', 'font-variation-settings', 'normal'], ['display', 'font-display', 'auto'], ['ascentOverride', 'ascent-override', 'normal'], ['descentOverride', 'descent-override', 'normal'], ['lineGapOverride', 'line-gap-override', 'normal'], ['sizeAdjust', 'size-adjust', '100%']];
-const fileIn = src => { const m = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"]*?))\s*\)/i.exec(src ?? ''); return m ? n.fontName(m[1] ?? m[2] ?? m[3]) : ''; };
+// `base`: the sheet it stands in, as the page names it.
+const fileIn = (src, base = '') => { const m = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"]*?))\s*\)/i.exec(src ?? ''); return m ? n.fontName(m[1] ?? m[2] ?? m[3], base) : ''; };
 const wantsFont = new Set();
 
 // Hidden in a face: `[OF]` its descriptors, `[IN]` its file, `[MAKES]` the rule it stands for, `[WAIT]` how far it is, `[STOP]` what `loaded` waits with.
@@ -42,7 +43,7 @@ function faceOf(r) {
     for (const [k, name, usual] of FACE_WORDS) own[k] = r.style.getPropertyValue(name) || usual;
     // Ranges of letters in the words of a browser.
     own.unicodeRange = own.unicodeRange.replace(/u\+([\da-f]*)(\?*)(?:-([\da-f]+))?/gi, (_, a, q, b) => { const hex = s => parseInt(s, 16).toString(16).toUpperCase(); return `U+${hex(a + q.replace(/\?/g, '0'))}${q || b ? '-' + hex(b ?? a + q.replace(/\?/g, 'F')) : ''}`; });
-    f[MAKES] = r; f[WAIT] = 'unloaded'; f[STOP] = Promise.withResolvers(); f[STOP].promise.catch(() => {}); f[IN] = fileIn(own.src);
+    f[MAKES] = r; f[WAIT] = 'unloaded'; f[STOP] = Promise.withResolvers(); f[STOP].promise.catch(() => {}); f[IN] = fileIn(own.src, r.parentStyleSheet ? baseOf(r.parentStyleSheet)[0] : '');
   }
   return f;
 }

@@ -137,23 +137,57 @@ function writePage(s) {
   if (opened === true) return;
   if (current && current.isConnected) {
     // What a script writes comes right after it.
-    const text = current.textContent, end = opened.indexOf(text + '</script'), at = end < 0 ? opened.length : opened.indexOf('>', end + text.length) + 1 || opened.length;
+    const text = current.textContent, end = opened.indexOf(text + '</script'), at = end < 0 ? opened.length : (opened.indexOf('>', end + text.length) + 1 || opened.length) + (penned.get(current)?.all ?? 0);
     opened = opened.slice(0, at) + s + opened.slice(at);
-    current.after(n.read(current.parentNode.nodeType === 1 ? current.parentNode : document.body, s, true, true));
+    writeBehind(s);
     return;
   }
   opened += s;
   // Many small pieces are put together until something waits for them.
   if (++pieces < 20) putPage(false); else if (pieces === 20) later(() => { if (opened !== null) { pieces = 0; putPage(false); } });
 }
+// What the script at work writes comes right after it, one piece behind the other. What is not finished yet waits for the rest, and elements that are
+// still open are read again with what comes next, unless there is a script in them.
+const penned = new WeakMap();
+let writes = false;
+function writeBehind(s) {
+  const x = current;
+  let w = penned.get(x);
+  if (!w) penned.set(x, w = { end: x, text: '', put: [], all: 0 });
+  w.text += s; w.all += s.length;
+  readWritten(x, w, false);
+}
+function readWritten(x, w, all) {
+  const s = all ? w.text : finished(w.text);
+  if (s === '' || !w.end.parentNode) return;
+  const up = w.end.parentNode, into = up.nodeType === 1 ? up : document.body, p = n.read(into, s, true, true), left = n.leftOpen(), open = !all && left > 0;
+  if (all && left > 1) n.missing('an element that `document.write` leaves open for what follows');
+  if (open && n.tagged(p, 'script').length) return;
+  for (const k of w.put) k.remove();
+  const list = [...p.childNodes];
+  if (open) w.put = list; else { w.text = w.text.slice(s.length); w.put = []; }
+  if (!list.length) return;
+  // The first thing that is seen ends the `<head>`.
+  const seen = up.localName === 'head' && up === document.head ? list.findIndex(k => k.nodeType === 1 ? !HEADED.has(k.localName) : k.nodeType === 3 && k.data.trim() !== '') : -1;
+  const was = writes, last = w.end; writes = true;
+  try {
+    if (seen < 0) w.end.after(...list);
+    else { if (seen > 0) w.end.after(...list.slice(0, seen)); document.body.prepend(...list.slice(seen)); }
+  } finally { writes = was; }
+  // Behind what a script among them wrote itself.
+  let end = open ? last : list[list.length - 1];
+  while (penned.get(end)?.end.parentNode && penned.get(end).end !== end) end = penned.get(end).end;
+  w.end = end;
+}
+const HEADED = new Set(['base', 'basefont', 'bgsound', 'link', 'meta', 'noscript', 'script', 'style', 'template', 'title']);
+// A tag or a script that is not finished yet waits for the rest.
+function finished(s) {
+  const k = s.lastIndexOf('<'); if (k >= 0 && !s.includes('>', k)) s = s.slice(0, k);
+  const i = s.search(/<script\b(?![\s\S]*<\/script)/i);
+  return i >= 0 ? s.slice(0, i) : s;
+}
 function putPage(all) {
-  let s = opened;
-  if (!all) {
-    // A tag or a script that is not finished yet waits for the rest.
-    const k = s.lastIndexOf('<'); if (k >= 0 && !s.includes('>', k)) s = s.slice(0, k);
-    const i = s.search(/<script\b(?![\s\S]*<\/script)/i); if (i >= 0) s = s.slice(0, i);
-  }
-  const p = n.page(s, true);
+  const p = n.page(all ? opened : finished(opened), true);
   for (const x of n.tagged(p, 'script')) n.setRan(x, false);
   grow(document, p);
 }

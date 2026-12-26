@@ -158,7 +158,7 @@ let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
 // What came for a request belongs to whoever asked, and has an address; what `atHand` gives has none, and may be asked for again.
-function runText(x, name, src, mine) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src, mine); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); current = was; } }
+function runText(x, name, src, mine) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src, mine); } catch (e) { complain(e); } finally { S.busy--; const w = penned.get(x); if (w && w.text !== '') { try { readWritten(x, w, true); } catch (e) { complain(e); } } checkpoint(); current = was; } }
 let inline = 0;
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait.
 function start(x, next) {
@@ -198,7 +198,11 @@ function moreModules() {
 }
 function runModule(name, done) { if (!n.hasModule(name)) { asked.add(name); const got = (status, _, body, from) => { try { if (status === 0 || status >= 400) { n.missModule(name); done(false); return; } n.addModule(name, body, from !== undefined); } catch (e) { complain(e); done(false); return; } modules.push([name, done]); moreModules(); }; const near = atHand(name); if (near) got(...near); else ask('module', name, 'GET', '', null, got); return; } modules.push([name, done]); moreModules(); }
 // One that a script put on the page.
-function runWritten(x) { if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
+// Those it wrote run right away, but for files and what comes after them: they go before all else that is still to be read.
+let ahead = [];
+const isLate = x => x.hasAttribute('src') && !x.hasAttribute('async') && !x.hasAttribute('defer') && kindOf(x) === 'classic';
+function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; whenStyled(x, () => start(x, () => { ahead = [...ahead, ...rest]; runAhead(next); })); }
+function runWritten(x) { if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded) { if (!n.ran(x) && current === null) return; } start(x, null); }
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
@@ -254,7 +258,7 @@ function begin(still) {
   // A frame starts when the scripts before it are done, as if the page were still being read.
   const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
   const framed = to => { while (inner.length && inner[0] !== to) { const x = inner.shift(); if (unread.delete(x) && x.isConnected) frameCame(x); } inner.shift(); if (!to) unread.clear(); };
-  const run = (l, end) => { const x = l.shift(); if (l === first) framed(x); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => run(l, end))); };
+  const run = (l, end) => { const x = l.shift(); if (l === first) framed(x); if (!x) return end(); whenStyled(l === after ? null : x, () => start(x, () => runAhead(() => run(l, end)))); };
   run(first, () => { setState('interactive'); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
