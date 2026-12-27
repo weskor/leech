@@ -156,8 +156,9 @@ function changed(came, went, set, changes) {
     else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
     else if (x.localName === 'iframe') { if (x.isConnected) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc'))) loadFrame(x); else if (k === 'loading' && !isLazy(x)) comesNear(x); else if (k === 'name') n.nameFrame(x); } }
     else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);
-    else if ((k === 'src' || k === 'srcset') && x.localName === 'img') watchFile(x);
-    else if ((k === 'href' || k === 'rel' || k === 'disabled') && x.localName === 'link' && x.isConnected) { if (k === 'disabled') sheets.delete(x); watchFile(x); }
+    else if (x.localName === 'img') { if (k === 'src' || k === 'srcset' || k === 'sizes' || (k === 'crossorigin' && set[i + 2] !== set[i + 3])) watchFile(x); }
+    // `onload="this.rel = 'stylesheet'"` would go on for ever if what stays the same counted.
+    else if ((k === 'href' || k === 'rel' || k === 'type' || k === 'disabled') && x.localName === 'link' && x.isConnected && set[i + 2] !== set[i + 3]) { if (k === 'disabled') sheets.delete(x); watchFile(x); }
   }
   if (faces.length) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && ['disabled', 'form', 'id'].includes(changes[i + 6]))) { lookAtFaces(); break; }
 }
