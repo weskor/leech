@@ -212,7 +212,20 @@ priv fn in_turn_names(s: str) -> str {
     let out: str = s.clone()
     let small: [str; 11] = ["translatex(", "translatey(", "translatez(", "scalex(", "scaley(", "scalez(", "rotatex(", "rotatey(", "rotatez(", "skewx(", "skewy("]
     for w in small { if out.contains(w) { let at: u64 = w.len() - 2; out = std.text.replace(out, w, "${w[0..at]}${w[at..at + 1].upper()}(") } }
-    out
+    if !out.contains("(0") && !out.contains(" 0") { return out }
+    // A zero without a unit gets the one it stands for.
+    let all: Vec<str> = split_top(out, ' ')
+    for k in 0..all.len() {
+        let one: str = all[k].clone()
+        let unit: str = if one.starts_with("translate") { "px" } else if one.starts_with("rotate") || one.starts_with("skew") { "deg" } else { continue }
+        let at: u64 = std.bytes.find_byte(one, 0, one.len(), '(')
+        if at + 1 >= one.len() || !one.ends_with(")") { continue }
+        let turns: bool = one.starts_with("rotate3d")
+        let parts: Vec<str> = split_top(one[at + 1..one.len() - 1].clone(), ',')
+        for m in 0..parts.len() { let part: str = parts[m].trim().clone(); parts[m] = if part == "0" && (!turns || m == 3) { "0$unit" } else { part } }
+        all[k] = "${one[0..at + 1]}${std.text.join(parts, ", ")})"
+    }
+    std.text.join(all, " ")
 }
 
 priv fn tidied_plain(name: str, value: str) -> str {
@@ -390,6 +403,7 @@ fn style_write(mut e: fleam.js.Engine<Live>, at: (u32, u32), name: str, value: s
         list = [x.clone() for x in list if x.name != name && !is_part(x.name, name) && !longhands_of(x.name).contains(name)]
     } else {
         if !e.host.doc.is(k, "cssface") && !is_taken(name, v) { refused(mut e.host, name, v); return }
+        if !name.starts_with("--") { v = in_small(name, v) ?? v }
         let was: Vec<Decl> = list.clone()
         put_decl(mut list, name, v, loud)
         // What is there already leaves the attribute as it was written, and nobody hears of it.
@@ -480,6 +494,18 @@ priv fn less_zoom(v: str, by: f64) -> str {
     out
 }
 
+/// What a property of an element comes to before the layout: its width is still `auto`.
+/// app: .computedAsSaid
+fn app_as_said(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let name: str = text_arg(mut e, e.arg(c, 1))?
+    settle_page(mut e)?
+    e.host.as_said = true
+    let out: str = computed(mut e.host, k, 0, name)
+    e.host.as_said = false
+    e.heap.text(out)
+}
+
 priv fn computed(mut l: Live, k: u32, pseudo: u32, name: str) -> str {
     let out: str = computed_plain(mut l, k, pseudo, name)
     // The newer names for the start and end of a line of boxes.
@@ -497,8 +523,8 @@ priv fn computed_plain(mut l: Live, k: u32, pseudo: u32, name: str) -> str {
     }
     let id: u32 = frame_for(l, k)
     let .Some(f) = move l.page.take_flow() else { return "" }
-    let boxed: bool = id != NO_NODE
-    let s: Style = if boxed { f.look(id).to_owned() } else { style_alone(l.page.dom, mut f, node) }
+    let boxed: bool = id != NO_NODE && !l.as_said
+    let s: Style = if id != NO_NODE { f.look(id).to_owned() } else { style_alone(l.page.dom, mut f, node) }
     // Without custom properties of its own it has the list of its parent, of which not all are passed down.
     let above: u32 = NO_NODE
     if name.starts_with("--") {
@@ -936,7 +962,7 @@ priv fn computed_word(f: Flow, id: u32, boxed: bool, s: Style, name: str) -> str
         },
         "corner-shape" => return all_sides([bend_words(k) for k in s.bend()]),
         "rotate" if s.rotate() != 0.0 || s.marks & 2 != 0 => return rotate_words(s),
-        "writing-mode" => return "horizontal-tb",
+        "writing-mode" => return s.text.mode().to_owned(),
         "zoom" => return short(s.text.zoom / (if boxed && f.frames[id.to_u64()].up != NO_NODE { f.look(f.frames[id.to_u64()].up).text.zoom } else { 1.0 })), "color-scheme" => return if s.text.scheme == "" { "normal" } else { s.text.scheme.clone() },
         _ => {},
     }
@@ -1139,7 +1165,7 @@ fn app_media(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fai
     // The end of the text closes what is still open.
     for _ in 0..left { s.push(")") }
     let odd: Vec<str> = []
-    let holds: bool = media_test(welcoming(s, e.host.page.motion, true), e.host.page.w, e.host.page.h, mut odd)
+    let holds: bool = media_test(welcoming(s, e.host.page.motion, true, e.host.page.screen), e.host.page.w, e.host.page.h, mut odd)
     for q in odd { miss(mut e.host, "the media condition `$q`") }
     .Bool(holds)
 }
@@ -1173,7 +1199,15 @@ priv fn six_digits(v: f64) -> str {
     while size * k < 100_000.0 && k < 1e14 { k *= 10.0 }
     let r: f64 = std.f64.round(v * k) / k
     if r == std.f64.floor(r) && r.abs() < 1e15 { return "${r.to_i64()}" }
-    if size >= 1e-3 || size < 1e-6 { return "$r" }
+    if size < 1e-4 {
+        // Two digits for the exponent, as in C.
+        let (tens, one): (u64, f64) = (0, size)
+        while one < 1.0 { one *= 10.0; tens += 1 }
+        let rest: f64 = std.f64.round(one * 1e5) / 1e5
+        if rest >= 10.0 { rest = 1.0; tens -= 1 }
+        return "${if v < 0.0 { "-" } else { "" }}${six_digits(rest)}e-${if tens < 10 { "0" } else { "" }}$tens"
+    }
+    if size >= 1e-3 { return "$r" }
     // Without an exponent.
     let digits: str = "${std.f64.round(size * k).to_i64()}"
     let zeros: u64 = 0

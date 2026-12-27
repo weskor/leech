@@ -1,16 +1,16 @@
 // ── values with a unit ──
 
-// The numbers among the typed values of CSS, as a timeline that goes by scrolling gives and takes them: with a unit, and sums of those. `attributeStyleMap` and the like are not there.
+// The numbers among the typed values of CSS, as a timeline that goes by scrolling gives and takes them: with a unit, and sums of those. The other ones are in `58-typed.js`.
 let units = null;
 const inUnits = () => units ??= makeUnits();
 for (const k of 'CSSStyleValue CSSNumericValue CSSUnitValue CSSMathValue CSSMathSum CSSMathProduct CSSMathMin CSSMathMax CSSMathNegate CSSMathInvert CSSMathClamp CSSNumericArray'.split(' ')) define(G, k, { get() { return inUnits().classes[k]; }, set(value) { define(G, k, { value, writable: true, configurable: true }); }, configurable: true });
-for (const [k, u] of 'number percent em ex ch ic rem lh rlh vw vh vi vb vmin vmax svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax cm mm Q in pt pc px deg grad rad turn s ms Hz kHz dpi dpcm dppx fr'.split(' ').map(k => [k, k])) define(CSS, k, { value(v) { return inUnits().made(+v, u.toLowerCase()); }, writable: true, enumerable: true, configurable: true });
+for (const [k, u] of 'number percent em ex cap rex rcap rch ric ch ic rem lh rlh vw vh vi vb vmin vmax svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax cm mm Q in pt pc px deg grad rad turn s ms Hz kHz dpi dpcm dppx fr'.split(' ').map(k => [k, k])) define(CSS, k, { value(v) { return inUnits().made(+v, u.toLowerCase()); }, writable: true, enumerable: true, configurable: true });
 
 // later: G define make refuse listed tagged n bad
 function makeUnits() {
   const KEY = {}, SIZES = { px: ['length', 1], in: ['length', 96], cm: ['length', 96 / 2.54], mm: ['length', 96 / 25.4], q: ['length', 96 / 101.6], pt: ['length', 4 / 3], pc: ['length', 16], ms: ['time', 1], s: ['time', 1000], deg: ['angle', 1], grad: ['angle', 0.9], rad: ['angle', 180 / Math.PI], turn: ['angle', 360], hz: ['frequency', 1], khz: ['frequency', 1000], dppx: ['resolution', 96], dpi: ['resolution', 1], dpcm: ['resolution', 2.54] };
   const kindOf = u => SIZES[u]?.[0] ?? (u === 'number' ? null : u === 'percent' ? 'percent' : u === 'fr' ? 'flex' : 'length');
-  class CSSStyleValue { constructor(key) { if (key !== KEY) refuse('Illegal constructor'); } }
+  class CSSStyleValue { #t; constructor(key, t = '') { if (key !== KEY) refuse('Illegal constructor'); this.#t = t; } toString() { return this.#t; } }
   class CSSNumericValue extends CSSStyleValue {
     add(...l) { return summed([this, ...l.map(from)], false); }
     sub(...l) { return summed([this, ...l.map(x => minus(from(x)))], false); }
@@ -104,8 +104,7 @@ function makeUnits() {
     const whole = /^(calc|min|max|clamp)\($/i.test(l[0] ?? ''), x = whole ? one() : unit(); blank();
     return x && i === l.length ? (whole && /^calc/i.test(l[0]) && x instanceof CSSUnitValue ? new CSSMathSum(x) : x) : null;
   }
-  for (const k of ['parse', 'parseAll']) if (!Object.hasOwn(CSSStyleValue, k)) define(CSSStyleValue, k, { value() { n.missing(`\`CSSStyleValue.${k}\``); refuse(`\`${k}\` is not supported`); }, writable: true, configurable: true });
   const classes = { CSSStyleValue, CSSNumericValue, CSSUnitValue, CSSMathValue, CSSMathSum, CSSMathProduct, CSSMathMin, CSSMathMax, CSSMathNegate, CSSMathInvert, CSSMathClamp, CSSNumericArray };
   for (const k of Object.keys(classes)) tagged(listed(classes[k]), k);
-  return { classes, made, percent: v => made(v, 'percent') };
+  return { classes, made, parsed, KEY, percent: v => made(v, 'percent') };
 }

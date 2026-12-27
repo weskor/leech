@@ -235,7 +235,7 @@ class Element extends Node {
   hasPointerCapture(id) { return isHolding(this, id); }
   animate(frames, o) { return inMotion().animate(this, frames, o); }
   getAnimations(o) { return motionsOf(this, o); }
-  computedStyleMap() { n.missing('computedStyleMap'); return new Map(); }
+  computedStyleMap() { return mapOf(this, () => inTyped().computed(this)); }
 }
 listed(Element);
 const innerOf = x => x.localName === 'template' && x.content ? x.content : x;

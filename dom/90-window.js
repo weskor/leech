@@ -375,7 +375,7 @@ class ScreenOrientation extends EventTarget {
 }
 handlers(ScreenOrientation.prototype, 'change');
 class Screen extends EventTarget {
-  get width() { return G.innerWidth; } get height() { return G.innerHeight; } get availWidth() { return G.innerWidth; } get availHeight() { return G.innerHeight; }
+  get width() { return n.screenSide(0); } get height() { return n.screenSide(1); } get availWidth() { return n.screenSide(0); } get availHeight() { return n.screenSide(1); }
   get colorDepth() { return 24; } get pixelDepth() { return 24; } get availLeft() { return 0; } get availTop() { return 0; }
   get orientation() { return this[OF] ??= make(ScreenOrientation.prototype); }
 }
