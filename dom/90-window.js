@@ -305,7 +305,10 @@ const scriptUrl = (x, src) => {
 };
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait. One with a file that a script put there (`apart`) never runs right away, also when the file is there.
 function start(x, next, apart) {
-  const read = asRead.get(x), kind = read ? read[0] : kindOf(x), src = read ? read[1] : scriptAt(x), own = read ? read[2] : ownText(x), text = trusts && kind !== null && src === null ? trusts.scriptText(x, own) : own;
+  const read = asRead.get(x), src = read ? read[1] : scriptAt(x), own = read ? read[2] : ownText(x);
+  let kind = read ? read[0] : kindOf(x), text = own;
+  // The policy may still make it one of another kind.
+  if (trusts && kind !== null && src === null) { text = trusts.scriptText(x, own); if (!read) kind = kindOf(x); }
   if (read) asRead.delete(x);
   // It is as one that a script made from then on.
   if (text === null) { n.setRan(x, true); return next && next(); }
@@ -418,7 +421,12 @@ function watchFile(x) {
   if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
   if (!src && !(tag === 'img' && (x.getAttribute('srcset') || (x.parentNode?.localName === 'picture' && x.currentSrc)))) { if (tag === 'img' && src === '' && n.homeOf(x) === document) { x[WAIT] = undefined; later(() => { if (x.getAttribute('src') === '' && !x[WAIT]) { x[WAIT] = 'error'; fire(x, 'error'); } }); } return; }
   x[WAIT] = undefined;
-  if (tag === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(x.getAttribute('rel'))) { later(() => { x[WAIT] = 'load'; fire(x, 'load'); }); return; }
+  if (tag === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(x.getAttribute('rel'))) {
+    // A browser says so in a task of its own, while the page is still being read behind it: what stands further on may define the handler.
+    if (state === 'loading' && opened === null && /preload/i.test(x.getAttribute('rel'))) aheadOfRead.push(x);
+    else later(() => { x[WAIT] = 'load'; fire(x, 'load'); });
+    return;
+  }
   if (x.localName === 'link' && x.getAttribute('integrity')) n.missing('`integrity` on a sheet');
   files.set(x, true);
   soonFiles();
@@ -504,7 +512,9 @@ function filesCame() { if (!came) { came = true; later(() => { came = false; loo
 
 // Scripts look at when something of this happened to know whether it did, so it is never 0 after it.
 function stamp(k) { stamps[k] = Math.max(n.clock(), .1); }
-function setState(s) { state = s; stamp(s === 'complete' ? 'domComplete' : 'domInteractive'); fire(document, 'readystatechange'); }
+// Preloads that wait for the page to be read.
+const aheadOfRead = [];
+function setState(s) { state = s; stamp(s === 'complete' ? 'domComplete' : 'domInteractive'); fire(document, 'readystatechange'); if (s === 'interactive') for (const x of aheadOfRead.splice(0)) watchFile(x); }
 // What is still to come of the page does so no more, and nobody hears that it is there.
 function stopAll() {
   nav?.stop();
@@ -582,6 +592,7 @@ function begin(still) {
     if (!mapped) ways();
   }
   if (!hired) for (const k of ['window', 'document', 'location', 'top']) define(G, k, { ...Object.getOwnPropertyDescriptor(G, k), configurable: false });
+  if (!hired) { n.staysAs('window', G); n.staysAs('document', document); }
   for (const x of quick) if (kindOf(x) === 'module') whenRead(x, () => start(x, atEnd)); else start(x, atEnd);
   // A frame starts when the scripts before it are done, as if the page were still being read.
   const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
@@ -671,7 +682,7 @@ function goWindow(x, y, how, by = false) {
   if (lookers.size) soonFrame();
 }
 n.hang({
-  clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: ownRegistry, status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  clientInformation: navigator, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: ownRegistry, status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
@@ -681,6 +692,8 @@ n.hang({
   scrollBy(...by) { return moved(() => { const [x, y, how] = scrollGoal(by, 0, 0); goWindow(n.scrollX() + x, n.scrollY() + y, how, true); }); },
   reportError(e) { if (!arguments.length) refuse('`reportError` takes what went wrong'); const w = callsOf(this); if (w) w.complain(e); else complain(e); }, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(n.thisFrame(), list, n.callingFrame()); },
 }, true);
+// A getter, as in browsers: some ask by it whether they run in one.
+define(G, 'window', { get: () => G, enumerable: true, configurable: true });
 G.scroll = G.scrollTo;
 S.calls.set(G, { timer, untimed, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, fetch, matchMedia, structuredClone, complain });
 hangFrames();

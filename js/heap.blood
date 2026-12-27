@@ -23,7 +23,7 @@ pub const ALL: u8 = 7
 /// It is a pair of functions, in its place and the one after it.
 pub const PAIR: u8 = 8
 
-/// A text: one byte or two for each unit, or two texts that were put together and not written out yet.
+/// A text: one byte or two for each unit, or two texts that were put together and not written out yet, or a piece of another one (`SLICED`).
 pub struct Text {
     /// Its units when they all fit in a byte; else they are in `Heap.wides`, at `wide`. Few texts are, and a place is smaller than a list.
     pub narrow: Vec<u8> = [],
@@ -35,6 +35,12 @@ pub struct Text {
     pub mark: bool = false,
     pub used: bool = false,
 }
+
+/// In `Text.right`, with where it starts: the text is a piece of the one in `left`, which is written out. Parsers cut the start off a long text again and again (`html = html.slice(n)`),
+/// and each time all the rest was copied. Whoever wants the units themselves calls `settle` as ever, which writes it out; a search looks in the long one (`window`).
+pub const SLICED: u32 = 0x8000_0000
+/// Pieces shorter than this are copied.
+const LEAST_SLICE: u64 = 1024
 
 /// How the properties of many objects are laid out: the one before it, and one property more.
 pub struct Shape {
@@ -227,6 +233,9 @@ pub struct Heap {
     /// What has been made since the last time everything was gone over, in bytes about, and how much there may be.
     /// The units of the text that was searched last, so that going on in a long one does not write it out again.
     pub lent: u32 = NOTHING,
+    /// The same for one of more than 4,096 units, so that a short one in between does not take its place.
+    pub lent_long: u32 = NOTHING,
+    pub lent_long_units: Vec<u16> = [],
     /// The texts of whole numbers that were asked for lately: the number and its text, in the place its last bits say. Emptied at every cleaning up.
     pub counted: Vec<(u32, u32)> = [],
     pub lent_units: Vec<u16> = [],
@@ -338,6 +347,17 @@ pub fn Heap.join(mut h: Heap, a: u32, b: u32) -> Option<u32> {
     .Some(id)
 }
 
+/// Which text a piece is of and where it starts there, for a text that is nothing but a piece; any other one is written out and is all of itself.
+pub fn Heap.window(mut h: Heap, id: u32) -> (u32, u64) {
+    let t: view Text = h.texts[id.to_u64()]
+    if t.is_piece() { return (t.left, (t.right ^ SLICED).to_u64()) }
+    h.settle(id)
+    (id, 0)
+}
+
+@inline
+pub fn Text.is_piece(t: Text) -> bool { t.right != NOTHING && t.right & SLICED != 0 }
+
 /// Writes out a text that is made of parts.
 pub fn Heap.settle(mut h: Heap, id: u32) {
     if h.texts[id.to_u64()].left == NOTHING { return }
@@ -350,6 +370,13 @@ pub fn Heap.settle(mut h: Heap, id: u32) {
         let next: Option<u32> = try todo.pop()
         let .Some(k) = next else { break }
         let t: view Text = h.texts[k.to_u64()]
+        if t.is_piece() {
+            let base: view Text = h.texts[t.left.to_u64()]
+            let at: u64 = (t.right ^ SLICED).to_u64()
+            if base.wide != NOTHING && !all_narrow(h.wides[base.wide.to_u64()][at..at + t.len.to_u64()]) { narrow = false }
+            parts.push(k)
+            continue
+        }
         if t.left != NOTHING { todo.push(t.right); todo.push(t.left); continue }
         if t.wide != NOTHING { narrow = false }
         parts.push(k)
@@ -357,7 +384,14 @@ pub fn Heap.settle(mut h: Heap, id: u32) {
     let (thin, wide): (Vec<u8>, Vec<u16>) = ([], [])
     if narrow { thin.reserve(len) } else { wide.reserve(len) }
     for k in parts {
-        let t: view Text = h.texts[k.to_u64()]
+        let (from, n): (u64, u64) = if h.texts[k.to_u64()].is_piece() { ((h.texts[k.to_u64()].right ^ SLICED).to_u64(), h.text_len(k)) } else { (0, h.text_len(k)) }
+        let at: u32 = if h.texts[k.to_u64()].is_piece() { h.texts[k.to_u64()].left } else { k }
+        let t: view Text = h.texts[at.to_u64()]
+        if n < t.len.to_u64() {
+            if t.wide != NOTHING { let u: [u16] = h.wides[t.wide.to_u64()][from..from + n]; if narrow { for x in u { thin.push(x.to_u8()) } } else { wide.append_copy(u.to_vec()) } }
+            else if narrow { thin.append_copy(t.narrow[from..from + n].to_vec()) } else { for x in t.narrow[from..from + n] { wide.push(x.to_u16()) } }
+            continue
+        }
         if narrow { thin.append_copy(t.narrow) } else if t.wide != NOTHING { wide.append_copy(h.wides[t.wide.to_u64()]) } else { for x in t.narrow { wide.push(x.to_u16()) } }
     }
     h.fresh += len
@@ -383,18 +417,27 @@ pub fn Heap.units(mut h: Heap, id: u32) -> Vec<u16> { let out: Vec<u16> = Vec.wi
 
 /// The units of a text, to be brought back with `give_back`.
 pub fn Heap.lend(mut h: Heap, id: u32) -> Vec<u16> {
-    if h.lent != id { return h.units(id) }
-    h.lent = NOTHING
-    std.mem.take(mut h.lent_units)
+    if h.lent == id { h.lent = NOTHING; return std.mem.take(mut h.lent_units) }
+    if h.lent_long == id { h.lent_long = NOTHING; return std.mem.take(mut h.lent_long_units) }
+    h.units(id)
 }
 
-pub fn Heap.give_back(mut h: Heap, id: u32, move u: Vec<u16>) { if u.len() > 64 { h.lent = id; h.lent_units = move u } }
+pub fn Heap.give_back(mut h: Heap, id: u32, move u: Vec<u16>) {
+    if u.len() > 4096 { h.lent_long = id; h.lent_long_units = move u } else if u.len() > 64 { h.lent = id; h.lent_units = move u }
+}
 
 /// A part of a text, from one unit up to another.
 pub fn Heap.part(mut h: Heap, id: u32, from: u64, to: u64) -> Val {
     if from == 0 && to == h.text_len(id) { return .Str(id) }
-    h.settle(id)
     if to <= from { return h.text("") }
+    let (base, at): (u32, u64) = h.window(id)
+    // A small piece is copied, so that it does not keep a long text around.
+    if to - from >= LEAST_SLICE && (to - from) * 8 >= h.text_len(base) { return .Str(h.text_in(Text { left: base, right: SLICED | (at + from).to_u32(), len: (to - from).to_u32() })) }
+    h.cut_out(base, at + from, at + to)
+}
+
+/// A piece of a text that is written out, as one of its own.
+fn Heap.cut_out(mut h: Heap, id: u32, from: u64, to: u64) -> Val {
     let wide: u32 = h.texts[id.to_u64()].wide
     if wide == NOTHING {
         if to == from + 1 { return .Str(h.ones[h.texts[id.to_u64()].narrow[from].to_u64()]) }
@@ -833,7 +876,7 @@ fn Heap.mark_text(mut h: Heap, id: u32) {
     loop {
         let next: Option<u32> = try todo.pop()
         let .Some(k) = next else { return }
-        for x in [h.texts[k.to_u64()].left, h.texts[k.to_u64()].right] { if x != NOTHING && !h.texts[x.to_u64()].mark { h.texts[x.to_u64()].mark = true; if h.texts[x.to_u64()].left != NOTHING { todo.push(x) } } }
+        for x in [h.texts[k.to_u64()].left, if h.texts[k.to_u64()].is_piece() { NOTHING } else { h.texts[k.to_u64()].right }] { if x != NOTHING && !h.texts[x.to_u64()].mark { h.texts[x.to_u64()].mark = true; if h.texts[x.to_u64()].left != NOTHING { todo.push(x) } } }
     }
 }
 
