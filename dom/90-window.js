@@ -254,11 +254,11 @@ function readBehind(x, held, had, from) {
   try { readOn(held, had); } finally { if (from) writes = false; }
   if (from) sourced = [...sourced.slice(0, sourced.indexOf(x) + 1), ...n.tagged(document, 'script').filter(y => from.compareDocumentPosition(y) & 4)];
 }
-// What hears of its `load` or `error` writes right behind it as well.
+// What hears of its `load` or `error` sees no more of the page than the script did, and writes right behind it as well.
 let spot = null;
 function fireBehind(x, kind) {
   if (!holdsUp.has(x) || !n.here(x)) { fire(x, kind); return; }
-  const was = spot, had = customs.size, s = spot = { x, held: -1 };
+  const was = spot, had = customs.size, s = spot = { x, held: isHeard(kind) ? n.holdBack(x) : -1 };
   try { fire(x, kind); } finally { spot = was; if (s.held >= 0) readBehind(x, s.held, had, wroteAll(x, s.held)); }
 }
 function readOn(held, had) { nextRead = n.giveBack(held); if (customs.size > had) { let k = 0; for (const d of customs.values()) if (k++ >= had) wakeAll(d); checkpoint(); } }
@@ -283,7 +283,8 @@ let inline = 0;
 // the page was read that far.
 const holdsUp = new Set(), behindOf = new Map(), heldBack = new Map();
 function whenRead(x, go) { const y = behindOf.get(x); if (!y || !holdsUp.has(y)) return go(); if (!heldBack.has(y)) heldBack.set(y, []); heldBack.get(y).push(go); }
-function readPast(x) { holdsUp.delete(x); const l = heldBack.get(x); if (l) { heldBack.delete(x); for (const go of l) if (go.atOnce) go(); later(() => { for (const go of l) if (!go.atOnce) go(); }); } }
+// The page is not done before all that waited for it was looked at.
+function readPast(x) { holdsUp.delete(x); const l = heldBack.get(x); if (l) { heldBack.delete(x); for (const go of l) if (go.atOnce) go(); holds++; later(() => { holds--; for (const go of l) if (!go.atOnce) go(); atEnd(); }); } }
 // Those that scripts put on the page with `async` off, in their order: each waits for the ones before it.
 const putThere = [];
 function runPutThere() { while (putThere.length && putThere[0].go) putThere.shift().go(); if (putThere[0]?.module) moreModules(); }
