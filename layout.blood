@@ -54,6 +54,8 @@ pub struct Frame {
     marker: bool = false,
     /// A `<wbr>`: a place to break, with no say in how high the line is.
     mute: bool = false,
+    /// A block without an element, around lines that stand beside blocks.
+    nameless: bool = false,
     /// Its height was settled by what is inside and its limits, which leaves nothing for percentages to refer to.
     vague: bool = false,
     settled: bool = false,
@@ -212,6 +214,14 @@ pub struct Flow {
     gone: Option<Set<str>> = .None,
     /// The time by which pictures move while this is drawn (`reel.blood`).
     clock: f64 = AT_REST,
+    /// Letters in colour that were drawn before, while nothing is drawn.
+    stamps: Vec<Stamps> = [],
+    /// The characters that are emoji by themselves, and all that can be one; empty until a text may have any.
+    glad: Vec<(u32, u32)> = [],
+    merry: Vec<(u32, u32)> = [],
+    /// Whether an emoji that no font has is looked for, and whether there is one.
+    seeks: bool = false,
+    longs: bool = false,
     /// The boxes whose inside is not shown.
     skipping: Vec<u32> = [],
     /// What the rules in files come to that a `<use>` draws from, by the number of the picture.
@@ -296,6 +306,11 @@ pub struct Flow {
     openers: Vec<(u32, u32)> = [],
     /// Boxes that go along when the one they are tied to is scrolled.
     roped: Vec<Roped> = [],
+    /// How far things are scrolled that a tied box goes by, while that gets its place; and what of its things to try each took, by element.
+    tie_shift: [f64; 2] = [0.0, 0.0],
+    chosen: Vec<(u32, str, u64)> = [],
+    /// Tied boxes that are hidden as the one they go by is out of sight.
+    unseen: Vec<u32> = [],
     /// Table cells whose text was put at their top because they go on in another column, and how far it moved.
     lifted: Vec<(u32, f64)> = [],
     talls: Vec<Tall> = [],
@@ -879,6 +894,7 @@ priv fn wrap_runs(mut f: Flow, id: u32, kids: Vec<u32>, boxes: bool) -> Vec<u32>
         if !solid { for k in run { if f.frames[k.to_u64()].out || floats(f, k) { out.push(k) } } }
         if solid {
             let b: u32 = add_frame(mut f, NO_NODE, .Block, nameless(mut f, id), id)
+            f.frames[b.to_u64()].nameless = true
             for k in run { f.frames[k.to_u64()].up = b }
             f.frames[b.to_u64()].kids = std.mem.take(mut run)
             out.push(b)
@@ -902,9 +918,9 @@ priv fn nameless(mut f: Flow, id: u32) -> u32 {
 priv fn blank(s: str) -> bool { let b: [u8] = s; for c in b { if !is_space(c) { return false } }; true }
 
 priv fn add_kids(d: Dom, mut f: Flow, id: u32, node: u32, style: u32, container: Option<u32>, mut kids: Vec<u32>) {
-    marker_inside(mut f, id, mut kids)
     // Nothing in it is laid out, and its box is as if it were empty.
     if is_skipped(f.styles[style.to_u64()]) && f.frames[id.to_u64()].what is .Block | .Atom && f.frames[id.to_u64()].style == style && (node == NO_NODE || d.nodes[node.to_u64()].bits & ASKED == 0) { return }
+    marker_inside(mut f, id, mut kids)
     add_pseudo(d, mut f, id, node, style, "before", container, mut kids)
     let n: view Node = d.nodes[node.to_u64()]
     if n.tag == "input" && lower(n.attr("type") ?? "") == "file" {
@@ -1025,7 +1041,7 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     let twin: u32 = f.css.twin
     if s.display == "none" { return .Nothing }
     if d.tops.len() > 0 && d.tops.contains(k) {
-        if f.raising != k { let _ = f.raised.insert(k, (style, container)); return .Nothing }
+        if f.raising != k { if in_hidden(f, id) { return .Nothing }; let _ = f.raised.insert(k, (style, container)); return .Nothing }
         loosen(mut s)
         s.text.shut = n.attr("inert") is .Some(_)
     }
@@ -1059,6 +1075,7 @@ priv fn make_one(d: Dom, mut f: Flow, id: u32, k: u32, style: u32, container: Op
     let replaced: bool = n.tag == "svg" || own_box || (kind != "" && !(kind == "area" && s.field() == "content")) || shows != NO_NODE
     if what == .Inline && !replaced && kind == "" { s.holds &= if s.reveal() == "visible" { 16 } else { 0 }; if s.rest.len() > 0 { s.rest[0].reveal = "visible" } }
     // On a live page what is far from the window is left out until it comes near.
+    if s.recalls() != [false, false] { f.css.tying.recalls = true }
     if s.reveal() == "auto" && f.gone is .Some(_) && n.bits & (NEAR | FOCUS_IN) == 0 { s.rest[0].reveal = "skipped" }
     // Without its picture an image is a sign for that with the text that stands in for it, in a line whatever size was asked for.
     // As a box it keeps its size and the shape its attributes tell, as in Chromium.
@@ -1396,8 +1413,8 @@ priv fn face_for(fonts: Vec<Font>, t: TextStyle) -> u32 {
     best_face(fonts, family, t) ?? first.to_u32()
 }
 
-/// The host's first font, but letters of one width only where nothing else is there.
-fn first_face(fonts: Vec<Font>) -> u64 { for i in 0..fonts.len() { if !fonts[i].paged && !lower(fonts[i].family).contains("mono") { return i } }; 0 }
+/// The host's first font, but letters of one width and emoji only where nothing else is there.
+fn first_face(fonts: Vec<Font>) -> u64 { for i in 0..fonts.len() { if !fonts[i].paged && !lower(fonts[i].family).contains("mono") && !fonts[i].is_emoji() { return i } }; 0 }
 
 /// The first font a style names that is for a letter; one with `unicode-range` can be for others only.
 priv fn face_with(fonts: Vec<Font>, t: TextStyle, c: u32) -> Option<u64> {
@@ -1414,13 +1431,14 @@ priv fn best_face(fonts: Vec<Font>, family: str, t: TextStyle) -> Option<u32> {
 
 /// Any font will do for names such as `system-ui`, so they never lead on to the next name: the first family of the host whose letters differ in width.
 fn host_family(fonts: Vec<Font>, name: str) -> str {
+    if name == "emoji" { for one in fonts { if !one.paged && one.is_emoji() { return lower(one.family) } } }
     if !(name is "system-ui" | "sans-serif" | "serif" | "cursive" | "fantasy") { return name.clone() }
     let out: str = ""
     for one in fonts {
         if one.paged { continue }
         let own: str = lower(one.family)
         if own == name { return name.clone() }
-        if out == "" && !own.contains("mono") { out = own }
+        if out == "" && !own.contains("mono") && !one.is_emoji() { out = own }
     }
     if out == "" { name.clone() } else { out }
 }
@@ -1466,13 +1484,17 @@ priv fn font_gap(one: Font, t: TextStyle) -> f64 {
     off
 }
 
-/// The fonts for a style in the order they are tried: its own families, then whatever else there is.
-priv fn face_order(f: Flow, style: u32) -> Vec<u32> {
+/// The fonts for a style in the order they are tried: its own families, then whatever else there is, emoji last.
+priv fn face_order(f: Flow, style: u32) -> Vec<u32> { faces_for(f, style, false) }
+
+/// The same for a letter that is an emoji, with fonts for those right after the families.
+priv fn faces_for(f: Flow, style: u32, glad: bool) -> Vec<u32> {
     let t: view TextStyle = f.styles[style.to_u64()].text
     let out: Vec<u32> = if f.parted { [] } else { [f.faces[style.to_u64()]] }
     for name in t.family { for i in faces_in(f.fonts, name, t) { if !out.contains(i) { out.push(i) } } }
+    if glad { for i in 0..f.fonts.len() { if !f.fonts[i].paged && f.fonts[i].is_emoji() && !out.contains(i.to_u32()) { out.push(i.to_u32()) } } }
     // Letters of one width come last here too.
-    for mono in [false, true] { for one in f.fonts { if !one.paged && lower(one.family).contains("mono") == mono { for i in faces_from(f.fonts, one.family, t, true) { if !out.contains(i) { out.push(i) } } } } }
+    for mono in [false, true] { for one in f.fonts { if !one.paged && !one.is_emoji() && lower(one.family).contains("mono") == mono { for i in faces_from(f.fonts, one.family, t, true) { if !out.contains(i) { out.push(i) } } } } }
     for i in 0..f.fonts.len() { if !f.fonts[i].paged && !out.contains(i.to_u32()) { out.push(i.to_u32()) } }
     out
 }
@@ -1491,7 +1513,16 @@ priv fn find_glyph(f: Flow, style: u32, c: u32) -> (u32, u64) {
 priv fn font_reach(f: Flow, style: u32) -> (f64, f64, f64) {
     let size: f64 = f.styles[style.to_u64()].text.size
     if f.fonts.len() == 0 { return (size, 0.0, 0.0) }
-    font_box(f, f.faces[style.to_u64()], size)
+    fine_box(f, style, f.faces[style.to_u64()])
+}
+
+/// How far one font reaches in text of this style. With `text-rendering: geometricPrecision` the baseline goes up by a pixel when what is below it was
+/// rounded down, as in Chromium on Linux.
+priv fn fine_box(f: Flow, style: u32, font: u32) -> (f64, f64, f64) {
+    let t: view TextStyle = f.styles[style.to_u64()].text
+    let (up, down, gap): (f64, f64, f64) = font_box(f, font, t.size)
+    let one: Type = type_at(f.fonts, font.to_u64())
+    if t.exact() && down < one.own.descent * t.size / one.own.upem && up >= 1.0 { (up - 1.0, down + 1.0, gap) } else { (up, down, gap) }
 }
 
 /// The same for one of the fonts that text of this style is drawn with.
@@ -1858,7 +1889,7 @@ priv fn natural(d: Dom, f: Flow, id: u32) -> (f64, f64, f64) {
     // A file has its `zoom` already.
     let one: view Frame = f.frames[id.to_u64()]
     // With `contain: size` only what the style and the attributes say counts, not the file.
-    if ((f.look(id).holds & 1) != 0 || is_skipped(f.look(id))) && one.control() == "" { let own: [f64; 2] = f.look(id).intrinsic(); let k: Scaled = f.scaled.get(id) ?? Scaled {}; return (own[0], own[1], if one.node == NO_NODE || (one.shows == NO_NODE && d.nodes[one.node.to_u64()].tag != "img") { 0.0 } else if k.auto { k.ratio } else { own_ratio(d, one.node, f.css.around) }) }
+    if ((f.look(id).holds & 1) != 0 || is_skipped(f.look(id))) && one.control() == "" { let own: [f64; 2] = intrinsic_of(f, id); let k: Scaled = f.scaled.get(id) ?? Scaled {}; return (own[0], own[1], if one.node == NO_NODE || (one.shows == NO_NODE && d.nodes[one.node.to_u64()].tag != "img") { 0.0 } else if k.auto { k.ratio } else { own_ratio(d, one.node, f.css.around) }) }
     let by: f64 = if one.shows != NO_NODE { 1.0 } else { f.look(id).text.zoom }
     let (w, h, ratio): (f64, f64, f64) = unzoomed(d, f, id)
     (w * by, h * by, ratio)
@@ -2095,10 +2126,22 @@ priv fn inner_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if in_columns(f, id) { spans_of_columns(d, mut f, id, lo, hi) } else { (lo, hi) }
 }
 
+/// What a box says it is inside when what is in it does not count, or how large it was when it last showed that.
+priv fn intrinsic_of(f: Flow, id: u32) -> [f64; 2] {
+    let own: [f64; 2] = f.look(id).intrinsic()
+    let (recalls, node): ([bool; 2], u32) = (f.look(id).recalls(), f.frames[id.to_u64()].node)
+    if !(recalls[0] || recalls[1]) || !is_skipped(f.look(id)) || node == NO_NODE || node.to_u64() >= f.css.names.len() { return own }
+    if f.css.tying.sizes.get_cloned(f.css.names[node.to_u64()]) is .Some(had) { for k in 0..2 { if recalls[k] { own[k] = had[k] } } }
+    own
+}
+
+/// Whether a box stands in one that never shows what is in it.
+priv fn in_hidden(f: Flow, id: u32) -> bool { let k: u32 = id; while k != NO_NODE { if f.look(k).reveal() == "hidden" { return true }; k = above(f, k) }; false }
+
 /// The same for a box that does not go by what is in it: what it says itself, or its columns when they are empty.
 @inline(never)
 priv fn bare_spans(f: Flow, id: u32) -> (f64, f64) {
-    let own: f64 = f.look(id).intrinsic()[0]
+    let own: f64 = intrinsic_of(f, id)[0]
     if own > 0.0 { return (own, own) }
     if is_grid(f.look(id).display) { let w: f64 = empty_grid(f, id)[0]; return (w, w) }
     if in_columns(f, id) { width_of_columns(f, id, 0.0, 0.0) } else { (0.0, 0.0) }
@@ -2106,7 +2149,7 @@ priv fn bare_spans(f: Flow, id: u32) -> (f64, f64) {
 
 /// The height of a box with `contain: size`, without its edges.
 @inline(never)
-priv fn bare_height(f: Flow, id: u32) -> f64 { let own: f64 = f.look(id).intrinsic()[1]; if own <= 0.0 && is_grid(f.look(id).display) { empty_grid(f, id)[1] } else { own } }
+priv fn bare_height(f: Flow, id: u32) -> f64 { let own: f64 = intrinsic_of(f, id)[1]; if own <= 0.0 && is_grid(f.look(id).display) { empty_grid(f, id)[1] } else { own } }
 
 @inline(never)
 priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
@@ -2568,9 +2611,11 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     while k != NO_NODE { let n: u32 = f.frames[k.to_u64()].node; if n != NO_NODE && f.look(k).container() != "normal" { let h: u32 = f.css.held.get(n) ?? NO_NODE; if h != NO_NODE { up = .Some(h); break } }; k = f.frames[k.to_u64()].up }
     let names: str = f.look(id).box_name().to_owned()
     let node: u32 = f.frames[i].node
-    let tall: Option<f64> = if f.look(id).container() == "size" { ch } else { .None }
-    let me: u32 = f.css.hold(node, up, names, cw, tall, f.look(id).scope, f.look(id).text.size)
+    // What is in it says nothing of its height.
+    let tall: Option<f64> = if f.look(id).container() == "size" { .Some(ch ?? bare_height(f, id)) } else { .None }
+    let me: u32 = f.css.hold(node, up, names, if f.look(id).display.contains("table") { -1.0 } else { cw }, tall, f.look(id).scope, f.look(id).text.size)
     f.frames[i].set_held(f.css.holders[me.to_u64()].mark)
+    if f.frames[i].mark() != NO_NODE && node != NO_NODE && f.css.speaks_of(d, node, "marker", .Some(me)) { mark_item(d, mut f, id, .Some(me)) }
     // What is in a drawing is styled when it is drawn.
     if node == NO_NODE || d.nodes[node.to_u64()].tag != "svg" { grow(d, mut f, id, .Some(me)) }
     // Whether something floats in it was not known before.
@@ -2716,7 +2761,7 @@ priv fn lay_odd(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
 priv fn holds_size(s: Style) -> bool { (s.holds & 1) != 0 || s.container() == "size" || is_skipped(s) }
 
 /// Whether what is in a box says nothing about its width.
-priv fn alone(s: Style) -> bool { s.container() != "normal" || (s.holds & 3) != 0 || is_skipped(s) }
+priv fn alone(s: Style) -> bool { (s.container() != "normal" && !s.display.contains("table")) || (s.holds & 3) != 0 || is_skipped(s) }
 
 /// Whether what is in it is not shown and says nothing of its size.
 fn is_skipped(s: Style) -> bool { s.reveal() is "hidden" | "skipped" }
@@ -3195,15 +3240,15 @@ priv fn in_word(c: u32) -> bool {
 /// The same with `line-break`, whose words speak of Chinese and Japanese text but for `anywhere`. As Chromium has it.
 priv fn splits_asked(t: TextStyle, a: u32, b: u32) -> bool {
     let how: str = t.line_break().to_owned()
-    if how == "auto" && t.asian() != 2 { return if t.word_break is "normal" | "break-word" { splits_between(a, b) } else { splits_by(t.word_break, a, b) } }
+    if how == "auto" && t.tongue() != 2 { return if t.word_break is "normal" | "break-word" { splits_between(a, b) } else { splits_by(t.word_break, a, b) } }
     if how == "anywhere" { return !(a >= 0x1100 && a <= 0x11FF && ((b >= 0x1100 && b <= 0x11FF) || (b >= 0xAC00 && b <= 0xD7A3))) }
     if a == 0x2060 || b == 0x2060 || (b >= 0x1F3FB && b <= 0x1F3FF) { return false }
     let repeats: bool = b is 0x3005 | 0x303B | 0x309D | 0x309E | 0x30FD | 0x30FE
     // What keeps out of the start of a line only by the stricter rules stands there after anything but a bracket.
-    let free: bool = (t.asian() != 0 && how != "strict" && (b is 0x301C | 0x30A0 || (b == 0x201C && (is_wide(a) || !in_word(a))))) || (how == "loose" && repeats)
+    let free: bool = (t.tongue() is 1 | 2 && how != "strict" && (b is 0x301C | 0x30A0 || (b == 0x201C && (is_wide(a) || !in_word(a))))) || (how == "loose" && repeats)
     if how == "loose" {
         if a is 0x2024 | 0x2025 | 0x2026 | 0x22EF && b is 0x2024 | 0x2025 | 0x2026 | 0x22EF { return true }
-        if t.asian() != 0 {
+        if t.tongue() is 1 | 2 {
             let k: u64 = line_group(a)
             let word: bool = k == 24
             let digit: bool = a >= '0' && a <= '9'
@@ -3681,7 +3726,20 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let clamp: u64 = if f.frames[me].limit() > 0 { f.frames[me].limit() } else if f.look(id).clamps { f.look(id).clamp() } else { 0 }
     // More follows this block, as `line-clamp` was on a box around it.
     let goes_on: bool = f.frames[me].stops()
-    let dotted: bool = f.look(id).ellipsis() == "ellipsis" && f.look(id).overflow[0] != "visible"
+    // A block without an element around lines goes by the one it is in, but not as an item.
+    let by: u32 = if f.frames[me].nameless && !in_items(f, id) { f.frames[me].up } else { id }
+    let node: u32 = f.frames[me].node
+    // Who types in a field sees the text itself.
+    let typed: bool = node != NO_NODE && d.nodes[node.to_u64()].tag == "textarea" && d.nodes[node.to_u64()].bits & FOCUS != 0
+    let dotted: bool = f.look(by).ellipsis() != "clip" && f.look(by).overflow[0] != "visible" && !typed
+    if f.frames[me].count_ending() > 0 { f.frames[me].set_ending(move []) }
+    if dotted && is_quoted(f.look(by).ellipsis()) {
+        let own: str = f.look(by).ellipsis().to_owned()
+        let said: str = unescape_ident(bare(own))
+        let look: Style = f.look(id).to_owned()
+        let ending: Vec<Cell> = ending_of(d, mut f, look, said)
+        f.frames[me].set_ending(move ending)
+    }
     let seen_to: f64 = -HUGE
     // Nothing stands on the last line, which has no height then and no line to stand on.
     let hollow: bool = false
@@ -3740,7 +3798,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
                 }
             }
             let line: LineBox = LineBox { from, to, x: begin, y, w: wide, h: up + down, base, both: true, beside: if among { [e.l + near[r].l, e.l + cw - near[r].r] } else { [0.0, 0.0] } }
-            if (dotted && wide > room + HAIR && seen_to == -HUGE) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) { line.dots = .Some(cut_short(f, line_look(f, id, r == 0), mut cells, order, rtl, e.l + left_room, room, if rtl { begin + wide } else { begin }, base)) }
+            if (dotted && wide > room + HAIR && seen_to == -HUGE) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) { line.dots = .Some(cut_short(f, line_look(f, id, r == 0), mut cells, order, rtl, e.l + left_room, room, if rtl { begin + wide } else { begin }, base, how_wide(f, me, dotted && wide > room + HAIR && seen_to == -HUGE))) }
             lines.push(line)
             let high: f64 = if r > 0 && r + 1 == rows.len() && hollow_rest(cells, from) { 0.0 } else { up + down }
             hollow = r > 0 && r + 1 == rows.len() && high == 0.0
@@ -3799,7 +3857,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         if (dotted && wide > room + HAIR && seen_to == -HUGE) || (clamp > 0 && r + 1 == clamp && (rows.len() > clamp || goes_on)) {
             // Glyphs make room from the end until the ellipsis fits.
             let order: Vec<u64> = [k for k in from..to]
-            line.dots = .Some(cut_short(f, line_look(f, id, r == 0), mut cells, order, false, e.l + left_room, room, begin, base))
+            line.dots = .Some(cut_short(f, line_look(f, id, r == 0), mut cells, order, false, e.l + left_room, room, begin, base, how_wide(f, me, dotted && wide > room + HAIR && seen_to == -HUGE)))
         }
         lines.push(line)
         // What is empty after a line break takes no room.
@@ -3936,7 +3994,7 @@ priv fn reach_among(f: Flow, home: u32, look: u32, cells: Vec<Cell>, lo: u64, hi
             down = std.f64.max(down, b - raise)
             // A font that steps in makes the line higher where the height is up to the font.
             let own: u32 = f.frames[k.to_u64()].style
-            if c.kind == .Glyph && f.fonts.len() > 0 && c.font != f.faces[own.to_u64()] && f.look(k).text.line == .Normal { let (a, b) = spaced_reach(f, own, font_box(f, c.font, f.look(k).text.size)); up = std.f64.max(up, a + raise); down = std.f64.max(down, b - raise) }
+            if c.kind == .Glyph && f.fonts.len() > 0 && c.font != f.faces[own.to_u64()] && f.look(k).text.line == .Normal { let (a, b) = spaced_reach(f, own, fine_box(f, own, c.font)); up = std.f64.max(up, a + raise); down = std.f64.max(down, b - raise) }
         } else if c.kind == .Atom {
             if f.look(k).vertical is "top" | "bottom" { continue }
             let (a, b) = atom_reach(f, k, home, cw, lifts)
@@ -3978,26 +4036,52 @@ priv fn place_loose(mut f: Flow, id: u32, cells: Vec<Cell>, from: u64, end: u64,
 
 priv fn keeps_space(f: Flow, id: u32) -> bool { f.look(id).text.space is "preserve" | "break-spaces" }
 
+/// The text of `text-overflow` from left to right, each glyph where it stands from the start of it.
+@inline(never)
+priv fn ending_of(d: Dom, mut f: Flow, look: Style, said: str) -> Vec<Cell> {
+    if said == "" || f.fonts.len() == 0 { return [Cell { kind: .Space, frame: 0 }] }
+    let w: Worded = shape_words(mut f, d, look, said)
+    let x: f64 = 0.0
+    let out: Vec<Cell> = []
+    for c in w.cells { let one: Cell = c; one.x = x; one.frame = 0; x += c.w; out.push(one) }
+    drop_line(mut f, w)
+    out
+}
+
+/// How wide that text is; below 0 where the dots stand there.
+priv fn how_wide(f: Flow, me: u64, dotted: bool) -> f64 {
+    if !dotted || f.frames[me].count_ending() == 0 { return -1.0 }
+    let out: f64 = 0.0
+    for c in f.frames[me].rare[0].ending { out += c.w }
+    out
+}
+
 /// Makes room for an ellipsis at the end of a line that runs both ways: at the left when it starts at the right.
-priv fn cut_short(f: Flow, id: u32, mut cells: Vec<Cell>, order: Vec<u64>, rtl: bool, left: f64, room: f64, start: f64, base: f64) -> Cell {
+priv fn cut_short(f: Flow, id: u32, mut cells: Vec<Cell>, order: Vec<u64>, rtl: bool, left: f64, room: f64, start: f64, base: f64, ending: f64) -> Cell {
     let (font, glyph) = find_glyph(f, f.frames[id.to_u64()].style, 0x2026)
     let w: f64 = if f.fonts.len() == 0 { 0.0 } else { let one: Type = type_at(f.fonts, font.to_u64()); one.advance(glyph) * cut_size(f.look(id).text.size) / one.own.upem }
+    if ending >= 0.0 { w = ending }
     let at: f64 = start
     // The same with the spaces after it, which count when a letter after them is cut off.
     let wide: f64 = start
     let full: bool = false
-    // The first letter always stays, even where the dots then stick out.
+    // The first letter or box always stays, even where the dots then stick out. A space that is kept is one too.
     let (first, lead): (bool, bool) = (true, false)
+    // Where the letter began that this cell is part of, and where the dots would stand without it: it goes as a whole.
+    let (whole, before): (u64, f64) = (0, start)
     for k in 0..order.len() {
         let i: u64 = order[if rtl { order.len() - 1 - k } else { k }]
         let c: Cell = cells[i]
         if !c.gone && c.kind == .Glyph && (first || lead && c.tied) { at = if rtl { c.x } else { c.x + c.w }; wide = at; first = false; lead = true; continue }
         lead = false
-        if c.kind == .Atom { first = false }
+        if !c.gone && first && c.kind == .Atom { at = if rtl { c.x } else { c.x + c.w }; wide = at; first = false; continue }
+        if c.kind is .Space | .Tab && c.kept > 0 { first = false }
+        if !c.tied { whole = k; before = wide }
+        if !full && c.tied && !c.gone && (if rtl { c.x - w < left - HAIR } else { c.x + c.w + w > left + room + HAIR }) { for j in whole..k { cells[order[if rtl { order.len() - 1 - j } else { j }]].gone = true }; wide = before }
         if c.gone || (if rtl { c.x - w < left - HAIR } else { c.x + c.w + w > left + room + HAIR }) { full = true }
         if full { cells[i].gone = true; if c.kind is .Glyph | .Atom { at = wide } } else { wide = if rtl { c.x } else { c.x + c.w }; if c.kind != .Space { at = wide } }
     }
-    Cell { kind: .Glyph, frame: id, font, glyph, w, x: if rtl { at - w } else { at }, y: base }
+    Cell { kind: .Glyph, frame: id, font, glyph, w, tied: ending >= 0.0, x: if rtl { at - w } else { at }, y: base }
 }
 
 /// Moves what is in inline boxes with `position: relative`, which changes nothing for the lines.
@@ -4823,6 +4907,9 @@ priv fn place_out(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part, 
         // In the middle of another box, but between its own sides if it can.
         if t.mid[0] is .Some(v) { x = kept_in(v - (w + m.ml + m.mr) / 2.0, w + m.ml + m.mr, block.x + (side[3] ?? 0.0), block.x + block.w - (side[1] ?? 0.0)) + m.ml }
         if t.mid[1] is .Some(v) { y = kept_in(v - (told.h + m.mt + m.mb) / 2.0, told.h + m.mt + m.mb, block.y + (side[0] ?? 0.0), block.y + block.h - (side[2] ?? 0.0)) + m.mt }
+        // `safe` starts where a line does when there is no room.
+        if t.safe[0] && t.mid[0] is .Some(_) && far[0] { x = if starts_right(f, block.frame) { block.x + block.w - (side[1] ?? 0.0) - m.mr - w } else { block.x + (side[3] ?? 0.0) + m.ml } }
+        if t.safe[1] && t.mid[1] is .Some(_) && far[1] { y = block.y + (side[0] ?? 0.0) + m.mt }
         // Then inside the block around, with its margins.
         if t.held[0] && far[0] { let e: f64 = t.limit.x + t.limit.w - w - m.mr; x = if starts_right(f, block.frame) { std.f64.min(e, std.f64.max(x, t.limit.x + m.ml)) } else { std.f64.max(t.limit.x + m.ml, std.f64.min(x, e)) }; far[0] = false }
         if t.held[1] && far[1] { y = std.f64.max(t.limit.y + m.mt, std.f64.min(y, t.limit.y + t.limit.h - told.h - m.mb)); far[1] = false }

@@ -51,7 +51,7 @@ class HTMLElement extends Element {
   get popover() { const v = this.getAttribute('popover'); return v === null ? null : v === '' ? 'auto' : v === 'auto' || v === 'hint' ? v : 'manual'; }
   set popover(v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); }
   click() { if (n.off(this)) return; send(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 })); }
-  focus(o) { if (this.localName === 'label' && (Number.isNaN(wholeIn(this.getAttribute('tabindex'))) || !n.measure(this, 6))) { const to = this.control; if (to) focusOn(to, false, o); return; } focusOn(this, false, o); }
+  focus(o) { if (this.localName === 'label' && (Number.isNaN(wholeIn(this.getAttribute('tabindex'))) || !n.measure(this, 6))) { const to = this.control; if (to) focusSeen(to, o); return; } focusSeen(this, o); }
   blur() { if (focused === this) focusOn(null, false); }
   attachInternals() { const d = this[MAKES]; if (!d || d.tag) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
   showPopover(o) { showPopover(this, true, o?.source ?? null); }

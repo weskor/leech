@@ -219,7 +219,7 @@ class Element extends Node {
   set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollOwn(this, +v || 0, null); }
   scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollOwn(this, x, y); }); }
   scroll(...to) { return this.scrollTo(...to); }
-  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollOwn(this, this.scrollLeft + x, this.scrollTop + y); }); }
+  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollOwn(this, this.scrollLeft + x, this.scrollTop + y, true); }); }
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
   scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
   checkVisibility(o) {
@@ -256,15 +256,18 @@ function scrollGoal(to, x, y) {
 const isScroller = x => x === document.documentElement;
 // For scripts, in pixels without the `zoom` of the box.
 const scrolledOwn = (at, k) => { const v = n.scrolled(at, k); return v && v / n.zoomOf(at); };
-const scrollOwn = (at, x, y) => { const z = n.zoomOf(at); scrollBox(at, x === null ? null : x * z, y === null ? null : y * z); };
-function scrollBox(at, x, y) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1))) { later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); soonFrame(); } }
+const scrollOwn = (at, x, y, by) => { const z = n.zoomOf(at); scrollBox(at, x === null ? null : x * z, y === null ? null : y * z, by); };
+function scrollBox(at, x, y, by) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1), !!by)) { later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); soonFrame(); } }
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
-const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
+const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' || (how === 'needed' && (b <= from || a >= to)) ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
 const INTO = ['start', 'center', 'end', 'nearest'];
+// What gets the focus is brought to the middle when nothing of it can be seen, and as little as it takes when a part can.
+const NEEDED = { block: 'needed', inline: 'needed' };
 function intoView(at, o) {
-  if (!n.measure(at, 6) && !n.rect(at)) return;
+  if ((!n.measure(at, 6) && !n.rect(at)) || n.isSkipped(at, false)) return;
+  n.bringIn(at);
   const say = typeof o === 'object' && o ? o : {}, near = say.container === 'nearest', block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
-  if (!INTO.includes(block) || !INTO.includes(inline)) refuse('no such place to scroll to');
+  if (o !== NEEDED && (!INTO.includes(block) || !INTO.includes(inline))) refuse('no such place to scroll to');
   const s = getComputedStyle(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollMargin' + k]) || 0);
   const go = (box, pads, move) => { const r = at.getBoundingClientRect(), [pt, pr, pb, pl] = pads, x = tillSeen(r.left - ml, r.right + mr, box[0] + pl, box[2] - pr, inline), y = tillSeen(r.top - mt, r.bottom + mb, box[1] + pt, box[3] - pb, block); if (x || y) move(x, y); };
   const padsOf = x => { const s = getComputedStyle(x); return ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollPadding' + k]) || 0); };

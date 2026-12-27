@@ -574,6 +574,7 @@ fn app_unescape(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val 
 /// Brings the page up to what scripts made of it, without a layout: it is asked for every picture that comes in.
 fn settle_tree(mut e: fleam.js.Engine<Live>) fails { fleam.js.Halt } {
     if is_owed(mut e.host) { let _ = tell(mut e, "writeSheets", [])?; e.host.judged = e.host.doc.seen_here() }
+    if e.host.doc.swings.list.len() > 0 { sway_late(mut e.host) }
     rooted(mut e.host)
 }
 
@@ -625,15 +626,84 @@ fn bring_near(mut l: Live) {
         let all: Vec<u32> = [id for id in f.skipping if f.look(id).reveal() == "skipped"]
         let came: Vec<u32> = []
         for id in all {
-            let r: Rect = seen_rect(mut l, id)
-            let (w, h): (f64, f64) = (l.page.w * SHOWN_AHEAD, l.page.h * SHOWN_AHEAD)
-            if r.x + r.w <= -w || r.x >= l.page.w + w || r.y + r.h <= -h || r.y >= l.page.h + h { continue }
+            if is_far(mut l, id) { continue }
             let node: u64 = match l.page.flow { .Some(g) => g.frames[id.to_u64()].node.to_u64(), .None => continue }
             if node < l.from.len() { came.push(l.from[node]) }
         }
         if came.len() == 0 { return }
-        for k in came { mark_box(mut l, k, NEAR); l.neared.push(k) }
+        for k in came { mark_box(mut l, k, NEAR); l.neared.push(k); let _ = l.opened.insert(k) }
     }
+}
+
+priv fn is_far(mut l: Live, id: u32) -> bool {
+    let r: Rect = seen_rect(mut l, id)
+    let (w, h): (f64, f64) = (l.page.w * SHOWN_AHEAD, l.page.h * SHOWN_AHEAD)
+    r.x + r.w <= -w || r.x >= l.page.w + w || r.y + r.h <= -h || r.y >= l.page.h + h
+}
+
+/// Once per frame: boxes that went far away leave out what is in them again, unless the focus, what is picked (`held`) or something on top of the page is in them.
+/// Those that are far away when they are first seen are told of as well.
+priv fn let_far(mut l: Live, held: [u32; 2]) {
+    if l.page.flow is .None { return }
+    let mine: u16 = l.pane
+    let open: Vec<u32> = []
+    l.opened.for_each { k => if l.doc.knots[k.to_u64()].home == mine { open.push(k) } }
+    let kept: Vec<u32> = []
+    let tops: Vec<u32> = l.doc.tops.clone()
+    for k in [held[0], held[1]] { if k != NO_NODE { kept.push(k) } }
+    for k in tops { kept.push(k) }
+    let around: Set<u32> = Set.new()
+    for k in kept { let at: u32 = k; while at != NO_NODE { let _ = around.insert(at); let up: u32 = l.doc.up(at); at = if up == NO_NODE { l.doc.knots[at.to_u64()].host } else { up } } }
+    for k in open {
+        let id: u32 = frame_for(l, k)
+        if id == NO_NODE { let _ = l.opened.remove(k); let _ = l.told_far.remove(k); let _ = l.told_shut.remove(k); l.doc.knots[k.to_u64()].bits &= ~NEAR; continue }
+        if (match l.page.flow { .Some(f) => f.look(id).reveal() != "auto", .None => true }) { continue }
+        if l.doc.knots[k.to_u64()].bits & FOCUS_IN != 0 || around.contains(k) || !is_far(mut l, id) { continue }
+        let _ = l.opened.remove(k)
+        l.doc.knots[k.to_u64()].bits &= ~NEAR
+        l.doc.saw(k)
+        l.neared.push(k)
+        let _ = l.told_far.insert(k)
+    }
+    let first: Vec<u32> = []
+    if l.page.flow is .Some(f) { for id in f.skipping { let n: u64 = f.frames[id.to_u64()].node.to_u64(); if f.look(id).reveal() == "skipped" && n < l.from.len() { first.push(l.from[n]) } } }
+    for k in first {
+        if around.contains(k) { mark_box(mut l, k, NEAR); let _ = l.opened.insert(k); l.neared.push(k) }
+        else if l.told_far.insert(k) { l.neared.push(k) }
+    }
+}
+
+/// How large boxes are inside that go by that when they leave out what is in them.
+priv fn recall_sizes(mut l: Live) {
+    let got: Vec<(u32, [f64; 2])> = []
+    if l.page.flow is .Some(f) {
+        if !f.css.tying.recalls { return }
+        for i in 0..f.frames.len() {
+            let one: view Frame = f.frames[i]
+            if one.node == NO_NODE || one.what is .Text | .Inline || one.share_of() != NO_NODE || one.node.to_u64() >= l.from.len() { continue }
+            let s: view Style = f.look(i.to_u32())
+            if s.recalls() == [false, false] || is_skipped(s) { continue }
+            let p: Edges = pads(f, i.to_u32())
+            got.push((l.from[one.node.to_u64()], [std.f64.max(0.0, one.w - p.l - p.r), std.f64.max(0.0, one.h - p.t - p.b)]))
+        }
+    }
+    for (k, size) in got { l.page.tying.sizes.insert(k, size) }
+}
+
+/// Whether an element is in a box that does not show what is in it, with those that are only far away too when `far`.
+priv fn in_skipped(l: Live, k: u32, far: bool) -> bool {
+    let .Some(f) = l.page.flow else { return false }
+    if k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { return false }
+    let at: u32 = l.to[k.to_u64()]
+    let up: u32 = l.page.dom.nodes[at.to_u64()].parent
+    while up != NO_NODE {
+        if is_shut(l.page.dom, up, at) { return true }
+        at = up
+        let id: u32 = l.frame_of[up.to_u64()]
+        if id != NO_NODE { let how: str = f.look(id).reveal().to_owned(); if how == "hidden" || (far && how == "skipped") { return true } }
+        up = l.page.dom.nodes[up.to_u64()].parent
+    }
+    false
 }
 
 /// Lays out all that `content-visibility: auto` leaves out, for who wants to know the whole page.
@@ -648,16 +718,40 @@ fn open_all(mut l: Live) {
     }
 }
 
-/// The elements whose inside is shown since the last time, as they came near the window. A page that was never laid out is for that when `c` says that it is whole.
+/// The elements whose inside is shown or left out since the last time, as they came near the window or went away, each with whether it is left out. A page that was never laid out is for that when `c` says that it is whole.
 /// app: .neared
 fn app_neared(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
-    if !e.host.skips && !(e.host.fresh && fleam.js.truthy(e.heap, e.arg(c, 0))) { return .Null }
+    if !e.host.skips && !(e.host.fresh && fleam.js.truthy(e.heap, e.arg(c, 0))) && !fleam.js.truthy(e.heap, e.arg(c, 3)) { return .Null }
     bring_near(mut e.host)
+    recall_sizes(mut e.host)
+    let held: [u32; 2] = [node_in(e, e.arg(c, 1)), node_in(e, e.arg(c, 2))]
+    if e.host.skips { let_far(mut e.host, held) }
     let mine: u16 = e.host.pane
     let out: Vec<fleam.js.Val> = []
-    for k in std.mem.take(mut e.host.neared) { if e.host.doc.knots[k.to_u64()].home == mine { out.push(node_value_of(mut e, k)) } }
+    for k in std.mem.take(mut e.host.neared) { if e.host.doc.knots[k.to_u64()].home == mine { let shut: bool = !e.host.opened.contains(k); if e.host.told_shut.get_cloned(k) is .Some(had) { if had == shut { continue } }; e.host.told_shut.insert(k, shut); out.push(node_value_of(mut e, k)); out.push(.Bool(shut)) } }
     if out.len() == 0 { return .Null }
     e.array(move out)
+}
+
+/// Shows what is in the boxes around an element that leave that out as they are far away, before it is scrolled to. With what is picked now, as boxes with that show it too.
+/// app: .bringIn
+fn app_bring_in(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    if !e.host.skips { return .Undef }
+    settle_page(mut e)?
+    let (k, held): (u32, [u32; 2]) = (node_in(e, e.arg(c, 0)), [node_in(e, e.arg(c, 1)), node_in(e, e.arg(c, 2))])
+    let found: Vec<u32> = []
+    if e.host.page.flow is .Some(f) && k != NO_NODE {
+        let at: u32 = k
+        while at != NO_NODE {
+            let id: u32 = frame_for(e.host, at)
+            if id != NO_NODE && f.look(id).reveal() == "skipped" { found.push(at) }
+            let up: u32 = e.host.doc.up(at)
+            at = if up == NO_NODE { e.host.doc.knots[at.to_u64()].host } else { up }
+        }
+    }
+    for at in found { mark_box(mut e.host, at, NEAR); e.host.neared.push(at); let _ = e.host.opened.insert(at) }
+    if k == NO_NODE { let_far(mut e.host, held) }
+    .Undef
 }
 
 /// Whether an element is in a box that does not show what is in it, with those that are only far away too when asked.
@@ -666,23 +760,12 @@ fn app_is_skipped(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Va
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     let far: bool = fleam.js.truthy(e.heap, e.arg(c, 1))
     settle_page(mut e)?
-    let l: view Live = e.host
-    let .Some(f) = l.page.flow else { return .Bool(false) }
-    if k.to_u64() >= l.to.len() || l.to[k.to_u64()] == NO_NODE { return .Bool(false) }
-    let at: u32 = l.to[k.to_u64()]
-    let up: u32 = l.page.dom.nodes[at.to_u64()].parent
-    while up != NO_NODE {
-        if is_shut(l.page.dom, up, at) { return .Bool(true) }
-        at = up
-        let id: u32 = l.frame_of[up.to_u64()]
-        if id != NO_NODE { let how: str = f.look(id).reveal().to_owned(); if how == "hidden" || (far && how == "skipped") { return .Bool(true) } }
-        up = l.page.dom.nodes[up.to_u64()].parent
-    }
-    .Bool(false)
+    .Bool(in_skipped(e.host, k, far))
 }
 
 /// Brings the page up to the tree without a layout.
 fn rooted(mut l: Live) {
+    if l.doc.swings.stale.contains(l.pane) { sway_late(mut l) }
     if l.doc.dabs.len() > 0 { settle_dabs(mut l) }
     settle_owed(mut l)
     if l.doc.seen_here() != l.made {
@@ -704,6 +787,8 @@ fn laid(mut l: Live) {
     if l.panes.len() > 0 { l.panes[l.pane.to_u64()].lays += 1 }
     l.frame_of = []
     l.shown = []
+    if l.inner.len() > 0 || l.page.tying.slides.len() > 0 { l.page.tying.slides = l.inner.clone() }
+    l.page.tying.top = l.scroll
     let .Some(f) = move l.page.take_flow() else { return }
     l.snaps = .Some(f.css.snaps)
     l.frame_of = Vec.filled<u32>(l.page.dom.nodes.len(), NO_NODE)
@@ -729,13 +814,23 @@ fn laid(mut l: Live) {
         let k: u32 = if f.frames[id.to_u64()].node.to_u64() < l.from.len() { l.from[f.frames[id.to_u64()].node.to_u64()] } else { NO_NODE }
         if k != NO_NODE && !l.inner.contains(k) { list.push((k, [0.0, 0.0])) }
     }
+    // So does what rests on something at its very beginning.
+    let still: Vec<u32> = []
+    l.rests.for_each { k, _ => if k != NO_NODE && !l.inner.contains(k) { still.push(k) } }
+    for k in still { let there: bool = false; for x in list { if x.0 == k { there = true } }; if !there { list.push((k, [0.0, 0.0])) } }
     for (k, v) in list {
         let id: u32 = if k.to_u64() < l.to.len() && l.to[k.to_u64()] != NO_NODE { l.frame_of[l.to[k.to_u64()].to_u64()] } else { NO_NODE }
         if id == NO_NODE { let _ = l.inner.remove(k); continue }
+        // It is scrolled as far again once it shows what is in it.
+        if is_skipped(f.look(id)) { continue }
         let most: [f64; 2] = room_to_scroll(f, id)
         let span: [[f64; 2]; 2] = scroll_span(f, id, most)
         let at: [f64; 2] = [std.f64.clamp(v[0], span[0][0], span[0][1]), std.f64.clamp(v[1], span[1][0], span[1][1])]
-        at = snapped_to(f, id, at, most)
+        if f.look(id).snap.len() > 0 {
+            let got: Rested = snapped_to(f, id, at, most, SnapWay { held: rested_on(l, k) })
+            at = got.to
+            l.rests.insert(k, [knots_of(l, got.on[0]), knots_of(l, got.on[1])])
+        }
         l.inner.insert(k, at)
         slide(mut f, id, -at[0], -at[1])
     }
@@ -743,6 +838,37 @@ fn laid(mut l: Live) {
     if l.across != 0.0 { l.across = std.f64.clamp(l.across, 0.0, room_sideways(f, l.page.w)); shift_page(mut f, -l.across) }
     l.page.flow = .Some(move f)
     if l.scroll != 0.0 { l.scroll = l.page.scroll(l.scroll) }
+    if l.snaps == .Some(true) { rest_window(mut l, l.across, l.scroll, .None, rested_on(l, NO_NODE)) }
+}
+
+/// What a box that snaps rested on last: what has the focus first, then what the address points at.
+priv fn rested_on(l: Live, k: u32) -> [Vec<u32>; 2] {
+    let had: [Vec<u32>; 2] = l.rests.get_cloned(k) ?? [[], []]
+    let out: [Vec<u32>; 2] = [[], []]
+    for side in 0u64..2 {
+        for bit in [FOCUS_IN, AIMED, 0u16] {
+            for x in had[side] {
+                let k: u64 = (x & ~BY_PSEUDO).to_u64()
+                if k >= l.to.len() || l.to[k] == NO_NODE { continue }
+                let node: u32 = l.to[k] | (x & BY_PSEUDO)
+                if (bit == 0 || l.doc.knots[k].bits & bit != 0) && !out[side].contains(node) { out[side].push(node) }
+            }
+        }
+    }
+    out
+}
+priv fn knots_of(l: Live, nodes: Vec<u32>) -> Vec<u32> { [l.from[(k & ~BY_PSEUDO).to_u64()] | (k & BY_PSEUDO) for k in nodes if (k & ~BY_PSEUDO).to_u64() < l.from.len()] }
+
+/// Brings the page itself to where it rests, when it snaps. `from` is where someone set off who goes by so much.
+priv fn rest_window(mut l: Live, x: f64, y: f64, from: Option<[f64; 2]>, held: [Vec<u32>; 2]) {
+    let top: u32 = frame_for(l, first_element(l.doc, l.root()))
+    if top == NO_NODE { return }
+    let .Some(f) = l.page.flow else { return }
+    let way: SnapWay = SnapWay { from, held: held.clone(), window: .Some((l.page.w, l.page.h, l.across)) }
+    if !snaps_at_all(f, top, way) { return }
+    let got: Rested = snapped_to(f, top, [x, y], [room_sideways(f, l.page.w), std.f64.max(0.0, std.f64.ceil(f.page_low) - l.page.h)], way)
+    l.rests.insert(NO_NODE, [knots_of(l, got.on[0]), knots_of(l, got.on[1])])
+    if got.to != [l.across, l.scroll] { go_to(mut l, got.to[0], got.to[1]) }
 }
 
 /// How far the page can be scrolled sideways.
@@ -888,7 +1014,7 @@ fn app_sights(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fa
         let home: u16 = e.host.doc.knots[k.to_u64()].home
         if home != e.host.pane && e.host.panes.len() > 1 { turn_to(mut e.host, home); settle_page(mut e)? }
         let now: f64 = 0.0
-        if e.host.doc.knots[k.to_u64()].here { if uncut_by(mut e, k, root, g[0..8]) is .Some(v) { now = steps_passed(v, g) } }
+        if e.host.doc.knots[k.to_u64()].here && !(e.host.skips && in_skipped(e.host, k, true)) { if uncut_by(mut e, k, root, g[0..8]) is .Some(v) { now = steps_passed(v, g) } }
         if now != had[i] { out.push(.Num(i.to_f64())) }
     }
     turn_to(mut e.host, here)
@@ -1260,10 +1386,25 @@ fn app_scroll_box(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Va
     settle_box(mut e, k)?
     let id: u32 = frame_for(e.host, k)
     if id == NO_NODE { return .Bool(false) }
-    .Bool(scroll_inside(mut e.host, k, id, x, y))
+    .Bool(scroll_inside(mut e.host, k, id, x, y, e.arg(c, 3) == .Bool(true)))
 }
 
-fn scroll_inside(mut l: Live, k: u32, id: u32, x: f64, y: f64) -> bool {
+/// Has boxes tied to others placed again where scrolling took them out of the room they have.
+priv fn pick_again(mut l: Live) { if (match l.page.flow { .Some(f) => f.roped.len() > 0 && picks_again(f), .None => false }) { l.page.unlay(true) } }
+
+/// At the end of a frame: which of the things to try each of those boxes took.
+fn keep_chosen(mut l: Live) {
+    // What fitted has to be known for every frame, also when nobody looks.
+    if l.page.tying.fitted.len() > 0 { laid(mut l) }
+    if l.doc.seen_here() != l.made { return }
+    // A box that was not there chooses anew.
+    let gone: Vec<u32> = [k + 0 for k in l.page.tying.fitted.keys() if frame_for(l, k) == NO_NODE]
+    for k in gone { let _ = l.page.tying.fitted.remove(k) }
+    let got: Vec<(u32, str, u64)> = match l.page.flow { .Some(f) => if f.chosen.len() == 0 { [] } else { f.chosen.clone() }, .None => [] }
+    for x in got { let (k, said, which): (u32, str, u64) = x.clone(); l.page.tying.fitted.insert(k, (said, which)) }
+}
+
+fn scroll_inside(mut l: Live, k: u32, id: u32, x: f64, y: f64, by: bool = false) -> bool {
     let had: [f64; 2] = l.inner.get(k) ?? [0.0, 0.0]
     let .Some(f) = move l.page.take_flow() else { return false }
     if had != [0.0, 0.0] { slide(mut f, id, had[0], had[1]) }
@@ -1274,14 +1415,18 @@ fn scroll_inside(mut l: Live, k: u32, id: u32, x: f64, y: f64) -> bool {
     // Something that is no number is not far from anything.
     if x < 0.0 || x > 0.0 { to[0] = std.f64.round(std.f64.clamp(x, span[0][0], span[0][1])) }
     if y < 0.0 || y > 0.0 { to[1] = std.f64.round(std.f64.clamp(y, span[1][0], span[1][1])) }
-    to = snapped_to(f, id, to, most)
+    if f.look(id).snap.len() > 0 {
+        let got: Rested = snapped_to(f, id, to, most, SnapWay { from: if by { .Some(had) } else { .None } })
+        to = got.to
+        l.rests.insert(k, [knots_of(l, got.on[0]), knots_of(l, got.on[1])])
+    }
     slide(mut f, id, -to[0], -to[1])
     pull_all(mut f)
     l.page.flow = .Some(move f)
     l.page.faults = .None
     l.shown = []
     if to == [0.0, 0.0] { let _ = l.inner.remove(k) } else { l.inner.insert(k, to) }
-    if to != had { l.slid += 1 }
+    if to != had { l.slid += 1; pick_again(mut l) }
     to != had
 }
 
@@ -1311,7 +1456,10 @@ fn app_at(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails 
 
 /// The element that scripts see for a frame; none for what is nobody's.
 priv fn scripts_node(l: Live, f: Flow, id: u32) -> u32 {
-    let n: u32 = picked_node(f, id)
+    scripts_part(l, picked_node(f, id))
+}
+priv fn scripts_part(l: Live, part: u32) -> u32 {
+    let n: u32 = part
     while n != NO_NODE {
         let k: u32 = if n.to_u64() < l.from.len() { l.from[n.to_u64()] } else { NO_NODE }
         // The parts of a view transition are the root's.
@@ -1328,8 +1476,8 @@ priv fn scripts_node(l: Live, f: Flow, id: u32) -> u32 {
 fn node_at(mut l: Live, x: f64, y: f64) -> u32 {
     if !(x >= 0.0 && y >= 0.0 && x < l.page.w && y < l.page.h) { return NO_NODE }
     let .Some(f) = move l.page.take_flow() else { return NO_NODE }
-    let hit: u32 = pick(l.page.dom, mut f, x, y + f.scroll, [])
-    let k: u32 = if hit == NO_NODE { NO_NODE } else { scripts_node(l, f, hit) }
+    let (hit, part): (u32, u32) = pick_part(l.page.dom, mut f, x, y + f.scroll, [], [])
+    let k: u32 = if hit == NO_NODE { NO_NODE } else if part != NO_NODE { scripts_part(l, part) } else { scripts_node(l, f, hit) }
     l.page.flow = .Some(move f)
     if k == NO_NODE { first_element(l.doc, l.root()) } else { k }
 }
@@ -1350,9 +1498,11 @@ priv fn nodes_at(mut l: Live, x: f64, y: f64) -> Vec<u32> {
     let .Some(f) = move l.page.take_flow() else { return out }
     let whose: Vec<u32> = [scripts_node(l, f, k.to_u32()) for k in 0..f.frames.len()]
     let passed: Vec<bool> = Vec.filled<bool>(whose.len(), false)
+    let skips: Vec<u32> = []
     for _ in 0..512 {
-        let hit: u32 = pick(l.page.dom, mut f, x, y + f.scroll, passed)
+        let (hit, part): (u32, u32) = pick_part(l.page.dom, mut f, x, y + f.scroll, passed, skips)
         if hit == NO_NODE { break }
+        if part != NO_NODE { skips.push(part); let k: u32 = scripts_part(l, part); if k != NO_NODE && !out.contains(k) { out.push(k) }; continue }
         let k: u32 = whose[hit.to_u64()]
         if k == NO_NODE { passed[hit.to_u64()] = true; continue }
         out.push(k)
@@ -1367,9 +1517,9 @@ priv fn nodes_at(mut l: Live, x: f64, y: f64) -> Vec<u32> {
 /// app: .windowSize
 fn app_window_size(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; if e.host.pane != 0 { fit_pane(mut e.host); let s: [f64; 2] = e.host.panes[e.host.pane.to_u64()].size; return number_list(mut e, s) }; let (w, h): (f64, f64) = (e.host.page.w, e.host.page.h); number_list(mut e, [w, h]) }
 /// app: .scrollY
-fn app_scroll_y(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; if e.host.scroll != 0.0 { settle_page(mut e)? }; .Num(e.host.scroll) }
+fn app_scroll_y(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; if e.host.scroll != 0.0 || e.host.snaps == .Some(true) { settle_page(mut e)? }; .Num(e.host.scroll) }
 /// app: .scrollX
-fn app_scroll_x(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; if e.host.across != 0.0 { settle_page(mut e)? }; .Num(e.host.across) }
+fn app_scroll_x(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; if e.host.across != 0.0 || e.host.snaps == .Some(true) { settle_page(mut e)? }; .Num(e.host.across) }
 /// Scrolls the window; true when that made a difference.
 /// app: .scrollTo
 fn app_scroll_to(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
@@ -1377,22 +1527,30 @@ fn app_scroll_to(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val
     if y == e.host.scroll && x == e.host.across { return .Bool(false) }
     settle_page(mut e)?
     let had: (f64, f64) = (e.host.across, e.host.scroll)
-    e.host.scroll = e.host.page.scroll(y)
     e.host.slid += 1
-    let .Some(f) = move e.host.page.take_flow() else { return .Bool(false) }
-    let to: f64 = if x > 0.0 { std.f64.min(x, room_sideways(f, e.host.page.w)) } else { 0.0 }
-    shift_page(mut f, had.0 - to)
-    if to != had.0 { e.host.page.faults = .None }
-    e.host.page.flow = .Some(move f)
-    e.host.across = to
-    e.host.shown = []
+    go_to(mut e.host, x, y)
+    if e.host.snaps == .Some(true) { rest_window(mut e.host, e.host.across, e.host.scroll, if e.arg(c, 2) == .Bool(true) { .Some([had.0, had.1]) } else { .None }, [[], []]) }
     // The host knows how far the page itself is, but not a frame.
     if e.host.pane != 0 { e.host.doc.inked += 1 }
-    .Bool(e.host.scroll != had.1 || to != had.0)
+    if e.host.scroll != had.1 { pick_again(mut e.host) }
+    .Bool(e.host.scroll != had.1 || e.host.across != had.0)
+}
+
+priv fn go_to(mut l: Live, x: f64, y: f64) {
+    l.scroll = l.page.scroll(y)
+    let .Some(f) = move l.page.take_flow() else { return }
+    let to: f64 = if x > 0.0 { std.f64.min(x, room_sideways(f, l.page.w)) } else { 0.0 }
+    shift_page(mut f, l.across - to)
+    if to != l.across { l.page.faults = .None }
+    l.page.flow = .Some(move f)
+    l.across = to
+    l.shown = []
 }
 /// With frames that of all pages, as someone can look at what is in another one, and with how often they were scrolled.
 /// app: .seen
-fn app_seen(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; .Num((if e.host.panes.len() > 1 { e.host.doc.seen + e.host.slid } else { e.host.doc.seen_here() }).to_f64()) }
+fn app_seen(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; .Num((if e.host.panes.len() > 1 { e.host.doc.seen + e.host.slid + 1 } else { e.host.doc.seen_here() + 1 }).to_f64() - moved_by_acts(e.host.doc)) }
+/// What animations in drawings do to the page is no reason to look at all of it again.
+priv fn moved_by_acts(d: Doc) -> f64 { let out: u64 = 1; for x in d.swayed { out += x }; out.to_f64() }
 /// app: .owe
 fn app_owe(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; e.host.owes = true; e.host.doc.saw_all(); e.host.doc.turn += 1; .Undef }
 /// app: .documentNode
@@ -1405,6 +1563,7 @@ fn app_is_shadow(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val
 fn app_shown_text(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
     settle_page(mut e)?
+    if e.host.skips && in_skipped(e.host, k, true) { return e.heap.text("") }
     if frame_for(e.host, k) == NO_NODE { let s: str = e.host.doc.text_of(k); return e.heap.text(s) }
     let s: str = shown_text(e.host, e.host.to[k.to_u64()], .None)
     e.heap.text(s)
@@ -1430,19 +1589,22 @@ fn shown_text(l: Live, top: u32, only: Option<Map<u32, (u64, u64)>>) -> str {
             let own: u32 = words[n.to_u64()]
             if own == NO_NODE { if l.frame_of[x.parent.to_u64()] != NO_NODE && x.text.trim() == "" && (only is .None || out != "") { space = true }; continue }
             let t: view TextStyle = f.look(own).text
-            if t.visibility != "visible" { continue }
+            if t.visibility != "visible" || (l.skips && n.to_u64() < l.from.len() && in_skipped(l, l.from[n.to_u64()], true)) { continue }
             // What stands in a shadow below is not the text of this element.
             if n.to_u64() < l.from.len() && root_of(l, l.from[n.to_u64()]) != home { continue }
             let (from, to): (u64, u64) = match only { .Some(m) => if t.unpicked || n.to_u64() >= l.from.len() { (0, 0) } else { m.get(l.from[n.to_u64()]) ?? (0, 0) }, .None => (0, NOT_ASKED) }
             let at: u64 = 0
+            let all: Vec<u32> = if t.transform == "none" { [] } else { [ch + 0 for ch in x.text.chars()] }
+            let nth: u64 = 0
             for ch in x.text.chars() {
+                nth += 1
                 at += if ch > 0xFFFF { 2 } else { 1 }
                 if at <= from || at > to { continue }
                 if t.space == "collapse" && ch is 32 | 10 | 9 | 13 | 12 { space = true; continue }
                 if due > 0 || space { said = Spoken {} }
                 if due > 0 { if out != "" { for _ in 0..due { out.push("\n") } }; due = 0; space = false }
                 if space { if out != "" && !out.ends_with("\n") { out.push(" ") }; space = false }
-                for v in cased(ch, t.transform, starts_word(said)) { if v != 0 { out.push_char(std.text.Char(v)) } }
+                for v in cased_in(ch, if nth < all.len() { all[nth] } else { 0 }, t.transform, said, t.tongue()) { if v != 0 { out.push_char(std.text.Char(v)) } }
                 say_char(mut said, ch)
             }
             continue
@@ -1672,7 +1834,9 @@ fn app_picture_size(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.
 priv fn drawn_outline(d: Doc, k: u32) -> Option<svg.PathBuf> {
     let n: view Knot = d.knots[k.to_u64()]
     if n.sort != .Element || n.space != DRAWING { return .None }
-    outline_of(Node { tag: n.tag.clone(), attrs: n.attrs.clone() }, n.tag, [0.0, 0.0])
+    let one: Node = Node { tag: n.tag.clone(), attrs: n.attrs.clone() }
+    if d.over.get_view(k) is .Some(list) { for x in list.view_of() { set_spot(mut one, x.name, x.value) } }
+    outline_of(one, n.tag, [0.0, 0.0])
 }
 
 /// The box around a shape, or around those in a group, without the transforms in it.
@@ -1715,6 +1879,8 @@ fn app_path_point(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Va
     let lines: Vec<Vec<Leg>> = []
     let shut: Vec<bool> = []
     let long: f64 = contours(path, mut lines, mut shut)
+    // A path can be one place only.
+    if lines.len() == 0 { for m in path.cmds { if m is .Move { x, y } { return number_list(mut e, [x, y]) } } }
     if lines.len() == 0 || !long.is_finite() { return number_list(mut e, [0.0, 0.0]) }
     let (at, _): ([f64; 2], f64) = walk(lines, if far > 0.0 { std.f64.min(far, long) } else { 0.0 })
     number_list(mut e, at)

@@ -43,6 +43,7 @@ seeds "frames that only paint" 0 200 4
 seeds "damaged live pages" 0 500 6
 seeds "workers in any order" 0 100 2
 seeds "damaged motion" 0 1500 3
+seeds "damaged letters in colour" 0 2000 1
 seeds "that takes over" 0 200 4
 seeds "a new style that only paints" 0 300 2
 seeds "damaged layouts" 0 2000 4

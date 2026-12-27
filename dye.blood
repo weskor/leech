@@ -1,0 +1,614 @@
+/// Letters in colour, as emoji are: pictures in the font (`CBDT`, `sbix`) or outlines over each other (`COLR`). Each is drawn on a small canvas
+/// of its own, a `Stamp`, which goes on the page as it is. A font without any of these has no `Dyes`, and nothing here is asked for its letters.
+/// All of it comes from the file, so whatever a damaged font says ends in nothing being drawn.
+namespace fleam
+
+/// Where a font keeps them, 0 for what it does not have. `bare` is one without outlines, whose letters are as wide as their pictures say.
+@derive(Copy)
+pub struct Dyes { strikes: u64 = 0, shots: u64 = 0, sbix: u64 = 0, colr: u64 = 0, cpal: u64 = 0, drawn: bool = false, bare: bool = false,
+    /// The same for the same font, whatever its place in a list.
+    mark: u64 = 0 }
+
+/// More steps than this no letter gets, and no more pixels in layers.
+priv const MOST_DYE_STEPS: u64 = 20_000
+priv const MOST_DYE_PIXELS: u64 = 60_000_000
+
+// ── pictures in the font ────────────────────────────────────────────────────────────────────
+
+/// Where the picture of a letter is, how far right of its start and above the line it goes, and how wide the letter is, in pixels of a text that is
+/// `size` large. With `foot` it is the lower end that is so far above the line.
+@derive(Copy)
+struct Decal { from: u64, to: u64, left: f64, top: f64, wide: f64, size: f64, foot: bool = false }
+
+/// The picture for a text of so many pixels: the smallest that is large enough, else the largest.
+fn decal_of(f: Type, g: u64, size: f64) -> Option<Decal> {
+    if f.own.dyes.len() == 0 { return .None }
+    let y: Dyes = f.own.dyes[0]
+    if y.strikes > 0 { strike_decal(f.d, y, g, size) } else if y.sbix > 0 { sbix_decal(f, y.sbix, g, size, 0) } else { .None }
+}
+
+/// Whether size `a` serves better than `b` where `want` is asked for.
+priv fn is_nearer(a: f64, b: f64, want: f64) -> bool { if b < want { a > b } else { a >= want && a < b } }
+
+priv fn strike_decal(d: [u8], y: Dyes, g: u64, want: f64) -> Option<Decal> {
+    let t: u64 = y.strikes
+    let (best, size): (u64, f64) = (0, 0.0)
+    for i in 0..std.num.min(b32(d, t + 4), 64) {
+        let r: u64 = t + 8 + i * 48
+        let own: f64 = b8(d, r + 45).to_f64()
+        if own > 0.0 && g >= b16(d, r + 40) && g <= b16(d, r + 42) && (best == 0 || is_nearer(own, size, want)) { best = r; size = own }
+    }
+    if best == 0 { return .None }
+    let list: u64 = t + b32(d, best)
+    for i in 0..std.num.min(b32(d, best + 8), 20_000) {
+        let e: u64 = list + i * 8
+        let first: u64 = b16(d, e)
+        if g < first || g > b16(d, e + 2) { continue }
+        let s: u64 = list + b32(d, e + 4)
+        // From where to where its picture is in this part, and where its measures stand when all in the part share them.
+        let k: u64 = g - first
+        let (from, to, shared): (u64, u64, u64) = match b16(d, s) {
+            1 => (b32(d, s + 8 + k * 4), b32(d, s + 12 + k * 4), 0u64),
+            2 => { let n: u64 = b32(d, s + 8); (k * n, (k + 1) * n, s + 12) },
+            3 => (b16(d, s + 8 + k * 2), b16(d, s + 10 + k * 2), 0u64),
+            4 => match row_with(d, s + 12, b32(d, s + 8), 4, g) { .Some(n) => (b16(d, s + 14 + n * 4), b16(d, s + 18 + n * 4), 0u64), .None => (0u64, 0u64, 0u64) },
+            5 => match row_with(d, s + 24, b32(d, s + 20), 2, g) { .Some(n) => { let z: u64 = b32(d, s + 8); (n * z, (n + 1) * z, s + 12) }, .None => (0u64, 0u64, 0u64) },
+            _ => (0u64, 0u64, 0u64),
+        }
+        if to <= from { continue }
+        let at: u64 = y.shots + b32(d, s + 4) + from
+        let kind: u64 = b16(d, s + 2)
+        let (sizes, head): (u64, u64) = match kind { 17 => (at, 5), 18 => (at, 8), 19 => (shared, 0), _ => (0u64, 0u64) }
+        if sizes == 0 { continue }
+        let data: u64 = at + head + 4
+        let end: u64 = data + b32(d, data - 4)
+        if end > d.len { return .None }
+        return .Some(Decal { from: data, to: end, left: signed8(b8(d, sizes + 2)), top: signed8(b8(d, sizes + 3)), wide: b8(d, sizes + 4).to_f64(), size })
+    }
+    .None
+}
+
+/// Which of `n` rows of `each` bytes begins with `g`; they go up.
+priv fn row_with(d: [u8], t: u64, n: u64, each: u64, g: u64) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, std.num.min(n, 65_536))
+    while lo < hi { let mid: u64 = (lo + hi) / 2; let v: u64 = b16(d, t + mid * each); if v == g { return .Some(mid) }; if v < g { lo = mid + 1 } else { hi = mid } }
+    .None
+}
+
+priv fn sbix_decal(f: Type, t: u64, g: u64, want: f64, deep: u64) -> Option<Decal> {
+    let d: [u8] = f.d
+    if g >= f.own.glyphs || deep > 4 { return .None }
+    let (best, size): (u64, f64) = (0, 0.0)
+    for i in 0..std.num.min(b32(d, t + 4), 64) {
+        let r: u64 = t + b32(d, t + 8 + i * 4)
+        let own: f64 = b16(d, r).to_f64()
+        if own > 0.0 && b32(d, r + 8 + g * 4) > b32(d, r + 4 + g * 4) && (best == 0 || is_nearer(own, size, want)) { best = r; size = own }
+    }
+    if best == 0 { return .None }
+    let (from, to): (u64, u64) = (best + b32(d, best + 4 + g * 4), best + b32(d, best + 8 + g * 4))
+    if to > d.len || to < from + 10 { return .None }
+    // Some say that they look like another letter.
+    if b32(d, from + 4) == 0x64757065 { return sbix_decal(f, t, b16(d, from + 8), want, deep + 1) }
+    .Some(Decal { from: from + 8, to, left: s16(d, from), top: s16(d, from + 2), wide: 0.0, size, foot: true })
+}
+
+/// How wide a letter of a font without outlines is, in the units of the font.
+fn dyed_advance(f: Type, g: u64) -> f64 {
+    match decal_of(f, g, 1e9) { .Some(s) if !s.foot => s.wide * f.own.upem / s.size, _ => if f.own.widths == 0 { 0.0 } else { b16(f.d, f.own.hmtx + std.num.min(g, f.own.widths - 1) * 4).to_f64() } }
+}
+
+/// The pixels of such a picture, halved so many times.
+priv fn decal_pixels(d: [u8], s: Decal, halved: u64) -> Option<svg.Canvas> {
+    let data: Vec<u8> = d[s.from..s.to].to_vec()
+    let caps: image.Caps = image.Caps.default()
+    let head: Option<image.Header> = try image.inspect(data, caps)
+    let .Some(h) = head else { return .None }
+    // Nothing in a font is larger.
+    if h.w == 0 || h.h == 0 || h.w > 2048 || h.h > 2048 { return .None }
+    let part: f64 = 1.0
+    for _ in 0..halved { part /= 2.0 }
+    let (w, high): (f64, f64) = (h.w.to_f64(), h.h.to_f64())
+    unpack(Picture { name: "", w, h: high, ratio: w / high, data: move data }, w * part, high * part)
+}
+
+// ── outlines in colour ──────────────────────────────────────────────────────────────────────
+
+/// The colours of a palette; the first one when there is no such palette.
+fn palette_of(f: Type, which: u64) -> Vec<Color> {
+    if f.own.dyes.len() == 0 || f.own.dyes[0].cpal == 0 { return [] }
+    let (d, t): ([u8], u64) = (f.d, f.own.dyes[0].cpal)
+    let all: u64 = b16(d, t + 4)
+    let from: u64 = b16(d, t + 12 + (if which < all { which } else { 0 }) * 2)
+    let out: Vec<Color> = []
+    if all == 0 { return out }
+    for k in 0..b16(d, t + 2) {
+        if from + k >= b16(d, t + 6) { break }
+        let at: u64 = t + b32(d, t + 8) + (from + k) * 4
+        out.push(Color { r: b8(d, at + 2).to_f64() / 255.0, g: b8(d, at + 1).to_f64() / 255.0, b: b8(d, at).to_f64() / 255.0, a: b8(d, at + 3).to_f64() / 255.0 })
+    }
+    out
+}
+
+/// How many palettes a font has.
+fn count_palettes(f: Type) -> u64 { if f.own.dyes.len() == 0 || f.own.dyes[0].cpal == 0 { 0 } else { b16(f.d, f.own.dyes[0].cpal + 4) } }
+
+/// The first palette that is meant for a light background (`bit` 1) or a dark one (2).
+fn palette_for(f: Type, bit: u64) -> Option<u64> {
+    if f.own.dyes.len() == 0 || f.own.dyes[0].cpal == 0 { return .None }
+    let (d, t): ([u8], u64) = (f.d, f.own.dyes[0].cpal)
+    let all: u64 = b16(d, t + 4)
+    if b16(d, t) == 0 { return .None }
+    let kinds: u64 = b32(d, t + 12 + all * 2)
+    if kinds == 0 { return .None }
+    for k in 0..all { if b32(d, t + kinds + k * 4) & bit != 0 { return .Some(k) } }
+    .None
+}
+
+/// What of `COLR` a letter has: its layers in the old form, how many, or its paint in the new one.
+@derive(Copy)
+priv enum Layered { None, Old { first: u64, many: u64 }, New { at: u64 } }
+
+priv fn layered(d: [u8], t: u64, g: u64) -> Layered {
+    if t == 0 { return .None }
+    if b16(d, t) >= 1 && b32(d, t + 14) > 0 { if paint_at(d, t, g) is .Some(at) { return .New { at } } }
+    let rows: u64 = t + b32(d, t + 4)
+    match row_with(d, rows, b16(d, t + 2), 6, g) { .Some(k) => .Old { first: b16(d, rows + k * 6 + 2), many: b16(d, rows + k * 6 + 4) }, .None => .None }
+}
+
+/// The paint of a letter.
+priv fn paint_at(d: [u8], t: u64, g: u64) -> Option<u64> {
+    let list: u64 = t + b32(d, t + 14)
+    match row_with(d, list + 4, b32(d, list), 6, g) { .Some(k) => .Some(list + b32(d, list + 6 + k * 6)), .None => .None }
+}
+
+/// A letter on the way. While `dry` only `ink` is worked out, the box around it.
+priv struct Dyeing { priv cv: svg.Canvas, priv sc: svg.RasterScratch, priv colors: Vec<Color>, priv own: Color, priv left: u64 = MOST_DYE_STEPS, priv pixels: u64 = MOST_DYE_PIXELS, priv dry: bool = true, priv ink: svg.BBox, priv within: Vec<u64> = [] }
+
+/// Colour `k` of the palette, or that of the text.
+priv fn Dyeing.color(w: Dyeing, k: u64, see: f64) -> Color {
+    let c: Color = if k == 0xFFFF { w.own } else if k < w.colors.len() { w.colors[k] } else { Color { a: 0.0 } }
+    Color { a: c.a * std.f64.clamp(see, 0.0, 1.0), ..c }
+}
+
+/// The outline of a letter, where `tf` leads from the units of the font, with y going up.
+priv fn dyed_outline(f: Type, g: u64, tf: svg.Transform) -> svg.PathBuf {
+    let out: svg.PathBuf = svg.path_buf_new(64)
+    f.outline(g, 0.0, 0.0, 1.0, mut out)
+    bend(mut out, 0, svg.tf_mul(tf, svg.tf_scale(1.0, -1.0)))
+    out
+}
+
+/// Goes over the layers of a letter: to measure it, or to draw it.
+priv fn dye_letter(f: Type, g: u64, what: Layered, tf: svg.Transform, mut w: Dyeing) {
+    let (d, t): ([u8], u64) = (f.d, f.own.dyes[0].colr)
+    match what {
+        .Old { first, many } => for k in first..first + many {
+            let at: u64 = t + b32(d, t + 8) + k * 4
+            if k >= b16(d, t + 12) || w.left == 0 { return }
+            w.left -= 1
+            let path: svg.PathBuf = dyed_outline(f, b16(d, at), tf)
+            if w.dry { note_ink(mut w, path) } else { svg.raster_fill_solid(mut w.cv, path, svg.tf_identity(), .NonZero, packed(w.color(b16(d, at + 2), 1.0)), mut w.sc) }
+        },
+        .New { at } => { w.within.push(g); dye_paint(f, at, tf, 0, mut w); w.within.clear() },
+        .None => {},
+    }
+}
+
+priv fn note_ink(mut w: Dyeing, path: svg.PathBuf) {
+    if path.cmds.len() == 0 { return }
+    let b: svg.BBox = svg.path_bbox(path)
+    if !b.valid || !(b.min_x + b.min_y + b.max_x + b.max_y).is_finite() { return }
+    svg.bbox_include(mut w.ink, b.min_x, b.min_y)
+    svg.bbox_include(mut w.ink, b.max_x, b.max_y)
+}
+
+/// The box a letter is cut off at, in the units of the font: left, low, right and top.
+priv fn clip_box(f: Type, g: u64) -> Option<[f64; 4]> {
+    let (d, t): ([u8], u64) = (f.d, f.own.dyes[0].colr)
+    let list: u64 = b32(d, t + 22)
+    if list == 0 || b8(d, t + list) != 1 { return .None }
+    let (lo, hi): (u64, u64) = (0, b32(d, t + list + 1))
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let r: u64 = t + list + 5 + mid * 7
+        if g < b16(d, r) { hi = mid } else if g > b16(d, r + 2) { lo = mid + 1 } else {
+            let at: u64 = t + list + sized(d, r + 4, 3)
+            let by: u64 = if b8(d, at) == 2 { b32(d, at + 9) } else { NO_CHANGE }
+            return .Some([dyed_plain(f, at + 1, by, 0), dyed_plain(f, at + 3, by, 1), dyed_plain(f, at + 5, by, 2), dyed_plain(f, at + 7, by, 3)])
+        }
+    }
+    .None
+}
+
+/// No number goes along with the axes.
+priv const NO_CHANGE: u64 = 0xFFFFFFFF
+
+/// How much number `k` behind `by` changes where the font is set.
+priv fn changed_by(f: Type, by: u64, k: u64) -> f64 {
+    if by == NO_CHANGE || f.own.coords.len() == 0 { return 0.0 }
+    let (d, t): ([u8], u64) = (f.d, f.own.dyes[0].colr)
+    if b32(d, t + 30) == 0 { return 0.0 }
+    let (outer, inner): (u64, u64) = if b32(d, t + 26) > 0 { mapped_row(d, t + b32(d, t + 26), by + k) ?? (0xFFFF, 0) } else { ((by + k) >> 16, (by + k) & 0xFFFF) }
+    store_delta(d, t + b32(d, t + 30), outer, inner, f.own.coords)
+}
+/// A number of the font that may go along with the axes: as it is, or in parts of 16,384.
+priv fn dyed_plain(f: Type, at: u64, by: u64, k: u64) -> f64 { s16(f.d, at) + changed_by(f, by, k) }
+priv fn dyed_part(f: Type, at: u64, by: u64, k: u64) -> f64 { dyed_plain(f, at, by, k) / 16384.0 }
+priv fn dyed_fixed(f: Type, at: u64, by: u64, k: u64) -> f64 { (long_of(f.d, at) * 65536.0 + changed_by(f, by, k)) / 65536.0 }
+
+/// What a paint of the kinds 12 to 31 does to what is in it.
+@inline(never)
+priv fn turn_at(f: Type, at: u64, kind: u64) -> svg.Transform {
+    let d: [u8] = f.d
+    // The odd ones go along with the axes, and have where that stands at their end.
+    let long: u64 = match kind / 2 * 2 { 12 => 0, 14 => 4, 16 => 4, 18 => 8, 20 => 2, 22 => 6, 24 => 2, 26 => 6, 28 => 4, _ => 8 }
+    let from: u64 = at + 4
+    let by: u64 = if kind % 2 == 1 && kind != 13 { b32(d, from + long) } else { NO_CHANGE }
+    if kind is 12 | 13 {
+        let m: u64 = at + sized(d, at + 4, 3)
+        let by: u64 = if kind == 13 { b32(d, m + 24) } else { NO_CHANGE }
+        return svg.Transform { a: dyed_fixed(f, m, by, 0), b: dyed_fixed(f, m + 4, by, 1), c: dyed_fixed(f, m + 8, by, 2), d: dyed_fixed(f, m + 12, by, 3), e: dyed_fixed(f, m + 16, by, 4), f: dyed_fixed(f, m + 20, by, 5) }
+    }
+    if kind is 14 | 15 { return svg.tf_translate(dyed_plain(f, from, by, 0), dyed_plain(f, from + 2, by, 1)) }
+    let one: bool = kind >= 20 && kind <= 27
+    let (p, q): (f64, f64) = (dyed_part(f, from, by, 0), if one { 0.0 } else { dyed_part(f, from + 2, by, 1) })
+    let own: svg.Transform = if kind <= 19 { svg.tf_scale(p, q) } else if kind <= 23 { svg.tf_scale(p, p) } else if kind <= 27 { let (s, c): (f64, f64) = (std.f64.sin(p * std.f64.PI), std.f64.cos(p * std.f64.PI)); svg.Transform { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 } } else { svg.Transform { a: 1.0, b: std.f64.tan(q * std.f64.PI), c: -std.f64.tan(p * std.f64.PI), d: 1.0, e: 0.0, f: 0.0 } }
+    if !(kind is 18 | 19 | 22 | 23 | 26 | 27 | 30 | 31) { return own }
+    let (at, k): (u64, u64) = if one { (from + 2, 1) } else { (from + 4, 2) }
+    let (x, y): (f64, f64) = (dyed_plain(f, at, by, k), dyed_plain(f, at + 2, by, k + 1))
+    svg.tf_mul(svg.tf_mul(svg.tf_translate(x, y), own), svg.tf_translate(-x, -y))
+}
+
+/// Draws the paint at `at`, where `tf` leads from the units of the font.
+priv fn dye_paint(f: Type, at: u64, tf: svg.Transform, deep: u64, mut w: Dyeing) {
+    if w.left == 0 || deep > 64 || at >= f.d.len { return }
+    w.left -= 1
+    let kind: u64 = b8(f.d, at)
+    if kind == 1 {
+        let (d, t): ([u8], u64) = (f.d, f.own.dyes[0].colr)
+        let list: u64 = t + b32(d, t + 18)
+        if b32(d, t + 18) == 0 { return }
+        for k in 0..b8(d, at + 1) { let n: u64 = b32(d, at + 2) + k; if n < b32(d, list) { dye_paint(f, list + b32(d, list + 4 + n * 4), tf, deep + 1, mut w) } }
+    } else if kind <= 9 { flood_dye(f, at, tf, mut w) }
+    else if kind == 10 { dye_within(f, at, tf, deep, mut w) }
+    else if kind == 11 {
+        let g: u64 = b16(f.d, at + 1)
+        if w.within.contains(g) { return }
+        let .Some(next) = paint_at(f.d, f.own.dyes[0].colr, g) else { return }
+        w.within.push(g)
+        if clip_box(f, g) is .Some(c) { dye_clipped(f, next, c, tf, deep, mut w) } else { dye_paint(f, next, tf, deep + 1, mut w) }
+        w.within.truncate(w.within.len() - 1)
+    } else if kind <= 31 {
+        let next: svg.Transform = svg.tf_mul(tf, turn_at(f, at, kind))
+        if next.is_finite() { dye_paint(f, at + sized(f.d, at + 1, 3), next, deep + 1, mut w) }
+    } else if kind == 32 { dye_mixed(f, at, tf, deep, mut w) }
+}
+
+/// Another letter in this one, cut off at its own box.
+@inline(never)
+priv fn dye_clipped(f: Type, at: u64, c: [f64; 4], tf: svg.Transform, deep: u64, mut w: Dyeing) {
+    let box: svg.PathBuf = box_path(Rect { x: c[0], y: c[1], w: c[2] - c[0], h: c[3] - c[1] }, Corners {})
+    bend(mut box, 0, tf)
+    if w.dry { note_ink(mut w, box); return }
+    let .Some(under) = move w.fresh() else { return }
+    dye_paint(f, at, tf, deep + 1, mut w)
+    w.lay_within(move under, box)
+}
+
+/// Puts what was drawn on `under`, as far as it is within an outline, and goes on there.
+@inline(never)
+priv fn Dyeing.lay_within(mut w: Dyeing, move under: svg.Canvas, path: svg.PathBuf) {
+    let mask: svg.Canvas = svg.Canvas { width: under.width, height: under.height, pixels: Vec.filled<u8>(under.width * under.height * 4, 0) }
+    svg.raster_fill_solid(mut mask, path, svg.tf_identity(), .NonZero, 0xFFFFFFFF, mut w.sc)
+    let a: Area = Area { x0: 0, y0: 0, x1: under.width, y1: under.height }
+    keep_masked(mut w.cv, mask, a)
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 { px_put(mut under, x, y, over(px_at(under, x, y), px_at(w.cv, x, y))) } }
+    w.cv = move under
+}
+
+/// A colour without an outline around it: all of the letter's box.
+@inline(never)
+priv fn flood_dye(f: Type, at: u64, tf: svg.Transform, mut w: Dyeing) {
+    if w.dry { return }
+    let all: svg.PathBuf = box_path(Rect { x: 0.0, y: 0.0, w: w.cv.width.to_f64(), h: w.cv.height.to_f64() }, Corners {})
+    pour_dye(f, at, tf, all, mut w)
+}
+
+/// An empty canvas in the place of the one there is, which is handed back; none when there was too much of it already.
+priv fn Dyeing.fresh(mut w: Dyeing) -> Option<svg.Canvas> {
+    let n: u64 = w.cv.width * w.cv.height
+    if w.pixels < n { w.left = 0; return .None }
+    w.pixels -= n
+    .Some(std.mem.replace(mut w.cv, svg.Canvas { width: w.cv.width, height: w.cv.height, pixels: Vec.filled<u8>(n * 4, 0) }))
+}
+
+/// What is in it shows within the outline of a letter. That is mostly one colour or gradient, maybe turned.
+@inline(never)
+priv fn dye_within(f: Type, at: u64, tf: svg.Transform, deep: u64, mut w: Dyeing) {
+    let path: svg.PathBuf = dyed_outline(f, b16(f.d, at + 4), tf)
+    if w.dry { note_ink(mut w, path); return }
+    let (next, own): (u64, svg.Transform) = (at + sized(f.d, at + 1, 3), tf)
+    for _ in 0..16 { let kind: u64 = b8(f.d, next); if kind < 12 || kind > 31 { break }; own = svg.tf_mul(own, turn_at(f, next, kind)); next += sized(f.d, next + 1, 3) }
+    if b8(f.d, next) >= 2 && b8(f.d, next) <= 9 { pour_dye(f, next, own, path, mut w); return }
+    let .Some(under) = move w.fresh() else { return }
+    dye_paint(f, next, own, deep + 1, mut w)
+    w.lay_within(move under, path)
+}
+
+/// The ways to mix by their number: one of `laid_px`, or by name.
+priv const DYE_WAYS: [u32; 13] = [11, 10, 12, 0, 4, 1, 5, 2, 6, 3, 7, 8, 9]
+priv fn dye_way(k: u64) -> str {
+    match k { 13 => "screen", 14 => "overlay", 15 => "darken", 16 => "lighten", 17 => "color-dodge", 18 => "color-burn", 19 => "hard-light", 20 => "soft-light", 21 => "difference", 22 => "exclusion", 23 => "multiply", 24 => "hue", 25 => "saturation", 26 => "color", 27 => "luminosity", _ => "normal" }
+}
+
+/// One paint mixed with another behind it.
+@inline(never)
+priv fn dye_mixed(f: Type, at: u64, tf: svg.Transform, deep: u64, mut w: Dyeing) {
+    let d: [u8] = f.d
+    let (top, back): (u64, u64) = (at + sized(d, at + 1, 3), at + sized(d, at + 5, 3))
+    if w.dry { dye_paint(f, back, tf, deep + 1, mut w); dye_paint(f, top, tf, deep + 1, mut w); return }
+    let .Some(under) = move w.fresh() else { return }
+    dye_paint(f, back, tf, deep + 1, mut w)
+    let .Some(behind) = move w.fresh() else { w.cv = move under; return }
+    dye_paint(f, top, tf, deep + 1, mut w)
+    let k: u64 = b8(d, at + 4)
+    let (which, mode): (u32, str) = (if k < 13 { DYE_WAYS[k] } else { 0 }, dye_way(k))
+    for y in 0..under.height { for x in 0..under.width { px_put(mut under, x, y, over(px_at(under, x, y), laid_px(which, px_at(behind, x, y), px_at(w.cv, x, y), mode))) } }
+    w.cv = move under
+}
+
+/// A gradient of a font: its stops, and `STEPS + 1` colours between each two. `spread` says how it goes on: 0 as it ends, 1 again, 2 back and again.
+priv struct Shade { priv at: Vec<f64> = [], priv colors: Vec<u32> = [], priv spread: u64 }
+
+/// Reads the stops, each `each` bytes long.
+@inline(never)
+priv fn shade_at(f: Type, at: u64, goes: bool, w: Dyeing) -> Shade {
+    let d: [u8] = f.d
+    let out: Shade = Shade { spread: b8(d, at) }
+    let each: u64 = if goes { 10 } else { 6 }
+    let stops: Vec<(f64, Color)> = []
+    for k in 0..std.num.min(b16(d, at + 1), 512) {
+        let r: u64 = at + 3 + k * each
+        let by: u64 = if goes { b32(d, r + 6) } else { NO_CHANGE }
+        stops.push((dyed_part(f, r, by, 0), w.color(b16(d, r + 2), dyed_part(f, r + 4, by, 1))))
+    }
+    // They need not stand in their order.
+    fleam.js.arrange(mut stops) { (a: (f64, Color), b: (f64, Color)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    for k in 0..stops.len() {
+        out.at.push(stops[k].0)
+        if stops.len() == 1 { out.colors.push(packed(stops[0].1)) }
+        if k == 0 { continue }
+        let (a, b): (Color, Color) = (stops[k - 1].1, stops[k].1)
+        for i in 0..=STEPS { let t: f64 = i.to_f64() / STEPS.to_f64(); let u: f64 = 1.0 - t; out.colors.push(packed(Color { r: a.r * u + b.r * t, g: a.g * u + b.g * t, b: a.b * u + b.b * t, a: a.a * u + b.a * t })) }
+    }
+    out
+}
+
+priv fn Shade.color(s: Shade, at: f64) -> u32 {
+    let n: u64 = s.at.len()
+    let (from, to): (f64, f64) = (s.at[0], s.at[n - 1])
+    let t: f64 = at
+    if s.spread != 0 && to > from {
+        let u: f64 = (t - from) / (to - from)
+        t = from + (to - from) * (if s.spread == 1 { u - std.f64.floor(u) } else { (u - 2.0 * std.f64.floor(u / 2.0 + 0.5)).abs() })
+    }
+    if t >= to { return s.colors[s.colors.len() - 1] }
+    if !(t > from) { return s.colors[0] }
+    let i: u64 = 0
+    while t >= s.at[i + 1] { i += 1 }
+    s.colors[i * (STEPS + 1) + std.num.min(((t - s.at[i]) / (s.at[i + 1] - s.at[i]) * STEPS.to_f64() + 0.5).to_u64(), STEPS)]
+}
+
+/// Fills `path`, which is on the canvas, with the colour or gradient at `at`, whose measures `tf` leads from.
+@inline(never)
+priv fn pour_dye(f: Type, at: u64, tf: svg.Transform, path: svg.PathBuf, mut w: Dyeing) {
+    let d: [u8] = f.d
+    let kind: u64 = b8(d, at)
+    let goes: bool = kind % 2 == 1
+    if kind is 2 | 3 {
+        let c: Color = w.color(b16(d, at + 1), dyed_part(f, at + 3, if goes { b32(d, at + 5) } else { NO_CHANGE }, 0))
+        svg.raster_fill_solid(mut w.cv, path, svg.tf_identity(), .NonZero, packed(c), mut w.sc)
+        return
+    }
+    let s: Shade = shade_at(f, at + sized(d, at + 1, 3), goes, w)
+    let .Some(back) = tf.invert() else { return }
+    // One of no length that goes on again and again has no colours.
+    if s.at.len() == 0 || (s.spread != 0 && s.at[0] == s.at[s.at.len() - 1]) { return }
+    let a: Area = touched(path, svg.tf_identity(), w.cv)
+    if no_area(a) || w.pixels < pixels_of(a) { return }
+    w.pixels -= pixels_of(a)
+    // Where it lies: three points, two circles, or a middle and two angles.
+    let many: u64 = if kind <= 7 { 6 } else { 4 }
+    let by: u64 = if goes { b32(d, at + 4 + many * 2) } else { NO_CHANGE }
+    let v: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in 0..many { v[k] = dyed_plain(f, at + 4 + k * 2, by, k) }
+    let way: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    if kind <= 5 {
+        // The colours go from the first point to the second, and are the same along lines beside the one from the first to the third.
+        let (dx, dy): (f64, f64) = (v[5] - v[1], v[0] - v[4])
+        let far: f64 = (v[2] - v[0]) * dx + (v[3] - v[1]) * dy
+        if far.abs() < 1e-6 { return }
+        way = (dx / far, dy / far, 0.0)
+    } else if kind >= 8 {
+        // Angles are in half turns, less one.
+        way = ((v[2] / 16384.0 + 1.0) / 2.0, (v[3] / 16384.0 + 1.0) / 2.0, 0.0)
+        if way.0 == way.1 && s.spread != 0 { return }
+    } else {
+        v[2] = b16(d, at + 8).to_f64() + changed_by(f, by, 2)
+        v[5] = b16(d, at + 14).to_f64() + changed_by(f, by, 5)
+    }
+    let mask: svg.Canvas = svg.Canvas { width: w.cv.width, height: w.cv.height, pixels: Vec.filled<u8>(w.cv.width * w.cv.height * 4, 0) }
+    svg.raster_fill_solid(mut mask, path, svg.tf_identity(), .NonZero, 0xFFFFFFFF, mut w.sc)
+    let rings: Hoops = hoops_of([v[0], v[1], v[2]], [v[3], v[4], v[5]])
+    for y in a.y0..a.y1 { for x in a.x0..a.x1 {
+        let m: u32 = px_at(mask, x, y) >> 24
+        if m == 0 { continue }
+        let q: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+        let t: f64 = if kind <= 5 { (q.x - v[0]) * way.0 + (q.y - v[1]) * way.1 } else if kind <= 7 { rings.along(q.x, q.y) } else {
+            let turn: f64 = std.f64.atan2(q.y - v[1], q.x - v[0]) / std.f64.TAU
+            if turn < 0.0 { turn += 1.0 }
+            if way.0 == way.1 { if turn < way.0 { -1e9 } else { 1e9 } } else { (turn - way.0) / (way.1 - way.0) }
+        }
+        if t.is_nan() { continue }
+        px_put(mut w.cv, x, y, over(px_at(w.cv, x, y), dim(s.color(t), m)))
+    } }
+}
+
+// ── stamps ──────────────────────────────────────────────────────────────────────────────────
+
+/// A letter as it goes on a canvas: its pixels, and where they start from the whole pixel the letter stands on.
+struct Stamp { cv: svg.Canvas, x: i64, y: i64 }
+
+/// What says how a stamp looks: the letter with its font, its palette and the colour of the text, how large and how turned it is, and where between two pixels it stands.
+@derive(Copy, Eq, Hash)
+priv struct StampKey { priv font: u64, priv glyph: u64, priv look: u64, priv tf: [u64; 6] }
+
+/// Letters that were drawn already, as many as `MOST_STAMPED` pixels hold. One that is larger is kept until the next is asked for.
+/// They stay from one drawing to the next; `dyes`, the colours by font and `font-palette`, do not, as rules can change those.
+struct Stamps { known: Map<StampKey, u64>, all: Vec<Stamp> = [], held: u64 = 0, dyes: Vec<(u32, str, u64, Vec<Color>)> = [] }
+
+priv const MOST_STAMPED: u64 = 500_000
+/// Larger than this only the part on the canvas is drawn.
+priv const LARGE_STAMP: u64 = 250_000
+
+/// Which colours of a font a text takes, by their number in `dyes`; `name` is its `font-palette`.
+priv fn Stamps.palette(mut me: Stamps, f: Flow, font: u32, name: str) -> u64 {
+    for k in 0..me.dyes.len() { if me.dyes[k].0 == font && me.dyes[k].1 == name { return k } }
+    let all: Vec<Color> = dyes_named(f, font, name)
+    let sum: u64 = 1
+    for c in all { sum = stirred(sum, packed(c).to_u64()) }
+    me.dyes.push((font, name.clone(), sum, move all))
+    me.dyes.len() - 1
+}
+
+/// The stamp for a letter of a text, where `tf` leads from a text of one pixel on its line to a canvas of `w` by `h`, and `ink` is the colour of the text. Answers
+/// with its number in `all` and the pixel it goes by, or nothing when the letter has no colours of its own. Good until the next one is asked for.
+@inline(never)
+fn stamp_for(mut had: Vec<Stamps>, f: Flow, c: Cell, tf: svg.Transform, ink: Color, w: u64, h: u64) -> Option<(u64, i64, i64)> {
+    if c.kind != .Glyph || !is_dyed(f, c.font) || !tf.is_finite() || tf.e.abs() > 1e9 || tf.f.abs() > 1e9 { return .None }
+    let one: Type = type_at(f.fonts, c.font.to_u64())
+    let what: Layered = layered(one.d, one.own.dyes[0].colr, c.glyph)
+    let decal: Option<Decal> = if what is .None { decal_of(one, c.glyph, tf.max_scale()) } else { .None }
+    if what is .None && decal is .None { return .None }
+    if had.len() == 0 { had.push(Stamps { known: Map.new() }) }
+    .Some(had[0].of(f, c, one, what, decal, tf, ink, w, h))
+}
+
+/// Whether it is a font for emoji, which stands in for other text last.
+fn Font.is_emoji(f: Font) -> bool { f.dyes.len() > 0 && (f.dyes[0].bare || lower(f.family).contains("emoji")) }
+
+/// Whether a font has letters in colour.
+@inline
+fn is_dyed(f: Flow, font: u32) -> bool { font.to_u64() < f.fonts.len() && f.fonts[font.to_u64()].dyes.len() > 0 }
+
+@inline(never)
+priv fn Stamps.of(mut me: Stamps, f: Flow, c: Cell, one: Type, what: Layered, decal: Option<Decal>, tf: svg.Transform, ink: Color, w: u64, h: u64) -> (u64, i64, i64) {
+    let (x, y): (f64, f64) = (std.f64.floor(tf.e), std.f64.floor(tf.f))
+    let own: svg.Transform = svg.Transform { e: tf.e - x, f: tf.f - y, ..tf }
+    let which: u64 = if decal is .None { me.palette(f, c.font, f.look(c.frame).text.palette().to_owned()) } else { 0 }
+    let key: StampKey = StampKey { font: one.own.dyes[0].mark, glyph: c.glyph, look: if decal is .None { stirred(me.dyes[which].2, packed(Color { a: 1.0, ..ink }).to_u64()) } else { 0 }, tf: [own.a.to_bits(), own.b.to_bits(), own.c.to_bits(), own.d.to_bits(), own.e.to_bits(), own.f.to_bits()] }
+    let known: Option<u64> = try me.known.get(key)
+    if known is .Some(k) { return (k, x.to_i64(), y.to_i64()) }
+    if me.held > MOST_STAMPED { me.known = Map.new(); me.all = []; me.held = 0 }
+    let room: [f64; 4] = [-x - 1.0, -y - 1.0, w.to_f64() - x + 1.0, h.to_f64() - y + 1.0]
+    let (made, whole): (Stamp, bool) = if decal is .Some(s) { decal_stamp(one.d, s, own, room) } else { layer_stamp(one, c.glyph, what, own, Color { a: 1.0, ..ink }, me.dyes[which].3.clone(), room) }
+    me.held += made.cv.width * made.cv.height + 64
+    me.all.push(move made)
+    if whole { me.known.insert(key, me.all.len() - 1) }
+    (me.all.len() - 1, x.to_i64(), y.to_i64())
+}
+
+/// An empty canvas around a box, or around the part of it that is in `room` when it is large, and whether that is all of it.
+priv fn stamp_around(b: svg.BBox, room: [f64; 4]) -> (Stamp, bool) {
+    let none: Stamp = Stamp { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, x: 0, y: 0 }
+    if !b.valid || !(b.min_x + b.min_y + b.max_x + b.max_y).is_finite() { return (move none, true) }
+    let v: [f64; 4] = [std.f64.floor(b.min_x), std.f64.floor(b.min_y), std.f64.ceil(b.max_x), std.f64.ceil(b.max_y)]
+    let whole: bool = (v[2] - v[0]) * (v[3] - v[1]) <= LARGE_STAMP.to_f64()
+    if !whole { v = [std.f64.max(v[0], room[0]), std.f64.max(v[1], room[1]), std.f64.min(v[2], room[2]), std.f64.min(v[3], room[3])] }
+    if v[2] <= v[0] || v[3] <= v[1] { return (move none, whole) }
+    let made: Option<svg.Canvas> = try svg.canvas_try_new((v[2] - v[0]).to_u64(), (v[3] - v[1]).to_u64())
+    let .Some(cv) = move made else { return (move none, whole) }
+    svg.canvas_clear(mut cv, 0)
+    (Stamp { cv: move cv, x: v[0].to_i64(), y: v[1].to_i64() }, whole)
+}
+
+@inline(never)
+priv fn layer_stamp(f: Type, g: u64, what: Layered, own: svg.Transform, ink: Color, move colors: Vec<Color>, room: [f64; 4]) -> (Stamp, bool) {
+    let k: f64 = 1.0 / f.own.upem
+    let tf: svg.Transform = svg.tf_mul(own, svg.tf_scale(k, -k))
+    let w: Dyeing = Dyeing { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(64, 64), colors: move colors, own: ink, ink: svg.bbox_empty() }
+    let clip: Option<[f64; 4]> = if what is .New { .. } { clip_box(f, g) } else { .None }
+    if clip is .Some(c) { for p in [tf.apply(c[0], c[1]), tf.apply(c[2], c[1]), tf.apply(c[2], c[3]), tf.apply(c[0], c[3])] { svg.bbox_include(mut w.ink, p.x, p.y) } } else { dye_letter(f, g, what, tf, mut w) }
+    let (out, whole): (Stamp, bool) = stamp_around(w.ink, room)
+    if out.cv.width == 0 { return (move out, whole) }
+    w.dry = false
+    w.left = MOST_DYE_STEPS
+    w.cv = std.mem.replace(mut out.cv, svg.Canvas { width: 0, height: 0, pixels: [] })
+    let there: svg.Transform = svg.tf_mul(svg.tf_translate(-(out.x.to_f64()), -(out.y.to_f64())), tf)
+    dye_letter(f, g, what, there, mut w)
+    if clip is .Some(c) {
+        let mask: svg.Canvas = svg.Canvas { width: w.cv.width, height: w.cv.height, pixels: Vec.filled<u8>(w.cv.width * w.cv.height * 4, 0) }
+        svg.raster_fill_solid(mut mask, box_path(Rect { x: c[0], y: c[1], w: c[2] - c[0], h: c[3] - c[1] }, Corners {}), there, .NonZero, 0xFFFFFFFF, mut w.sc)
+        keep_masked(mut w.cv, mask, Area { x0: 0, y0: 0, x1: w.cv.width, y1: w.cv.height })
+    }
+    let Dyeing { cv, .. } = move w
+    out.cv = move cv
+    (move out, whole)
+}
+
+/// A picture of the font, made smaller by halves and then to its size, as Chromium does.
+@inline(never)
+priv fn decal_stamp(d: [u8], s: Decal, own: svg.Transform, room: [f64; 4]) -> (Stamp, bool) {
+    let none: Stamp = Stamp { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, x: 0, y: 0 }
+    let k: f64 = 1.0 / s.size
+    let scale: f64 = std.f64.sqrt((own.a * own.d - own.b * own.c).abs()) * k
+    if !(scale > 1e-6) { return (move none, true) }
+    let halved: u64 = std.f64.clamp(std.f64.floor(-std.f64.ln(scale) / std.f64.ln(2.0) + 1e-9), 0.0, 6.0).to_u64()
+    let .Some(from) = move decal_pixels(d, s, halved) else { return (move none, true) }
+    let times: f64 = std.f64.pow(2.0, halved.to_f64())
+    let (w, h): (f64, f64) = (from.width.to_f64() * times, from.height.to_f64() * times)
+    let r: Rect = Rect { x: s.left, y: if s.foot { -s.top - h } else { -s.top }, w, h }
+    let tf: svg.Transform = svg.tf_mul(own, svg.tf_scale(k, k))
+    let b: Rect = bounds(tf, r)
+    let (out, whole): (Stamp, bool) = stamp_around(svg.BBox { min_x: b.x, min_y: b.y, max_x: b.x + b.w, max_y: b.y + b.h, valid: true }, room)
+    if out.cv.width == 0 { return (move out, whole) }
+    let there: svg.Transform = svg.tf_mul(svg.tf_translate(-(out.x.to_f64()), -(out.y.to_f64())), tf)
+    let .Some(back) = there.invert() else { return (move out, whole) }
+    let mask: svg.Canvas = svg.Canvas { width: out.cv.width, height: out.cv.height, pixels: Vec.filled<u8>(out.cv.width * out.cv.height * 4, 0) }
+    let sc: svg.RasterScratch = svg.raster_scratch_new(mask.width, mask.height)
+    svg.raster_fill_solid(mut mask, box_path(r, Corners {}), there, .NonZero, 0xFFFFFFFF, mut sc)
+    pour_picture(mut out.cv, mask, Area { x0: 0, y0: 0, x1: mask.width, y1: mask.height }, from, [r.x, r.y, r.w, r.h], [0.0, 0.0], true, back, false)
+    (move out, whole)
+}
+
+/// Puts a stamp on a canvas with its pixel `x`, `y` where the letter stands, `see` out of 255 of it.
+fn put_stamp(mut c: svg.Canvas, s: Stamp, x: i64, y: i64, see: u32) {
+    let (left, top): (i64, i64) = (x + s.x, y + s.y)
+    let (w, h): (i64, i64) = (c.width.to_i64(), c.height.to_i64())
+    for j in std.num.max(0, -top)..std.num.min(s.cv.height.to_i64(), h - top) { for i in std.num.max(0, -left)..std.num.min(s.cv.width.to_i64(), w - left) {
+        let v: u32 = px_at(s.cv, i.to_u64(), j.to_u64())
+        if v != 0 { let (a, b): (u64, u64) = ((left + i).to_u64(), (top + j).to_u64()); px_put(mut c, a, b, over(px_at(c, a, b), dim(v, see))) }
+    } }
+}
+
+/// The shape of a stamp as an outline, for shadows, clips and all else that goes by one: every pixel is a box as wide as the pixel is covered.
+fn trace_stamp(s: Stamp, x: i64, y: i64, mut out: svg.PathBuf) {
+    for j in 0..s.cv.height {
+        let top: f64 = (y + s.y + j.to_i64()).to_f64()
+        let left: f64 = (x + s.x).to_f64()
+        let i: u64 = 0
+        while i < s.cv.width {
+            let a: u32 = px_at(s.cv, i, j) >> 24
+            if a == 0 { i += 1; continue }
+            let from: u64 = i
+            i += 1
+            while a == 255 && i < s.cv.width && px_at(s.cv, i, j) >> 24 == 255 { i += 1 }
+            let (x0, x1): (f64, f64) = (left + from.to_f64(), if a == 255 { left + i.to_f64() } else { left + from.to_f64() + a.to_f64() / 255.0 })
+            out.move_to(x0, top)
+            out.line_to(x1, top)
+            out.line_to(x1, top + 1.0)
+            out.line_to(x0, top + 1.0)
+            out.close()
+        }
+    }
+}

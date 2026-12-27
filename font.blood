@@ -32,6 +32,8 @@ pub struct Font {
     /// Offset of the chosen `cmap` subtable, and its format.
     cmap: u64 = 0,
     cmap_format: u64 = 0,
+    /// Where it says what a sign behind a letter does (format 14).
+    signs: u64 = 0,
     /// The glyphs of the characters most texts are made of, those of ASCII, so that nobody has to look for them.
     common: Vec<u32> = [],
     glyf: u64 = 0,
@@ -61,6 +63,10 @@ pub struct Font {
     /// From a `@font-face`, and then the only letters it is for; all when there are none.
     paged: bool = false,
     ranges: Vec<(u32, u32)> = [],
+    /// Where its letters in colour are, a list of none or one (`dye.blood`).
+    dyes: Vec<Dyes> = [],
+    /// What `long_metrics` would be, for a font without outlines: its letters are as wide as their pictures say.
+    widths: u64 = 0,
 }
 
 /// The file is held once in a list of fonts, in an entry that no text can get (`file_entry`), and those made from it say in `from` which one that is.
@@ -111,6 +117,7 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
         let n: u64 = b16(d, 4)
         let cmap: u64 = 0
         let cff: u64 = 0
+        let dyes: Dyes = Dyes {}
         for i in 0..n {
             let rec: u64 = 12 + i * 16
             let tag: u64 = b32(d, rec)
@@ -136,14 +143,26 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
                 if !(b16(d, off + 2) == 1 && b16(d, off + 10) > 10_920) { f.pairs = off } }
             else if tag == 0x6E616D65 { name = off }
             else if tag == 0x4F532F32 { os2 = off }
+            else if tag == 0x434F4C52 { dyes.colr = off }
+            else if tag == 0x4350414C { dyes.cpal = off }
+            else if tag == 0x43424C43 { dyes.strikes = off }
+            else if tag == 0x43424454 { dyes.shots = off }
+            else if tag == 0x73626978 { dyes.sbix = off }
+            else if tag == 0x53564720 { dyes.drawn = true }
         }
-        if f.upem < 16.0 || cmap == 0 || (cff == 0 && f.glyf == 0) { return .None }
+        if dyes.strikes == 0 || dyes.shots == 0 || b16(d, dyes.strikes) != 3 { dyes.strikes = 0 }
+        dyes.bare = cff == 0 && f.glyf == 0
+        if f.upem < 16.0 || cmap == 0 || (dyes.bare && dyes.strikes + dyes.sbix == 0) { return .None }
+        if dyes.strikes + dyes.sbix + dyes.colr > 0 || dyes.drawn { f.dyes = [dyes] }
+        if f.dyes.len() > 0 { for v in [d.len, f.from.to_u64(), f.glyphs, dyes.strikes, dyes.shots, dyes.sbix, dyes.colr, dyes.cpal, f.upem.to_u64(), b32(d, 12), b32(d, 16)] { f.dyes[0].mark = stirred(f.dyes[0].mark, v) } }
+        if dyes.bare { f.widths = f.long_metrics; f.long_metrics = 0 }
         for i in 0..b16(d, cmap + 2) {
             let rec: u64 = cmap + 4 + i * 8
             let platform: u64 = b16(d, rec)
             if platform != 0 && platform != 3 { continue }
             let at: u64 = cmap + b32(d, rec + 4)
             let format: u64 = b16(d, at)
+            if format == 14 { f.signs = at }
             if format == 12 || (format == 4 && f.cmap_format != 12) { f.cmap = at; f.cmap_format = format }
         }
         if os2 > 0 {
@@ -248,8 +267,33 @@ priv fn Type.glyph_sought(f: Type, c: u32) -> u64 {
     if g == 0 { 0 } else { (g + delta) & 0xFFFF }
 }
 
+/// What a font has for a letter with a sign behind it that chooses its look: nothing of its own, the letter as it always is, or another glyph.
+@derive(Copy, Eq)
+priv enum Signed { Unknown, Usual, Own(u64) }
+
+fn Type.signed(f: Type, ch: u32, sign: u32) -> Signed {
+    if f.own.signs == 0 { return .Unknown }
+    let (d, t): ([u8], u64) = (f.d, f.own.signs)
+    for i in 0..std.num.min(b32(d, t + 6), 300) {
+        let r: u64 = t + 10 + i * 11
+        if sized(d, r, 3) != sign.to_u64() { continue }
+        if b32(d, r + 7) > 0 {
+            let list: u64 = t + b32(d, r + 7)
+            let (lo, hi): (u64, u64) = (0, b32(d, list))
+            while lo < hi { let mid: u64 = (lo + hi) / 2; let v: u64 = sized(d, list + 4 + mid * 5, 3); if v == ch.to_u64() { return .Own(b16(d, list + 7 + mid * 5)) }; if v < ch.to_u64() { lo = mid + 1 } else { hi = mid } }
+        }
+        if b32(d, r + 3) > 0 {
+            let list: u64 = t + b32(d, r + 3)
+            let (lo, hi): (u64, u64) = (0, b32(d, list))
+            while lo < hi { let mid: u64 = (lo + hi) / 2; let v: u64 = sized(d, list + 4 + mid * 4, 3); if ch.to_u64() < v { hi = mid } else if ch.to_u64() > v + b8(d, list + 7 + mid * 4) { lo = mid + 1 } else { return .Usual } }
+        }
+        return .Unknown
+    }
+    .Unknown
+}
+
 pub fn Type.advance(f: Type, g: u64) -> f64 {
-    if f.own.long_metrics == 0 { return 0.0 }
+    if f.own.long_metrics == 0 { return if f.own.dyes.len() > 0 { dyed_advance(f, g) } else { 0.0 } }
     let own: f64 = b16(f.d, f.own.hmtx + std.num.min(g, f.own.long_metrics - 1) * 4).to_f64()
     if f.own.coords.len() == 0 { own } else { std.f64.max(0.0, own + wider(f, g)) }
 }
@@ -294,7 +338,7 @@ fn ready_plan(mut fonts: Vec<Font>, k: u64, script: u64, backward: bool, wish: s
 
 /// Appends the outline of `g` at `x`, `y` scaled by `s`, y pointing down.
 pub fn Type.outline(f: Type, g: u64, x: f64, y: f64, s: f64, mut out: svg.PathBuf) {
-    if g >= f.own.glyphs { return }
+    if g >= f.own.glyphs || (f.own.glyf == 0 && !f.own.cff.on) { return }
     if f.own.cff.on { run_cff(f, g, x, y, s, mut out) } else { glyf_outline(f, g, x, y, s, s, 0, mut out) }
 }
 

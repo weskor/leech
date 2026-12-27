@@ -104,6 +104,7 @@ function turn() {
   let left = 10000, run = 0;
   const t0 = n.clock();
   if (times && times.waits()) times.turned();
+  meetActs();
   for (;;) {
     // A worker that has closed itself.
     if (leaving) { soon = []; timers = []; first = 0; frames = []; idle = []; return -1; }
@@ -127,13 +128,15 @@ function turn() {
     if (!soon.length) break;
   }
   // While a view transition has the page changed there are no frames.
-  const held = !!swaps && swaps.held;
-  for (const x of n.neared(state === 'complete') ?? []) if (n.heard('contentvisibilityautostatechange')) later(() => fire(x, 'contentvisibilityautostatechange', { bubbles: true, skipped: false }, kinds.ContentVisibilityAutoStateChangeEvent));
-  const seen = n.seen(), wants = !held && (frames.length > 0 || stirs(t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
+  const held = !!swaps && swaps.held, near = n.neared(state === 'complete', selection.anchorNode, selection.focusNode, n.heard('contentvisibilityautostatechange')) ?? [];
+  for (let k = 0; k < near.length; k += 2) if (n.heard('contentvisibilityautostatechange')) { const [x, skipped] = [near[k], near[k + 1]]; later(() => { if (x.isConnected) fire(x, 'contentvisibilityautostatechange', { bubbles: true, skipped }, kinds.ContentVisibilityAutoStateChangeEvent); }); }
+  meetActs();
+  const seen = n.seen(), swings = swingsAt(), wants = !held && (frames.length > 0 || stirs(t0) || (swings >= 0 && swings <= t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
   // The same sum as below, or by its rounding the frame is due and never comes.
   if (wants && t0 >= lastFrame + 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
     if (motion) motion.step(t0);
+    if (swings >= 0) smil.step(t0);
     const l = frames; frames = [];
     for (const x of l) out(x.f, G, t0);
     if (motion) motion.again();
@@ -152,8 +155,13 @@ function turn() {
   if (!(swaps && swaps.held) && (frames.length || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
   const move = motion && !(swaps && swaps.held) ? motion.due() : -1;
   if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
+  const swing = held ? -1 : swingsAt();
+  if (swing >= 0) { const at = Math.max(swing, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
   return next < 0 ? -1 : Math.max(next, t0);
 }
+// Animations in drawings. They start once the page is there, but what happens before that can be what one waits for.
+const meetActs = () => { const acts = n.actsMark(); if (acts || smil) inSmil().look(acts); };
+const swingsAt = () => full && smil ? smil.due() : -1;
 function stirs(t) { if (!motion) return false; const at = motion.due(); return at >= 0 && at <= t; }
 
 // ── scripts of the page ──
@@ -371,7 +379,7 @@ function begin(still) {
       here = false;
     }
   };
-  run(first, () => { atLast = null; tellRead(null); setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
+  run(first, () => { atLast = null; tellRead(null); setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(() => lookAtFonts(true)); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──
@@ -433,18 +441,20 @@ for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.
 n.openly(shown);
 n.hang(shown);
 for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get() { const C = inSecret()[k]; n.openly({ C }); return C; }, set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
+// Scrolls the window, to a place or by so much.
+function goWindow(x, y, by = false) {
+  if (n.scrollTo(x, y, by)) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
+  if (lookers.size) soonFrame();
+}
 n.hang({
   clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), opener: null, status: '', origin: '', isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
   alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '') { to = String(to); const at = to === '' ? '' : address(to), w = name === '' ? -1 : aimAt(String(name)); if (at === null) bad(`\`${to}\` is not an address`, 'SyntaxError'); if (w >= 0) { if (at !== '') sendWindow(w, at, false); return windowOf(w); } n.go(at, 'open', ''); return null; }, close() { n.go('', 'close', ''); }, stop() { nav?.stop(); }, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
-  scrollTo(...to) { return moved(() => {
-    if (n.scrollTo(...scrollGoal(to, n.scrollX(), n.scrollY()))) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
-    if (lookers.size) soonFrame();
-  }); },
+  scrollTo(...to) { return moved(() => goWindow(...scrollGoal(to, n.scrollX(), n.scrollY()))); },
   moveBy() {}, resizeBy() {},
-  scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); G.scrollTo(n.scrollX() + x, n.scrollY() + y); }); },
+  scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); goWindow(n.scrollX() + x, n.scrollY() + y, true); }); },
   reportError(e) { complain(e); }, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(n.thisFrame(), list, n.callingFrame()); },
 }, true);
 G.scroll = G.scrollTo;

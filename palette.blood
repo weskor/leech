@@ -1,0 +1,171 @@
+/// Which colours a colour font is drawn with: `font-palette`, `palette-mix()` and `@font-palette-values`. Only painting goes by them.
+namespace fleam
+
+/// A `@font-palette-values`: the families it is for in small letters, the palette it starts from (a number, `light` or `dark`), and what it puts in place of single colours.
+@derive(Eq)
+struct Palette { name: str, families: Vec<str> = [], base: str = "0", over: Vec<(u64, Color)> = [] }
+
+/// No page needs more, and each is looked at for every name.
+priv const MOST_PALETTES: u64 = 5000
+
+fn is_palette_name(name: str) -> bool { name.starts_with("--") && ident_end(name, 0) == name.len() }
+
+fn read_palette(mut sh: Sheet, name: str, inside: Vec<Decl>, line: u32) {
+    if !is_palette_name(name) { note(mut sh, line, "`@font-palette-values $name` needs a name that starts with `--`"); return }
+    let out: Palette = Palette { name: unescape_ident(name) }
+    for d in inside {
+        let .Some(said) = palette_part(d.name, d.value) else { note(mut sh, line, "ignored `${d.name}: ${d.value}` in a `@font-palette-values`"); continue }
+        match d.name {
+            "font-family" => { out.families = [lower(family_of(x)) for x in split_top(said, ',')] },
+            "base-palette" => { out.base = said },
+            _ => { out.over = []; for x in split_top(said, ',') { let t: Vec<str> = split_top(x, ' '); if set_color(std.text.join(t[1..].to_vec(), " ")) is .Some(c) { out.over.push((whole_number(t[0]) ?? 0, c)) } } },
+        }
+    }
+    if out.families.len() == 0 { note(mut sh, line, "a `@font-palette-values` without a `font-family` does nothing") }
+    if sh.palettes.len() < MOST_PALETTES { sh.palettes.push(move out) }
+}
+
+/// What such a rule may say, in the words of a browser.
+fn palette_part(name: str, value: str) -> Option<str> {
+    let v: str = value.trim().clone()
+    if v == "" { return .None }
+    match name {
+        "font-family" => {
+            for x in split_top(v, ',') {
+                if x == "" || (!is_quoted(x) && (has_word("serif sans-serif monospace cursive fantasy system-ui math emoji ui-serif ui-sans-serif ui-monospace ui-rounded inherit initial unset revert revert-layer default", lower(x)) || x.contains("("))) { return .None }
+                if !is_quoted(x) { for w in words_of(x) { if ident_end(w, 0) != w.len() || w.byte(0) >= '0' && w.byte(0) <= '9' { return .None } } }
+            }
+            .Some(v)
+        },
+        "base-palette" => { let w: str = lower(v); if w is "light" | "dark" { .Some(w) } else { match whole_number(v) { .Some(n) => .Some("$n"), .None => .None } } },
+        "override-colors" => {
+            let out: Vec<str> = []
+            for x in split_top(v, ',') {
+                let t: Vec<str> = split_top(x, ' ')
+                if t.len() != 2 { return .None }
+                let .Some(n) = whole_number(t[0]) else { return .None }
+                if set_color(t[1]) is .None { return .None }
+                out.push("$n ${colour_said(lower(t[1]), 0) ?? lower(t[1])}")
+            }
+            if out.len() == 0 { .None } else { .Some(std.text.join(out, ", ")) }
+        },
+        _ => .None,
+    }
+}
+
+priv fn whole_number(s: str) -> Option<u64> {
+    if s == "" || s.len() > 9 { return .None }
+    let n: u64 = 0
+    for k in 0..s.len() { let c: u8 = s.byte(k); if c < '0' || c > '9' { return .None }; n = n * 10 + (c - '0').to_u64() }
+    .Some(n)
+}
+
+/// A colour that is the same on every element: not one that goes by the text or by whether the page is dark.
+priv fn set_color(s: str) -> Option<Color> {
+    let .Some(a) = tone_in(s, Around {}, 0) else { return .None }
+    let .Some(b) = tone_in(s, Around { color: Color { r: 0.3, g: 0.6, b: 0.9, a: 0.5 }, dark: true }, 0) else { return .None }
+    let (x, y): (Color, Color) = (tone_color(a), tone_color(b))
+    if x == y { .Some(x) } else { .None }
+}
+
+/// A part of a `palette-mix()` with its share, or -1 where none is given.
+priv struct PaletteMix { priv way: str, priv parts: Vec<(str, f64)> }
+
+/// The inside of a `palette-mix()`.
+priv fn read_mix(inner: str, c: Around, depth: u64) -> Option<PaletteMix> {
+    let args: Vec<str> = split_top(inner, ',')
+    if args.len() == 0 || depth > 16 || inner.trim().ends_with(",") { return .None }
+    let out: PaletteMix = PaletteMix { way: "in oklab", parts: [] }
+    let first: u64 = 0
+    if args[0].len() > 3 && same_word(args[0], 0, "in") && is_space(args[0].byte(2)) {
+        let words: Vec<str> = words_of(lower(args[0]))
+        if words.len() != 2 && words.len() != 4 { return .None }
+        let space: str = if words[1] is "oklab" | "oklch" | "lab" | "lch" | "hsl" | "hwb" { words[1].clone() } else if tone_space(words[1]) is .Some(one) { one } else { return .None }
+        out.way = "in $space"
+        if words.len() == 4 { if hue_at(space) > 2 || words[3] != "hue" || !(words[2] is "shorter" | "longer" | "increasing" | "decreasing") { return .None }; if words[2] != "shorter" { out.way = "in $space ${words[2]} hue" } }
+        first = 1
+    }
+    for k in first..args.len() {
+        let (name, at): (str, f64) = ("", -1.0)
+        for t in split_top(args[k], ' ') {
+            if t.contains("%") && !lower(t).starts_with("palette-mix(") || t.contains("(") && !lower(t).starts_with("palette-mix(") {
+                let .Some(p) = share(t, c, 100.0) else { return .None }
+                if t.contains("(") { p = std.f64.clamp(p, 0.0, 100.0) }
+                if at >= 0.0 || p < 0.0 || p > 100.0 { return .None }
+                at = p
+            } else { if name != "" { return .None }; let .Some(one) = palette_said(t, c, depth + 1) else { return .None }; name = one }
+        }
+        if name == "" { return .None }
+        out.parts.push((name, at))
+    }
+    if out.parts.len() == 0 { return .None }
+    if out.parts.len() == 2 {
+        // Of two one share is enough, and half and half goes without saying.
+        let (a, b): (f64, f64) = (out.parts[0].1, out.parts[1].1)
+        if a < 0.0 && b >= 0.0 { a = 100.0 - b } else if b < 0.0 && a >= 0.0 { b = 100.0 - a }
+        if a == 50.0 && b == 50.0 { a = -1.0; b = -1.0 }
+        out.parts[0].1 = a
+        out.parts[1].1 = b
+    }
+    .Some(out)
+}
+
+/// `font-palette` in the words of a browser, or nothing when it is not valid.
+fn palette_said(v: str, c: Around, depth: u64) -> Option<str> {
+    let w: str = lower(v)
+    if w is "normal" | "light" | "dark" { return .Some(w) }
+    if v.starts_with("--") { return if ident_end(v, 0) == v.len() { .Some(v.clone()) } else { .None } }
+    if !w.starts_with("palette-mix(") || !v.ends_with(")") { return .None }
+    let .Some(mix) = read_mix(v[12..v.len() - 1], c, depth) else { return .None }
+    .Some(mix_told(mix))
+}
+
+priv fn mix_told(mix: PaletteMix) -> str {
+    let out: Vec<str> = if mix.way == "in oklab" { [] } else { [mix.way.clone()] }
+    for (name, p) in mix.parts { out.push(if p < 0.0 { name.clone() } else { "$name ${six_digits(p)}%" }) }
+    "palette-mix(${std.text.join(out, ", ")})"
+}
+
+/// What lies between two palettes.
+fn palettes_met(a: str, b: str, t: f64) -> str {
+    if t <= 0.0 { return a.clone() }
+    if t >= 1.0 { return b.clone() }
+    mix_told(PaletteMix { way: "in oklab", parts: if t == 0.5 { [(a.clone(), -1.0), (b.clone(), -1.0)] } else { [(a.clone(), 100.0 - t * 100.0), (b.clone(), t * 100.0)] } })
+}
+
+/// The colours of a font for a `font-palette`.
+fn dyes_named(f: Flow, font: u32, name: str) -> Vec<Color> {
+    let one: Type = type_at(f.fonts, font.to_u64())
+    if name == "normal" { return palette_of(one, 0) }
+    if name is "light" | "dark" { return palette_of(one, palette_for(one, if name == "light" { 1 } else { 2 }) ?? 0) }
+    if name.starts_with("--") {
+        let family: str = lower(f.fonts[font.to_u64()].family)
+        for k in 0..f.css.sheet.palettes.len() {
+            let p: view Palette = f.css.sheet.palettes[f.css.sheet.palettes.len() - 1 - k]
+            if p.name != name || !p.families.contains(family) { continue }
+            let out: Vec<Color> = if p.base is "light" | "dark" { dyes_named(f, font, p.base) } else { palette_of(one, whole_number(p.base) ?? 0) }
+            for (i, c) in p.over { if i < out.len() { out[i] = c } }
+            return out
+        }
+        return palette_of(one, 0)
+    }
+    if name.len() < 14 { return palette_of(one, 0) }
+    let .Some(mix) = read_mix(name[12..name.len() - 1], Around {}, 0) else { return palette_of(one, 0) }
+    let all: Vec<Vec<Color>> = [dyes_named(f, font, x.0) for x in mix.parts]
+    let out: Vec<Color> = []
+    for i in 0..all[0].len() {
+        let args: Vec<str> = [mix.way.clone()]
+        for k in 0..all.len() { let c: Color = if i < all[k].len() { all[k][i] } else { Color { a: 0.0 } }; args.push("color(srgb ${c.r} ${c.g} ${c.b} / ${c.a})${if mix.parts[k].1 < 0.0 { "" } else { " ${mix.parts[k].1}%" }}") }
+        out.push(match tone_mix(std.text.join(args, ","), Around {}, 0) { .Some(t) => tone_color(t), .None => all[0][i] })
+    }
+    out
+}
+
+/// Whether a name in a `font-palette` is that of a rule.
+fn Sheet.has_palettes(sh: Sheet, name: str) -> bool {
+    if name.starts_with("--") { for p in sh.palettes { if p.name == name { return true } }; return false }
+    if !name.contains("--") || name.len() < 14 { return true }
+    let .Some(mix) = read_mix(name[12..name.len() - 1], Around {}, 0) else { return true }
+    for (x, _) in mix.parts { if !sh.has_palettes(x) { return false } }
+    true
+}

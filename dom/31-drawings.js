@@ -1,6 +1,8 @@
 // ── drawings: the classes of SVG ──
 
-const DRAWN = Symbol();
+const DRAWN = Symbol(), DRAWN_SCALE = Symbol();
+// Points and boxes of drawings take numbers only.
+const strictly = x => { x[OF].strict = true; return x; };
 class SVGElement extends Element {
   get style() { return styleOf(this); }
   set style(v) { this.setAttribute('style', v); }
@@ -9,26 +11,32 @@ class SVGElement extends Element {
   get viewportElement() { return this.ownerSVGElement; }
   get tabIndex() { return parseInt(this.getAttribute('tabindex'), 10) || 0; }
   set tabIndex(v) { this.setAttribute('tabindex', v | 0); }
-  focus(o) { focusOn(this, false, o); }
+  focus(o) { focusSeen(this, o); }
   blur() { if (focused === this) focusOn(null, false); }
 }
 n.lend(HEARING, SVGElement.prototype);
 class SVGGraphicsElement extends SVGElement {
   getBBox(o) { if (o && (o.stroke || o.markers || o.clipped || o.fill === false)) n.missing('`getBBox` with lines, markers or clips'); const r = n.drawnBox(this); return r ? new DOMRect(...r) : new DOMRect(); }
   getCTM() { const m = this.getScreenCTM(); let top = this.ownerSVGElement; if (!m || !top) return m; while (top.ownerSVGElement) top = top.ownerSVGElement; const r = top.getBoundingClientRect(); m.e -= r.x + top.clientLeft; m.f -= r.y + top.clientTop; return m; }
-  getScreenCTM() { const m = n.drawnWay(this); return m ? matrixOf(m) : this.isConnected && n.seen() ? matrixOf([1, 0, 0, 1, 0, 0]) : null; }
+  getScreenCTM() { const m = n.drawnWay(this); if (m) return matrixOf(m); if (!this.isConnected || !n.seen()) return null;
+    // One that draws nothing stands where its drawing does.
+    const top = this.farthestViewportElement, r = top?.getBoundingClientRect(); return matrixOf([1, 0, 0, 1, r ? r.x + top.clientLeft : 0, r ? r.y + top.clientTop : 0]); }
   get nearestViewportElement() { return this.ownerSVGElement; }
   get farthestViewportElement() { let at = this.ownerSVGElement; while (at?.ownerSVGElement) at = at.ownerSVGElement; return at; }
 }
 class SVGSVGElement extends SVGGraphicsElement {
   createSVGNumber() { return inDrawings().fresh('number'); } createSVGLength() { return inDrawings().fresh('length'); } createSVGAngle() { return inDrawings().fresh('angle'); }
-  createSVGPoint() { return new DOMPoint(); } createSVGMatrix() { return matrixOf([1, 0, 0, 1, 0, 0]); } createSVGRect() { return new DOMRect(); }
+  createSVGPoint() { return strictly(new DOMPoint()); } createSVGMatrix() { return matrixOf([1, 0, 0, 1, 0, 0]); } createSVGRect() { return strictly(new DOMRect()); }
   createSVGTransform() { return inDrawings().fresh('transform'); } createSVGTransformFromMatrix(m) { const t = inDrawings().fresh('transform'); t.setMatrix(m); return t; }
   getElementById(id) { return this.querySelector('#' + CSS.escape(id)); }
-  // Animations stand at their end from the start, so there is nothing to hold up.
-  pauseAnimations() {} unpauseAnimations() {} animationsPaused() { return false; } getCurrentTime() { return n.clock() / 1000; } setCurrentTime() { n.missing('`setCurrentTime` of a drawing'); }
+  // Without motion animations stand at their end from the start, so there is nothing to hold up.
+  pauseAnimations() { if (smilOn()) inSmil().hold(topDrawing(this), true); } unpauseAnimations() { if (smilOn()) inSmil().hold(topDrawing(this), false); }
+  animationsPaused() { return smilOn() && inSmil().held(topDrawing(this)); }
+  getCurrentTime() { return smilOn() ? inSmil().time(topDrawing(this)) : n.clock() / 1000; }
+  setCurrentTime(t) { if (!arguments.length) refuse('`setCurrentTime` takes a time'); t = Math.fround(t); if (!isFinite(t)) refuse('this is no time'); if (smilOn()) inSmil().set(topDrawing(this), t); else n.missing('`setCurrentTime` of a drawing'); }
   suspendRedraw() { return 1; } unsuspendRedraw() {} unsuspendRedrawAll() {} forceRedraw() {} deselectAll() { getSelection().removeAllRanges(); }
-  get currentScale() { return 1; } set currentScale(v) { n.missing('`currentScale` of a drawing'); }
+  get currentScale() { return this.ownerSVGElement ? 1 : this[DRAWN_SCALE] ?? 1; }
+  set currentScale(v) { v = +v; if (!isFinite(Math.fround(v))) refuse('this takes a number'); if (this.ownerSVGElement || !this.isConnected) return; this[DRAWN_SCALE] = v; if (v !== 1) n.missing('`currentScale` of a drawing, which stays as large as it is'); }
   get currentTranslate() { return this[DRAWN_AT] ??= new DOMPoint(); }
   getIntersectionList(r, at) { return inDrawings().meets(this, r, at, false); } getEnclosureList(r, at) { return inDrawings().meets(this, r, at, true); }
   checkIntersection(at, r) { return inDrawings().meet(this, at, r, false); } checkEnclosure(at, r) { return inDrawings().meet(this, at, r, true); }
@@ -61,13 +69,22 @@ function lettersOf(at) { const l = n.drawnLetters(at), o = []; for (let i = 0; i
 const letterAt = (at, i) => lettersOf(at)[i >>> 0] ?? bad('there is no such letter', 'IndexSizeError');
 class SVGTextPositioningElement extends SVGTextContentElement {}
 class SVGGradientElement extends SVGElement {}
+function startSmil(at, list, t) {
+  t = Math.fround(t); if (!isFinite(t)) refuse('this is no time');
+  if (smilOn()) inSmil().add(at, list, t); else n.missing(`${list === 'begins' ? 'starting' : 'ending'} an animation in a drawing by a script`);
+}
 class SVGAnimationElement extends SVGElement {
   get targetElement() { const h = this.getAttribute('href') ?? this.getAttribute('xlink:href'); return h ? (h[0] === '#' ? n.root(this, false).getElementById?.(h.slice(1)) ?? null : null) : this.parentElement; }
-  getCurrentTime() { return n.clock() / 1000; } getStartTime() { return 0; } getSimpleDuration() { const m = /^\s*([\d.]+)(ms|s|min|h)?\s*$/.exec(this.getAttribute('dur') ?? ''); if (!m) bad('it goes on without an end', 'NotSupportedError'); return m[1] * ({ ms: 0.001, min: 60, h: 3600 }[m[2]] ?? 1); }
-  beginElement() { this.beginElementAt(0); } endElement() { this.endElementAt(0); } beginElementAt() { n.missing('starting an animation in a drawing by a script'); } endElementAt() { n.missing('ending an animation in a drawing by a script'); }
+  getCurrentTime() { return smilOn() && topDrawing(this) ? inSmil().time(topDrawing(this)) : n.clock() / 1000; }
+  getStartTime() { if (!smilOn()) return 0; return inSmil().starts(this) ?? bad('it does not run, now or later', 'InvalidStateError'); }
+  getSimpleDuration() { const m = /^\s*([\d.]+)(ms|s|min|h)?\s*$/.exec(this.getAttribute('dur') ?? ''); if (!m) bad('it goes on without an end', 'NotSupportedError'); return m[1] * ({ ms: 0.001, min: 60, h: 3600 }[m[2]] ?? 1); }
+  beginElement() { startSmil(this, 'begins', 0); } endElement() { startSmil(this, 'ends', 0); }
+  beginElementAt(t) { if (!arguments.length) refuse('`beginElementAt` takes a time'); startSmil(this, 'begins', t); }
+  endElementAt(t) { if (!arguments.length) refuse('`endElementAt` takes a time'); startSmil(this, 'ends', t); }
 }
 class SVGComponentTransferFunctionElement extends SVGElement {}
 Object.assign(classes, { SVGElement, SVGGraphicsElement, SVGSVGElement, SVGGeometryElement, SVGTextContentElement, SVGTextPositioningElement, SVGGradientElement, SVGAnimationElement, SVGComponentTransferFunctionElement });
+for (const k of ['begin', 'end', 'repeat']) n.pair(SVGAnimationElement.prototype, 'on' + k, function () { return heardBy(this, k + 'Event'); }, function (f) { hearBy(this, k + 'Event', f); });
 n.proto('svg:', SVGElement.prototype); n.proto('svg:svg', SVGSVGElement.prototype);
 for (const [Up, names] of [[SVGGeometryElement, 'Path Rect Circle Ellipse Line Polyline Polygon'], [SVGGraphicsElement, 'G Use Image A Defs ForeignObject Switch'], [SVGTextPositioningElement, 'Text TSpan'], [SVGTextContentElement, 'TextPath'], [SVGGradientElement, 'LinearGradient RadialGradient'], [SVGAnimationElement, 'Animate AnimateMotion AnimateTransform Set'], [SVGComponentTransferFunctionElement, 'FEFuncA FEFuncB FEFuncG FEFuncR'],
   [SVGElement, 'Stop ClipPath Mask Pattern Marker Symbol Title Desc Metadata Style Script View Filter MPath FEBlend FEColorMatrix FEComponentTransfer FEComposite FEConvolveMatrix FEDiffuseLighting FEDisplacementMap FEDistantLight FEDropShadow FEFlood FEGaussianBlur FEImage FEMerge FEMergeNode FEMorphology FEOffset FEPointLight FESpecularLighting FESpotLight FETile FETurbulence']])
@@ -83,14 +100,16 @@ n.drawnParts(classes, (el, k, kind, usual) => { const all = el[DRAWN] ??= make(n
 
 // later: n G refuse bad define listed tagged make named matrixOf document getComputedStyle DOMPoint DOMRect SVGElement NodeList OF WAIT classes
 function makeDrawings() {
-  const secret = v => { if (v !== WAIT) refuse('Illegal constructor'); }, finite = v => { v = +v; return isFinite(v) ? v : refuse('this takes a number'); };
+  const secret = v => { if (v !== WAIT) refuse('Illegal constructor'); }, finite = v => { v = +v; return isFinite(Math.fround(v)) ? v : refuse('this takes a number'); };
   const word = v => { const a = Math.abs(v); return v === 0 ? '0' : Number.isInteger(v) && a < 1e15 ? String(v) : String(+v.toPrecision(Math.max(6, Math.ceil(Math.log10(a)) || 0))).replace('e+', 'e'); };
   const NUM = '[+-]?(?:\\d*\\.\\d+|\\d+)(?:e[+-]?\\d+)?', GAP = '\\s*,?\\s*', C = {}, OWN = {}, kinds = {};
   const made = (name, s) => { const x = new C[name](WAIT); x[OF] = s; s.me = x; return x; };
   const fixed = s => { if (s.ro) bad('this can only be read', 'NoModificationAllowedError'); };
   // An object that stands for an attribute, or for one item in it. It looks whether that was changed before it answers, and says so when it is changed itself.
   const fit = (s, v) => v && s.kind === kinds.length && v[0] < 0 && /^(width|height|r|rx|ry)$/.test(s.name) ? null : v;
-  const look = s => { if (s.list) s.list.sync(); else if (s.at) { const raw = s.at.getAttribute(s.name); if (raw !== s.raw) { s.raw = raw; s.put((raw === null ? null : fit(s, s.kind.read(raw))) ?? s.kind.read(s.usual ?? '') ?? s.kind.zero()); } } };
+  // An attribute, or with `ro` what animations make of it (`animVal`).
+  const read = (el, name, ro) => (ro ? n.swungAttr(el, name) : undefined) ?? el.getAttribute(name);
+  const look = s => { if (s.list) s.list.sync(); else if (s.at) { const raw = read(s.at, s.name, s.ro); if (raw !== s.raw) { s.raw = raw; s.put((raw === null ? null : fit(s, s.kind.read(raw))) ?? s.kind.read(s.usual ?? '') ?? s.kind.zero()); } } };
   const said = s => { if (s.list) s.list.save(); else if (s.at) { const text = s.kind.write(s); s.raw = fit(s, s.v ?? []) ? text : undefined; s.at.setAttribute(s.name, text); } };
   const reads = (name, o, sets = {}) => {
     const K = C[name] ??= { [name]: class { constructor(k) { secret(k); } } }[name];
@@ -150,7 +169,7 @@ function makeDrawings() {
 
   // ── points, boxes and transforms ──
   // Those of the page, told whom to ask and whom to tell.
-  const tied = (x, s, kind) => { s.me = x; s.kind = kind; const l = x[OF]; l.look = () => look(s); l.hear = () => said(s); s.put = v => { v.forEach((k, i) => { l[i] = k; }); }; define(l, 'fixed', { get: () => s.ro, configurable: true }); s.l = l; l.s = s; return s; };
+  const tied = (x, s, kind) => { s.me = x; s.kind = kind; const l = x[OF]; l.strict = true; l.look = () => look(s); l.hear = () => said(s); s.put = v => { v.forEach((k, i) => { l[i] = k; }); }; define(l, 'fixed', { get: () => s.ro, configurable: true }); s.l = l; l.s = s; return s; };
   kinds.point = { is: x => x instanceof DOMPoint, make: () => tied(new DOMPoint(), {}, kinds.point), state: x => x[OF].s ?? tied(x, {}, kinds.point), zero: () => [0, 0], write: s => `${word(s.l[0])} ${word(s.l[1])}`, sep: ' ', copy: s => [s.l[0], s.l[1]],
     list: raw => { const l = raw.trim().replace(/\s*,$/, ''); if (l === '') return []; if (!new RegExp(`^${NUM}(${GAP}${NUM})*$`, 'i').test(l)) return null; const k = l.match(new RegExp(NUM, 'gi')).map(Number), o = []; for (let i = 0; i + 1 < k.length; i += 2) o.push([k[i], k[i + 1]]); return o; } };
   kinds.rect = { make: () => tied(new DOMRect(), {}, kinds.rect), zero: () => [0, 0, 0, 0], read: raw => { const l = kinds.number.list(raw); return l?.length === 4 ? l : null; }, write: s => s.l.slice(0, 4).map(word).join(' ') };
@@ -180,7 +199,7 @@ function makeDrawings() {
   class Row {
     constructor(at, name, kind, ro) { this.at = at; this.name = name; this.kind = kind; this.ro = ro; this.items = []; this.raw = null; this.sep = name === 'systemLanguage' ? ', ' : kind.sep; this.way = across(name); }
     sync() {
-      const raw = this.at.getAttribute(this.name); if (raw === this.raw) return; this.raw = raw; const l = (raw === null ? [] : this.kind.list(raw)) ?? [];
+      const raw = read(this.at, this.name, this.ro); if (raw === this.raw) return; this.raw = raw; const l = (raw === null ? [] : this.name === 'systemLanguage' ? raw.split(',').map(s => s.trim()) : this.kind.list(raw)) ?? [];
       if (this.kind === plain) { this.items = l; return; }
       for (const s of this.items.splice(l.length)) s.list = null;
       l.forEach((v, i) => { if (this.items[i]) this.items[i].put(v); else { const s = this.kind.make(); s.put(v); this.items.push(this.tie(s)); } });
@@ -229,7 +248,7 @@ function makeDrawings() {
   const wordsFor = (el, name) => ENUMS[name] ?? (/Units$/.test(name) ? ENUMS.Units : /Selector$/.test(name) ? ENUMS.Selector : ENUMS[el.localName] ?? ENUMS.feFunc);
   // One with a value of its own, in `baseVal`, and the same to read only in `animVal`.
   const twice = (name, make) => { const x = new C[name](WAIT); let a, b; x[OF] = { base: () => a ??= make(false), anim: () => b ??= make(true) }; return x; };
-  const once = (name, get, set) => { const x = new C[name](WAIT); x[OF] = { base: get, anim: get, set }; return x; };
+  const once = (name, get, set) => { const x = new C[name](WAIT); x[OF] = { base: () => get(false), anim: () => get(true), set }; return x; };
   for (const k of 'String Number Integer Boolean Enumeration Length Angle Rect PreserveAspectRatio NumberList LengthList TransformList'.split(' ')) {
     const name = 'SVGAnimated' + k, K = C[name] = { [name]: class { constructor(k) { secret(k); } } }[name], own = x => x?.[OF]?.base ? x[OF] : refuse(`this is no ${name}`);
     n.pair(K.prototype, 'baseVal', function () { return own(this).base(); }, 'String Number Integer Boolean Enumeration'.includes(k) ? function (v) { own(this).set(v); } : undefined); n.pair(K.prototype, 'animVal', function () { return own(this).anim(); });
@@ -237,23 +256,23 @@ function makeDrawings() {
   const one = (el, name, kind, ro, usual) => { const s = kinds[kind].make(); Object.assign(s, { kind: kinds[kind], at: el, on: el, name, usual, ro, raw: undefined, way: across(name) }); return s.me; };
   const PAIR = /^(kernelUnitLength|baseFrequency|stdDeviation|radius|order)([XY])$/;
   function numberOn(el, name, usual = 0, whole) {
-    const m = PAIR.exec(name), i = m?.[2] === 'Y' ? 1 : 0, at = m ? m[1] : name, both = () => { const l = kinds.number.list(el.getAttribute(at) ?? ''); return !l || !l.length || l.length > 2 ? null : l; };
-    const get = m ? () => { const l = both(); return l ? l[i] ?? l[0] : usual; } : () => { const s = (el.getAttribute(at) ?? '').trim(), p = /%$/.test(s) && at === 'offset'; return new RegExp(`^${NUM}$`, 'i').test(p ? s.slice(0, -1) : s) && (!whole || /^[+-]?\d+$/.test(s)) ? p ? parseFloat(s) / 100 : +s : usual; };
+    const m = PAIR.exec(name), i = m?.[2] === 'Y' ? 1 : 0, at = m ? m[1] : name, both = ro => { const l = kinds.number.list(read(el, at, ro) ?? ''); return !l || !l.length || l.length > 2 || (whole && !l.every(Number.isInteger)) ? null : l; };
+    const get = m ? ro => { const l = both(ro); return l ? l[i] ?? l[0] : usual; } : ro => { const s = (read(el, at, ro) ?? '').trim(), p = /%$/.test(s) && at === 'offset'; return new RegExp(`^${NUM}$`, 'i').test(p ? s.slice(0, -1) : s) && (!whole || /^[+-]?\d+$/.test(s)) ? p ? parseFloat(s) / 100 : +s : usual; };
     return once(whole ? 'SVGAnimatedInteger' : 'SVGAnimatedNumber', get, v => { v = whole ? +v | 0 : finite(v); if (m) { const l = both() ?? [usual, usual], o = [l[0], l[1] ?? l[0]]; o[i] = v; el.setAttribute(at, o.map(word).join(' ')); } else el.setAttribute(at, word(v)); });
   }
-  const orient = el => { const s = (el.getAttribute('orient') ?? '').trim(); return s === 'auto' ? 1 : s === 'auto-start-reverse' ? 3 : 2; };
+  const orient = (el, ro) => { const s = (read(el, 'orient', ro) ?? '').trim(); return s === 'auto' ? 1 : s === 'auto-start-reverse' ? 3 : 2; };
   function of(el, name, kind, usual) {
     switch (kind) {
       case 'L': return twice('SVGAnimatedLength', ro => one(el, name, 'length', ro, usual ?? '0'));
       case 'LL': return twice('SVGAnimatedLengthList', ro => listOn(el, name, 'length', 'SVGLengthList', ro)); case 'NL': return twice('SVGAnimatedNumberList', ro => listOn(el, name, 'number', 'SVGNumberList', ro));
       case 'T': return twice('SVGAnimatedTransformList', ro => listOn(el, name, 'transform', 'SVGTransformList', ro)); case 'PL': return listOn(el, 'points', 'point', 'SVGPointList', name !== 'points'); case 'SL': return listOn(el, name, 'string', 'SVGStringList', false);
       case 'R': return twice('SVGAnimatedRect', ro => one(el, name, 'rect', ro, '0 0 0 0')); case 'P': return twice('SVGAnimatedPreserveAspectRatio', ro => one(el, name, 'ratio', ro)); case 'A': return twice('SVGAnimatedAngle', ro => one(el, 'orient', 'angle', ro, '0'));
-      case 'N': return numberOn(el, name, usual, false); case 'I': return numberOn(el, name, usual, true); case 'B': return once('SVGAnimatedBoolean', () => el.getAttribute(name) === 'true', v => el.setAttribute(name, !!v));
+      case 'N': return numberOn(el, name, usual, false); case 'I': return numberOn(el, name, usual, true); case 'B': return once('SVGAnimatedBoolean', ro => read(el, name, ro) === 'true', v => el.setAttribute(name, !!v));
       case 'F': return name === 'result' ? of(el, name, 'S') : of(el, name, 'L', name === 'x' || name === 'y' ? '0%' : '100%');
-      case 'S': { const at = name === 'in1' ? 'in' : name, key = () => at === 'href' && !el.hasAttribute('href') && el.hasAttribute('xlink:href') ? 'xlink:href' : at; return once('SVGAnimatedString', () => el.getAttribute(key()) ?? '', v => el.setAttribute(key(), String(v))); }
+      case 'S': { const at = name === 'in1' ? 'in' : name, key = () => at === 'href' && !el.hasAttribute('href') && el.hasAttribute('xlink:href') ? 'xlink:href' : at; return once('SVGAnimatedString', ro => (ro ? n.swungAttr(el, at) : undefined) ?? el.getAttribute(key()) ?? '', v => el.setAttribute(key(), String(v))); }
       case 'E': {
-        if (name === 'orientType') return once('SVGAnimatedEnumeration', () => orient(el), v => { v = +v & 0xFFFF; if (v < 1 || v > 3) refuse('there is no such value'); el.setAttribute('orient', v === 1 ? 'auto' : v === 3 ? 'auto-start-reverse' : orient(el) === 2 ? el.getAttribute('orient') ?? '0' : '0'); });
-        const l = wordsFor(el, name); return once('SVGAnimatedEnumeration', () => (l.indexOf(el.getAttribute(name)) + 1) || l.indexOf(usual) + 1, v => { v = +v & 0xFFFF; if (v < 1 || v > l.length) refuse('there is no such value'); el.setAttribute(name, l[v - 1]); });
+        if (name === 'orientType') return once('SVGAnimatedEnumeration', ro => orient(el, ro), v => { v = +v & 0xFFFF; if (v < 1 || v > 3) refuse('there is no such value'); el.setAttribute('orient', v === 1 ? 'auto' : v === 3 ? 'auto-start-reverse' : orient(el) === 2 ? el.getAttribute('orient') ?? '0' : '0'); });
+        const l = wordsFor(el, name); return once('SVGAnimatedEnumeration', ro => (l.indexOf(read(el, name, ro)) + 1) || l.indexOf(usual) + 1, v => { v = +v & 0xFFFF; if (v < 1 || v > l.length) refuse('there is no such value'); el.setAttribute(name, l[v - 1]); });
       }
     }
   }

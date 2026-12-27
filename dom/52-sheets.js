@@ -95,6 +95,7 @@ function putRule(x, list, text, at, sheet, up) {
   if (found.length !== 1 || !/[{;]|^@(import|namespace|layer|charset)/i.test(found[0])) bad(`\`${text}\` is not one rule`, 'SyntaxError');
   const r = ruleFrom(found[0], sheet, up), o = ORDER(r);
   if (r instanceof CSSStyleRule) readRule(r), goodPick(r[MAKES], !!up);
+  if (r instanceof CSSPositionTryRule && !/^--(\\.|[^\s,\\])+$/.test(r.name)) bad('`@position-try` needs one name', 'SyntaxError');
   if (up && (o === 1 || o === 2)) bad('that cannot stand in another rule', 'HierarchyRequestError');
   if (!up && o === 1 && isMade(sheet)) bad('a sheet that was made here can have no `@import`', 'SyntaxError');
   // A rule like any other can stand where one stands already, or at the end.
@@ -140,9 +141,17 @@ class CSSMediaRule extends CSSConditionRule {
   set cssText(v) {}
 }
 class CSSSupportsRule extends CSSConditionRule { get matches() { return n.supports(this.conditionText); } }
+const parted = s => { const out = ['']; let deep = 0, q = ''; for (const c of s) { if (q) { if (c === q) q = ''; } else if (c === '"' || c === "'") q = c; else if (c === '(') deep++; else if (c === ')') deep--; if (c === ',' && !deep && !q) out.push(''); else out[out.length - 1] += c; } return out.map(x => x.trim()); };
+const calledIn = s => /^(?!(?:not|and|or|none)(?![\w-]))((?:--|-?[a-z_\u0080-\uffff])[\w\u0080-\uffff-]*)(?![\w-]|\()/i.exec(s)?.[1] ?? '';
+// A condition as browsers say it: names small, one space on either side of a sign and after a colon.
+const askedIn = s => s.replace(/"[^"]*"|'[^']*'|(--[\w-]+)|([a-z][\w-]*)(?=\s*\()|\(\s*([a-z-]+)(?=\s*[:<>=)])/gi, (m, own, f, k) => own || /^["']/.test(m) ? m : m.toLowerCase()).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s*(<=|>=|<|>|=)\s*/g, ' $1 ').replace(/(\(\s*[\w-]+)\s*:\s*/g, '$1: ').replace(/: \)/g, ':)');
 class CSSContainerRule extends CSSConditionRule {
-  get containerName() { const m = /^(?!not\b|style\(|scroll-state\()([\w-]+)(?=\s|$)/i.exec(this.conditionText); return m ? m[1] : ''; }
-  get containerQuery() { return this.conditionText.slice(this.containerName.length).trim(); }
+  get conditions() { return Object.freeze(parted(spacedOut(headless(this))).map(x => { const name = calledIn(x); return Object.freeze({ name, query: askedIn(x.slice(name.length).trim()) }); })); }
+  get conditionText() { return this.conditions.map(x => `${x.name} ${x.query}`.trim()).join(', '); }
+  get containerName() { const all = this.conditions; return all.length === 1 ? all[0].name : ''; }
+  get containerQuery() { const all = this.conditions; return all.length === 1 ? all[0].query : ''; }
+  get cssText() { return `@container ${this.conditionText} {${inBlock(readRule(this)[LISTS])}}`; }
+  set cssText(v) {}
 }
 class CSSLayerBlockRule extends CSSGroupingRule { get name() { return headless(this).trim(); } }
 class CSSLayerStatementRule extends CSSRule { get nameList() { return Object.freeze(headless(this).split(',').map(s => s.trim())); } get cssText() { return `@layer ${this.nameList.join(', ')};`; } set cssText(v) {} }
@@ -182,6 +191,16 @@ class CSSNamespaceRule extends CSSRule {
 }
 class CSSFontFaceRule extends CSSRule { get style() { return styleOf(carrier(this)); } get cssText() { const own = inner(readRule(this)); return own ? `@font-face { ${own} }` : '@font-face { }'; } set cssText(v) {} }
 class CSSPageRule extends CSSGroupingRule { get style() { return styleOf(carrier(this)); } set style(v) { this.style.cssText = v; } get selectorText() { return headless(this).trim(); } set selectorText(v) { readRule(this)[MAKES] = `@page ${v}`; touched(this); } get cssText() { const own = inner(readRule(this)), s = this.selectorText; return `@page ${s ? s + ' ' : ''}{ ${own ? own + ' ' : ''}}`; } set cssText(v) {} }
+const KEPT = hidden('kept');
+class CSSPositionTryDescriptors extends CSSStyleDeclaration {}
+const TRIED = /^(inset|margin|(min-|max-)?(width|height|inline-size|block-size)|top|right|bottom|left|align-self|justify-self|place-self|position-anchor|position-area)(-|$)/;
+class CSSPositionTryRule extends CSSRule {
+  get name() { return headless(this).trim(); }
+  get style() { if (!this[KEPT]) { const s = this[KEPT] = styleOf(carrier(this)); Object.setPrototypeOf(s, CSSPositionTryDescriptors.prototype); for (const k of [...s]) if (!TRIED.test(k)) s.removeProperty(k); } return this[KEPT]; }
+  set style(v) { this.style.cssText = v; }
+  get cssText() { readRule(this); const own = this[STOP] || this[IN] ? n.styleText(this.style) : ''; return `@position-try ${this.name} { ${own ? own + ' ' : ''}}`; }
+  set cssText(v) {}
+}
 class CSSKeyframeRule extends CSSRule {
   get keyText() { return keysIn(readRule(this)[MAKES]) ?? this[MAKES].trim(); }
   set keyText(v) { const k = keysIn(String(v)); if (k === null) bad(`\`${v}\` is no place in an animation`, 'SyntaxError'); readRule(this)[MAKES] = k; touched(this); }
@@ -209,8 +228,16 @@ class CSSPropertyRule extends CSSRule { get name() { return headless(this).trim(
 class CSSCounterStyleRule extends CSSRule { get name() { return headless(this).trim(); } }
 for (const k of ['system', 'symbols', 'additive-symbols', 'negative', 'prefix', 'suffix', 'range', 'pad', 'speak-as', 'fallback']) define(CSSCounterStyleRule.prototype, k.replace(/-(.)/g, (m, c) => c.toUpperCase()), { get() { return said(this, k); }, enumerable: true, configurable: true });
 class CSSFontFeatureValuesRule extends CSSRule { get fontFamily() { return headless(this).trim(); } set fontFamily(v) { readRule(this)[MAKES] = `@font-feature-values ${v}`; touched(this); } }
+// Nothing in it can be set. Its name is one that the page made up, with escapes only in the text.
+const namedPlainly = s => s.replace(/\\(?:([\da-f]{1,6})\s?|(.))/gi, (m, h, c) => c ?? String.fromCodePoint(parseInt(h, 16) || 0xFFFD));
+class CSSFontPaletteValuesRule extends CSSRule {
+  get name() { return namedPlainly(headless(this).trim()); }
+  get cssText() { const l = n.paletteSays(readRule(this)[STOP] ?? ''); return `@font-palette-values ${headless(this).trim()} { ${['font-family', 'base-palette', 'override-colors'].map((k, i) => l[i] && `${k}: ${l[i]}; `).join('')}}`; }
+  set cssText(v) {}
+}
+['fontFamily', 'basePalette', 'overrideColors'].forEach((k, i) => define(CSSFontPaletteValuesRule.prototype, k, { get() { return n.paletteSays(readRule(this)[STOP] ?? '')[i]; }, enumerable: true, configurable: true }));
 const KIND_OF = new Map([[CSSStyleRule, 1], [CSSImportRule, 3], [CSSMediaRule, 4], [CSSFontFaceRule, 5], [CSSPageRule, 6], [CSSKeyframesRule, 7], [CSSKeyframeRule, 8], [CSSNamespaceRule, 10], [CSSCounterStyleRule, 11], [CSSSupportsRule, 12], [CSSFontFeatureValuesRule, 14]]);
-const RULES = { media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule, import: CSSImportRule, namespace: CSSNamespaceRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, keyframes: CSSKeyframesRule, '-webkit-keyframes': CSSKeyframesRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'font-feature-values': CSSFontFeatureValuesRule };
+const RULES = { media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule, import: CSSImportRule, namespace: CSSNamespaceRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, keyframes: CSSKeyframesRule, '-webkit-keyframes': CSSKeyframesRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'position-try': CSSPositionTryRule, 'font-feature-values': CSSFontFeatureValuesRule, 'font-palette-values': CSSFontPaletteValuesRule };
 function ruleFrom(text, sheet, up) {
   if (up instanceof CSSKeyframesRule) return ruleOf(CSSKeyframeRule, text, sheet, up);
   const m = /^(?:\s|\/\*[\s\S]*?\*\/)*@([\w-]+)/.exec(text), name = m && m[1].toLowerCase();
@@ -350,5 +377,5 @@ const StyleSheetList = long(class StyleSheetList { constructor() { refuse('Illeg
 StyleSheetList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const sheetsIn = r => { const all = r[LISTS] || (r[LISTS] = make(null)); return all.sheets ??= n.list(() => n.find(r, 'style, link[rel~=stylesheet i]').map(x => x.sheet).filter(Boolean), StyleSheetList.prototype); };
 for (const C of [CSSRule, CSSRuleList, CSSStyleSheet, StyleSheet, StyleSheetList, MediaList, CSSStyleRule, CSSGroupingRule, CSSKeyframeRule, CSSKeyframesRule]) listed(C);
-const sheetClasses = { CSSRule, CSSRuleList, CSSGroupingRule, CSSStyleRule, CSSNestedDeclarations, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSScopeRule, CSSStartingStyleRule, CSSImportRule, CSSNamespaceRule, CSSFontFaceRule, CSSPageRule, CSSKeyframeRule, CSSKeyframesRule, CSSPropertyRule, CSSCounterStyleRule, CSSFontFeatureValuesRule, MediaList, StyleSheet, CSSStyleSheet, StyleSheetList };
+const sheetClasses = { CSSRule, CSSRuleList, CSSGroupingRule, CSSStyleRule, CSSNestedDeclarations, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSScopeRule, CSSStartingStyleRule, CSSImportRule, CSSNamespaceRule, CSSFontFaceRule, CSSPageRule, CSSKeyframeRule, CSSKeyframesRule, CSSPropertyRule, CSSCounterStyleRule, CSSPositionTryRule, CSSPositionTryDescriptors, CSSFontFeatureValuesRule, MediaList, StyleSheet, CSSStyleSheet, StyleSheetList, CSSFontPaletteValuesRule };
 

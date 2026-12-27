@@ -45,6 +45,10 @@ bool fleam_close(uint64_t handle);
    letters are left out and take half their size. */
 bool fleam_add_font(uint64_t handle, const uint8_t *data, size_t len);
 
+/* Whether the page has emoji that no font shows. A font for those (NotoColorEmoji.ttf) is large and most pages do without: a host can wait for
+   this, hand one over then, and ask for its answers again. */
+bool fleam_needs_emoji(uint64_t handle);
+
 /* Takes a page, in UTF-8, UTF-16 with its mark or windows-1252 (Latin-1), and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
    and its files. */
 bool fleam_load(uint64_t handle, const uint8_t *html, size_t len, double width, double height);
@@ -109,6 +113,7 @@ bool fleam_draw(uint64_t handle, uint32_t top, uint32_t rows, uint8_t *out, size
 uint64_t fleam_live_open(void);
 bool fleam_live_close(uint64_t handle);
 bool fleam_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
+bool fleam_live_needs_emoji(uint64_t handle);
 
 /* What random numbers start from, `crypto.getRandomValues` too. Without it they are the same every time. Before
    fleam_live_load. They are not fit for keys and secrets. */

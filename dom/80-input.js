@@ -14,6 +14,7 @@ function canFocus(x) {
   const tag = x.localName;
   if (tag === 'input' && n.type(x) === 'hidden') return false;
   if (x[MAKES]?.own && n.off(x)) return false;
+  if (n.isSkipped(x, false)) return false;
   return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'summary' && x.parentNode?.localName === 'details') || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
 }
 function lit(x, on, seen) {
@@ -52,6 +53,7 @@ function pickedNow() {
   if (!r || (r.collapsed && !(at && n.edited(at) && at.contains(r.startContainer)))) return n.pickNow(null);
   n.pickNow(r.startContainer, r.startOffset, r.endContainer, r.endOffset, false, line.upper);
 }
+function focusSeen(x, o, keys = false) { if (focused === x) return; focusOn(x, keys, o); if (focused === x && x && !o?.preventScroll) intoView(x, NEEDED); }
 function lostFocus() { const x = focused; focused = null; lit(x, false); }
 // A field that someone typed in says so when it is left.
 const typedAt = new WeakMap();
@@ -299,7 +301,7 @@ function wheel(x, y, dx, dy, mods, quiet, fixed) {
   const at = n.at(x, y) ?? document.documentElement;
   if (!at) return true;
   if (!quiet && !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
+  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
   if (fixed) return false;
   const was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
@@ -430,7 +432,7 @@ function nextFocus(back) {
   if (!order.length) return;
   const to = order[i < 0 ? (back ? order.length - 1 : 0) : (i + (back ? order.length - 1 : 1)) % order.length];
   if (to.localName === 'iframe' && n.frameOf(to) >= 0) { focused = to; n.tellFrame(n.frameOf(to), 'tabIn', back); return; }
-  focusOn(to, true);
+  focusSeen(to, null, true);
   if (to.localName === 'input' && TEXTS[n.type(to)]) n.setCaret(to, 0, to.value.length);
   intoView(to, { block: 'nearest' });
 }

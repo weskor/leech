@@ -302,4 +302,4 @@ const selection = new Selection(WAIT);
 // Whoever picks something in what can be edited goes on typing there.
 function hostTakes(r) { const x = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentNode; if (!x || x.nodeType !== 1 || !n.edited(x)) return; const h = edits().hostOf(x); if (h && h !== focused && h.contains(r.endContainer) && !(focused && h.contains(focused))) focusOn(h, false); }
 let selectedSoon = false;
-function selected() { n.redraw(); if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
+function selected() { n.redraw(); n.bringIn(null, selection.anchorNode, selection.focusNode); if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }

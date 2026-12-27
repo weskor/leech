@@ -178,6 +178,7 @@ class ResizeObserver {
   [NOW]() {
     const list = [];
     for (const [at, o] of this[IN]) {
+      if (n.isSkipped(at, true)) continue;
       const [w, h, bw, bh, pl, pt] = n.contentSize(at), now = o.box === 'border-box' ? `${bw} ${bh}` : `${w} ${h}`;
       if (now === (o.was ?? '0 0')) continue;
       o.was = now;

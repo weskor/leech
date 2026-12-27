@@ -22,6 +22,14 @@ struct Art {
     words: Words = .Drawn,
     marks: Vec<Mark> = [],
     guests: u8 = 0,
+    /// For `strike.blood`: the part of a drawing that holds the point, how often one did, the number its frame has on the canvas, and what is looked through.
+    hit: u32 = NO_NODE,
+    hits: u64 = 0,
+    over: u32 = 0,
+    skips: Vec<u32> = [],
+    passed: Vec<bool> = [],
+    /// Letters in colour, a list of none or one (`dye.blood`).
+    stamps: Vec<Stamps> = [],
 }
 
 priv fn new_art(w: u64, h: u64) -> Art { Art { sc: svg.raster_scratch_new(w, h), shader: svg.grad_shader_new() } }
@@ -53,6 +61,9 @@ priv struct Drawing {
     /// Whether only the outlines count, for a clip, and whether nothing is drawn at all, to see how large something is.
     priv flat: bool = false,
     priv dry: bool = false,
+    /// Whether nothing is drawn, but looked for what is under the one pixel there is (`strike.blood`), and how many `<use>`s that is in.
+    priv aim: bool = false,
+    priv borrowed: u32 = 0,
     /// Whether what is drawn now has no soft edges.
     priv crisp: bool = false,
     priv sizes: Vec<Grown> = [],
@@ -74,7 +85,7 @@ priv fn draw_svg(mut cv: svg.Canvas, mut art: Art, d: Dom, mut f: Flow, node: u3
     if art.spare.len() > 0 && (art.spare[0].width != cv.width || art.spare[0].height != cv.height) { art.spare.clear() }
     let whole: svg.Transform = svg.tf_mul(tf, fit_view(mut f, n, box, w, h, line))
     let .Some(back) = whole.invert() else { return }
-    let all: Drawing = Drawing { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, tf: whole, base: tf, to_box: back, root: node, size: [box[2], box[3]], cut: clips(s) }
+    let all: Drawing = Drawing { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, tf: whole, base: tf, to_box: back, root: node, size: [box[2], box[3]], cut: clips(s), aim: art.words == .Picked }
     std.mem.swap(mut cv, mut all.cv)
     all.styles.push(s.clone())
     art.look(f, d)
@@ -137,7 +148,7 @@ priv fn draw_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32,
     let rest: Rest = start_one(d, mut f, mut art, mut all, node, reach)
     if rest != .Nothing {
         all.depth += 1
-        if rest == .Kids { draw_kids(d, mut f, mut art, mut all, node, reach) } else if rest == .Use { draw_use(d, mut f, mut art, mut all, node, reach) } else { draw_view(d, mut f, mut art, mut all, node, box_told(d.nodes[node.to_u64()], reach, all.styles[all.styles.len() - 1], f.css.around)) }
+        if rest == .Kids { draw_kids(d, mut f, mut art, mut all, node, reach) } else if rest == .Use { if all.aim && !all.dry && !all.flat { strike_use(d, mut f, mut art, mut all, node, reach) } else { draw_use(d, mut f, mut art, mut all, node, reach) } } else { draw_view(d, mut f, mut art, mut all, node, box_told(d.nodes[node.to_u64()], reach, all.styles[all.styles.len() - 1], f.css.around)) }
         all.depth -= 1
         all.styles.truncate(all.styles.len() - 1)
     }
@@ -162,9 +173,8 @@ priv fn told_px(n: Node, c: Around) -> Option<Node> {
         // `cm` and the like are as long everywhere.
         if v == "" || v.ends_with("%") || v.ends_with("px") || plain(v, Around {}) is .Some(_) { continue }
         let .Some(.Len { px, pct }) = length(v, c) else { continue }
-        if pct != 0.0 { continue }
         let one: Node = std.mem.replace(mut out, .None) ?? n.clone()
-        one.attrs[i].value = "$px"
+        one.attrs[i].value = if pct != 0.0 { "calc(${px}px + $pct%)" } else { "$px" }
         out = .Some(move one)
     }
     out
@@ -209,7 +219,7 @@ priv fn start_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32
     // These are only drawn where something points at them.
     if n.tag is "title" | "desc" | "metadata" | "defs" | "symbol" | "lineargradient" | "radialgradient" | "clippath" | "mask" | "filter" | "pattern" | "marker" | "style" | "script" { return .Nothing }
     // What these do is in the tree already.
-    if is_act(n.tag) { return .Nothing }
+    if is_act(n.tag) || lacks_part(n) { return .Nothing }
     if f.css.shapes_left == 0 { return .Nothing }
     f.css.shapes_left -= 1
     if all.depth >= 512 { f.css.say(n.line, "elements inside an SVG go more than 512 deep; the rest is left out"); return .Nothing }
@@ -218,11 +228,14 @@ priv fn start_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32
     if s.display == "none" { return .Nothing }
     turn_in(d, mut f, mut art, mut all, node, s, reach)
     // For a box or a clip it does not matter how well something can be seen.
-    if all.dry || all.flat { s.opacity = 1.0 }
+    let aims: bool = all.aim && !all.dry && !all.flat
+    if all.dry || all.flat || aims { s.opacity = 1.0 }
+    if aims && is_cut_away(d, mut f, mut art, mut all, node, s, reach) { return .Nothing }
     if s.opacity <= 0.0 { return .Nothing }
     // In a clip a group does not count.
     if all.flat && !(n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "use") { return .Nothing }
-    if start_effects(d, mut f, mut art, mut all, node, s, reach) { s.opacity = 1.0 }
+    if aims && n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "image" | "text" { if placed(n, s, reach, f.css.around) is .Some(own) { strike_one(d, mut f, mut art, mut all, node, own, s, reach) } else { strike_one(d, mut f, mut art, mut all, node, n, s, reach) }; return .Nothing }
+    if !aims && start_effects(d, mut f, mut art, mut all, node, s, reach) { s.opacity = 1.0 }
     if n.tag is "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" { if placed(n, s, reach, f.css.around) is .Some(own) { draw_shape(d, mut f, mut art, mut all, own, s, reach) } else { draw_shape(d, mut f, mut art, mut all, n, s, reach) }; return .Nothing }
     if n.tag == "image" { draw_inlay(mut f, mut art, mut all, placed(n, s, reach, f.css.around) ?? n.to_owned(), s, reach); return .Nothing }
     if n.tag == "text" { draw_label(d, mut f, mut art, mut all, node, s, reach); return .Nothing }
@@ -237,10 +250,22 @@ priv fn start_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32
 /// Draws what a `<use>` points at, as if it stood here.
 priv fn draw_use(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, reach: [f64; 2]) {
     let href: str = href_of(d.nodes[node.to_u64()])
+    if is_data(href) { f.css.say(d.nodes[node.to_u64()].line, "a `<use>` takes nothing from a `data:` address, as in browsers"); return }
     if href != "" && !href.starts_with("#") { draw_from_file(d, mut f, mut art, mut all, node, reach, href); return }
     let .Some(to) = used_by(d, mut f, all, node) else { return }
     let own: Node = placed(d.nodes[node.to_u64()], all.styles[all.styles.len() - 1], reach, f.css.around) ?? d.nodes[node.to_u64()].clone()
     draw_used(d, mut f, mut art, mut all, own, to, reach)
+}
+
+/// What is in a `<use>` counts as that `<use>`.
+@inline(never)
+priv fn strike_use(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, reach: [f64; 2]) {
+    if all.borrowed == 0 { for k in art.skips { if k == node { return } } }
+    let hits: u64 = art.hits
+    all.borrowed += 1
+    draw_use(d, mut f, mut art, mut all, node, reach)
+    all.borrowed -= 1
+    if art.hits != hits { art.hit = node }
 }
 
 /// Another file of which something is used here, with its rules, and where in it that is.
@@ -369,10 +394,11 @@ priv fn start_symbol(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, to: u3
     let n: view Node = d.nodes[to.to_u64()]
     let room: Option<u32> = f.css.holder_around(d, to)
     let s: Style = f.css.style(d, to, "", .Some(all.styles[all.styles.len() - 1]), room)
-    if all.dry || all.flat { s.opacity = 1.0 }
+    if all.dry || all.flat || all.aim { s.opacity = 1.0 }
     if s.display == "none" || s.opacity <= 0.0 { return false }
     turn_in(d, mut f, mut art, mut all, to, s, all.size)
-    if start_effects(d, mut f, mut art, mut all, to, s, all.size) { s.opacity = 1.0 }
+    if all.aim && !all.dry && !all.flat && is_cut_away(d, mut f, mut art, mut all, to, s, all.size) { return false }
+    if !all.aim && start_effects(d, mut f, mut art, mut all, to, s, all.size) { s.opacity = 1.0 }
     if s.opacity < 1.0 { let _ = start_layer(mut f, mut art, mut all, n.line, s.opacity, .None) }
     all.styles.push(move s)
     true
@@ -384,7 +410,9 @@ priv fn used_by(d: Dom, mut f: Flow, all: Drawing, node: u32) -> Option<u32> {
     let n: view Node = d.nodes[node.to_u64()]
     let href: str = (n.attr("href") ?? n.attr("xlink:href") ?? "").trim().clone()
     if href == "" { return .None }
-    let .Some(to) = f.css.node_of(d, href[1..href.len()]) else { f.css.say(n.line, "`<use>` points at `$href`, which is not on the page"); return .None }
+    let there: Option<u32> = f.css.node_of(d, href[1..href.len()])
+    if there is .None && href.contains("%") { there = f.css.node_of(d, lossy(unescaped_url(href[1..href.len()].clone()))) }
+    let .Some(to) = there else { f.css.say(n.line, "`<use>` points at `$href`, which is not on the page"); return .None }
     let loops: bool = all.within.len() >= 16
     for k in all.within { if k == to { loops = true } }
     let inside: bool = false
@@ -400,6 +428,7 @@ priv fn used_by(d: Dom, mut f: Flow, all: Drawing, node: u32) -> Option<u32> {
 /// Draws the inside of a `<symbol>` or an inner `<svg>`, which has a box of its own: `at` is x, y, width and height.
 priv fn draw_view(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, at: [f64; 4]) {
     if at[2] <= 0.0 || at[3] <= 0.0 { return }
+    if all.aim && !all.dry && !all.flat && is_past_view(all, at) { return }
     let layers: u64 = all.under.len()
     let reach: [f64; 2] = start_view(d, mut f, mut art, mut all, node, at)
     draw_kids(d, mut f, mut art, mut all, node, reach)
@@ -412,7 +441,7 @@ priv fn start_view(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u3
     let n: view Node = d.nodes[node.to_u64()]
     let box: [f64; 4] = view_box(n) ?? [0.0, 0.0, at[2], at[3]]
     let into: svg.Transform = svg.tf_mul(svg.tf_translate(at[0], at[1]), fit_view(mut f, n, box, at[2], at[3], n.line))
-    if !all.dry && clips(all.styles[all.styles.len() - 1]) && !covers_all(all, at) {
+    if !all.dry && !all.aim && clips(all.styles[all.styles.len() - 1]) && !covers_all(all, at) {
         let _ = start_layer(mut f, mut art, mut all, n.line, 1.0, .Some(box_path(Rect { x: at[0], y: at[1], w: at[2], h: at[3] }, Corners {})))
     }
     all.tf = svg.tf_mul(all.tf, into)
@@ -767,35 +796,49 @@ priv fn between_stops(vivid: bool, a: Color, b: Color, t: f64) -> Color {
     Color { a: a.a * (1.0 - t) + b.a * t, ..c }
 }
 
+/// Two circles, each a middle and a radius, and all those between and beyond them. `flat` is where they grow as fast as they move, `same` where both are one.
+@derive(Copy)
+struct Hoops { priv x: f64, priv y: f64, priv r: f64, priv dx: f64, priv dy: f64, priv dr: f64, priv a: f64, priv flat: bool, priv same: bool }
+
+priv fn hoops_of(one: [f64; 3], two: [f64; 3]) -> Hoops {
+    let (dx, dy, dr): (f64, f64, f64) = (two[0] - one[0], two[1] - one[1], two[2] - one[2])
+    let a: f64 = dx * dx + dy * dy - dr * dr
+    Hoops { x: one[0], y: one[1], r: one[2], dx, dy, dr, a, flat: a.abs() <= 1e-9 * (dx * dx + dy * dy + dr * dr), same: dx == 0.0 && dy == 0.0 && dr == 0.0 }
+}
+
+/// How far on from the first to the second the largest circle is that runs through a point; no number where none does.
+@inline
+fn Hoops.along(h: Hoops, x: f64, y: f64) -> f64 {
+    let (px, py): (f64, f64) = (x - h.x, y - h.y)
+    let k: f64 = px * px + py * py - h.r * h.r
+    // Two circles that are the same: one colour in it and one around.
+    if h.same { return if k < 0.0 { 0.0 } else { 1.0 } }
+    let b: f64 = px * h.dx + py * h.dy + h.r * h.dr
+    if h.flat {
+        if b == 0.0 { return std.f64.NAN }
+        let t: f64 = k / (2.0 * b)
+        return if h.r + t * h.dr < 0.0 { std.f64.NAN } else { t }
+    }
+    let left: f64 = b * b - h.a * k
+    if left < 0.0 { return std.f64.NAN }
+    let root: f64 = std.f64.sqrt(left)
+    let (one, two): (f64, f64) = ((b + root) / h.a, (b - root) / h.a)
+    let t: f64 = std.f64.max(one, two)
+    if h.r + t * h.dr < 0.0 { t = std.f64.min(one, two); if h.r + t * h.dr < 0.0 { return std.f64.NAN } }
+    t
+}
+
 /// Fills what `mask` covers with a radial gradient. `at` is the outer circle and the inner one; every point takes the
 /// colour of the largest circle between or beyond them that runs through it, and none where no circle does.
 priv fn pour_round(mut c: svg.Canvas, mask: svg.Canvas, area: Area, g: Pour, at: [f64; 6], back: svg.Transform, opacity: u32) {
-    let (dx, dy, dr): (f64, f64, f64) = (at[0] - at[3], at[1] - at[4], at[2] - at[5])
-    let a: f64 = dx * dx + dy * dy - dr * dr
-    let flat: bool = a.abs() <= 1e-9 * (dx * dx + dy * dy + dr * dr)
-    // Two circles that are the same: one colour in it and one around.
-    let same: bool = dx == 0.0 && dy == 0.0 && dr == 0.0
+    let rings: Hoops = hoops_of([at[3], at[4], at[5]], [at[0], at[1], at[2]])
     let n: u64 = g.at.len()
     for y in area.y0..area.y1 { for x in area.x0..area.x1 {
         let m: u32 = px_at(mask, x, y) >> 24
         if m == 0 { continue }
         let q: svg.Pt = back.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
-        let (px, py): (f64, f64) = (q.x - at[3], q.y - at[4])
-        let b: f64 = px * dx + py * dy + at[5] * dr
-        let k: f64 = px * px + py * py - at[5] * at[5]
-        let t: f64 = 0.0
-        if same { t = if k < 0.0 { 0.0 } else { 1.0 } } else if flat {
-            if b == 0.0 { continue }
-            t = k / (2.0 * b)
-            if at[5] + t * dr < 0.0 { continue }
-        } else {
-            let left: f64 = b * b - a * k
-            if left < 0.0 { continue }
-            let root: f64 = std.f64.sqrt(left)
-            let (one, two): (f64, f64) = ((b + root) / a, (b - root) / a)
-            t = std.f64.max(one, two)
-            if at[5] + t * dr < 0.0 { t = std.f64.min(one, two); if at[5] + t * dr < 0.0 { continue } }
-        }
+        let t: f64 = rings.along(q.x, q.y)
+        if t.is_nan() { continue }
         match g.line.spread {
             .Repeat => { t -= std.f64.floor(t) },
             .Reflect => { t = (t - 2.0 * std.f64.floor(t / 2.0 + 0.5)).abs() },

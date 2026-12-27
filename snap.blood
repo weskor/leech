@@ -6,7 +6,11 @@ namespace fleam
 pub struct Snap {
     /// Whether it snaps along each direction, and whether from anywhere.
     priv along: [bool; 2] = [false, false],
+    /// The directions as they are written.
+    priv axis: str = "none",
     priv always: bool = false,
+    /// Whether nothing may be scrolled past it.
+    priv stop: bool = false,
     /// `none`, `start`, `end` or `center` across and down.
     priv align: [str; 2] = ["none", "none"],
     priv margin: [f64; 4] = [0.0, 0.0, 0.0, 0.0],
@@ -14,7 +18,7 @@ pub struct Snap {
     priv pad: [Option<Size>; 4] = [.None, .None, .None, .None],
 }
 
-priv fn is_snap(name: str) -> bool { name is "scroll-snap-type" | "scroll-snap-align" || name.starts_with("scroll-margin") || name.starts_with("scroll-padding") }
+priv fn is_snap(name: str) -> bool { name is "scroll-snap-type" | "scroll-snap-align" | "scroll-snap-stop" || name.starts_with("scroll-margin") || name.starts_with("scroll-padding") }
 
 /// The sides a name such as `scroll-margin-block-end` is about, with how many of them there are.
 priv fn snap_sides(rest: str, rtl: bool) -> Option<Vec<u64>> {
@@ -31,11 +35,15 @@ priv fn set_snap(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
     let words: Vec<str> = split_top(lower(v), ' ')
     if words.len() == 0 { return .No }
     if name == "scroll-snap-type" {
-        if v == "inherit" { to.along = from.along; to.always = from.always } else {
+        if v == "inherit" { to.along = from.along; to.axis = from.axis.clone(); to.always = from.always } else {
             to.along = match words[0] { "none" => [false, false], "x" | "inline" => [true, false], "y" | "block" => [false, true], "both" => [true, true], _ => return .No }
+            to.axis = words[0].clone()
             to.always = words.len() > 1 && words[1] == "mandatory"
             if words.len() > 2 || (words.len() == 2 && (words[0] == "none" || !(words[1] is "mandatory" | "proximity"))) { return .No }
         }
+    } else if name == "scroll-snap-stop" {
+        if !(v is "inherit" | "normal" | "always") { return .No }
+        to.stop = v == "always" || (v == "inherit" && from.stop)
     } else if name == "scroll-snap-align" {
         if v == "inherit" { to.align = from.align.clone() } else {
             for w in words { if !(w is "none" | "start" | "end" | "center") { return .No } }
@@ -55,6 +63,7 @@ priv fn set_snap(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             if w == "auto" { to.pad[side] = .None; continue }
             let n: Size = .Len { px: 0.0, pct: 0.0 }
             if !distance(mut n, .Len { px: 0.0, pct: 0.0 }, w, c) { return .No }
+            if n is .Len { px, pct } { if (px < 0.0 || pct < 0.0) && !w.contains("(") { return .No }; n = .Len { px: if pct == 0.0 { std.f64.max(0.0, px) } else { px }, pct } }
             to.pad[side] = .Some(n)
         }
     }
@@ -62,55 +71,122 @@ priv fn set_snap(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
     .Yes
 }
 
+/// What a scroll goes by besides where it would lead.
+pub struct SnapWay {
+    /// Where it sets off, for one that goes by so much rather than to a place.
+    from: Option<[f64; 2]> = .None,
+    /// The elements it rested on before the page changed, the first ones first, for both directions.
+    held: [Vec<u32>; 2] = [[], []],
+    /// The window, when it is the page itself that scrolls, and how far that has gone sideways.
+    window: Option<(f64, f64, f64)> = .None,
+}
+/// Where it comes to rest, and on which elements.
+pub struct Rested { to: [f64; 2], on: [Vec<u32>; 2] = [[], []] }
+
 /// Where a box that stands at its beginning comes to rest when it has been scrolled to `at`, with `most` for how far it can go.
-fn snapped_to(f: Flow, id: u32, at: [f64; 2], most: [f64; 2]) -> [f64; 2] {
-    let out: [f64; 2] = snapped_once(f, id, at, most)
+fn snapped_to(f: Flow, id: u32, at: [f64; 2], most: [f64; 2], way: SnapWay) -> Rested {
+    if !snaps_at_all(f, id, way) { return Rested { to: at } }
+    let out: Rested = snapped_once(f, id, at, most, way)
     // Going down can bring other boxes in sight.
-    if out == at { out } else { snapped_once(f, id, out, most) }
+    if out.to == at || !(way.from is .None) || way.held[0].len() + way.held[1].len() > 0 { out } else { snapped_once(f, id, out.to, most, way) }
 }
 
-priv fn snapped_once(f: Flow, id: u32, at: [f64; 2], most: [f64; 2]) -> [f64; 2] {
+fn snaps_at_all(f: Flow, id: u32, way: SnapWay) -> bool {
     let s: view Style = f.look(id)
-    if s.snap.len() == 0 || !(s.snap[0].along[0] || s.snap[0].along[1]) || !(s.overflow[0] is "auto" | "scroll" | "hidden" || f.frames[id.to_u64()].control() == "text") { return at }
+    s.snap.len() > 0 && (s.snap[0].along[0] || s.snap[0].along[1]) && (!(way.window is .None) || s.overflow[0] is "auto" | "scroll" | "hidden" || f.frames[id.to_u64()].control() == "text")
+}
+
+/// `::before` and `::after` go by the number of their element with one of these bits.
+priv const BY_BEFORE: u32 = 0x4000_0000
+priv const BY_AFTER: u32 = 0x2000_0000
+priv const BY_PSEUDO: u32 = 0x6000_0000
+priv fn pseudo_rest(f: Flow, id: u32) -> u32 { for (k, node, which) in f.movers { if k == id { return node | (if which == 1 { BY_BEFORE } else { BY_AFTER }) } }; NO_NODE }
+
+/// What is said of snapping, as scripts read it.
+fn snap_word(s: Style, name: str) -> Option<str> {
+    let one: Snap = if s.snap.len() > 0 { s.snap[0].clone() } else { Snap {} }
+    match name {
+        "scroll-snap-type" => return .Some(if one.always { "${one.axis} mandatory" } else { one.axis.clone() }),
+        "scroll-snap-stop" => return .Some(if one.stop { "always" } else { "normal" }),
+        "scroll-snap-align" => return .Some(if one.align[0] == one.align[1] { one.align[0].clone() } else { "${one.align[1]} ${one.align[0]}" }),
+        _ => {},
+    }
+    let far: bool = name.starts_with("scroll-margin")
+    if !far && !name.starts_with("scroll-padding") { return .None }
+    let .Some(sides) = snap_sides(name[(if far { 13u64 } else { 14u64 })..name.len()], s.text.rtl) else { return .None }
+    let all: Vec<str> = [if far { "${far_told(one.margin[k])}px" } else { match one.pad[k] { .Some(z) => z.text(), .None => "auto" } } for k in sides]
+    .Some(if all.len() == 1 { all[0].clone() } else { all_sides(all) })
+}
+
+/// A box that can be rested on.
+priv struct SnapArea { priv r: Rect, priv align: [str; 2], priv stop: bool, priv node: u32 }
+
+priv fn snapped_once(f: Flow, id: u32, at: [f64; 2], most: [f64; 2], way: SnapWay) -> Rested {
+    let s: view Style = f.look(id)
     let (snap, port): (Snap, Rect) = (s.snap[0].clone(), inset(frame_rect(f, id), s.border))
+    let across: f64 = 0.0
+    let paged: bool = false
+    if way.window is .Some(z) { port = Rect { x: 0.0, y: 0.0, w: z.0, h: z.1 }; across = z.2; paged = true }
     let pad: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     for k in 0u64..4 { if snap.pad[k] is .Some(z) { pad[k] = px_of(z, .Some(if k % 2 == 1 { port.w } else { port.h })) ?? 0.0 } }
     let seen: Rect = inset(port, pad)
     let turned: bool = false
     let next: Vec<u32> = f.frames[id.to_u64()].kids.clone()
-    let areas: Vec<(Rect, [str; 2])> = []
+    let areas: Vec<SnapArea> = []
     while next.len() > 0 {
         let k: u32 = next[next.len() - 1]
         next.truncate(next.len() - 1)
         let one: view Frame = f.frames[k.to_u64()]
-        if !(one.what is .Block | .Atom | .Inline) || gets_out(f, k, id) { continue }
+        if !(one.what is .Block | .Atom | .Inline) || (if paged { one.out && f.look(k).position == "fixed" } else { gets_out(f, k, id) }) { continue }
         let z: view Style = f.look(k)
         // Whether anything on the way here is turned or moved, so that the way back up is only gone where it matters.
         if one.what != .Inline && moved(z) { turned = true }
         let r: Rect = frame_rect(f, k)
+        r.x += across
         let up: u32 = k
         while turned && up != id && up != NO_NODE { if f.frames[up.to_u64()].what != .Inline && moved(f.look(up)) { r = seen_outside(f, up, r) }; up = f.frames[up.to_u64()].up }
-        if one.share_of() == NO_NODE && one.node != NO_NODE && z.snap.len() > 0 && z.snap[0].align != ["none", "none"] {
+        if one.share_of() == NO_NODE && one.what != .Text && z.snap.len() > 0 && z.snap[0].align != ["none", "none"] && (one.node != NO_NODE || pseudo_rest(f, k) != NO_NODE) {
             let m: [f64; 4] = z.snap[0].margin
-            areas.push((Rect { x: r.x - m[3], y: r.y - m[0], w: r.w + m[1] + m[3], h: r.h + m[0] + m[2] }, z.snap[0].align.clone()))
+            areas.push(SnapArea { r: Rect { x: r.x - m[3], y: r.y - m[0], w: r.w + m[1] + m[3], h: r.h + m[0] + m[2] }, align: z.snap[0].align.clone(), stop: z.snap[0].stop, node: if one.node != NO_NODE { one.node } else { pseudo_rest(f, k) } })
         }
-        if !(z.overflow[0] is "auto" | "scroll" | "hidden") || one.what == .Inline { for j in 0..one.kids.len() { next.push(one.kids[one.kids.len() - 1 - j]) } }
+        // What the `<body>` says of what sticks out goes for the page.
+        if !(z.overflow[0] is "auto" | "scroll" | "hidden") || one.what == .Inline || (paged && one.up == id) { for j in 0..one.kids.len() { next.push(one.kids[one.kids.len() - 1 - j]) } }
     }
-    let range: [[f64; 2]; 2] = scroll_span(f, id, most)
+    let range: [[f64; 2]; 2] = if paged { [[0.0, most[0]], [0.0, most[1]]] } else { scroll_span(f, id, most) }
     let one: [Option<Resting>; 2] = [.None, .None]
-    for k in 0u64..2 { if snap.along[k] { one[k] = nearest_rest(areas, seen, k, at, at[1 - k], range[k], snap.always) } }
+    for k in 0u64..2 { if snap.along[k] { one[k] = nearest_rest(areas, seen, k, at, at[1 - k], range[k], snap.always, way) } }
     if one[0] is .Some(x) && one[1] is .Some(y) {
         // Where the box for one direction is out of sight because of the other, the nearer one counts and the other is looked for again.
         if !(in_sight(x.r, seen, 1, y.to) && in_sight(y.r, seen, 0, x.to)) {
             let k: u64 = if (x.to - at[0]).abs() <= (y.to - at[1]).abs() { 1 } else { 0 }
-            one[k] = nearest_rest(areas, seen, k, at, if k == 1 { x.to } else { y.to }, range[k], snap.always)
+            let free: SnapWay = SnapWay { from: way.from }
+            one[k] = nearest_rest(areas, seen, k, at, if k == 1 { x.to } else { y.to }, range[k], snap.always, free)
         }
     }
-    [match one[0] { .Some(x) => x.to, .None => at[0] }, match one[1] { .Some(y) => y.to, .None => at[1] }]
+    // Nothing in sight in either direction: then the page goes to the nearest one, wherever that is.
+    if snap.always && snap.along[0] && snap.along[1] && one[0] is .None && one[1] is .None {
+        let near: f64 = -1.0
+        for z in areas {
+            let to: [f64; 2] = at
+            for k in 0u64..2 { if snap.along[k] && z.align[k] != "none" { to[k] = std.f64.clamp(place_for(z.r, seen, k, z.align[k]), range[k][0], range[k][1]) } }
+            let far: f64 = (to[0] - at[0]).abs() + (to[1] - at[1]).abs()
+            if near >= 0.0 && far >= near { continue }
+            near = far
+            for k in 0u64..2 { one[k] = if snap.along[k] && z.align[k] != "none" { .Some(Resting { to: to[k], r: z.r, node: z.node }) } else { .None } }
+        }
+    }
+    let out: Rested = Rested { to: [match one[0] { .Some(x) => x.to, .None => at[0] }, match one[1] { .Some(y) => y.to, .None => at[1] }] }
+    for k in 0u64..2 {
+        let .Some(rest) = one[k] else { continue }
+        // The one that was looked for, and all others that stand right as well.
+        out.on[k].push(rest.node)
+        for z in areas { if z.node != rest.node && z.align[k] != "none" && in_sight(z.r, seen, 1 - k, out.to[1 - k]) && (std.f64.clamp(place_for(z.r, seen, k, z.align[k]), range[k][0], range[k][1]) - rest.to).abs() < 0.5 { out.on[k].push(z.node) } }
+    }
+    out
 }
 
 @derive(Copy)
-priv struct Resting { priv to: f64, priv r: Rect }
+priv struct Resting { priv to: f64, priv r: Rect, priv node: u32 }
 
 priv const NO_STOP: f64 = 1e300
 
@@ -124,13 +200,26 @@ priv fn place_for(r: Rect, seen: Rect, k: u64, align: str) -> f64 {
 priv fn in_sight(r: Rect, seen: Rect, k: u64, to: f64) -> bool { if k == 0 { r.x - to < seen.x + seen.w && r.x + r.w - to > seen.x } else { r.y - to < seen.y + seen.h && r.y + r.h - to > seen.y } }
 
 /// The place nearest to `at` in direction `k`, going by the boxes in sight with `other` for how far the other direction is scrolled.
-priv fn nearest_rest(areas: Vec<(Rect, [str; 2])>, seen: Rect, k: u64, at: [f64; 2], other: f64, range: [f64; 2], always: bool) -> Option<Resting> {
+priv fn nearest_rest(areas: Vec<SnapArea>, seen: Rect, k: u64, at: [f64; 2], other: f64, range: [f64; 2], always: bool, way: SnapWay) -> Option<Resting> {
     let out: Option<Resting> = .None
     let near: f64 = -1.0
     let stops: Vec<f64> = []
-    for (r, align) in areas { stops.push(if align[k] == "none" { NO_STOP } else { std.f64.clamp(place_for(r, seen, k, align[k]), range[0], range[1]) }) }
+    for z in areas { stops.push(if z.align[k] == "none" { NO_STOP } else { std.f64.clamp(place_for(z.r, seen, k, z.align[k]), range[0], range[1]) }) }
+    // What it rested on goes before all that is nearer.
+    for node in way.held[k] {
+        for j in 0..areas.len() {
+            if areas[j].node != node || stops[j] == NO_STOP { continue }
+            let (first, last): (f64, f64) = (place_for(areas[j].r, seen, k, "start"), place_for(areas[j].r, seen, k, "end"))
+            return .Some(Resting { to: if last > first && at[k] >= first && at[k] <= last { at[k] } else { stops[j] }, r: areas[j].r, node })
+        }
+    }
+    let from: f64 = match way.from { .Some(v) => v[k], .None => at[k] }
+    let on: f64 = at[k] - from
+    // The first one on the way that lets nobody pass.
+    let wall: f64 = NO_STOP
+    if on != 0.0 { for j in 0..areas.len() { if areas[j].stop && stops[j] != NO_STOP && in_sight(areas[j].r, seen, 1 - k, other) && (stops[j] - from) * on > 0.0 && (stops[j] - from).abs() < (wall - from).abs() { wall = stops[j] } } }
     for j in 0..areas.len() {
-        let (r, align): (Rect, [str; 2]) = areas[j].clone()
+        let (r, align): (Rect, [str; 2]) = (areas[j].r, areas[j].align.clone())
         if align[k] == "none" || !in_sight(r, seen, 1 - k, other) { continue }
         let room: f64 = if k == 0 { seen.w } else { seen.h }
         let places: Vec<f64> = [stops[j]]
@@ -147,8 +236,11 @@ priv fn nearest_rest(areas: Vec<(Rect, [str; 2])>, seen: Rect, k: u64, at: [f64;
         }
         for to in places {
             let far: f64 = (to - at[k]).abs()
-            if !always && far > room / 3.0 { continue }
-            if near < 0.0 || far < near { near = far; out = .Some(Resting { to, r }) }
+            if wall != NO_STOP && (to - from).abs() > (wall - from).abs() + 0.01 { continue }
+            if !always && far > room / 3.0 && to != wall { continue }
+            // One that goes by so much does not come back to where it was, unless there is nothing further on.
+            if on != 0.0 && (to - from) * on <= 0.0 { far += NO_STOP / 2.0 }
+            if near < 0.0 || far < near { near = far; out = .Some(Resting { to, r, node: areas[j].node }) }
         }
     }
     out
@@ -159,8 +251,8 @@ priv fn rest_all(d: Dom, mut f: Flow) {
     for i in 0..f.frames.len() {
         let id: u32 = i.to_u32()
         if f.look(id).snap.len() == 0 || !(f.look(id).snap[0].along[0] || f.look(id).snap[0].along[1]) || f.frames[i].node == NO_NODE { continue }
-        if d.nodes[f.frames[i].node.to_u64()].tag is "html" && f.frames[i].what == .Block { rest_page(d, mut f, id); continue }
-        let to: [f64; 2] = snapped_to(f, id, [0.0, 0.0], room_to_scroll(f, id))
+        if d.nodes[f.frames[i].node.to_u64()].tag is "html" && f.frames[i].what == .Block { if !f.css.lasting { rest_page(d, mut f, id) }; continue }
+        let to: [f64; 2] = snapped_to(f, id, [0.0, 0.0], room_to_scroll(f, id), SnapWay {}).to
         if to == [0.0, 0.0] { continue }
         slide(mut f, id, -to[0], -to[1])
         f.rested.push((id, to))

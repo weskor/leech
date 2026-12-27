@@ -120,7 +120,7 @@ n.proto('#document', HTMLDocument.prototype);
 
 const named = o => o === undefined || o === null ? {} : typeof o === 'object' || typeof o === 'function' ? o : refuse('this takes an object with names');
 // The numbers are in a list under `OF`. `hear` there is told when a script changes one: then it stands for an attribute of a drawing.
-const counted = (C, names, set) => names.forEach((k, i) => n.pair(C.prototype, k, function () { const l = this[OF]; l.look?.(); return l[i]; }, set && function (v) { const l = this[OF]; v = +v; l.look?.(); if (l.fixed) bad('this can only be read', 'NoModificationAllowedError'); l[i] = v; l.hear?.(); }));
+const counted = (C, names, set) => names.forEach((k, i) => n.pair(C.prototype, k, function () { const l = this[OF]; l.look?.(); return l[i]; }, set && function (v) { const l = this[OF]; v = +v; if (l.strict && !isFinite(Math.fround(v))) refuse('this takes a number'); l.look?.(); if (l.fixed) bad('this can only be read', 'NoModificationAllowedError'); l[i] = v; l.hear?.(); }));
 class DOMRectReadOnly {
   constructor(x = 0, y = 0, width = 0, height = 0) { this[OF] = [+x, +y, +width, +height]; }
   get top() { const l = this[OF]; return Math.min(l[1], l[1] + l[3]); } get right() { const l = this[OF]; return Math.max(l[0], l[0] + l[2]); }

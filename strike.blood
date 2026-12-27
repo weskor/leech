@@ -1,0 +1,152 @@
+/// Which part of a drawing is under a point. The drawing is gone through as if it were drawn, on a canvas of one pixel
+/// (`Drawing.aim`), and what holds the point is noted in `Art.hit`, the last one being on top. By `pointer-events`: the inside and the
+/// line of a shape, the box of a letter or picture. `clip-path` and boxes that cut off count; masks and filters do not, as in browsers.
+namespace fleam
+
+/// Looks into the drawing in the frame `id`.
+@inline(never)
+priv fn strike_svg(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    let node: u32 = f.frames[id.to_u64()].node
+    let s: Style = settled_style(f, id)
+    let whole: Rect = frame_rect(f, id)
+    whole.x = std.f64.round(whole.x)
+    whole.y = std.f64.round(whole.y)
+    let e: Edges = edges(s, 0.0)
+    let one: Rect = inset(whole, [e.t, e.r, e.b, e.l])
+    if one.w <= 0.0 || one.h <= 0.0 || id >= 0xFFFFFE { return }
+    let .Some(at) = point_of(p) else { return }
+    if clips(s) && !holds_point(one, at) { return }
+    p.art.words = .Picked
+    p.art.over = id + 1
+    let before: u32 = p.art.hit
+    let tf: svg.Transform = svg.tf_mul(p.tf, svg.tf_translate(one.x, one.y))
+    draw_svg(mut p.cv, mut p.art, d, mut f, node, s, tf, one.w, one.h, [one.w, one.h], line_of(f, d, id))
+    p.art.marks.clear()
+    if p.art.hit != before { p.struck = [at.x, at.y] }
+}
+
+priv fn holds_point(r: Rect, at: svg.Pt) -> bool { at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h }
+
+/// Whether an element that is cut off by `clip-path` leaves the point out.
+@inline(never)
+priv fn is_cut_away(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, s: Style, reach: [f64; 2]) -> bool {
+    if s.count_clip() == 0 { return false }
+    let hold: Hold = Hold { node, reach }
+    if s.effect[0].clip[0].kind == "url" { hold.clip = pointed_at(d, mut f, d.nodes[node.to_u64()].line, "clip-path", s.effect[0].clip[0].path, "clippath") ?? NO_NODE } else { hold.shape = s.clip() }
+    if hold.clip == NO_NODE && hold.shape.len() == 0 { return false }
+    let (box, strokes): (Rect, Rect) = (box_of_drawn(d, mut f, mut art, mut all, node, s, reach), Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    if hold.shape.len() > 0 { let wide: Style = s.clone(); wide.open_turn(); wide.turn[0].pivot_box = "stroke-box"; strokes = box_of_drawn(d, mut f, mut art, mut all, node, wide, reach) }
+    let layer: svg.Canvas = art.empty(all.cv)
+    svg.canvas_clear(mut layer, 0xFFFFFFFF)
+    let a: Area = Area { x0: 0, y0: 0, x1: layer.width, y1: layer.height }
+    let (tf, aim): (svg.Transform, bool) = (all.tf, all.aim)
+    all.aim = false
+    hold_layer(d, mut f, mut art, mut all, mut layer, mut a, hold, tf, box, strokes)
+    all.aim = aim
+    let away: bool = px_at(layer, 0, 0) >> 24 < 128
+    svg.canvas_clear(mut layer, 0)
+    art.spare.push(move layer)
+    away
+}
+
+/// The same for a box of the page.
+@inline(never)
+priv fn is_clipped_here(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> bool {
+    if f.look(id).count_clip() == 0 && !is_cut(f.look(id)) { return false }
+    let s: Style = settled_style(f, id)
+    let layer: svg.Canvas = svg.Canvas { width: 1, height: 1, pixels: Vec.filled<u8>(4, 255) }
+    keep_by_shapes(mut p, d, mut f, id, s, mut layer, Area { x0: 0, y0: 0, x1: 1, y1: 1 })
+    px_at(layer, 0, 0) >> 24 < 128
+}
+
+/// Whether a box in a drawing that cuts off leaves the point out.
+priv fn is_past_view(all: Drawing, at: [f64; 4]) -> bool {
+    if !clips(all.styles[all.styles.len() - 1]) { return false }
+    let .Some(back) = all.tf.invert() else { return true }
+    !holds_point(Rect { x: at[0], y: at[1], w: at[2], h: at[3] }, back.apply(0.5, 0.5))
+}
+
+/// Notes that `node` holds the point.
+priv fn note_hit(mut art: Art, mut all: Drawing, node: u32) {
+    if all.borrowed == 0 { for k in art.skips { if k == node { return } } }
+    art.hit = node
+    art.hits += 1
+    px_put(mut all.cv, 0, 0, 0xFF000000 | art.over)
+}
+
+/// What of a shape is asked for: its inside, its line, and whether those count only when something is painted there.
+priv fn wants_hit(t: TextStyle) -> (bool, bool, bool) {
+    let how: view str = t.touch()
+    if t.deaf || t.shut || (t.visibility != "visible" && !(how is "painted" | "fill" | "stroke" | "all")) { return (false, false, false) }
+    match how { "fill" | "visiblefill" => (true, false, false), "stroke" | "visiblestroke" => (false, true, false), "all" | "visible" => (true, true, false), "bounding-box" => (true, false, false), _ => (true, true, true) }
+}
+
+/// Whether the point is on this part of the drawing itself; a shape comes with the places that rules give it.
+@inline(never)
+priv fn strike_one(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, n: Node, s: Style, reach: [f64; 2]) {
+    let t: view TextStyle = s.text
+    if n.tag == "text" { strike_label(d, mut f, mut art, mut all, node, s, reach); return }
+    let (inside, line, painted): (bool, bool, bool) = wants_hit(t)
+    if !inside && !line { return }
+    let .Some(back) = all.tf.invert() else { return }
+    let at: svg.Pt = back.apply(0.5, 0.5)
+    if n.tag == "image" {
+        let own: [f64; 2] = match pictured(mut f, n) { .Some(v) => v, .None => [0.0, 0.0] }
+        let (w, h): (f64, f64) = (far(n, "width", reach[0], -1.0), far(n, "height", reach[1], -1.0))
+        if w < 0.0 && h < 0.0 { w = own[0]; h = own[1] } else if w < 0.0 { w = if own[1] > 0.0 { h * own[0] / own[1] } else { 0.0 } } else if h < 0.0 { h = if own[0] > 0.0 { w * own[1] / own[0] } else { 0.0 } }
+        if holds_point(Rect { x: far(n, "x", reach[0], 0.0), y: far(n, "y", reach[1], 0.0), w, h }, at) { note_hit(mut art, mut all, node) }
+        return
+    }
+    let .Some(path) = outline_of(n, n.tag, reach) else { return }
+    if path.is_empty() { return }
+    let b: Rect = measured_rect(box_over(path))
+    if t.touch() == "bounding-box" { if holds_point(b, at) { note_hit(mut art, mut all, node) }; return }
+    let how: svg.StrokeStyle = stroke_style(t)
+    let on: bool = line && how.width > 0.0 && !(painted && t.stroke() is .None && t.stroke_from() == "")
+    // Far from most of them the point is out of reach at once.
+    let far_out: f64 = if on { how.width * std.f64.max(1.5, if how.join is .Miter { how.miter_limit } else { 1.0 }) / if s.steady() { std.f64.max(all.tf.max_scale() / std.f64.max(all.base.max_scale(), 1e-9), 1e-9) } else { 1.0 } } else { 0.0 }
+    let near: Rect = grown(b, far_out + 1e-6)
+    if !(at.x >= near.x && at.y >= near.y && at.x <= near.x + near.w && at.y <= near.y + near.h) { return }
+    if inside && !(painted && t.fill is .None && t.fill_from() == "") && in_outline(path, at.x, at.y, t.even()) { note_hit(mut art, mut all, node); return }
+    if !on { return }
+    let out: svg.PathBuf = svg.path_buf_new(64)
+    let shown: Style = s.clone()
+    // A line that is there for this alone counts for dashes too.
+    if t.stroke() is .None { shown.text.open_pen(); shown.text.pen[0].stroke = .Auto }
+    let (scale, to): (f64, svg.Transform) = if s.steady() { (all.base.max_scale(), svg.tf_mul(all.base.invert() ?? svg.tf_identity(), all.tf)) } else { (all.tf.max_scale(), svg.tf_identity()) }
+    if s.steady() { bend(mut path, 0, to) }
+    let fine: f64 = std.f64.max(0.08 / scale, 1e-9)
+    if dashes_of(n, path, shown, reach, mut f.css.dashes_left) is .Some(dashed) { widen(dashed, how, fine, mut out) } else { widen(path, how, fine, mut out) }
+    let q: svg.Pt = if s.steady() { to.apply(at.x, at.y) } else { at }
+    if in_outline(out, q.x, q.y, false) { note_hit(mut art, mut all, node) }
+}
+
+/// The size of the picture that an `<image>` shows, when it is there.
+priv fn pictured(mut f: Flow, n: Node) -> Option<[f64; 2]> {
+    let name: str = resolved(f.css.base, href_of(n))
+    if name == "" || name.starts_with("#") { return .None }
+    let which: u32 = find_picture(mut f, name, n.line)
+    if which == NO_NODE { return .None }
+    .Some([f.pictures[which.to_u64()].w, f.pictures[which.to_u64()].h])
+}
+
+/// Letters count by the room each of them has on its line.
+@inline(never)
+priv fn strike_label(d: Dom, mut f: Flow, mut art: Art, mut all: Drawing, node: u32, s: Style, reach: [f64; 2]) {
+    let (frames, styles): (u64, u64) = (f.frames.len(), f.styles.len())
+    let scale: f64 = all.tf.max_scale()
+    let l: Label = set_label(d, mut f, node, s, if scale > 0.0 && scale.is_finite() { scale } else { 1.0 }, reach)
+    let hit: u32 = NO_NODE
+    for p in l.puts {
+        let one: view Span = l.spans[p.span]
+        let (inside, line, _): (bool, bool, bool) = wants_hit(f.look(one.frame).text)
+        if !inside && !line { continue }
+        let .Some(back) = svg.tf_mul(all.tf, seat_of(p)).invert() else { continue }
+        let at: svg.Pt = back.apply(0.5, 0.5)
+        if at.x >= 0.0 && at.x < p.cell.w && at.y >= -one.above && at.y < one.below { hit = one.node }
+    }
+    f.frames.truncate(frames)
+    f.styles.truncate(styles)
+    f.faces.truncate(styles)
+    if hit != NO_NODE { note_hit(mut art, mut all, hit) }
+}

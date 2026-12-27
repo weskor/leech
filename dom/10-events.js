@@ -58,7 +58,7 @@ listed(Event);
 // A kind of event: what else it has, with what that is when nobody says. Numbers, texts and answers stay what they are.
 const kinds = { Event };
 const toInt = (v, bits) => { v = +v; if (!isFinite(v)) return 0; v = Math.trunc(v) % 2 ** bits; return v >= 2 ** (bits - 1) ? v - 2 ** bits : v < -(2 ** (bits - 1)) ? v + 2 ** bits : v; };
-const REALS = new Set(['pressure', 'tangentialPressure', 'width', 'height', 'deltaX', 'deltaY', 'deltaZ', 'elapsedTime', 'loaded', 'total', 'clientX', 'clientY', 'screenX', 'screenY', 'movementX', 'movementY']);
+const REALS = new Set(['pressure', 'tangentialPressure', 'width', 'height', 'deltaX', 'deltaY', 'deltaZ', 'elapsedTime', 'loaded', 'total', 'clientX', 'clientY', 'screenX', 'screenY', 'movementX', 'movementY', 'altitudeAngle', 'azimuthAngle']);
 function asField(k, was, v) {
   if (v === undefined) return was;
   if (k === 'elapsedTime' && !Number.isFinite(+v)) refuse('`elapsedTime` is a number');
@@ -68,10 +68,10 @@ function asField(k, was, v) {
   if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
   return v;
 }
-function kind(name, up, rest, keyed) {
+function kind(name, up, rest, keyed, more) {
   const keys = Object.keys(rest).sort();
   const C = { [name]: class extends kinds[up] {
-    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); if (keyed && o) for (const k of LOCKS) if (o['modifier' + k]) (s.locks ??= []).push(k); }
+    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); if (keyed && o) for (const k of LOCKS) if (o['modifier' + k]) (s.locks ??= []).push(k); if (more && o) more(s, o); }
   } }[name];
   if (keys.length) n.slots(C.prototype, keys.join(' '));
   if (keyed) C.prototype.getModifierState = getModifierState;
@@ -90,15 +90,34 @@ kind('MouseEvent', 'UIEvent', { screenX: 0, screenY: 0, clientX: 0, clientY: 0, 
 const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect ? t.getBoundingClientRect() : null; return r ? (k ? e.clientY - r.top - (t.clientTop || 0) : e.clientX - r.left - (t.clientLeft || 0)) : k ? e.clientY + G.scrollY : e.clientX + G.scrollX; };
 for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
   ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
-kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 });
+kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 }, false, leans);
+// How a pen leans can be told by two tilts or by two angles: what is left out follows from the other.
+function leans(s, o) {
+  const none = x => x === undefined, fits = (list, what) => { const all = [...list ?? []]; for (const e of all) if (!(e instanceof kinds.PointerEvent)) throw new TypeError(`${what} holds something other than a PointerEvent`); return all; };
+  if (o.coalescedEvents !== undefined || o.predictedEvents !== undefined) s.others = [fits(o.coalescedEvents, 'coalescedEvents'), fits(o.predictedEvents, 'predictedEvents')];
+  if (none(o.altitudeAngle) && none(o.azimuthAngle)) { if (!none(o.tiltX) || !none(o.tiltY)) leansBy(s); } else if (none(o.tiltX) && none(o.tiltY)) {
+    const up = Math.tan(s.altitudeAngle), side = a => Math.abs(a) < 1e-9 ? 0 : s.altitudeAngle === 0 ? (a > 0 ? 90 : -90) : Math.round(Math.atan(a / up) * 180 / Math.PI) || 0;
+    s.tiltX = side(Math.cos(s.azimuthAngle)); s.tiltY = side(Math.sin(s.azimuthAngle));
+  }
+}
+function leansBy(s) {
+  const x = s.tiltX * Math.PI / 180, y = s.tiltY * Math.PI / 180, flat = Math.abs(s.tiltX) === 90 || Math.abs(s.tiltY) === 90;
+  let at = 0;
+  if (s.tiltX === 0) at = s.tiltY > 0 ? Math.PI / 2 : s.tiltY < 0 ? 3 * Math.PI / 2 : 0;
+  else if (s.tiltY === 0) at = s.tiltX < 0 ? Math.PI : 0;
+  else if (!flat) { at = Math.atan2(Math.tan(y), Math.tan(x)); if (at < 0) at += 2 * Math.PI; }
+  s.azimuthAngle = at;
+  s.altitudeAngle = flat ? 0 : s.tiltX === 0 ? Math.PI / 2 - Math.abs(y) : s.tiltY === 0 ? Math.PI / 2 - Math.abs(x) : Math.atan(1 / Math.sqrt(Math.tan(x) ** 2 + Math.tan(y) ** 2));
+}
 kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() {
   const s = this[OF];
+  if (s.others) return [...s.others[0]];
   if (!this.isTrusted || s.type !== 'pointermove') return [];
   // Every move is told of by itself here, so there is only that one.
   if (!s.itself) { const e = {}; for (const k in s) if (k in kinds.PointerEvent.prototype) e[k] = s[k]; s.itself = trust(new kinds.PointerEvent(s.type, e)); s.itself[OF].target = s.target; }
   return [s.itself];
 };
-kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return []; };
+kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return [...this[OF].others?.[1] ?? []]; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 steady(kinds.WheelEvent, 'DOM_DELTA_PIXEL DOM_DELTA_LINE DOM_DELTA_PAGE');
 kind('DragEvent', 'MouseEvent', { dataTransfer: null });
@@ -295,12 +314,14 @@ const HEARING = make(null);
 handlers(HEARING, HANDLERS);
 
 const compiled = new Map();
+// Those of animations in drawings are called `beginEvent` and written `onbegin`.
+const SAID_AS = { __proto__: null, beginEvent: 'onbegin', endEvent: 'onend', repeatEvent: 'onrepeat', begin: '', end: '', repeat: '' };
 function writtenHandler(at, type, by = G) {
   if (!n.heard(type) || n.isBarred('allow-scripts')) return null;
   let from = at;
   if (at === G) { if (!ofWindow.has(type)) return null; from = by === G ? document.body : by; if (!from) return null; }
   else if (!isNode(at) || at.nodeType !== 1 || (ofWindow.has(type) && at === document.body)) return null;
-  const text = from.getAttribute('on' + type);
+  const text = from.getAttribute(SAID_AS[type] ?? 'on' + type);
   if (text === null || (at[LISTS] && at[LISTS]['on' + type])) return null;
   const key = type === 'error' && at === G ? '!' + text : text;
   let f = compiled.get(key);

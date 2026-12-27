@@ -60,3 +60,56 @@ fb.font.recalcTimestamp = False; fb.font["head"].created = fb.font["head"].modif
 fb.font.flavor = "woff"
 out = io.BytesIO(); fb.font.save(out)
 print(base64.b64encode(out.getvalue()).decode())
+
+# Letters in colour, 1000 wide in an em of 1000 (dye_tests.blood). In the first `A` is a box in colour 0 with the right half in that of the text, `B` a gradient from
+# colour 0 to 1 over the box, `C` one round its middle, `D` one that turns, `E` a box mixed with its lower half, `F` the letter `A` turned upside down, `G` itself for ever.
+# Palette 0 is red and blue, 1 for light pages lime and white, 2 for dark ones yellow and black.
+import struct, zlib
+from fontTools.colorLib.builder import buildCOLR, buildCPAL
+def named(fb, name):
+    fb.setupHorizontalHeader(ascent=800, descent=-200); fb.setupNameTable({"familyName": name, "styleName": "Regular"}); fb.setupPost(keepGlyphNames=False)
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, sTypoLineGap=0, usWinAscent=800, usWinDescent=200, sxHeight=500, sCapHeight=700, usWeightClass=400, fsSelection=0xC0)
+    fb.font.recalcTimestamp = False; fb.font["head"].created = fb.font["head"].modified = 0
+    fb.font.flavor = "woff"; out = io.BytesIO(); fb.font.save(out); print(base64.b64encode(out.getvalue()).decode())
+order = [".notdef", "space", *"ABCDEFG", "all", "half", "low"]
+def flat(x0, y0, x1, y1):
+    p = TTGlyphPen(None); p.moveTo((x0, y0)); p.lineTo((x0, y1)); p.lineTo((x1, y1)); p.lineTo((x1, y0)); p.closePath(); return p.glyph()
+fb = FontBuilder(1000, isTTF=True); fb.setupGlyphOrder(order); fb.setupCharacterMap({32: "space", **{ord(c): c for c in "ABCDEFG"}})
+whole = flat(0, -200, 1000, 800)
+fb.setupGlyf({".notdef": whole, "space": TTGlyphPen(None).glyph(), **{c: whole for c in "ABCDEFG"}, "all": whole, "half": flat(500, -200, 1000, 800), "low": flat(0, -200, 1000, 300)})
+fb.setupHorizontalMetrics({g: (1000, 0) for g in order})
+line = {"ColorStop": [(0.0, 0), (1.0, 1)], "Extend": "pad"}
+over = lambda paint: {"Format": ot.PaintFormat.PaintGlyph, "Glyph": "all", "Paint": paint}
+solid = lambda k: {"Format": ot.PaintFormat.PaintSolid, "PaletteIndex": k, "Alpha": 1.0}
+fb.font["COLR"] = buildCOLR({
+    "A": [("all", 0), ("half", 0xFFFF)],
+    "B": over({"Format": ot.PaintFormat.PaintLinearGradient, "ColorLine": line, "x0": 0, "y0": 0, "x1": 1000, "y1": 0, "x2": 0, "y2": 1000}),
+    "C": over({"Format": ot.PaintFormat.PaintRadialGradient, "ColorLine": line, "x0": 500, "y0": 300, "r0": 0, "x1": 500, "y1": 300, "r1": 500}),
+    "D": over({"Format": ot.PaintFormat.PaintSweepGradient, "ColorLine": line, "centerX": 500, "centerY": 300, "startAngle": 0.0, "endAngle": 360.0}),
+    "E": {"Format": ot.PaintFormat.PaintComposite, "CompositeMode": "src_out", "SourcePaint": over(solid(0)), "BackdropPaint": {"Format": ot.PaintFormat.PaintGlyph, "Glyph": "low", "Paint": solid(1)}},
+    "F": {"Format": ot.PaintFormat.PaintRotateAroundCenter, "angle": 180.0, "centerX": 500, "centerY": 300, "Paint": {"Format": ot.PaintFormat.PaintColrLayers, "Layers": [over(solid(0)), {"Format": ot.PaintFormat.PaintGlyph, "Glyph": "half", "Paint": solid(1)}]}},
+    "G": {"Format": ot.PaintFormat.PaintColrGlyph, "Glyph": "G"},
+})
+fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1)], [(0, 1, 0, 1), (1, 1, 1, 1)], [(1, 1, 0, 1), (0, 0, 0, 1)]], [0, 1, 2])
+named(fb, "Fleam Dye")
+
+# Pictures of 10 by 10 for a text of 10 pixels, 12 wide with what is around them: U+1F600 is green, U+2764 red, and the first of them with U+1F3FF behind it blue. No outlines.
+def png(r, g, b):
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 10, 10, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes([r, g, b]) * 10) * 10, 9)) + part(b"IEND", b"")
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+order = [".notdef", "space", "smile", "heart", "skin", "dark"]
+fb = FontBuilder(1000, isTTF=True); fb.setupGlyphOrder(order); fb.setupCharacterMap({32: "space", 0x1F600: "smile", 0x2764: "heart", 0x1F3FF: "skin"}, uvs=[(0x2764, 0xFE0F, None)])
+addOpenTypeFeaturesFromString(fb.font, "feature ccmp { sub smile skin by dark; } ccmp;")
+fb.setupHorizontalMetrics({g: (1200, 0) for g in order})
+shots, at = b"\0\3\0\0", [0]
+for c in [(0, 200, 0), (200, 0, 0), (200, 200, 0), (0, 0, 200)]:
+    one = png(*c); shots += struct.pack(">BBbbB", 10, 10, 1, 8, 12) + struct.pack(">I", len(one)) + one; at.append(len(shots) - 4)
+table = struct.pack(">HHI", 1, 17, 4) + b"".join(struct.pack(">I", x) for x in at)
+side = struct.pack(">bbBbbbbbbbbb", 8, -2, 12, 0, 0, 0, 1, 0, 8, -2, 0, 0)
+sizes = struct.pack(">IIII", 56, 8 + len(table), 1, 0) + side + side + struct.pack(">HHBBBb", 2, 5, 10, 10, 32, 1)
+fb.font["CBLC"] = l = DefaultTable("CBLC"); l.data = struct.pack(">HHI", 3, 0, 1) + sizes + struct.pack(">HHI", 2, 5, 8) + table
+fb.font["CBDT"] = b = DefaultTable("CBDT"); b.data = shots
+for t in ("CBLC", "CBDT"): fb.font.tables[t] = fb.font[t]
+named(fb, "Fleam Emoji")
