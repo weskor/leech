@@ -44,6 +44,7 @@ seeds "damaged live pages" 0 500 6
 seeds "workers in any order" 0 100 2
 seeds "damaged motion" 0 1500 3
 seeds "damaged letters in colour" 0 2000 1
+seeds "damaged headers of films" 0 1000 1
 seeds "random bytes never stop a decoder" 0 3000 1
 seeds "that takes over" 0 200 4
 seeds "a new style that only paints" 0 300 2

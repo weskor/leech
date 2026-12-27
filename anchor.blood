@@ -52,7 +52,9 @@ priv fn waits_for(s: Style) -> bool {
 /// Keeps a value with `anchor()` for later. Answers whether it can be understood.
 priv fn tie_value(mut s: Style, name: str, v: str) -> bool {
     let trial: Style = Style {}
-    let probe: Option<str> = fill_calls(v, name, 0) { (_: str, _: str, _: bool) -> Option<f64> => .Some(1.0) }
+    // A side that lies across the property can be written: it is what it falls back on that counts then.
+    let asked: str = if name is "top" | "right" | "bottom" | "left" { "" } else { name.clone() }
+    let probe: Option<str> = fill_calls(v, asked, 0) { (_: str, _: str, _: bool) -> Option<f64> => .Some(1.0) }
     let .Some(plain_one) = probe else { return false }
     if !(set(mut trial, Style {}, Around {}, name, plain_one) is .Yes) { return false }
     let _ = set(mut s, Style {}, Around {}, name, "inherit")
@@ -123,7 +125,7 @@ priv fn is_try(s: str) -> bool {
     let named: bool = false
     let t: Vec<str> = split_top(s, ' ')
     for i in 0..t.len() { for j in 0..i { if lower(t[i]) == lower(t[j]) && is_flip(lower(t[i])) { return false } } }
-    for x in t { if is_dashed(x) { if named { return false }; named = true } else if !is_flip(lower(x)) { return t.len() > 0 && !named && tie_area(lower(s)) is .Some(_) } }
+    for i in 0..t.len() { let x: view str = t[i]; if is_dashed(x) { if named || (i != 0 && i != t.len() - 1) { return false }; named = true } else if !is_flip(lower(x)) { return t.len() > 0 && !named && tie_area(lower(s)) is .Some(_) } }
     t.len() > 0
 }
 
@@ -171,15 +173,20 @@ priv fn fill_calls(text: str, name: str, depth: u64, look: (str, str, bool) -> O
         let sized: bool = b[i + 6] == '-'
         let open: u64 = i + (if sized { 11u64 } else { 6u64 })
         let past: u64 = past_close(b, open)
-        let parts: Vec<str> = split_top(text[open + 1..inner_end(b, open, past)], ',')
+        let inside: str = text[open + 1..inner_end(b, open, past)].clone()
+        let parts: Vec<str> = split_top(inside, ',')
+        if inside.trim().ends_with(",") || (parts.len() == 2 && (parts[0].trim() == "" || !is_fallback(parts[1].trim()))) { return .None }
+        // What it falls back on has to be right also when it is not needed.
+        let nested: bool = parts.len() == 2 && has_anchor(parts[1])
+        if nested { let tried: Option<str> = fill_calls(parts[1].trim(), name, depth + 1) { (_: str, _: str, _: bool) -> Option<f64> => .Some(1.0) }; if tried is .None { return .None } }
         let (who, side): (str, str) = ("", "")
         for t in split_top(if parts.len() > 0 { parts[0].clone() } else { "" }, ' ') {
             if is_dashed(t) { if who != "" { return .None }; who = t.clone() } else { if side != "" { return .None }; side = lower(t) }
         }
-        let known: bool = if sized { side is "" | "width" | "height" | "block" | "inline" | "self-block" | "self-inline" } else { side is "inside" | "outside" | "top" | "left" | "right" | "bottom" | "start" | "end" | "self-start" | "self-end" | "center" || (side.ends_with("%") && plain(side[0..side.len() - 1], Around {}) is .Some(_)) }
+        let known: bool = if sized { side is "" | "width" | "height" | "block" | "inline" | "self-block" | "self-inline" } else { side is "inside" | "outside" | "top" | "left" | "right" | "bottom" | "start" | "end" | "self-start" | "self-end" | "center" || (side.ends_with("%") && plain(side[0..side.len() - 1], Around {}) is .Some(_)) || (side.ends_with(")") && !side.starts_with("(") && side.contains("%") && length(side, Around {}) is .Some(_)) }
         // A side has to lie along the property it is for.
         let across: bool = name.contains("left") || name.contains("right")
-        let fits: bool = sized || (has_word("top right bottom left", name) && !(side is "top" | "bottom" && across) && !(side is "left" | "right" && !across))
+        let fits: bool = sized || name == "" || (has_word("top right bottom left", name) && !(side is "top" | "bottom" && across) && !(side is "left" | "right" && !across))
         if !known || parts.len() > 2 { return .None }
         out.push(text[from..i])
         match if fits { look(who, side, sized) } else { Option<f64>.None } {
@@ -198,6 +205,9 @@ priv fn fill_calls(text: str, name: str, depth: u64, look: (str, str, bool) -> O
     if all.starts_with("(") && past_close(all, 0) == all.len() { all = all[1..all.len() - 1].trim().clone() }
     .Some(all)
 }
+
+/// Whether this can be what `anchor()` falls back on: a length, a percentage, or something that works one out.
+priv fn is_fallback(v: str) -> bool { v.contains("(") || length(v, Around {}) is .Some(z) && z != .Auto }
 
 priv fn short_px(v: f64) -> str { "${std.f64.round(v * 4096.0) / 4096.0}" }
 
@@ -437,8 +447,11 @@ priv fn place_tied(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, around: Part)
     let main: u32 = if base.ties.len() > 0 { anchor_for(f, id, base.ties[0].by) } else { NO_NODE }
     let slid: [f64; 2] = [0.0, 0.0]
     let leaves: bool = false
+    // `::before` and the like have no node of their own: theirs is that of the element, marked with which of them.
     let node: u32 = f.frames[i].node
-    let knot: u32 = if node != NO_NODE && node.to_u64() < f.css.names.len() { f.css.names[node.to_u64()] } else { NO_NODE }
+    let which: u32 = 0
+    if node == NO_NODE { for (kid, whose, code) in f.movers { if kid == id { node = whose; which = code.to_u32() } } }
+    let knot: u32 = if node != NO_NODE && node.to_u64() < f.css.names.len() && f.css.names[node.to_u64()] != NO_NODE { f.css.names[node.to_u64()] | (which << 28) } else { NO_NODE }
     let along: [bool; 2] = [false, false]
     // What fitted last is kept while it still fits, and also when nothing does.
     let last: u64 = 0

@@ -58,7 +58,10 @@ function makeSpeech() {
   function listOf(l) {
     if (l === undefined) return [];
     if (l === null) refuse('`null` is no list of languages');
-    return [...new Set((typeof l === 'string' ? [l] : Array.from(Object(l))).map(x => typeof x === 'string' || typeof x === 'object' && x ? tidy(String(x)) : refuse('a language is a text')))];
+    // What has no such place in it is passed over, as in a function that somebody gives.
+    const all = typeof l === 'string' ? [l] : Object(l), many = l instanceof Array || typeof l === 'string' ? all.length : Math.min(Math.max(Math.trunc(all.length) || 0, 0), 1e6), given = [];
+    for (let k = 0; k < many; k++) if (k in all) given.push(all[k]);
+    return [...new Set(given.map(x => typeof x === 'string' || typeof x === 'object' && x ? tidy(String(x)) : refuse('a language is a text')))];
   }
   const pick = (o, k, list, fall) => { let v = o[k]; return v === undefined ? fall : (v = `${v}`, !list || words(list).includes(v)) ? v : wrong(`\`${v}\` is no value of \`${k}\``); };
   const count = (v, low, high, fall) => v === undefined ? fall : (v = Number(v)) >= low && v <= high ? Math.floor(v) : wrong(`this has to be from ${low} to ${high}`);

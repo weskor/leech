@@ -19,11 +19,13 @@ function canFocus(x) {
   if (tag === 'input' && n.type(x) === 'hidden') return false;
   if (x[MAKES]?.own && n.off(x)) return false;
   if (n.isSkipped(x, false)) return false;
-  return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'summary' && isSummary(x)) || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
+  return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'a' && !!x.ownerSVGElement && x.hasAttribute('xlink:href')) || (tag === 'summary' && isSummary(x)) || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
 }
 let litAround = [], litHosts = [];
+// A part of a drawing has no box of its own: it is there when the drawing is and nothing from it up to that is taken out.
+function isShownPart(x) { if (getComputedStyle(x).visibility !== 'visible') return false; let y = x; for (; y.ownerSVGElement; y = y.parentElement ?? y.parentNode.host) if (getComputedStyle(y).display === 'none') return false; return isShown(y); }
 // Whether there is something of it to see. What is in a canvas stands for what is drawn on it.
-const isShown = x => { if (n.measure(x, 6)) return true; const c = x.closest('canvas'); if (!c || c === x || !n.measure(c, 6)) return false; for (let y = x; y !== c; y = y.parentElement) if (getComputedStyle(y).display === 'none') return false; return true; };
+const isShown = x => { if (x.ownerSVGElement) return isShownPart(x); if (n.measure(x, 6)) return true; const c = x.closest('canvas'); if (!c || c === x || !n.measure(c, 6)) return false; for (let y = x; y !== c; y = y.parentElement) if (getComputedStyle(y).display === 'none') return false; return true; };
 function lit(x, on, seen) {
   // A frame is not what has the focus: that is in it, or its page.
   if (!x || x.localName === 'iframe') return;

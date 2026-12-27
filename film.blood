@@ -1,0 +1,162 @@
+/// The size of a film by the header of its file, MP4 (and MOV) or WebM (and Matroska), for a `<video>` without a poster. Nothing is played, so no more is read.
+/// The bytes come from anywhere and can be cut off at any place: every length is held against what is there, and only so many parts are looked at.
+namespace fleam
+
+/// How many boxes or elements are looked at before it is given up.
+priv const FILM_PARTS: u32 = 4000
+
+/// Width and height as the film is shown, or nothing when the bytes do not say.
+pub fn film_size(data: [u8]) -> Option<[f64; 2]> {
+    let got: Option<[f64; 2]> = if data.len >= 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3 { webm_size(data) } else { mp4_size(data) }
+    let .Some(s) = got else { return .None }
+    if s[0] >= 1.0 && s[1] >= 1.0 && s[0] <= 65536.0 && s[1] <= 65536.0 { .Some(s) } else { .None }
+}
+
+/// `count` bytes from `at` as one number, most significant first; the caller has seen that they are there.
+priv fn film_number(data: [u8], at: u64, count: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..count { v = (v << 8) | data[at + k].to_u64() }
+    v
+}
+
+// ── MP4: boxes of a length and a name ──
+
+/// One box: its name, and from where to where its inside is, cut to what is there.
+priv struct FilmPart { priv name: u64, priv from: u64, priv to: u64 }
+
+/// The box at `at` of what ends at `end`. A length of 1 has the real one behind the name, one of 0 goes on to the end.
+priv fn mp4_atom(data: [u8], at: u64, end: u64, mut left: u32) -> Option<FilmPart> {
+    if left == 0 || at > end || end - at < 8 { return .None }
+    left -= 1
+    let size: u64 = film_number(data, at, 4)
+    let head: u64 = 8
+    if size == 1 { if end - at < 16 { return .None }; size = film_number(data, at + 8, 8); head = 16 } else if size == 0 { size = end - at }
+    if size < head { return .None }
+    .Some(FilmPart { name: film_number(data, at + 4, 4), from: at + head, to: at + std.num.min(size, end - at) })
+}
+
+priv const MOOV: u64 = 0x6D6F6F76
+priv const TRAK: u64 = 0x7472616B
+priv const TKHD: u64 = 0x746B6864
+priv const MDIA: u64 = 0x6D646961
+priv const HDLR: u64 = 0x68646C72
+priv const VIDE: u64 = 0x76696465
+
+/// The first box of that name from `from` to `to`.
+priv fn mp4_named(data: [u8], from: u64, to: u64, name: u64, mut left: u32) -> Option<FilmPart> {
+    let at: u64 = from
+    loop {
+        let .Some(a) = mp4_atom(data, at, to, mut left) else { return .None }
+        if a.name == name { return .Some(a) }
+        at = a.to
+    }
+}
+
+priv fn mp4_size(data: [u8]) -> Option<[f64; 2]> {
+    let left: u32 = FILM_PARTS
+    // Where the header of the film stands behind all of its pictures, it is not among what was fetched.
+    let .Some(moov) = mp4_named(data, 0, data.len, MOOV, mut left) else { return .None }
+    let at: u64 = moov.from
+    loop {
+        let .Some(trak) = mp4_atom(data, at, moov.to, mut left) else { return .None }
+        at = trak.to
+        if trak.name != TRAK { continue }
+        let .Some(mdia) = mp4_named(data, trak.from, trak.to, MDIA, mut left) else { continue }
+        let .Some(hdlr) = mp4_named(data, mdia.from, mdia.to, HDLR, mut left) else { continue }
+        if hdlr.to - hdlr.from < 12 || film_number(data, hdlr.from + 8, 4) != VIDE { continue }
+        let .Some(tkhd) = mp4_named(data, trak.from, trak.to, TKHD, mut left) else { continue }
+        if tkhd.to == tkhd.from { continue }
+        // Version 1 has times of eight bytes. Then the matrix of nine numbers, and both sides in 65536ths.
+        let matrix: u64 = tkhd.from + if data[tkhd.from] == 1 { 52u64 } else { 40u64 }
+        if matrix + 44 > tkhd.to { continue }
+        let w: f64 = std.f64.round(film_number(data, matrix + 36, 4).to_f64() / 65536.0)
+        let h: f64 = std.f64.round(film_number(data, matrix + 40, 4).to_f64() / 65536.0)
+        // A quarter turn, as of a telephone held upright.
+        let turned: bool = film_number(data, matrix, 4) == 0 && film_number(data, matrix + 16, 4) == 0 && film_number(data, matrix + 4, 4) != 0 && film_number(data, matrix + 12, 4) != 0
+        return .Some(if turned { [h, w] } else { [w, h] })
+    }
+}
+
+// ── WebM: EBML, where a number says by its first bits how long it is ──
+
+priv const SEGMENT: u64 = 0x18538067
+priv const TRACKS: u64 = 0x1654AE6B
+priv const CLUSTER: u64 = 0x1F43B675
+priv const ENTRY: u64 = 0xAE
+priv const VIDEO: u64 = 0xE0
+
+/// How many bytes the number at `at` takes: the zeros before its first one say so. 0 when that is more than `most`, or past the end.
+priv fn ebml_long(data: [u8], at: u64, end: u64, most: u64) -> u64 {
+    if at >= end { return 0 }
+    let n: u64 = 1
+    let bit: u8 = 0x80
+    while n <= most && data[at] & bit == 0 { n += 1; bit >>= 1 }
+    if n > most || n > end - at { 0 } else { n }
+}
+
+/// The element at `at`: its name, and its inside, cut to what is there. One of unknown length, as a recording has it, goes on to the end.
+priv fn ebml_at(data: [u8], at: u64, end: u64, mut left: u32) -> Option<FilmPart> {
+    if left == 0 { return .None }
+    left -= 1
+    let a: u64 = ebml_long(data, at, end, 4)
+    if a == 0 { return .None }
+    let b: u64 = ebml_long(data, at + a, end, 8)
+    if b == 0 { return .None }
+    let all: u64 = (1u64 << (7 * b)) - 1
+    let size: u64 = film_number(data, at + a, b) & all
+    let from: u64 = at + a + b
+    .Some(FilmPart { name: film_number(data, at, a), from, to: if size == all { end } else { from + std.num.min(size, end - from) } })
+}
+
+/// A number that an element holds.
+priv fn ebml_number(data: [u8], x: FilmPart) -> u64 { if x.to - x.from > 8 { 0 } else { film_number(data, x.from, x.to - x.from) } }
+
+priv fn webm_size(data: [u8]) -> Option<[f64; 2]> {
+    let left: u32 = FILM_PARTS
+    let at: u64 = 0
+    // The header of EBML, and behind it the one segment that all else is in.
+    let body: FilmPart = loop {
+        let .Some(x) = ebml_at(data, at, data.len, mut left) else { return .None }
+        if x.name == SEGMENT { break x }
+        at = x.to
+    }
+    at = body.from
+    loop {
+        let .Some(x) = ebml_at(data, at, body.to, mut left) else { return .None }
+        // The pictures begin: what the tracks are has been said by then.
+        if x.name == CLUSTER { return .None }
+        if x.name == TRACKS { return tracks_size(data, x, mut left) }
+        at = x.to
+    }
+}
+
+priv fn tracks_size(data: [u8], tracks: FilmPart, mut left: u32) -> Option<[f64; 2]> {
+    let at: u64 = tracks.from
+    loop {
+        let .Some(entry) = ebml_at(data, at, tracks.to, mut left) else { return .None }
+        at = entry.to
+        if entry.name != ENTRY { continue }
+        let inner: u64 = entry.from
+        loop {
+            let .Some(x) = ebml_at(data, inner, entry.to, mut left) else { break }
+            inner = x.to
+            if x.name == VIDEO { if video_size(data, x, mut left) is .Some(s) { return .Some(s) } }
+        }
+    }
+}
+
+priv fn video_size(data: [u8], video: FilmPart, mut left: u32) -> Option<[f64; 2]> {
+    // `PixelWidth` and `PixelHeight`, what is cut off left and right and top and bottom, `DisplayWidth`, `DisplayHeight` and their unit.
+    let (w, h, across, down, dw, dh, unit): (u64, u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0, 0)
+    let at: u64 = video.from
+    loop {
+        let .Some(x) = ebml_at(data, at, video.to, mut left) else { break }
+        at = x.to
+        let v: u64 = std.num.min(ebml_number(data, x), 1u64 << 32)
+        match x.name { 0xB0 => w = v, 0xBA => h = v, 0x54CC | 0x54DD => across += v, 0x54AA | 0x54BB => down += v, 0x54B0 => dw = v, 0x54BA => dh = v, 0x54B2 => unit = v, _ => {} }
+    }
+    // Another unit than pixels says a length or a shape, which is passed over.
+    let wide: u64 = if unit == 0 && dw > 0 { dw } else if w > across { w - across } else { 0 }
+    let high: u64 = if unit == 0 && dh > 0 { dh } else if h > down { h - down } else { 0 }
+    if wide == 0 || high == 0 { .None } else { .Some([wide.to_f64(), high.to_f64()]) }
+}

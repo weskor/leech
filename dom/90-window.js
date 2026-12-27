@@ -519,8 +519,10 @@ function atEnd() {
   loaded = true;
   early.clear();
   // Whoever looks at the page saw it before this.
-  later(() => { n.settleMoves(); scrollBack(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; n.isWhole(); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); if (isGone()) return; fire(G, 'pageshow', { bubbles: true, cancelable: true, persisted: false }, kinds.PageTransitionEvent); if (refreshing) refresh(); });
+  later(() => { n.settleMoves(); scrollBack(); drawingsCame(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; n.isWhole(); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); if (isGone()) return; fire(G, 'pageshow', { bubbles: true, cancelable: true, persisted: false }, kinds.PageTransitionEvent); if (refreshing) refresh(); });
 }
+// A drawing and its parts say `load` too, before the window does; only those that have it written are told.
+function drawingsCame() { if (n.heard('load')) for (const x of n.find(document, 'svg[onload], svg [onload]')) if (x instanceof SVGElement && !/^(image|script|style)$/.test(x.localName)) fire(x, 'load'); }
 // Somebody came back to this page, or had it read again: it stands where it was, unless it has moved by itself.
 const comesBack = () => { if (isOuter() || !mine) return false; const p = mine.began; return (mine.came?.how === 'traverse' || mine.came?.how === 'reload') && p.rest === 'auto' && p.scroll !== null; };
 function scrollBack() { if (comesBack() && n.scrollX() === 0 && n.scrollY() === 0) goWindow(...mine.began.scroll, 'instant'); }
