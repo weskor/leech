@@ -762,6 +762,12 @@ fn seen_rect(mut l: Live, id: u32) -> Rect {
 
 fn number_list(mut e: fleam.js.Engine<Live>, list: [f64]) -> fleam.js.Val { let out: Vec<fleam.js.Val> = [.Num(v) for v in list]; e.array(move out) }
 
+/// Places and sizes stand in 64ths of a pixel, but sums of them can be a hair off.
+priv fn place_list(mut e: fleam.js.Engine<Live>, list: [f64]) -> fleam.js.Val {
+    let out: Vec<f64> = [if (v * 64.0 - std.f64.round(v * 64.0)).abs() < 0.000_01 { std.f64.round(v * 64.0) / 64.0 } else { v } for v in list]
+    number_list(mut e, out)
+}
+
 /// app: .rect
 fn app_rect(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
@@ -772,17 +778,20 @@ fn app_rect(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fail
         if all.len() == 0 { return .Null }
         let r: Rect = all[0]
         for z in all { let (x, y): (f64, f64) = (std.f64.min(r.x, z.x), std.f64.min(r.y, z.y)); r = Rect { x, y, w: std.f64.max(r.x + r.w, z.x + z.w) - x, h: std.f64.max(r.y + r.h, z.y + z.h) - y } }
-        return number_list(mut e, [r.x, r.y, r.w, r.h])
+        return place_list(mut e, [r.x, r.y, r.w, r.h])
     }
     let id: u32 = frame_for(e.host, k)
     if e.host.doc.is(k, "wbr") { return .Null }
-    if id == NO_NODE { let .Some(r) = spot_rect(mut e.host, k) else { return .Null }; return number_list(mut e, [r.x, r.y, r.w, r.h]) }
+    if id == NO_NODE { let .Some(r) = spot_rect(mut e.host, k) else { return .Null }; return place_list(mut e, [r.x, r.y, r.w, r.h]) }
     let r: Rect = seen_rect(mut e.host, id)
     if joined_pieces(e.host, id) is .Some(q) { r = q }
     // Blocks part an inline element, and the last piece of it, after them, is nothing wide.
     if e.host.page.flow is .Some(f) { if (r.w == 0.0 || r.h == 0.0) && f.unjoined.contains(id) { r.w = 0.0 } }
-    number_list(mut e, [r.x, r.y, r.w, r.h])
+    place_list(mut e, [r.x, r.y, r.w, r.h])
 }
+
+/// The pieces of inline boxes in a block, those on lines that `line-clamp` cuts off too.
+priv fn told_pieces(h: Frame) -> Vec<Part> { let out: Vec<Part> = h.parts.clone(); for k in 0..h.count_past() { out.push(h.rare[0].past[k]) }; out }
 
 /// Where an inline element in several pieces is seen: around those with a size, and of nothing but flat ones the last, as in Chromium.
 @inline(never)
@@ -793,18 +802,19 @@ priv fn joined_pieces(l: Live, id: u32) -> Option<Rect> {
     while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
     if home == NO_NODE { return .None }
     let h: view Frame = f.frames[home.to_u64()]
+    let all: Vec<Part> = told_pieces(h)
     let many: u64 = 0
-    for q in h.parts { if own_of(f, q.frame) == id { many += 1 } }
+    for q in all { if own_of(f, q.frame) == id { many += 1 } }
     let within: Vec<u32> = []
     if is_shell(f, id) { take_within(f, id, mut within, 0) }
-    if within.len() > 0 { for q in h.parts { if within.contains(own_of(f, q.frame)) { many = 2; break } } }
+    if within.len() > 0 { for q in all { if within.contains(own_of(f, q.frame)) { many = 2; break } } }
     if many < 2 { return .None }
-    let .Some(t) = stance_of(f, home) else { return .None }
+    let way: [f64; 9] = pose_over(f, home)
     let r: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    for q in h.parts {
+    for q in all {
         let whose: u32 = own_of(f, q.frame)
         if whose != id && !within.contains(whose) { continue }
-        let one: Rect = bounds(t, Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h })
+        let one: Rect = seen_box(way, Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h })
         if r.w == 0.0 || r.h == 0.0 { r = one; continue }
         if one.w == 0.0 || one.h == 0.0 { continue }
         let (x, y): (f64, f64) = (std.f64.min(r.x, one.x), std.f64.min(r.y, one.y))
@@ -1054,13 +1064,22 @@ priv fn text_rects(l: Live, k: u32) -> Vec<Rect> {
     let n: u32 = l.to[k.to_u64()]
     for i in 0..f.frames.len() {
         let one: view Frame = f.frames[i]
-        for z in one.lines {
+        for nth in 0..one.lines.len() + one.count_past_lines() {
+            let z: LineBox = if nth < one.lines.len() { one.lines[nth] } else { one.rare[0].past_lines[nth - one.lines.len()] }
             let (lo, hi, mine, up): (f64, f64, u32, f64) = (1e30, -1e30, NO_NODE, 0.0)
-            for q in z.from..z.to { let x: Cell = one.cells[q]; if !(x.kind is .Glyph | .Space | .Tab) || x.gone || f.frames[x.frame.to_u64()].node != n { continue }; lo = std.f64.min(lo, x.x); hi = std.f64.max(hi, x.x + x.w); mine = x.frame; up = x.y }
-            if mine != NO_NODE { out.push(text_box(f, one, mine, up, lo, hi)) }
+            for q in z.from..z.to { let x: Cell = one.cells[q]; if !(x.kind is .Glyph | .Space | .Tab) || x.gone && nth < one.lines.len() || f.frames[x.frame.to_u64()].node != n { continue }; lo = std.f64.min(lo, x.x); hi = std.f64.max(hi, x.x + x.w); mine = x.frame; up = x.y }
+            if mine != NO_NODE { out.push(as_seen(f, i.to_u32(), text_box(f, one, mine, up, lo, hi))) }
         }
     }
     out
+}
+
+/// A box in block `home` as it is seen, with what transforms do to it.
+fn as_seen(f: Flow, home: u32, r: Rect) -> Rect {
+    let h: [f64; 9] = pose_over(f, home)
+    if h == flat_pose(svg.tf_identity()).h { return r }
+    let z: Rect = seen_box(h, Rect { x: r.x, y: r.y + f.scroll, w: r.w, h: r.h })
+    Rect { x: z.x, y: z.y - f.scroll, w: z.w, h: z.h }
 }
 
 /// The box of a piece of text whose baseline is at `y` of block `one`: as high as its font says.
@@ -1112,15 +1131,15 @@ fn app_rects(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fai
     settle_box(mut e, k)?
     let out: Vec<f64> = []
     let id: u32 = frame_for(e.host, k)
-    if e.host.doc.sort(k) == .Text { for r in text_rects(e.host, k) { for v in [r.x, r.y, r.w, r.h] { out.push(v) } }; return number_list(mut e, out) }
-    if id == NO_NODE { let .Some(r) = spot_rect(mut e.host, k) else { return number_list(mut e, []) }; return number_list(mut e, [r.x, r.y, r.w, r.h]) }
+    if e.host.doc.sort(k) == .Text { for r in text_rects(e.host, k) { for v in [r.x, r.y, r.w, r.h] { out.push(v) } }; return place_list(mut e, out) }
+    if id == NO_NODE { let .Some(r) = spot_rect(mut e.host, k) else { return place_list(mut e, []) }; return place_list(mut e, [r.x, r.y, r.w, r.h]) }
     if e.host.page.flow is .Some(f) && f.frames[id.to_u64()].what == .Inline {
         let home: u32 = f.frames[id.to_u64()].up
         while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
-        if home != NO_NODE { let h: view Frame = f.frames[home.to_u64()]; for q in h.parts { if own_of(f, q.frame) == id { for v in [h.x + q.x, h.y + q.y - f.scroll, q.w, q.h] { out.push(v) } } } }
+        if home != NO_NODE { let h: view Frame = f.frames[home.to_u64()]; for q in told_pieces(h) { if own_of(f, q.frame) == id { let r: Rect = as_seen(f, home, Rect { x: h.x + q.x, y: h.y + q.y - f.scroll, w: q.w, h: q.h }); for v in [r.x, r.y, r.w, r.h] { out.push(v) } } } }
     }
     if out.len() == 0 { let r: Rect = seen_rect(mut e.host, id); for v in [r.x, r.y, r.w, r.h] { out.push(v) } }
-    number_list(mut e, out)
+    place_list(mut e, out)
 }
 
 /// Sizes in whole pixels: 0 and 1 the borders at the left and top, 2 and 3 what is inside them, 4 and 5 how far one can scroll and that,
@@ -1171,7 +1190,7 @@ priv fn measure_upright(mut l: Live, k: u32, which: u32, plain: bool) -> f64 {
         if f.frames[id.to_u64()].what == .Inline {
             let home: u32 = f.frames[id.to_u64()].up
             while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
-            if home != NO_NODE { let h: view Frame = f.frames[home.to_u64()]; for q in h.parts { if own_of(f, q.frame) == id { r = Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h }; break } } }
+            if home != NO_NODE { let h: view Frame = f.frames[home.to_u64()]; for q in told_pieces(h) { if own_of(f, q.frame) == id { r = Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h }; break } } }
         }
         let z: u32 = if up == NO_NODE || (l.doc.is(up, "body") && (frame_for(l, up) == NO_NODE || f.look(frame_for(l, up)).position == "static")) { NO_NODE } else { frame_for(l, up) }
         if z != NO_NODE { let from: Rect = frame_rect(f, z); let b: [f64; 4] = f.look(z).border; return std.f64.round((if level { r.x + gone[0] - from.x - b[3] } else { r.y + gone[1] - from.y - b[0] }) / by) }
@@ -1631,7 +1650,8 @@ fn app_waits_for(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val
     settle_page(mut e)?
     let full: str = resolved(if is_data(base) { "" } else { base }, name)
     if is_data(full) || e.host.page.has(full) { return .Bool(false) }
-    .Bool(e.host.page.cascade().sheet.wants.contains(full))
+    e.host.page.keep_rules()
+    .Bool(match e.host.page.rules() { .Some(css) => css.sheet.wants.contains(full), .None => false })
 }
 
 /// app: .pictureSize

@@ -389,7 +389,7 @@ class MimeTypeArray { item(k) { return this[k >>> 0] ?? null; } namedItem() { re
 for (const C of [PluginArray, MimeTypeArray]) { long(C); define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true }); }
 listed(Navigator);
 for (const k of ['clipboard', 'permissions', 'locks', 'storage', 'userActivation']) n.pair(Navigator.prototype, k, () => inKeepers()[k]);
-const navigator = row(Navigator, { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) fleam/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11)', product: 'Gecko', productSub: '20030107', platform: 'Linux x86_64', vendor: '', vendorSub: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false });
+const navigator = row(Navigator, { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Fleam/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Fleam/0.1', product: 'Gecko', productSub: '20030107', platform: 'Linux x86_64', vendor: '', vendorSub: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false });
 n.slots(Navigator.prototype, Object.keys(navigator[OF]).join(' '));
 class ScreenOrientation extends EventTarget {
   get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }

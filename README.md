@@ -33,3 +33,7 @@ The command line, of which [docs/agents.md](docs/agents.md) tells more, also for
     ./fleam text bench/fonts/Inter-SemiBold.otf "Hello" out.png
 
 `sh bench/release.sh` builds a somewhat faster one, by what a first build is seen to do on the pages in `bench`. That needs `llvm-profdata`.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). What is in it of others: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
