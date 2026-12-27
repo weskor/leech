@@ -574,15 +574,17 @@ function begin(still) {
   if (n.isUnregistered()) unregisteredPage();
   // A page in a frame that had nothing to run was there before anyone looked into it.
   if (still) { loaded = full = true; state = 'complete'; standing = new Set(); for (const x of parts) if (x.localName === 'img') watchFile(x); else if (x.localName === 'meta') metaCame(x); else if (x.localName === 'iframe') frameCame(x); return; }
-  const list = writtenScripts(), first = [], after = atLast = [], quick = [];
+  const list = writtenScripts(), first = [], after = atLast = [], quick = [], before = [];
   standing = new Set(list); sourced = [...list];
   const keep = x => asRead.set(x, [kindOf(x), scriptAt(x), ownText(x)]);
   if (n.find(document, 'img[loading=lazy i]').length) n.lookAhead();
   // Fonts a page asks for ahead of its sheets are there when its scripts measure text, as in browsers.
   for (const x of n.find(document, 'link[rel~=preload i][as=font i][href]')) n.fontState(n.fontFiles(`url(${quoted(x.getAttribute('href'))})`), true);
 
-  for (const x of list) { const k = kindOf(x), far = scriptAt(x) !== null; if (x.namespaceURI !== SPACES[0] && k !== 'module') { first.push(x); continue; } if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { if (first.length) behindOf.set(x, first[first.length - 1]); quick.push(x); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
+  for (const x of list) { const k = kindOf(x), far = scriptAt(x) !== null; if (x.namespaceURI !== SPACES[0] && k !== 'module') { first.push(x); continue; } if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { quick.push(x); before.push(first.length); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
   after.forEach(keep); quick.forEach(keep);
+  // Inline scripts that follow wait for sheets only, which come along with the file of an `async` one: a browser has read past them by then.
+  quick.forEach((x, i) => { let k = before[i]; while (k < first.length && scriptAt(first[k]) === null) k++; if (k) behindOf.set(x, first[k - 1]); });
   for (const x of first) holdsUp.add(x);
   for (const x of parts) if (x.localName === 'iframe') { if (!unread.has(x)) frameCame(x); } else if (x.localName === 'img' || (x.localName === 'image' && x instanceof SVGElement)) onceReached(x, () => watchFile(x)); else if (x.localName === 'details') detailsCame(x); else if (x.localName === 'meta') metaCame(x); else if (x.localName === 'style') styleCame(x); else if (x.localName === 'link') watchFile(x); else if (x instanceof HTMLMediaElement || x.localName === 'track') filmCame(x);
   // Where a module leads can only be said once the page has told its map.

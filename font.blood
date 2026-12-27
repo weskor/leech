@@ -48,6 +48,8 @@ pub struct Font {
     cff: CffTables = CffTables {},
     /// The tables for shaping, 0 where there is none, and what each script asks of them.
     gsub: u64 = 0,
+    /// Its GSUB table points past its own end, so it does without, as browsers do.
+    broken_gsub: bool = false,
     gpos: u64 = 0,
     gdef: u64 = 0,
     /// Glyph classes, which tell marks from letters.
@@ -139,7 +141,7 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
             else if tag == 0x6C6F6361 { f.loca = off }
             else if tag == 0x43464620 || tag == 0x43464632 { cff = off }
             else if tag == 0x47504F53 { f.gpos = off }
-            else if tag == 0x47535542 { f.gsub = off }
+            else if tag == 0x47535542 { if lookups_fit(d, off, off + b32(d, rec + 12)) { f.gsub = off } else { f.broken_gsub = true } }
             else if tag == 0x47444546 { f.gdef = off }
             else if tag == 0x66766172 { f.axes = read_axes(d, off) }
             else if tag == 0x61766172 { f.avar = off }
@@ -196,6 +198,51 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
     if f.x_height <= 0.0 { f.x_height = letter_top(f.whole(), 'x') ?? f.upem / 2.0 }
     if f.cap_height <= 0.0 { f.cap_height = letter_top(f.whole(), 'H') ?? f.ascent }
     .Some(move f)
+}
+
+/// Whether the lookups of a GSUB table and the tables of glyphs they point at lie within it. HarfBuzz, which browsers shape with, drops the whole table otherwise.
+priv fn lookups_fit(d: [u8], t: u64, end: u64) -> bool {
+    let list: u64 = t + b16(d, t + 8)
+    if end > d.len || list + 2 > end { return false }
+    for i in 0..b16(d, list) {
+        let look: u64 = list + b16(d, list + 2 + i * 2)
+        if look + 6 > end { return false }
+        for s in 0..b16(d, look + 4) {
+            let sub: u64 = look + b16(d, look + 6 + s * 2)
+            let kind: u64 = b16(d, look)
+            if kind == 7 { kind = b16(d, sub + 2); sub += b32(d, sub + 4) }
+            if sub + 4 > end { return false }
+            let format: u64 = b16(d, sub)
+            let chained: bool = kind == 6
+            if format == 3 && (kind == 5 || chained) {
+                // Lists of coverage: what comes before, the sequence and what comes after, or only the sequence.
+                let at: u64 = sub + 2
+                for part in 0..(if chained { 3u64 } else { 1u64 }) {
+                    let n: u64 = b16(d, at)
+                    at += if chained { 2u64 } else { 4u64 }
+                    for k in 0..n { if !glyphs_fit(d, sub, b16(d, at + k * 2), false, end) { return false } }
+                    at += n * 2
+                }
+                continue
+            }
+            if !glyphs_fit(d, sub, b16(d, sub + 2), false, end) { return false }
+            if format == 2 && (kind == 5 || chained) {
+                for k in 0..(if chained { 3u64 } else { 1u64 }) { if !glyphs_fit(d, sub, b16(d, sub + 4 + k * 2), true, end) { return false } }
+            }
+        }
+    }
+    true
+}
+
+/// A table of coverage or of classes, `off` past `base`, or none when that is 0.
+priv fn glyphs_fit(d: [u8], base: u64, off: u64, classes: bool, end: u64) -> bool {
+    if off == 0 { return true }
+    let at: u64 = base + off
+    if at + 4 > end { return false }
+    let format: u64 = b16(d, at)
+    if format == 2 { return at + 4 + b16(d, at + 2) * 6 <= end }
+    if format != 1 { return true }
+    if classes { at + 6 <= end && at + 6 + b16(d, at + 4) * 2 <= end } else { at + 4 + b16(d, at + 2) * 2 <= end }
 }
 
 /// How far a letter reaches above the baseline.

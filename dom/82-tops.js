@@ -96,7 +96,9 @@ function leftPage(x) { if (!topmost.includes(x)) return; if (n.bit(x, 128) && x[
 // The first element in `top` that takes the focus, or the first with `autofocus`.
 const handsFocus = x => { const s = n.shadowOf(x); return !!s && n.shade(s, 1); };
 function firstFocus(top, asked, bare) {
-  for (const x of n.kidElements((!bare && n.shadowOf(top)) || top)) {
+  // What a slot shows is looked at where the slot stands.
+  const kids = top.localName === 'slot' && n.isShadow(n.root(top, false)) ? slottedDeep(top).filter(x => x.nodeType === 1) : n.kidElements((!bare && n.shadowOf(top)) || top);
+  for (const x of kids) {
     if (x.hasAttribute('inert')) continue;
     const s = n.shadowOf(x);
     if (!asked || x.hasAttribute('autofocus')) { if (canFocus(x) && n.measure(x, 6) && (asked || !(parseInt(x.getAttribute('tabindex'), 10) < 0))) return x; if (asked && s && n.shade(s, 1)) return firstFocus(x, true) ?? firstFocus(x, false); }
