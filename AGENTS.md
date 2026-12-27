@@ -6,7 +6,7 @@ build it rather than re-argue whether to. What was learned before the code is in
 [docs/findings.md](docs/findings.md); read it before starting a new module.
 Until 27 December 2026 it was called leech, as older commits have it. A browser on top of it, Lancet, is to have a repository of its own.
 
-Written against Blood 0.0.23, and to stay on its latest version. `workspace.blood` names the one that is used; `blood toolchain install VERSION`, `blood toolchain use VERSION` and
+Written against Blood 0.0.25, and to stay on its latest version. `workspace.blood` names the one that is used; `blood toolchain install VERSION`, `blood toolchain use VERSION` and
 `blood pkg update` go to another, in a commit of its own, with the speed before and after. Run `blood guide` for syntax, `blood guide list` for topics.
 `./check.sh` must pass before any change lands.
 
@@ -962,6 +962,8 @@ Large pages take some 7 KB per element: one of 20,000, half of its rows with a s
 
 `sh bench/release.sh [OUT]` builds the program by what it does most: a build that counts goes over the pages here first, and over `bench/train.html`, which does with scripts what sites do. On four saved sites with their
 scripts it took 5 to 7% fewer instructions than the plain build and was 1.4% smaller (26 December 2026). `check.sh` does not build it, and the tests were not run with it.
+
+Blood 0.0.25 in place of 0.0.23, on 27 December 2026, without a change in the code: 2 to 5% fewer instructions on five saved sites with their scripts, 5 to 10% fewer on three still pages, and the program 13.8 MB in place of 14.1.
 
 The plain program is 14.1 MB on 27 December 2026 (13.0 before windows, media elements and the encodings came in). On 26 December it was 11.3 MB: 8.6 MB of steps, 2.0 MB of tables and scripts, and 0.6 MB of places for traps, which no option leaves out. With `blood build --opt s` it is 10.0 MB and takes 3 to 5% more instructions on four saved sites
 with their scripts, 3 to 35% more on three still pages; with `--opt 2` 10.9 MB and about 1% more on the sites.
