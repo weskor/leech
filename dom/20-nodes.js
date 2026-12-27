@@ -78,7 +78,7 @@ class DocumentFragment extends Node { constructor() { return n.piece(); } }
 // ── lists ──
 
 class NodeList { item(k) { return this[k >>> 0] ?? null; } }
-class HTMLCollection { item(k) { return this[k >>> 0] ?? null; } namedItem(name) { name = String(name); if (name) for (const x of this) if (x.id === name || (x.namespaceURI === SPACES[0] && x.getAttribute('name') === name)) return x; return null; } }
+class HTMLCollection { item(k) { k >>>= 0; return k < n.lengthOf(this) ? this[k] : null; } namedItem(name) { name = String(name); if (name) for (const x of this) if (x.id === name || (x.namespaceURI === SPACES[0] && x.getAttribute('name') === name)) return x; return null; } }
 class HTMLOptionsCollection extends HTMLCollection { get length() { return n.lengthOf(this); } set length(v) { n.lengthOf(this); this.length = v; } }
 class HTMLFormControlsCollection extends HTMLCollection { namedItem(name) { const l = [...this].filter(x => x.id === name || x.getAttribute('name') === name); return l.length < 2 ? l[0] ?? null : n.list(() => [...this].filter(x => x.id === name || x.getAttribute('name') === name), RadioNodeList.prototype); } }
 class RadioNodeList extends NodeList { get value() { const x = [...this].find(x => x.type === 'radio' && x.checked); return x ? x.value : ''; } set value(v) { for (const x of this) if (x.type === 'radio' && x.value === String(v)) { x.checked = true; break; } } }
@@ -153,14 +153,11 @@ class DOMTokenList {
   remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
   toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
   replace(a, b) { a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
-  supports(w) { return this[IN] === 'blocking' ? String(w).toLowerCase() === 'render' : this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
+  supports(w) { return this[IN] === 'blocking' ? String(w).toLowerCase() === 'render' : this[IN] === 'rel' ? (this[OF].localName === 'a' || this[OF].localName === 'area' ? ['noreferrer', 'noopener', 'opener'] : ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate']).includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
   toString() { return this.value; }
-  forEach(f, self) { n.words(this[OF], this[IN]).forEach((w, i) => f.call(self, w, i, this)); }
-  entries() { return n.words(this[OF], this[IN]).entries(); }
-  keys() { return n.words(this[OF], this[IN]).keys(); }
-  values() { return n.words(this[OF], this[IN]).values(); }
 }
 define(DOMTokenList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
+for (const k of ['forEach', 'entries', 'keys', 'values']) define(DOMTokenList.prototype, k, { value: AP[k], writable: true, configurable: true, enumerable: true });
 listed(DOMTokenList);
 const wordsOf = (at, name) => { const all = at[LISTS] || (at[LISTS] = make(null)); return all['=' + name] || (all['=' + name] = new DOMTokenList(WAIT, at, name)); };
 
@@ -231,7 +228,7 @@ class Element extends Node {
   set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(readFor(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); }
   setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
   getHTML(o) { return htmlOf(this, o); }
-  insertAdjacentElement(where, x) { return beside(this, where, x) ? x : null; }
+  insertAdjacentElement(where, x) { if (x?.nodeType !== 1) refuse('`insertAdjacentElement` takes an element'); return beside(this, where, x) ? x : null; }
   insertAdjacentText(where, s) { beside(this, where, n.text(String(s))); }
   insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, readFor(around, String(s), false, false, around.nodeType === 1 && around.localName !== 'html' ? around : n.element('body', 0))); wokenIn(around); }
   attachShadow(o) {

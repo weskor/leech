@@ -1,0 +1,339 @@
+/// The encodings with more than one byte a letter, by the steps of the Encoding Standard: decoders for pages, sheets, scripts and `TextDecoder`, and encoders
+/// for forms and addresses. The tables are in `eastern_data.blood`.
+namespace fleam
+
+/// The tables, each unpacked when it is first asked for: a pointer to a code point, 0 for none.
+pub struct Eastern { priv tables: Vec<Vec<u32>> = [], priv runs: Vec<(u32, u32)> = [] }
+
+priv const SJIS: u8 = 1
+priv const EUC_JP: u8 = 2
+priv const ISO_JP: u8 = 3
+priv const EUC_KR: u8 = 4
+priv const GBK: u8 = 5
+priv const GB18030: u8 = 6
+priv const BIG5: u8 = 7
+
+/// Which table.
+priv const JIS: u64 = 0
+priv const JIS2: u64 = 1
+priv const KOREAN: u64 = 2
+priv const CHINESE: u64 = 3
+priv const BIG: u64 = 4
+
+/// No letter but a mistake, and no letter at all.
+priv const BAD: u32 = 0xFFFF_FFFF
+priv const NONE: u32 = 0xFFFF_FFFE
+
+/// Which of these an encoding is, by its name; 0 when it is none of them.
+fn eastern_kind(name: str) -> u8 {
+    match name { "shift_jis" => SJIS, "euc-jp" => EUC_JP, "iso-2022-jp" => ISO_JP, "euc-kr" => EUC_KR, "gbk" => GBK, "gb18030" => GB18030, "big5" => BIG5, _ => 0 }
+}
+
+priv fn Eastern.need(mut me: Eastern, k: u64) {
+    if me.tables.len() == 0 { for _ in 0..5 { me.tables.push([]) } }
+    if me.tables[k].len() == 0 {
+        let raw: Vec<u8> = (match k { 0 => unbrotli(EAST_JIS, 100000), 1 => unbrotli(EAST_JIS2, 100000), 2 => unbrotli(EAST_KOREAN, 100000), 3 => unbrotli(EAST_CHINESE, 100000), _ => unbrotli(EAST_BIG, 100000) }) ?? []
+        me.tables[k] = if k == KOREAN || k == CHINESE { old_first(raw) } else { steps(raw) }
+    }
+}
+
+/// The number at `at`, seven bits a byte.
+priv fn packed_number(d: [u8], mut at: u64) -> u32 {
+    let (v, by): (u32, u32) = (0, 0)
+    while at < d.len && by < 28 {
+        let x: u8 = d[at]
+        at += 1
+        v |= (x & 127).to_u32() << by
+        if x < 128 { break }
+        by += 7
+    }
+    v
+}
+
+/// A table that is kept as the steps from one code point to the next.
+priv fn steps(d: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (at, before): (u64, u32) = (0, 0)
+    while at < d.len {
+        let v: u32 = packed_number(d, mut at)
+        if v != 0 { before = if v % 2 == 1 { before + v / 2 } else { before - (v / 2 - 1) } }
+        out.push(if v == 0 { 0 } else { before })
+    }
+    out
+}
+
+/// The Korean or the Chinese table: the cells of the old standard first, then the others, which count the code points that nothing has yet.
+priv fn old_first(d: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = [0u32 for _ in 0..23940]
+    let used: Vec<u64> = [0u64 for _ in 0..1024]
+    let (at, before): (u64, u32) = (0, 0)
+    for turn in 0..2 {
+        for p in 0..out.len() {
+            let old: bool = p / 190 >= 32 && p % 190 >= 96
+            if old != (turn == 0) { continue }
+            let v: u32 = packed_number(d, mut at)
+            if v == 0 { continue }
+            if v % 2 == 0 { before = before - (v / 2 - 1) }
+            else if old { before = before + v / 2 }
+            else {
+                let left: u32 = v / 2
+                before += 1
+                while before < 0xFFFF {
+                    if used[(before / 64).to_u64()] >> (before % 64).to_u64() & 1 == 0 { if left == 0 { break }; left -= 1 }
+                    before += 1
+                }
+            }
+            used[(before / 64 % 1024).to_u64()] |= 1u64 << (before % 64).to_u64()
+            out[p] = before
+        }
+    }
+    out
+}
+
+/// Where the runs of the four bytes of gb18030 start: pointer and code point.
+priv fn Eastern.need_runs(mut me: Eastern) {
+    if me.runs.len() > 0 { return }
+    let (at, p, c): (u64, u32, u32) = (0, 0, 0)
+    while at < EAST_RUNS.len() {
+        p += packed_number(EAST_RUNS, mut at)
+        c += packed_number(EAST_RUNS, mut at)
+        me.runs.push((p, c))
+    }
+}
+
+priv fn Eastern.letter(mut me: Eastern, k: u64, p: u32) -> u32 {
+    me.need(k)
+    let i: u64 = p.to_u64()
+    if i < me.tables[k].len() { me.tables[k][i] } else { 0 }
+}
+
+/// What a lead and the byte after it come to by a table: a letter and the two bytes, or a mistake, which leaves an ASCII byte for what follows.
+priv fn Eastern.pair(mut me: Eastern, k: u64, p: u32, second: u8) -> (u64, u32) {
+    let c: u32 = if p == BAD { 0 } else { me.letter(k, p) }
+    if c != 0 { (2, c) } else { (if second < 128 { 1 } else { 2 }, BAD) }
+}
+
+/// The next letter at `i`: how many bytes it takes, its code point, and a second one for the few of Big5 that are two. No bytes when it is cut off at the end
+/// and `more` are to come. `mode` is for ISO-2022-JP: which set of letters is on, and 4 when the last bytes only said so.
+priv fn Eastern.next(mut me: Eastern, how: u8, b: [u8], i: u64, more: bool, mut mode: u32) -> (u64, u32, u32) {
+    let a: u32 = b[i].to_u32()
+    let left: u64 = b.len - i
+    let cut: u64 = if more { 0 } else { left }
+    if how == ISO_JP {
+        let set: u32 = mode & 3
+        if a == 0x1B {
+            if left < 2 && more { return (0, NONE, 0) }
+            if left >= 2 && b[i + 1] is 0x24 | 0x28 {
+                if left < 3 && more { return (0, NONE, 0) }
+                if left >= 3 {
+                    let to: u32 = match (b[i + 1], b[i + 2]) { (0x28, 0x42) => 0, (0x28, 0x4A) => 1, (0x28, 0x49) => 2, (0x24, 0x40) => 3, (0x24, 0x42) => 3, _ => 4 }
+                    if to < 4 { let twice: bool = mode >= 4; mode = to | 4; return (3, if twice { BAD } else { NONE }, 0) }
+                }
+            }
+            mode = set
+            return (1, BAD, 0)
+        }
+        if set == 3 && a >= 0x21 && a <= 0x7E {
+            if left < 2 { if !more { mode = set }; return (cut, BAD, 0) }
+            mode = set
+            let c: u8 = b[i + 1]
+            if c == 0x1B { return (1, BAD, 0) }
+            let x: u32 = if c >= 0x21 && c <= 0x7E { me.letter(JIS, (a - 0x21) * 94 + c.to_u32() - 0x21) } else { 0 }
+            return (2, if x == 0 { BAD } else { x }, 0)
+        }
+        mode = set
+        let plain: bool = a < 0x80 && a != 0x0E && a != 0x0F
+        let x: u32 = match set {
+            0 => if plain { a } else { BAD },
+            1 => if a == 0x5C { 0xA5 } else if a == 0x7E { 0x203E } else if plain { a } else { BAD },
+            2 => if a >= 0x21 && a <= 0x5F { 0xFF61 - 0x21 + a } else { BAD },
+            _ => BAD,
+        }
+        return (1, x, 0)
+    }
+    if a < 0x80 { return (1, a, 0) }
+    // The bytes that stand by themselves.
+    if how == SJIS { if a == 0x80 { return (1, a, 0) }; if a >= 0xA1 && a <= 0xDF { return (1, 0xFF61 - 0xA1 + a, 0) } }
+    if (how == GBK || how == GB18030) && a == 0x80 { return (1, 0x20AC, 0) }
+    let leads: bool = if how == SJIS { a >= 0x81 && a <= 0x9F || a >= 0xE0 && a <= 0xFC } else if how == EUC_JP { a == 0x8E || a == 0x8F || a >= 0xA1 && a <= 0xFE } else { a >= 0x81 && a <= 0xFE }
+    if !leads { return (1, BAD, 0) }
+    if left < 2 { return (cut, BAD, 0) }
+    let second: u8 = b[i + 1]
+    let c: u32 = second.to_u32()
+    if how == SJIS {
+        let p: u32 = if c >= 0x40 && c <= 0x7E || c >= 0x80 && c <= 0xFC { (a - (if a < 0xA0 { 0x81 } else { 0xC1 })) * 188 + c - (if c < 0x7F { 0x40 } else { 0x41 }) } else { BAD }
+        // The letters for private use.
+        if p >= 8836 && p <= 10715 { return (2, 0xE000 - 8836 + p, 0) }
+        let (n, x): (u64, u32) = me.pair(JIS, p, second)
+        return (n, x, 0)
+    }
+    if how == EUC_JP {
+        if a == 0x8E && c >= 0xA1 && c <= 0xDF { return (2, 0xFF61 - 0xA1 + c, 0) }
+        if a == 0x8F && c >= 0xA1 && c <= 0xFE {
+            if left < 3 { return (cut, BAD, 0) }
+            let third: u8 = b[i + 2]
+            let p: u32 = if third >= 0xA1 && third <= 0xFE { (c - 0xA1) * 94 + third.to_u32() - 0xA1 } else { BAD }
+            let (n, x): (u64, u32) = me.pair(JIS2, p, third)
+            return (n + 1, x, 0)
+        }
+        let p: u32 = if a >= 0xA1 && c >= 0xA1 && c <= 0xFE { (a - 0xA1) * 94 + c - 0xA1 } else { BAD }
+        let (n, x): (u64, u32) = me.pair(JIS, p, second)
+        return (n, x, 0)
+    }
+    if how == EUC_KR {
+        let p: u32 = if c >= 0x41 && c <= 0xFE { (a - 0x81) * 190 + c - 0x41 } else { BAD }
+        let (n, x): (u64, u32) = me.pair(KOREAN, p, second)
+        return (n, x, 0)
+    }
+    if how == BIG5 {
+        let p: u32 = if c >= 0x40 && c <= 0x7E || c >= 0xA1 && c <= 0xFE { (a - 0x81) * 157 + c - (if c < 0x7F { 0x40 } else { 0x62 }) } else { BAD }
+        // An E or an e with a hat, and a mark over that.
+        if p == 1133 || p == 1135 { return (2, 0xCA, if p == 1133 { 0x304 } else { 0x30C }) }
+        if p == 1164 || p == 1166 { return (2, 0xEA, if p == 1164 { 0x304 } else { 0x30C }) }
+        let (n, x): (u64, u32) = me.pair(BIG, p, second)
+        return (n, x, 0)
+    }
+    if c >= 0x30 && c <= 0x39 {
+        if left < 3 { return (cut, BAD, 0) }
+        let third: u32 = b[i + 2].to_u32()
+        if third < 0x81 || third > 0xFE { return (1, BAD, 0) }
+        if left < 4 { return (cut, BAD, 0) }
+        let fourth: u32 = b[i + 3].to_u32()
+        if fourth < 0x30 || fourth > 0x39 { return (1, BAD, 0) }
+        return (4, me.in_runs((a - 0x81) * 12600 + (c - 0x30) * 1260 + (third - 0x81) * 10 + fourth - 0x30), 0)
+    }
+    let p: u32 = if c >= 0x40 && c <= 0x7E || c >= 0x80 && c <= 0xFE { (a - 0x81) * 190 + c - (if c < 0x7F { 0x40 } else { 0x41 }) } else { BAD }
+    let (n, x): (u64, u32) = me.pair(CHINESE, p, second)
+    (n, x, 0)
+}
+
+/// The code point for four bytes of gb18030.
+priv fn Eastern.in_runs(mut me: Eastern, p: u32) -> u32 {
+    if p > 39419 && p < 189000 || p > 1237575 { return BAD }
+    if p == 7457 { return 0xE7C7 }
+    if p >= 189000 { return 0x10000 + p - 189000 }
+    me.need_runs()
+    let c: u32 = 0
+    for (from, to) in me.runs { if from > p { break }; c = to + p - from }
+    c
+}
+
+/// Puts the text of `b` behind `out`. How many bytes were used, which is less than all only when `more` are to come, and whether there were mistakes,
+/// for which U+FFFD stands. `mode` goes from one part of a stream to the next, and is 0 at the start.
+fn decode_eastern(mut t: Eastern, how: u8, b: [u8], more: bool, mut mode: u32, mut out: str) -> (u64, bool) {
+    let i: u64 = 0
+    let bad: bool = false
+    while i < b.len {
+        let (n, c, then): (u64, u32, u32) = t.next(how, b, i, more, mut mode)
+        if n == 0 { break }
+        i += n
+        if c == NONE { continue }
+        if c == BAD { bad = true }
+        out.push_char(std.text.Char(if c == BAD { 0xFFFD } else { c }))
+        if then != 0 { out.push_char(std.text.Char(then)) }
+    }
+    (i, bad)
+}
+
+// ── encoders ────────────────────────────────────────────────────────────────────────────────
+
+/// The first pointer of `c`, which is over 0, from `from` on, or with `last` the last; `BAD` when it is nowhere. In Shift_JIS the pointers from 8272 to 8835 are passed by.
+priv fn Eastern.find(mut me: Eastern, k: u64, c: u32, from: u64, last: bool, sjis: bool) -> u32 {
+    me.need(k)
+    let found: u32 = BAD
+    for p in from..me.tables[k].len() {
+        if me.tables[k][p] == c && !(sjis && p >= 8272 && p < 8836) { found = p.to_u32(); if !last { break } }
+    }
+    found
+}
+
+priv fn put_pair(mut out: Vec<u8>, a: u32, b: u32) { out.push(a.to_u8()); out.push(b.to_u8()) }
+/// The three bytes with which ISO-2022-JP goes to another set of letters.
+priv fn turn(mut out: Vec<u8>, a: u8, b: u8) { out.push(0x1B); out.push(a); out.push(b) }
+
+/// What the half-width katakana are in full width, from U+FF61 on.
+priv const WIDE_KANA: str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜"
+
+/// Adds the bytes of the letter `c` in the encoding `charset` to `out`. False when it has none there; only the way back to ASCII of ISO-2022-JP is added then.
+/// `mode` is that of ISO-2022-JP, 0 at the start.
+fn encode_letter(mut t: Eastern, charset: str, c: u32, mut mode: u32, mut out: Vec<u8>) -> bool {
+    let how: u8 = eastern_kind(charset)
+    if how == ISO_JP { return t.encode_jis(c, mut mode, mut out) }
+    if c < 128 { out.push(c.to_u8()); return true }
+    if how == 0 {
+        if charset == "x-user-defined" { if c >= 0xF780 && c <= 0xF7FF { out.push((c - 0xF700).to_u8()); return true }; return false }
+        let k: u32 = 128
+        for x in charset_letters(charset).chars() { if x + 0 == c && c != 0xFFFD { out.push(k.to_u8()); return true }; k += 1 }
+        return false
+    }
+    if how == SJIS || how == EUC_JP {
+        if how == SJIS && c == 0x80 { out.push(0x80); return true }
+        if c == 0xA5 || c == 0x203E { out.push(if c == 0xA5 { 0x5C } else { 0x7E }); return true }
+        if c >= 0xFF61 && c <= 0xFF9F { if how == EUC_JP { out.push(0x8E) }; out.push((c - 0xFF61 + 0xA1).to_u8()); return true }
+        let p: u32 = t.find(JIS, if c == 0x2212 { 0xFF0D } else { c }, 0, false, how == SJIS)
+        if p == BAD { return false }
+        if how == EUC_JP { put_pair(mut out, p / 94 + 0xA1, p % 94 + 0xA1) } else { let (a, b): (u32, u32) = (p / 188, p % 188); put_pair(mut out, a + (if a < 0x1F { 0x81 } else { 0xC1 }), b + (if b < 0x3F { 0x40 } else { 0x41 })) }
+        return true
+    }
+    if how == EUC_KR {
+        let p: u32 = t.find(KOREAN, c, 0, false, false)
+        if p == BAD { return false }
+        put_pair(mut out, p / 190 + 0x81, p % 190 + 0x41)
+        return true
+    }
+    if how == BIG5 {
+        let p: u32 = t.find(BIG, c, (0xA1 - 0x81) * 157, c is 0x2550 | 0x255E | 0x2561 | 0x256A | 0x5341 | 0x5345, false)
+        if p == BAD { return false }
+        let b: u32 = p % 157
+        put_pair(mut out, p / 157 + 0x81, b + (if b < 0x3F { 0x40 } else { 0x62 }))
+        return true
+    }
+    if c == 0xE5E5 { return false }
+    if how == GBK && c == 0x20AC { out.push(0x80); return true }
+    // Letters that had these bytes before 2022, and still do when written.
+    let old: u32 = match c {
+        0xE78D => 0xA6D9, 0xE78E => 0xA6DA, 0xE78F => 0xA6DB, 0xE790 => 0xA6DC, 0xE791 => 0xA6DD, 0xE792 => 0xA6DE, 0xE793 => 0xA6DF, 0xE794 => 0xA6EC, 0xE795 => 0xA6ED,
+        0xE796 => 0xA6F3, 0xE81E => 0xFE59, 0xE826 => 0xFE61, 0xE82B => 0xFE66, 0xE82C => 0xFE67, 0xE832 => 0xFE6D, 0xE843 => 0xFE7E, 0xE854 => 0xFE90, 0xE864 => 0xFEA0, _ => 0,
+    }
+    if old != 0 { put_pair(mut out, old >> 8, old & 255); return true }
+    let p: u32 = t.find(CHINESE, c, 0, false, false)
+    if p != BAD {
+        let b: u32 = p % 190
+        put_pair(mut out, p / 190 + 0x81, b + (if b < 0x3F { 0x40 } else { 0x41 }))
+        return true
+    }
+    if how == GBK { return false }
+    let at: u32 = if c == 0xE7C7 { 7457 } else if c >= 0x10000 { 189000 + c - 0x10000 } else {
+        t.need_runs()
+        let p: u32 = 0
+        for (from, to) in t.runs { if to > c { break }; p = from + c - to }
+        p
+    }
+    put_pair(mut out, at / 12600 + 0x81, at / 1260 % 10 + 0x30)
+    put_pair(mut out, at / 10 % 126 + 0x81, at % 10 + 0x30)
+    true
+}
+
+priv fn Eastern.encode_jis(mut me: Eastern, c: u32, mut mode: u32, mut out: Vec<u8>) -> bool {
+    let shift: bool = c is 0x0E | 0x0F | 0x1B
+    let roman: bool = c == 0xA5 || c == 0x203E
+    if mode == 1 && (roman || c < 128 && c != 0x5C && c != 0x7E) {
+        if shift { return false }
+        out.push(if c == 0xA5 { 0x5C } else if c == 0x203E { 0x7E } else { c.to_u8() })
+        return true
+    }
+    if c < 128 {
+        if mode != 0 { turn(mut out, '(', 'B'); mode = 0 }
+        if shift { return false }
+        out.push(c.to_u8())
+        return true
+    }
+    if roman { turn(mut out, '(', 'J'); mode = 1; out.push(if c == 0xA5 { 0x5C } else { 0x7E }); return true }
+    let x: u32 = if c == 0x2212 { 0xFF0D } else { c }
+    if c >= 0xFF61 && c <= 0xFF9F { let k: u32 = 0xFF61; for w in WIDE_KANA.chars() { if k == c { x = w + 0 }; k += 1 } }
+    let p: u32 = me.find(JIS, x, 0, false, false)
+    if p == BAD { if mode == 3 { turn(mut out, '(', 'B'); mode = 0 }; return false }
+    if mode != 3 { turn(mut out, '$', 'B'); mode = 3 }
+    put_pair(mut out, p / 94 + 0x21, p % 94 + 0x21)
+    true
+}

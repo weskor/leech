@@ -31,7 +31,7 @@ const bareOf = s => s.replace(/#.*$/s, '');
 function goTo(to, instead, o) {
   // Nothing sets off from a page that is about to go.
   if (isGone() || leavings) return;
-  if (o?.asker >= 0) o = { ref: n.tellFrame(o.asker, 'refersTo', to) };
+  if (o?.asker >= 0) o = { ref: n.tellFrame(o.asker, 'refersTo') };
   const from = n.address(), how = instead || (!isOuter() && me().blank) || (!o?.push && (to === from || (!isWhole() && !o?.sure && !o?.by && !isActing()))) ? 'replace' : 'push';
   // Another place on the same page needs no other page.
   if (/^javascript:/i.test(to)) { if (isOuter()) later(() => runAddress(to)); else travel(to, 'replace', '', null, o); return; }
@@ -230,10 +230,11 @@ let nextRead = null;
 function tellRead(x) {
   const from = nextRead;
   // It was told of up to here already, before it was known whether this one would run.
-  if (from && !n.here(from)) return;
+  const moved = from && !n.here(from);
   nextRead = null;
   if (!from || !watchers.some(w => w[IN].some(y => y.o.childList))) return;
-  const l = n.readUpTo(from, x);
+  // A script took it off the page, with what it stood in: then only the script itself is known to be new.
+  const l = n.readUpTo(moved ? x : from, x);
   for (const y of l) record(0, y.parentNode, [y], [], y.previousSibling, null, null, null);
   checkpoint();
   // Pages that ask before they let others run their scripts give those another type here.
@@ -288,32 +289,31 @@ function start(x, next, apart) {
     if (apart) later(go); else go();
     return;
   }
-  const spoken = src !== null && x.getAttribute('charset'), said = spoken && !/^utf-?8$/i.test(spoken) ? n.charsetOf(spoken) : '';
   // As many lines before it as on the page, so that mistakes are said to be where they are.
   if (src === null) { runText(x, document.URL, '\n'.repeat(Math.max(0, n.line(x) - 1)) + text); return next && next(); }
   const url = scriptUrl(x, src);
   holds++;
-  const done = (status, _, body, from) => whenRead(x, () => { holds--; if (status === 0 || status >= 400 || (x.hasAttribute('integrity') && !isUnaltered(x.getAttribute('integrity'), body))) return gone(); runText(x, url, said && typeof body !== 'string' && said !== 'utf-8' ? new TextDecoder(said).decode(body) : body, from !== undefined); fireBehind(x, 'load'); if (next) next(); });
-  if (!apart) return askFile('script', url, done);
+  const spoken = x.getAttribute('charset') ?? '', done = (status, headers, body, from) => whenRead(x, () => { holds--; if (status === 0 || status >= 400 || (x.hasAttribute('integrity') && !isUnaltered(x.getAttribute('integrity'), body))) return gone(); runText(x, url, n.scriptText(body, headers ?? '', spoken) ?? body, from !== undefined); fireBehind(x, 'load'); if (next) next(); });
+  if (!apart) return askFile('script', url, done, policyOf(x));
   const turn = !x.hasAttribute('async') && x[IN] === false ? { go: null } : null;
   if (turn) putThere.push(turn);
   let now = true;
-  askFile('script', url, (...a) => { const go = turn ? runPutThere : () => done(...a); if (turn) turn.go = () => done(...a); if (now) later(go); else go(); });
+  askFile('script', url, (...a) => { const go = turn ? runPutThere : () => done(...a); if (turn) turn.go = () => done(...a); if (now) later(go); else go(); }, policyOf(x));
   now = false;
 }
 // What the page is going to need is asked for as soon as it was read, all at once, and stays here until its turn.
 const early = new Map();
-function askEarly(kind, url) {
+function askEarly(kind, url, how) {
   if (!url || early.has(url) || !/^(https?|file):/.test(url) || (kind === 'module' && n.hasModule(url))) return;
   const e = { got: null, f: null };
   early.set(url, e);
-  ask(kind, url, 'GET', '', null, (...a) => { if (e.f) e.f(...a); else e.got = a; });
+  ask(kind, url, 'GET', '', null, (...a) => { if (e.f) e.f(...a); else e.got = a; }, undefined, how);
 }
-function askFile(kind, url, done) {
+function askFile(kind, url, done, how) {
   const e = early.get(url);
   if (e) { early.delete(url); if (e.got) done(...e.got); else e.f = done; return; }
   const near = atHand(url);
-  if (near) done(...near); else ask(kind, url, 'GET', '', null, done);
+  if (near) done(...near); else ask(kind, url, 'GET', '', null, done, undefined, how);
 }
 // Modules ask for each other: all are there before the first of them runs.
 const asked = new Map(), digests = new Map();
@@ -374,7 +374,9 @@ function watchFile(x) {
   if (tag === 'img') { const l = decoding.get(x); if (l) for (const f of [...l]) f(); if (n.isInert(x)) return; }
   if (tag === 'link' && x.hasAttribute('disabled')) return;
   if (tag === 'link' && !/(^|\s)(stylesheet|preload|modulepreload|icon)(\s|$)/i.test(x.getAttribute('rel') ?? '')) return;
-  const src = x.getAttribute(tag === 'img' ? 'src' : 'href');
+  // The `<image>` of a drawing says `load` and `error` too.
+  const src = x.getAttribute(tag === 'img' ? 'src' : 'href') ?? (tag === 'image' ? x.getAttribute('xlink:href') : null);
+  if (tag === 'image' && (!src || src[0] === '#')) return;
   if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
   if (!src && !(tag === 'img' && (x.getAttribute('srcset') || (x.parentNode?.localName === 'picture' && x.currentSrc)))) { if (tag === 'img' && src === '' && n.homeOf(x) === document) { x[WAIT] = undefined; later(() => { if (x.getAttribute('src') === '' && !x[WAIT]) { x[WAIT] = 'error'; fire(x, 'error'); } }); } return; }
   x[WAIT] = undefined;
@@ -410,9 +412,12 @@ function onceReached(x, go) {
 // Only the first one of a page counts. `S.stray`: whether there are documents that have another address than the page.
 let refreshing = null;
 const obeyed = new WeakSet();
+// `<meta name=referrer>`: by what policy the page tells who it is.
+function referrerCame(x) { if (lowered(x.getAttribute('name') ?? '') === 'referrer' && n.root(x, false) === document) n.setReferrerPolicy(x.getAttribute('content') ?? '', true); }
 function metaCame(x) {
   if (n.root(x, false) !== document) return;
   const how = lowered(x.getAttribute('http-equiv') ?? '');
+  referrerCame(x);
   if (how === 'content-language') { const m = /^[ \t\n\f\r]*([^ \t\n\f\r,]+)[^,]*$/.exec(x.getAttribute('content') ?? ''); if (m) n.speak(lowered(m[1])); }
   if (how === 'content-security-policy' && !obeyed.has(x) && x.parentNode === document.head) { const s = x.getAttribute('content') ?? ''; if (s.trim()) { obeyed.add(x); const go = () => inTrust().enforce(s, asRead); go.atOnce = true; onceReached(x, go); } }
   if (how !== 'refresh' || refreshing || n.isBarred('allow-scripts')) return;
@@ -446,7 +451,7 @@ function readFar(x, go) {
   if (!y || !y.isConnected || !(y.compareDocumentPosition(x) & 4)) return go();
   coming.add(x); behindOf.set(x, y); whenRead(x, () => { coming.delete(x); readFar(x, go); atEnd(); });
 }
-function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if ((x.localName === 'iframe' || x.localName === 'link') && !n.here(x)) { files.delete(x); continue; } const s = own ? waitsIn(sheetOf(x)) ? 0 : lacksImport(sheetOf(x)) ? 2 : 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; if (x.localName === 'iframe' && S.tree) { const w = tree().of(n.frameOf(x)); if (w) w.loads = false; } x[WAIT] = s === 1 ? 'load' : 'error'; readFar(x, () => { coming.delete(x); fire(x, x[WAIT]); }); } if (unstyled) unstyled(); atEnd(); }
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if ((x.localName === 'iframe' || x.localName === 'link') && !n.here(x)) { files.delete(x); continue; } const s = own ? waitsIn(sheetOf(x)) ? 0 : lacksImport(sheetOf(x)) ? 2 : 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && x.localName !== 'image' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; if (x.localName === 'iframe' && S.tree) { const w = tree().of(n.frameOf(x)); if (w) w.loads = false; } x[WAIT] = s === 1 ? 'load' : 'error'; readFar(x, () => { coming.delete(x); fire(x, x[WAIT]); }); } if (unstyled) unstyled(); atEnd(); }
 // A script waits for the sheets that stand before it, and one that runs at the end for all of them.
 let unstyled = null;
 function whenStyled(x, go) {
@@ -465,6 +470,7 @@ function setState(s) { state = s; stamp(s === 'complete' ? 'domComplete' : 'domI
 // What is still to come of the page does so no more, and nobody hears that it is there.
 function stopAll() {
   nav?.stop();
+  xhrs?.stopSent();
   if (!loaded && state !== 'loading' && opened === null) { loaded = full = true; coming.clear(); files.clear(); later(() => { if (!isGone()) setState('complete'); }); }
   if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameStops');
 }
@@ -508,8 +514,10 @@ function begin(still) {
   if (!isOuter() && S.tree) me();
   // Of a page in a frame some of that was told before anyone could hear it.
   writtenIn = n.charset();
-  const parts = new Set([...cameEarly, ...n.takeCame(document), ...n.thisFrame() === 0 ? [] : n.find(document, 'img, link, meta[http-equiv], style, video, audio, details[open]')]);
+  const parts = new Set([...cameEarly, ...n.takeCame(document), ...n.thisFrame() === 0 ? [] : n.find(document, 'img, image, link, meta[http-equiv], meta[name=referrer i], style, video, audio, details[open]')]);
   cameEarly = null;
+  // Before anything is asked for.
+  for (const x of parts) if (x.localName === 'meta') referrerCame(x);
   if (n.address().includes(':~:')) n.setAddress(withoutWords(n.address()));
   if (!still) for (const x of n.tagged(document, 'iframe')) unread.add(x);
   seeShades(document, true);
@@ -526,11 +534,11 @@ function begin(still) {
   for (const x of list) { const k = kindOf(x), far = scriptAt(x) !== null; if (x.namespaceURI !== SPACES[0] && k !== 'module') { first.push(x); continue; } if (k === 'module' ? x.hasAttribute('async') : k === 'classic' && far && x.hasAttribute('async')) { if (first.length) behindOf.set(x, first[first.length - 1]); quick.push(x); } else if (k === 'module' || (k === 'classic' && far && x.hasAttribute('defer'))) after.push(x); else first.push(x); }
   after.forEach(keep); quick.forEach(keep);
   for (const x of first) holdsUp.add(x);
-  for (const x of parts) if (x.localName === 'iframe') { if (!unread.has(x)) frameCame(x); } else if (x.localName === 'img') onceReached(x, () => watchFile(x)); else if (x.localName === 'details') detailsCame(x); else if (x.localName === 'meta') metaCame(x); else if (x.localName === 'style') styleCame(x); else if (x.localName === 'link') watchFile(x); else if (x instanceof HTMLMediaElement || x.localName === 'track') filmCame(x);
+  for (const x of parts) if (x.localName === 'iframe') { if (!unread.has(x)) frameCame(x); } else if (x.localName === 'img' || (x.localName === 'image' && x instanceof SVGElement)) onceReached(x, () => watchFile(x)); else if (x.localName === 'details') detailsCame(x); else if (x.localName === 'meta') metaCame(x); else if (x.localName === 'style') styleCame(x); else if (x.localName === 'link') watchFile(x); else if (x instanceof HTMLMediaElement || x.localName === 'track') filmCame(x);
   // Where a module leads can only be said once the page has told its map.
   const ways = () => { for (const x of after) if (kindOf(x) === 'module' && x.hasAttribute('src')) { const url = scriptUrl(x, x.getAttribute('src')), s = x.getAttribute('integrity'); if (url && s) digests.set(url, s); if (url) loadModule(url); } }, mapped = first.some(x => kindOf(x) === 'importmap');
   if (!n.isBarred('allow-scripts')) {
-    for (const x of n.find(document, 'script[src], link[rel~=modulepreload i][href], link[rel~=preload i][as=script i][href]')) { const link = x.localName === 'link', k = link ? /\bmodulepreload\b/i.test(x.getAttribute('rel')) ? 'module' : 'classic' : n.ran(x) || x.hasAttribute('nomodule') ? null : kindOf(x); if (k === 'module' || k === 'classic') askEarly(k === 'module' ? k : 'script', link ? address(x.getAttribute('href')) : scriptUrl(x, x.getAttribute('src'))); }
+    for (const x of n.find(document, 'script[src], link[rel~=modulepreload i][href], link[rel~=preload i][as=script i][href]')) { const link = x.localName === 'link', k = link ? /\bmodulepreload\b/i.test(x.getAttribute('rel')) ? 'module' : 'classic' : n.ran(x) || x.hasAttribute('nomodule') ? null : kindOf(x); if (k === 'module' || k === 'classic') askEarly(k === 'module' ? k : 'script', link ? address(x.getAttribute('href')) : scriptUrl(x, x.getAttribute('src')), policyOf(x)); }
     if (!mapped) ways();
   }
   if (!hired) for (const k of ['window', 'document', 'location', 'top']) define(G, k, { ...Object.getOwnPropertyDescriptor(G, k), configurable: false });
@@ -598,8 +606,8 @@ for (const [C, of] of [[Image, 'Image'], [Option, 'Option'], [Audio, 'Audio']]) 
 for (const C of [DOMException, CharacterData, Text, Comment, DocumentType, DocumentFragment, ShadowRoot, Document, HTMLDocument, Element, HTMLElement, Node]) tagged(C);
 for (const [name, C] of Object.entries(classes)) if (!Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(listed(C), name);
 // In an `onclick` a function of the page called `remove` is not the method.
-for (const C of [Element, Document, DocumentFragment, CharacterData, DocumentType]) { const o = make(null); for (const k of ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']) if (k === 'slot' ? C === Element : k in C.prototype) o[k] = true; define(C.prototype, Symbol.unscopables, { value: o, configurable: true }); }
 n.install(classes);
+for (const C of [Element, Document, DocumentFragment, CharacterData, DocumentType]) { const o = make(null); for (const k of ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']) if (k === 'slot' ? C === Element : k in C.prototype) o[k] = true; define(C.prototype, Symbol.unscopables, { value: o, configurable: true }); }
 const keepOwn = (...all) => { for (const C of [Node, Element, Document, DocumentFragment, Range, HTMLCanvasElement]) for (const [name, key] of all) if (Object.hasOwn(C.prototype, name)) define(C.prototype, key, { value: C.prototype[name] }); };
 OWN_NAMES(keepOwn);
 let document = n.documentNode();

@@ -87,10 +87,10 @@ let follows = [];
 const lookOn = () => n.watch(watchers.length + (follows.length ? 1 : 0) + (shaded ? 1 : 0) + (faces.length ? 1 : 0), follows.length > 0);
 function goAlong(x) { follows.push(new WeakRef(x)); if (follows.length === 1) lookOn(); }
 function eachFollower(f) { let gone = false; for (const r of follows) { const x = r.deref(); if (x) f(x); else gone = true; } if (gone) { follows = follows.filter(r => r.deref()); if (!follows.length) lookOn(); } }
-let dataPlan = null;
+S.plan ??= null;
 function followChange(kind, at, added, gone, prev, next, old, place) {
   if (!follows.length || kind === 1) return;
-  if (kind === 2) { const [from, count, len] = dataPlan ?? [0, old.length, at.length]; eachFollower(r => { if (r instanceof Range) r[STOP](at, from, count, len); }); return; }
+  if (kind === 2) { const [from, count, len] = S.plan ?? [0, old.length, at.length]; eachFollower(r => { if (r instanceof Range) r[STOP](at, from, count, len); }); return; }
   eachFollower(r => { for (const x of gone) r[HEARS](at, x, place, prev, next); if (added.length && r instanceof Range) r[NOW](at, place, added.length); });
 }
 function replaceIn(x, at, count, s) {
@@ -98,8 +98,8 @@ function replaceIn(x, at, count, s) {
   const d = x.data;
   if (at > d.length) bad('past the end of the text', 'IndexSizeError');
   count = Math.min(count, d.length - at);
-  dataPlan = [at, count, s.length];
-  try { n.setData(x, d.slice(0, at) + s + d.slice(at + count)); } finally { dataPlan = null; }
+  S.plan = [at, count, s.length];
+  try { n.setData(x, d.slice(0, at) + s + d.slice(at + count)); } finally { S.plan = null; }
 }
 CharacterData.prototype.replaceData = function replaceData(offset, count, data) { if (arguments.length < 3) refuse('`replaceData` takes three things'); replaceIn(this, offset, count, String(data)); };
 Text.prototype.splitText = function splitText(at) {
@@ -123,9 +123,18 @@ Node.prototype.normalize = function normalize() {
     for (let y = x.nextSibling; y && y.nodeType === 3; y = y.nextSibling) list.push(y);
     if (!list.length) continue;
     let len = x.length;
-    if (list.some(y => y.length)) replaceIn(x, len, 0, list.map(y => y.data).join(''));
-    if (follows.length) for (const y of list) { const up = y.parentNode, k = placeOf(y); eachFollower(r => { if (r instanceof Range) { const o = r[OF]; if (o.a === y) { o.a = x; o.i += len; } else if (o.a === up && o.i === k) { o.a = x; o.i = len; } if (o.b === y) { o.b = x; o.j += len; } else if (o.b === up && o.j === k) { o.b = x; o.j = len; } } }); len += y.length; }
-    for (const y of list) y.remove();
+    // Who watches hears of the texts one at a time: what is added to the first, and that the other one goes.
+    const each = watchers.length > 0;
+    if (!each && list.some(y => y.length)) replaceIn(x, len, 0, list.map(y => y.data).join(''));
+    for (const y of list) {
+      // An empty one goes as any other node does, so who stood in it stands where it was.
+      if (!y.length) { y.remove(); continue; }
+      if (each) replaceIn(x, len, 0, y.data);
+      if (follows.length) { const up = y.parentNode, k = placeOf(y); eachFollower(r => { if (r instanceof Range) { const o = r[OF]; if (o.a === y) { o.a = x; o.i += len; } else if (o.a === up && o.i === k) { o.a = x; o.i = len; } if (o.b === y) { o.b = x; o.j += len; } else if (o.b === up && o.j === k) { o.b = x; o.j = len; } } }); }
+      len += y.length;
+      if (each || follows.length) y.remove();
+    }
+    if (!each && !follows.length) for (const y of list) if (y.parentNode) y.remove();
   }
 };
 
@@ -142,7 +151,7 @@ function compare(a, i, b, j) {
   if (o & 8) { let k = a; while (k.parentNode !== b) k = k.parentNode; return placeOf(k) < j ? -1 : 1; }
   return o & 4 ? -1 : 1;
 }
-const rootOf = x => n.root(x, false);
+const rootOf = x => x.nodeType === 2 ? x : n.root(x, false);
 const inWhole = (x, r) => { const up = x.parentNode; if (!up) return false; const k = placeOf(x); return compare(up, k, r.a, r.i) >= 0 && compare(up, k + 1, r.b, r.j) <= 0; };
 class AbstractRange {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = { a: document, i: 0, b: document, j: 0 }; }

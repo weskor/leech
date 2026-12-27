@@ -27,8 +27,9 @@ function letGo(h) { h.dead = true; h.list = []; dismiss(h); }
 function dismiss(h) { if (h.w >= 0) { n.tellFrame(h.w, 'over'); n.closeWorker(h.w); } h.w = -1; }
 function fetchFor(h, key, kind = 'script', url = key, method = 'GET', sent = '', data = null) {
   h.open++;
-  const done = (status, headers, body, at) => { h.open--; if (h.dead) return; h.got.set(key, { status, headers, type: headerIn(headers, 'content-type'), body, url: at, read: kind !== 'script' }); if (!h.open) startWorker(h); }, near = atHand(url);
-  if (near) later(() => done(...near)); else ask(kind, url, method, sent, data, done);
+  const done = (status, headers, body, at, words) => { h.open--; if (h.dead) return; h.got.set(key, { status, words, headers, type: headerIn(headers, 'content-type'), body, url: at, read: kind !== 'script' }); if (!h.open) startWorker(h); }, near = atHand(url);
+  // What the worker asks for itself says that it is the one asking.
+  if (near) later(() => done(...near)); else ask(kind, url, method, sent, data, done, undefined, key === h.to ? undefined : { referrer: h.to });
 }
 const isGood = x => x.status !== 0 && x.status < 400;
 const isCode = (url, x) => /^https?:/.test(url) ? JS.test(x.type.split(';')[0].trim().toLowerCase()) : !/^(audio|image|video)\/|^text\/csv/i.test(x.type);
@@ -94,6 +95,9 @@ function shareWorker(to, kind, name, origin, port, broken) {
 let hired = null, held = null, leaving = false;
 function workFor(h) {
   hired = h; held = [];
+  // What the server of its script said of who it tells.
+  const said = [...(h.got.get(h.to).headers ?? '').matchAll(/^referrer-policy:(.*)$/gim)].map(m => m[1]).join(',');
+  if (said) n.setReferrerPolicy(said, false);
   workerMaker()(h);
   later(() => {
     const src = scriptOf(h.got.get(h.to));

@@ -428,10 +428,10 @@ function sendForm(form, by, user) {
   if (form[LISTS]?.busy) return;
   const data = new FormData(form, by && by.nodeType ? by : null, FORM_SENDS), to = URL.parse(address(own('action', '') || n.address()));
   if (!to) return;
-  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), ref = rel.includes('noreferrer') ? '' : undefined, alone = rel.includes('noopener') || ref === '' || (/^_blank$/i.test(name ?? '') && !rel.includes('opener'));
+  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), ref = rel.includes('noreferrer') ? ['', 'no-referrer'] : undefined, alone = rel.includes('noopener') || !!ref || (/^_blank$/i.test(name ?? '') && !rel.includes('opener'));
   const send = (at, how, body, kind) => { const o = { post: how === 'post', by: from, user, ref, data: how === 'post' ? data : undefined }; if (w === n.thisFrame()) travel(at, how, body, kind, { ...o, instead: plan.instead }); else if (w >= 0) sendWindow(w, at, false, how, body, kind ?? null, o); else openAt(at, name ?? '', { alone, user, ref, how, body, kind }); };
   // It is sent as the page is written, unless the form says otherwise.
-  const set = formCharset(form), written = list => set === '' ? new URLSearchParams(list).toString() : list.map(l => l.map(v => v.split(/([^\x00-\x7f]+)/).map((s, i) => i % 2 ? n.queryIn(s, set) : new URLSearchParams([['', s]]).toString().slice(1)).join('')).join('=')).join('&');
+  const set = formCharset(form), written = list => set === '' ? new URLSearchParams(list).toString() : list.map(l => l.map(v => n.formIn(v, set)).join('=')).join('&');
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
   const from = by && by.nodeType ? by : form, o = { by: from, user, how: to.href === n.address() || (!isWhole() && !isActing()) ? 'replace' : 'push' };
   // Sent twice before the page hears of it, it goes once; a script may send it to several frames. What a button does comes in the place of all of that.
@@ -442,7 +442,7 @@ function sendForm(form, by, user) {
   const [body, type] = kind === 'multipart/form-data' ? bodyOf(data) : kind === 'text/plain' ? [pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind] : [written(pairs), 'application/x-www-form-urlencoded'];
   plan({ ...o, url: to.href, data, go: () => send(to.href, 'post', body, type) });
 }
-const formCharset = form => { for (const w of (form.getAttribute('accept-charset') ?? '').split(/[\s,]+/)) { const k = w && n.charsetOf(w); if (k && (k === 'utf-8' || n.lettersOf(k))) return k === 'utf-8' ? '' : k; } return writtenIn.startsWith('utf-16') ? '' : writtenIn; };
+const formCharset = form => { for (const w of (form.getAttribute('accept-charset') ?? '').split(/[\s,]+/)) { const k = w && n.charsetOf(w); if (k) return k === 'utf-8' || k.startsWith('utf-16') ? '' : k; } return writtenIn.startsWith('utf-16') ? '' : writtenIn; };
 const FORM_SENDS = Symbol();
 class FormData {
   constructor(form, by) {

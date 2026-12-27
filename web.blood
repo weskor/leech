@@ -3,7 +3,9 @@
 namespace fleam
 
 /// What came back: `status` 0 when nothing did, and then `why`.
-priv struct Reply { status: u32 = 0, heads: str = "", data: Vec<u8> = [], url: str = "", ip: str = "", why: str = "",
+priv struct Reply { status: u32 = 0,
+    /// What the server called the status, and what was said of who asked at the last step.
+    words: str = "", referrer: str = "", heads: str = "", data: Vec<u8> = [], url: str = "", ip: str = "", why: str = "",
     /// How long it took, in milliseconds, with all the steps on the way.
     took: f64 = 0.0 }
 
@@ -46,6 +48,19 @@ priv fn last_heads(all: str) -> str {
         if one.contains(":") { out.push(one) }
     }
     std.text.join(out, "\n")
+}
+
+/// What the server called the status of the last answer; a server of HTTP/2 does not say.
+priv fn last_words(all: str) -> str {
+    let out: str = ""
+    for line in all.split("\n") {
+        let one: str = line.trim().clone()
+        if !one.starts_with("HTTP/") { continue }
+        let first: u64 = std.bytes.find_byte(one, 0, one.len(), ' ')
+        let second: u64 = if first < one.len() { std.bytes.find_byte(one, first + 1, one.len(), ' ') } else { one.len() }
+        out = if second < one.len() { one[second + 1..].trim().clone() } else { "" }
+    }
+    out
 }
 
 fn header_in(heads: str, name: str) -> str {
@@ -201,7 +216,7 @@ priv fn curl_round(list: Vec<Request>, room: str) -> Vec<Reply> needs { std.sys.
     for k in 0..out.len() {
         if out[k].status == 0 { continue }
         let heads: Option<Vec<u8>> = try std.sys.Fs.read("$room/$k.head")
-        if move heads is .Some(b) { out[k].heads = last_heads(lossy(b)) }
+        if move heads is .Some(b) { let all: str = lossy(b); out[k].words = last_words(all); out[k].heads = last_heads(all) }
         let body: Option<Vec<u8>> = try std.sys.Fs.read("$room/$k.body")
         if move body is .Some(b) { out[k].data = move b }
     }
@@ -219,6 +234,8 @@ priv struct Going {
     crossed: bool = false,
     done: bool = false,
     took: f64 = 0.0,
+    /// Who asks and by what policy that is told (`Errand.referrer`), and how a `fetch` goes (`Errand.mode` and `redirect`).
+    referrer: str = "", policy: str = "", mode: str = "", redirect: str = "",
 }
 
 /// Do the cookies of that site go along? Only when a page asks its own site, or when someone goes there; not with a form of another site.
@@ -237,6 +254,9 @@ priv fn sent_on(mut g: Going, status: u32, heads: str, fragment: bool) -> bool {
         g.body = []
         g.heads = [(name.clone(), value.clone()) for (name, value) in g.heads if !name.starts_with("content-")]
     }
+    // An answer that leads on can say by what policy the next one is told who asks.
+    let said: str = referrer_policy(header_in(heads, "referrer-policy"), false)
+    if said != "" { g.policy = said }
     let (was, now): (str, str) = (g.url.origin(), u.origin())
     if was != now {
         g.heads = [(name.clone(), value.clone()) for (name, value) in g.heads if name != "authorization"]
@@ -254,7 +274,7 @@ priv fn fetch_errands(list: Vec<Errand>, room: str, local: Vec<str>, mut lost: V
     let ways: Vec<Going> = []
     for k in 0..list.len() {
         let x: view Errand = list[k]
-        let g: Going = Going { method: if x.method is "post" { "POST" } else if x.kind == "go" { "GET" } else { x.method.clone() }, body: x.body.clone(), heads: heads_out(x), from: x.from.clone(), home: is_from_close(x.from) || (x.kind == "go" && x.from == "") }
+        let g: Going = Going { method: if x.method is "post" { "POST" } else if x.kind == "go" { "GET" } else { x.method.clone() }, body: x.body.clone(), heads: heads_out(x), from: x.from.clone(), referrer: x.referrer.clone(), policy: x.policy.clone(), mode: x.mode.clone(), redirect: x.redirect.clone(), home: is_from_close(x.from) || (x.kind == "go" && x.from == "") }
         let to: Option<Url> = read_url(x.url, .None)
         if move to is .Some(u) { g.url = u } else { out[k].why = "that is no address"; g.done = true }
         ways.push(g)
@@ -265,14 +285,30 @@ priv fn fetch_errands(list: Vec<Errand>, room: str, local: Vec<str>, mut lost: V
         let of: Vec<u64> = []
         for k in 0..list.len() {
             if ways[k].done { continue }
+            // What is told of who asks goes on from step to step, so that one that was cut short does not grow again.
+            let said: str = referrer_of(ways[k].referrer, ways[k].policy, ways[k].url)
+            ways[k].referrer = said
             let g: view Going = ways[k]
             let why: str = if g.url.scheme == "file" { "pages do not get to read files" } else if !(g.url.scheme is "http" | "https") { "only http and https are fetched" } else if is_close(g.url.host) && !g.home && !is_local(local, g.url) { "a page from elsewhere gets nothing from this machine or its network" } else { "" }
             if why != "" { out[k].why = why; ways[k].done = true; continue }
-            if list[k].kind != "fetch" || (g.url.origin() == g.from && !g.crossed) { continue }
+            if list[k].kind != "fetch" { continue }
+            // Another site is not read with `no-cors`, so it is not asked beforehand; only what needs no asking goes to it.
+            if g.mode == "no-cors" {
+                let other: bool = g.crossed || g.url.origin() != g.from
+                let why: str = if !(g.method is "GET" | "HEAD" | "POST") { "`no-cors` does not go with ${g.method}" } else if other && g.redirect is "error" | "manual" { "`no-cors` to another site goes wherever it is sent" } else { "" }
+                let plain: Vec<(str, str)> = [(name.clone(), value.clone()) for (name, value) in g.heads if !other || must_ask("GET", [(name.clone(), value.clone())]) is .None]
+                if why != "" { out[k].why = why; ways[k].done = true; continue }
+                ways[k].crossed = other
+                ways[k].heads = move plain
+                continue
+            }
+            if g.url.origin() == g.from && !g.crossed { continue }
+            if g.mode == "same-origin" { out[k].why = "it is of another site, and only its own was to be asked"; ways[k].done = true; continue }
             let asked: Option<Vec<str>> = must_ask(g.method, g.heads)
             if move asked is .Some(names) {
                 let heads: Vec<(str, str)> = [("origin", g.from.clone()), ("access-control-request-method", g.method.clone())]
                 if names.len() > 0 { heads.push(("access-control-request-headers", std.text.join(names, ","))) }
+                if ways[k].referrer != "" { heads.push(("Referer", ways[k].referrer.clone())) }
                 questions.push(Request { url: g.url.text(), method: "OPTIONS", heads, here: is_local(local, g.url) })
                 of.push(k)
             }
@@ -291,7 +327,10 @@ priv fn fetch_errands(list: Vec<Errand>, room: str, local: Vec<str>, mut lost: V
             if ways[k].done { continue }
             let g: view Going = ways[k]
             let heads: Vec<(str, str)> = g.heads.clone()
-            if g.from != "" && (g.crossed || !(g.method is "GET" | "HEAD")) { heads.push(("origin", g.from.clone())) }
+            if g.from != "" && ((g.crossed && g.mode != "no-cors") || !(g.method is "GET" | "HEAD")) { heads.push(("Origin", g.from.clone())) }
+            if g.referrer != "" { heads.push(("Referer", g.referrer.clone())) }
+            // What `navigator.languages` says, unless the page says otherwise.
+            if !heads.any(|h| h.0 == "accept-language") { heads.push(("Accept-Language", "en-US,en;q=0.9")) }
             asks.push(Request { url: g.url.text(), method: g.method.clone(), heads, body: g.body.clone(), cookies: takes_cookies(list[k].kind, g.method, g.url.origin(), g.from), here: is_local(local, g.url) })
             of.push(k)
         }
@@ -302,14 +341,26 @@ priv fn fetch_errands(list: Vec<Errand>, room: str, local: Vec<str>, mut lost: V
             ways[k].took += came[i].took
             // A name can lead home as well. By then it was asked, but nobody gets to see the answer.
             if came[i].status != 0 && came[i].ip != "" && is_close(came[i].ip) && !ways[k].home && !(came[i].ip == "127.0.0.1" && is_local(local, ways[k].url)) { out[k].why = "a page from elsewhere gets nothing from this machine or its network"; ways[k].done = true; continue }
-            if came[i].status != 0 && ways[k].crossed && !is_let(came[i].heads, ways[k].from) { out[k].why = "that site does not allow it for ${list[k].from}"; ways[k].done = true; continue }
-            if sent_on(mut ways[k], came[i].status, came[i].heads, list[k].kind == "go") { out[k].why = "it was sent on more than twenty times"; continue }
+            let hidden: bool = ways[k].crossed && ways[k].mode == "no-cors"
+            if came[i].status != 0 && ways[k].crossed && !hidden && !is_let(came[i].heads, ways[k].from) { out[k].why = "that site does not allow it for ${list[k].from}"; ways[k].done = true; continue }
+            let told: str = ways[k].referrer.clone()
+            // A site can say that only its own pages may have an answer, also one they cannot read.
+            if hidden {
+                let kept: str = header_in(came[i].heads, "cross-origin-resource-policy")
+                if kept == "same-origin" || (kept == "same-site" && !(read_url(ways[k].from, .None) is .Some(u) && u.host == ways[k].url.host)) { out[k].why = "that site keeps it for its own pages"; ways[k].done = true; continue }
+            }
+            // A `fetch` that is not to be led on: the next address is never asked.
+            let stays: bool = came[i].status is 301 | 302 | 303 | 307 | 308 && ways[k].redirect is "error" | "manual"
+            if stays && ways[k].redirect == "error" { out[k].why = "it was sent on, which was not wanted"; ways[k].done = true; continue }
+            if !stays && sent_on(mut ways[k], came[i].status, came[i].heads, list[k].kind == "go") { out[k].why = "it was sent on more than twenty times"; continue }
             ways[k].done = true
             out[k] = std.mem.replace(mut came[i], Reply {})
             let end: Url = ways[k].url.clone()
             if list[k].kind != "go" { end.hash = "" }
             out[k].url = end.text()
-            if ways[k].crossed { out[k].heads = shown_heads(out[k].heads) }
+            out[k].referrer = told
+            // Nothing of these gets to the page: it only hears that something came.
+            if hidden || stays { out[k].heads = ""; out[k].data = []; out[k].words = "" } else if ways[k].crossed { out[k].heads = shown_heads(out[k].heads) }
         }
     }
     for k in 0..out.len() { out[k].took = ways[k].took }

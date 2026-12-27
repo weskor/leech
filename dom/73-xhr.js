@@ -3,7 +3,7 @@
 let xhrs = null;
 const inXhr = () => xhrs ??= makeXhr();
 lazily(inXhr, 'XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest');
-// later: unasked n G refuse bad listed tagged handlers steady make OF IN WAIT ask waiting atHand atOnce bodyOf mimeOf usv plainAddress address inFetch blobOf fire kinds later hired EventTarget Document DOMParser XMLSerializer DOMException TextDecoder setTimeout clearTimeout
+// later: unasked n G refuse bad listed tagged handlers steady make OF IN WAIT ask waiting HEARS atHand atOnce bodyOf mimeOf usv plainAddress address inFetch blobOf fire kinds later hired EventTarget Document DOMParser XMLSerializer DOMException TextDecoder setTimeout clearTimeout
 function makeXhr() {
   const { headed, unheaded, isHeld, TOKEN } = inFetch();
   class XMLHttpRequestEventTarget extends EventTarget { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); } }
@@ -15,13 +15,17 @@ function makeXhr() {
   const own = x => { const s = x?.[OF]; if (!s || !(x instanceof XMLHttpRequest)) refuse('Illegal invocation'); return s; };
   const empty = s => { s.status = 0; s.statusText = ''; s.responseURL = ''; s.headers = null; s.got = null; s.text = null; s.made = undefined; };
   const sends = s => s.q !== null && s.q.sent;
-  function quit(s) { const q = s.q; if (!q) return; if (waiting.delete(q.id)) n.unask(q.id); clearTimeout(q.timer); s.q = null; }
+  // Those that are on their way, for `window.stop()`. Scripts hear of it in their own time.
+  const running = new Set();
+  function stopSent() { for (const x of running) { const s = x[OF], q = s.q; later(() => { if (s.q === q) fail(x, 'abort'); }); } }
+  function quit(s) { const q = s.q; if (!q) return; running.delete(q.of); if (waiting.delete(q.id)) n.unask(q.id); clearTimeout(q.timer); s.q = null; }
   // It came to nothing: by a mistake, by the clock or because it was called off.
   function fail(x, type) {
-    const s = x[OF], up = s.q.body !== null && !s.q.up; quit(s); empty(s);
+    const s = x[OF], up = s.q.hears && !s.q.up; quit(s); empty(s);
     s.readyState = 4; const turn = s.turn; fire(x, 'readystatechange'); if (s.turn !== turn) return;
     if (up) { tell(s.upload, type); tell(s.upload, 'loadend'); }
-    tell(x, type); if (s.turn === turn) tell(x, 'loadend');
+    // All of them come, also when one that heard of it has opened the next.
+    tell(x, type); tell(x, 'loadend');
   }
   function arm(x) { const s = x[OF], q = s.q; if (!sends(s)) return; clearTimeout(q.timer); if (s.timeout > 0) q.timer = setTimeout(() => { if (s.q === q) fail(x, 'timeout'); }, Math.max(0, q.at + s.timeout - n.clock())); }
   const type = s => mimeOf(s.over ?? s.headers?.get('content-type')) ?? { kind: 'text/xml', with_: new Map(), text: 'text/xml', none: true };
@@ -68,17 +72,21 @@ function makeXhr() {
         else if (text) { const m = mimeOf(said); if (m?.with_.has('charset') && m.with_.get('charset').toLowerCase() !== 'utf-8') { m.with_.set('charset', 'UTF-8'); q.headers.set('content-type', m.kind + [...m.with_].map(([k, v]) => `;${k}=${v}`).join('')); } }
       }
       q.sent = true; q.at = n.clock();
-      const done = (status, headers, data, at) => {
+      // What goes up is told only to those who listened when it set off.
+      q.hears = q.body !== null && Object.values(s.upload[HEARS] ?? {}).some(l => l.length > 0);
+      const done = (status, headers, data, at, words) => {
         if (s.q !== q) return;
         if (status === 0) return q.now ? undefined : fail(this, 'error');
         const on = () => s.q === q;
-        if (q.body !== null) { q.up = true; const k = q.body.length; for (const w of ['progress', 'load', 'loadend']) if (!q.now) tell(s.upload, w, k); if (!on()) return; }
-        s.status = status; s.responseURL = (at || q.url).split('#')[0]; s.headers = unheaded(headers); s.got = q.method === 'HEAD' ? new Uint8Array(0) : data;
-        if (q.now) { s.q = null; step(this, 4); tell(this, 'load', data.length); tell(this, 'loadend', data.length); return; }
+        if (q.hears) { q.up = true; const k = q.body.length; for (const w of ['progress', 'load', 'loadend']) if (!q.now) tell(s.upload, w, k); if (!on()) return; }
+        s.status = status; s.statusText = words ?? ''; s.responseURL = (at || q.url).split('#')[0]; s.headers = unheaded(headers); s.got = q.method === 'HEAD' ? new Uint8Array(0) : data;
+        // How long the server said it is, which need not be how much came of it.
+        const total = Number(s.headers.get('content-length') ?? 0) || 0;
+        if (q.now) { s.q = null; step(this, 4); tell(this, 'load', data.length, total); tell(this, 'loadend', data.length, total); return; }
         step(this, 2); if (!on()) return;
-        if (s.got.length) { step(this, 3); if (!on()) return; } tell(this, 'progress', data.length); if (!on()) return;
-        clearTimeout(q.timer); s.q = null; const turn = s.turn;
-        step(this, 4); if (s.turn !== turn) return; tell(this, 'load', data.length); if (s.turn === turn) tell(this, 'loadend', data.length);
+        if (s.got.length) { step(this, 3); if (!on()) return; } tell(this, 'progress', data.length, total); if (!on()) return;
+        clearTimeout(q.timer); running.delete(q.of); s.q = null; const turn = s.turn;
+        step(this, 4); if (s.turn !== turn) return; tell(this, 'load', data.length, total); if (s.turn === turn) tell(this, 'loadend', data.length, total);
       };
       const near = atHand(q.url);
       if (near && q.url.startsWith('blob:') && q.method !== 'GET') near[0] = 0;
@@ -90,16 +98,17 @@ function makeXhr() {
           if (had) q.now = true; else if (had === null) n.missing(`${waits}: it goes on without waiting`); else { s.q = null; empty(s); s.readyState = 4; return; }
         }
       }
-      if (q.now) { const x = had ? { status: had[0], headers: had[1], body: had[2], url: had[3] } : near ? { status: near[0], headers: near[1], body: near[2], url: q.url } : atOnce(q.url, q.method, headed(q.headers), q.body); if (!x || x.status === 0) { s.q = null; empty(s); s.readyState = 4; bad(`\`${q.url}\` did not come`, 'NetworkError'); } done(x.status, x.headers, x.body, x.url); return; }
-      tell(this, 'loadstart'); if (s.q === q && q.body !== null) tell(s.upload, 'loadstart', 0, q.body.length);
+      if (q.now) { const x = had ? { status: had[0], headers: had[1], body: had[2], url: had[3], words: had[4] } : near ? { status: near[0], headers: near[1], body: near[2], url: q.url, words: near[0] === 200 ? 'OK' : '' } : atOnce(q.url, q.method, headed(q.headers), q.body); if (!x || x.status === 0) { s.q = null; empty(s); s.readyState = 4; bad(`\`${q.url}\` did not come`, 'NetworkError'); } done(x.status, x.headers, x.body, x.url, x.words); return; }
+      q.of = this; running.add(this);
+      tell(this, 'loadstart'); if (s.q === q && q.hears) tell(s.upload, 'loadstart', 0, q.body.length);
       if (s.q !== q) return;
-      if (near) { q.id = -1; later(() => done(...near)); } else q.id = ask('fetch', q.url, q.method, headed(q.headers), q.body, done, 'xmlhttprequest');
+      if (near) { q.id = -1; later(() => done(...near, undefined, near[0] === 200 ? 'OK' : '')); } else q.id = ask('fetch', q.url, q.method, headed(q.headers), q.body, done, 'xmlhttprequest');
       arm(this);
     }
     abort() { const s = own(this); if (sends(s)) fail(this, 'abort'); if (s.readyState === 4) { empty(s); s.readyState = 0; } }
     getResponseHeader(k) { const s = own(this); if (!arguments.length) refuse('`getResponseHeader` takes a name'); return TOKEN.test(`${k}`) ? s.headers?.get(k) ?? null : null; }
     getAllResponseHeaders() { const s = own(this); return s.headers ? [...s.headers].map(([k, v]) => `${k}: ${v}\r\n`).join('') : ''; }
-    get timeout() { return own(this).timeout; } set timeout(v) { const s = own(this); if (s.q?.now) bad(`${waits} takes no \`timeout\``, 'InvalidAccessError'); s.timeout = v >>> 0; arm(this); }
+    get timeout() { return own(this).timeout; } set timeout(v) { const s = own(this); if (s.q?.waits) bad(`${waits} takes no \`timeout\``, 'InvalidAccessError'); s.timeout = v >>> 0; arm(this); }
     get withCredentials() { return own(this).withCredentials; } set withCredentials(v) { const s = own(this); if (s.readyState > 1 || sends(s)) bad('it was sent already', 'InvalidStateError'); s.withCredentials = !!v; }
     get responseType() { return own(this).responseType; }
     set responseType(v) { const s = own(this); v = `${v}`; if (!['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(v) || (v === 'document' && hired)) return; if (s.readyState > 2) bad('the answer is there already', 'InvalidStateError'); s.responseType = v; }
@@ -117,5 +126,5 @@ function makeXhr() {
   handlers(XMLHttpRequest.prototype, 'readystatechange');
   for (const C of [XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest]) tagged(listed(C));
   steady(XMLHttpRequest, 'UNSENT OPENED HEADERS_RECEIVED LOADING DONE');
-  return { XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest };
+  return { XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest, stopSent };
 }

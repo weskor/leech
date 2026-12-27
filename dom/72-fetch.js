@@ -2,8 +2,14 @@
 
 // What waits for an answer of the host, by its number, and what hears of a line that stays open.
 const waiting = new Map(), openLines = new Map();
-function ask(kind, url, method, headers, body, f, by) { const id = n.ask(kind, url, method, headers, body, by); waiting.set(id, f); return id; }
-function answer(id, status, headers, body, url) { const f = waiting.get(id); if (!f) return; waiting.delete(id); f(status, headers, body, url); }
+// `how` has what else the host goes by: the `mode` and `redirect` of a `fetch`, and who asks (`referrer`, an address) by what `policy`, when that is not the window's own say.
+function ask(kind, url, method, headers, body, f, by, how) { const id = n.ask(kind, url, method, headers, body, by, how?.mode, how?.redirect, how?.referrer, how?.policy); waiting.set(id, f); return id; }
+function answer(id, status, headers, body, url, words) { const f = waiting.get(id); if (!f) return; waiting.delete(id); f(status, headers, body, url, words); }
+const POLICIES = ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+// What `referrerpolicy` on an element says of what it asks for.
+function policyOf(x) { const p = x?.getAttribute?.('referrerpolicy')?.toLowerCase(); return POLICIES.includes(p) ? { policy: p } : undefined; }
+// Who asks and by what policy, for where an element leads: a pair, or nothing for what the window says itself.
+function toldBy(x) { if ((x?.getAttribute?.('rel') ?? '').toLowerCase().split(/\s+/).includes('noreferrer')) return ['', 'no-referrer']; const p = policyOf(x); return p && [n.referring()[0], p.policy]; }
 // What an answer says under a name, in small letters.
 function headerIn(headers, name) { for (const l of headers.split('\n')) { const k = l.indexOf(':'); if (k > 0 && l.slice(0, k).trim().toLowerCase() === name) return l.slice(k + 1).trim(); } return ''; }
 // `data:` and `blob:` need nobody.
@@ -215,17 +221,20 @@ function makeFetch() {
       const fail = () => no(new TypeError(`\`${url}\` could not be fetched`));
       const stop = () => { if (ended) return; ended = true; if (waiting.delete(id)) n.unask(id); no(stops.find(s => s.aborted).reason); };
       for (const s of stops) onAbort(s, stop);
-      const done = (status, headers, body, at) => {
+      const done = (status, headers, body, at, words) => {
         if (ended) return;
         ended = true; for (const s of stops) drop(s[OF].then, stop);
         if (status === 0) return fail();
-        const moved = !!at && at !== url.split('#')[0] && at !== url;
-        if (moved && q.redirect === 'error') return fail();
+        // A host that did not follow hands back the answer that leads on.
+        const moved = !!at && at !== url.split('#')[0] && at !== url, leads = moved || [301, 302, 303, 307, 308].includes(status);
+        if (leads && q.redirect === 'error') return fail();
+        if (leads && q.redirect === 'manual') return ok(made(null, { type: 'opaqueredirect', status: 0, url }));
+        // Nothing of another site may be read with `no-cors`. An answer without a single header is one the host has emptied for that.
+        if (q.mode === 'no-cors' && !/^(data|blob):/.test(url) && (headers === '' || new URL(at || url).origin !== n.origin())) return q.integrity ? fail() : ok(made(null, { type: 'opaque', status: 0 }));
         if (q.integrity && !isUnaltered(q.integrity, body ?? '')) return fail();
-        if (moved && q.redirect === 'manual') return ok(made(null, { type: 'opaqueredirect', status: 0, url }));
-        ok(made(EMPTY.includes(status) || q.method === 'HEAD' ? null : body, { status, headers: unheaded(headers), url: (at || url).split('#')[0], redirected: moved }));
+        ok(made(EMPTY.includes(status) || q.method === 'HEAD' ? null : body, { status, statusText: words ?? '', headers: unheaded(headers), url: (at || url).split('#')[0], redirected: moved }));
       };
-      const go = body => { if (ended) return; const near = atHand(url); if (near) { if (url.startsWith('blob:') && q.method !== 'GET') near[0] = 0; done(...near); } else id = ask('fetch', url, q.method, headed(q.headers), body, done); };
+      const go = body => { if (ended) return; const near = atHand(url); if (near) { if (url.startsWith('blob:') && q.method !== 'GET') near[0] = 0; done(...near, undefined, near[0] === 200 ? 'OK' : ''); } else id = ask('fetch', url, q.method, headed(q.headers), body, done, undefined, { mode: q.mode, redirect: q.redirect, referrer: q.referrer === 'about:client' ? undefined : q.referrer, policy: q.referrerPolicy || undefined }); };
       const b = r[IN];
       // A stream is read to its end first, as the host takes a body in one piece.
       if (b === null || b.bytes !== null) go(b && b.bytes); else take(r).then(go, e => { if (!ended) { ended = true; no(e); } });

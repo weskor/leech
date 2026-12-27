@@ -83,10 +83,26 @@ fn app_kept(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fail
 }
 /// The text of a script: a value, or the bytes that came for it, which need not be made one first. With `mine` they are taken from the buffer they are
 /// in, as a script of 8 MB would else be there twice while it is read.
-priv fn script_text(mut e: fleam.js.Engine<Live>, v: fleam.js.Val, mine: bool) -> str fails { fleam.js.Halt } {
+priv fn script_text(mut e: fleam.js.Engine<Live>, v: fleam.js.Val, mine: bool, module: bool = false) -> str fails { fleam.js.Halt } {
     let .Some(b) = (if mine { fleam.js.take_bytes(mut e, v) } else { fleam.js.bytes_in(e, v) }) else { return text_arg(mut e, v)? }
     fleam.js.spend(mut e, b.len() / 16)?
+    // Modules are always UTF-8.
+    if module { return text_from(move b) }
     text_on_page(move b, e.host.charset)
+}
+
+/// The text of a script whose server or `charset` says what it is in; `null` when neither does, or it is a text already.
+/// app: .scriptText
+fn app_script_said(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let heads: str = text_arg(mut e, e.arg(c, 1))?
+    let spoken: str = text_arg(mut e, e.arg(c, 2))?
+    let name: str = charset_named(charset_in(lower(header_in(heads, "content-type"))))
+    if name == "" { name = charset_named(lower(spoken).trim().clone()) }
+    // UTF-8 is tried first anyway, and then the bytes need not be copied.
+    if name is "" | "utf-8" { return .Null }
+    let .Some(b) = fleam.js.bytes_in(e, e.arg(c, 0)) else { return .Null }
+    fleam.js.spend(mut e, b.len() / 16)?
+    e.heap.text(text_in(move b, name))
 }
 
 /// app: .runScript
@@ -98,7 +114,7 @@ fn app_run_script(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Va
 /// app: .addModule
 fn app_add_module(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
     let name: str = text_arg(mut e, e.arg(c, 0))?
-    let src: str = script_text(mut e, e.arg(c, 1), e.arg(c, 2) == .Bool(true))?
+    let src: str = script_text(mut e, e.arg(c, 1), e.arg(c, 2) == .Bool(true), true)?
     fleam.js.add_module(mut e, name, move src)?
     .Undef
 }
@@ -390,14 +406,23 @@ priv fn called_in(mut e: fleam.js.Engine<Live>, id: u32, key: u32) -> Option<fle
     if key & fleam.js.SYMBOL == fleam.js.SYMBOL { return .None }
     let at: u32 = id
     while at != fleam.js.NOTHING { if e.heap.find(at, key) is .Some(_) { return .None }; at = e.heap.things[at.to_u64()].proto }
-    fresh_list(mut e, id)?
     let name: str = e.key_text(key)
+    // A number past those a key is kept as is one all the same, and no name.
+    if reads_as_index(name) { return .None }
+    fresh_list(mut e, id)?
     for x in list_names(mut e, id) {
         if x.0 != name { continue }
         if e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] is .Host { b, .. } && b == SHOWN { let s: fleam.js.Val = e.heap.text(name); return .Some(tell(mut e, "fieldsCalled", [.Obj(id), s])?) }
         return .Some(x.1)
     }
     .None
+}
+
+priv fn reads_as_index(s: str) -> bool {
+    let n: u64 = 0
+    if s.len() == 0 || s.len() > 10 || (s.len() > 1 && s.byte(0) == '0') { return false }
+    for i in 0..s.len() { let c: u8 = s.byte(i); if c < '0' || c > '9' { return false }; n = n * 10 + (c - '0').to_u64() }
+    n < 4294967295
 }
 
 /// Attributes are no nodes of the tree, and have their name in their record.
@@ -407,7 +432,14 @@ priv fn own_attr_name(mut e: fleam.js.Engine<Live>, v: fleam.js.Val) -> str {
     if e.heap.things[o.to_u64()].slots[at.to_u64()] is .Obj(own) { o = own }
     let word: u32 = e.heap.key("name")
     let .Some((slot, _)) = e.heap.find(o, word) else { return "" }
-    if e.heap.things[o.to_u64()].slots[slot.to_u64()] is .Str(t) { e.heap.str_of(t) } else { "" }
+    if !(e.heap.things[o.to_u64()].slots[slot.to_u64()] is .Str(_)) { return "" }
+    let s: str = if e.heap.things[o.to_u64()].slots[slot.to_u64()] is .Str(t) { e.heap.str_of(t) } else { "" }
+    // On HTML a name with a capital in it is not listed: asking for it by name would not find it.
+    if has_capital(s) {
+        let on: u32 = e.heap.key("at")
+        if e.heap.find(o, on) is .Some((place, _)) { let k: u32 = node_in(e, e.heap.things[o.to_u64()].slots[place.to_u64()]); if k != NO_NODE && e.host.doc.knots[k.to_u64()].space == HTML && !e.host.doc.in_xml(k) { return "" } }
+    }
+    s
 }
 
 fn list_keys(mut e: fleam.js.Engine<Live>, id: u32) -> Vec<u32> {
@@ -500,7 +532,60 @@ fn errand(mut l: Live, kind: str, url: str, method: str, headers: str, move body
     note_asked(mut l, id, kind, url)
     let window: u32 = if l.pane == 0 { 0 } else { l.panes[top_of(l, l.pane).to_u64()].id }
     l.asks.push(Errand { id, kind: kind.clone(), url: url.clone(), method: method.clone(), headers: headers.clone(), body, from: l.url.origin(), window })
+    if kind is "script" | "module" | "frame" | "page" | "fetch" | "file" | "stream" || (kind == "go" && method is "get" | "post" | "replace" | "open" | "reload" | "download") {
+        let (source, policy): (str, str) = (referrer_source(l, l.pane), l.policy.clone())
+        refer(mut l, source, policy)
+    }
     id
+}
+
+/// The address a window says it is at when it asks for something: none but for a page from the web.
+fn referrer_source(l: Live, w: u16) -> str {
+    let u: Url = if l.panes.len() == 0 { l.url.clone() } else { near_of(l, w) }
+    if !(u.scheme is "http" | "https") { return "" }
+    u.user = ""
+    u.pass = ""
+    u.hash = ""
+    u.text()
+}
+
+/// Puts on the errand that was made last who asks, and by what policy that is told. The `Referer` of a request is ours to say, never the page's.
+fn refer(mut l: Live, source: str, policy: str) {
+    if l.asks.len() == 0 { return }
+    let k: u64 = l.asks.len() - 1
+    // The other lines stay as they were.
+    let lines: Vec<str> = []
+    for line in l.asks[k].headers.split("\n") { if !lower(line.trim()).starts_with("referer:") { lines.push(line.clone()) } }
+    let heads: str = std.text.join(lines, "\n").trim().clone()
+    if read_url(l.asks[k].url, .None) is .Some(to) {
+        let said: str = referrer_of(source, policy, to)
+        if said != "" {
+            heads = if heads == "" { "referer: $said" } else { "$heads\r\nreferer: $said" }
+            if policy is "unsafe-url" | "no-referrer-when-downgrade" { if read_url(source, .None) is .Some(u) { if u.origin() != to.origin() { miss(mut l, "sending the path to another origin, as `referrer-policy: $policy` asks,") } } }
+        }
+    }
+    l.asks[k].headers = move heads
+    l.asks[k].referrer = source.clone()
+    l.asks[k].policy = policy.clone()
+}
+
+/// A file that an element asks for goes by its `referrerpolicy` or `rel=noreferrer`.
+fn refer_as_element(mut l: Live, at: str) {
+    let near: Url = l.near()
+    for k in 0..l.doc.knots.len() {
+        let n: view Knot = l.doc.knots[k]
+        if n.sort != .Element || n.home != l.pane { continue }
+        let policy: str = match n.attr("referrerpolicy") { .Some(s) => referrer_policy(s, false), .None => if n.tag == "link" && has_class(lower(n.attr("rel") ?? ""), "noreferrer") { "no-referrer" } else { "" } }
+        if policy == "" { continue }
+        let named: bool = false
+        for a in ["src", "href", "data", "poster"] { if n.attr(a) is .Some(v) { if read_url(v.trim(), .Some(near.clone())) is .Some(u) { if u.text() == at { named = true } } } }
+        if n.attr("srcset") is .Some(set) { for one in set.split(",") { let w: Vec<str> = words_of(one); if w.len() > 0 { if read_url(w[0], .Some(near.clone())) is .Some(u) { if u.text() == at { named = true } } } } }
+        if named {
+            let source: str = referrer_source(l, l.pane)
+            refer(mut l, source, policy)
+            return
+        }
+    }
 }
 
 /// app: .ask
@@ -511,6 +596,21 @@ fn app_ask(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails
     let headers: str = text_arg(mut e, e.arg(c, 3))?
     let body: Vec<u8> = fleam.js.bytes_in(e, e.arg(c, 4)) ?? []
     let id: u32 = errand(mut e.host, kind, url, method, headers, move body)
+    // What a `fetch` says of how it goes, and who a request says is asking when that is not the window's own say.
+    let mode: str = maybe_text(mut e, e.arg(c, 6))? ?? ""
+    let redirect: str = maybe_text(mut e, e.arg(c, 7))? ?? ""
+    let source: Option<str> = maybe_text(mut e, e.arg(c, 8))?
+    let policy: Option<str> = maybe_text(mut e, e.arg(c, 9))?
+    let last: u64 = e.host.asks.len()
+    if last > 0 && e.host.asks[last - 1].id == id {
+        e.host.asks[last - 1].mode = move mode
+        e.host.asks[last - 1].redirect = move redirect
+        if source is .Some(_) || (policy ?? "") != "" {
+            let from: str = source ?? referrer_source(e.host, e.host.pane)
+            let by: str = match policy { .Some(p) => if p == "" { e.host.policy.clone() } else { p.clone() }, .None => e.host.policy.clone() }
+            refer(mut e.host, from, by)
+        }
+    }
     // Who asked, for `performance`: a `fetch` and an `XMLHttpRequest` are the same errand.
     if maybe_text(mut e, e.arg(c, 5))? is .Some(by) { let k: u64 = e.host.fetched.len(); if k > 0 && e.host.fetched[k - 1].id == id { e.host.fetched[k - 1].by = by } }
     .Num(id.to_f64())
@@ -557,7 +657,11 @@ fn app_go(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails 
     let kind: Option<str> = maybe_text(mut e, e.arg(c, 3))?
     let about: Option<u16> = pane_arg(mut e, e.arg(c, 4))?
     let heads: str = "${match kind { .Some(k) => "content-type: $k\n", .None => "" }}${if e.arg(c, 5) == .Bool(true) { "asks: leave\n" } else { "" }}"
+    let source: Option<str> = maybe_text(mut e, e.arg(c, 6))?
+    let policy: str = maybe_text(mut e, e.arg(c, 7))? ?? ""
     let _ = errand(mut e.host, "go", url, how, heads.trim().clone(), move body)
+    // Somebody else had the page go there, or an element of it said how.
+    if source is .Some(from) { let by: str = if policy == "" { e.host.policy.clone() } else { policy }; refer(mut e.host, from, by) }
     if about is .Some(w) { let id: u32 = if e.host.panes.len() > 0 { e.host.panes[w.to_u64()].id } else { 0 }; let k: u64 = e.host.asks.len(); if id != 0 && k > 0 { e.host.asks[k - 1].window = id } }
     .Undef
 }
@@ -575,6 +679,18 @@ fn app_decode(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fa
     if e.arg(c, 1) == .Bool(true) { return .Null }
     let s: str = lossy(b)
     e.heap.text(s)
+}
+
+/// Bytes in an encoding with more than one byte a letter: the text, how many bytes were used, what ISO-2022-JP is at, and 1 when some were wrong.
+/// app: .decodeMany
+fn app_decode_many(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let name: str = text_arg(mut e, e.arg(c, 0))?
+    let b: Vec<u8> = fleam.js.bytes_in(e, e.arg(c, 1)) ?? []
+    let mode: u32 = match e.arg(c, 3) { .Num(n) => n.to_u32(), _ => 0 }
+    fleam.js.spend(mut e, b.len() / 4)?
+    let out: str = ""
+    let (used, bad): (u64, bool) = decode_eastern(mut e.host.tables, eastern_kind(name), b, e.arg(c, 2) == .Bool(true), mut mode, mut out)
+    text_list(mut e, [move out, "$used", "$mode", if bad { "1" } else { "" }])
 }
 
 /// Bytes as text, with a mark for what is none.
@@ -1756,6 +1872,7 @@ priv fn ascii_up(c: u32) -> u32 { if c >= 'a' && c <= 'z' { c - 32 } else { c } 
 /// The name on the page of the file an `<img>` or `<link>` shows; empty without one.
 priv fn file_of(l: Live, k: u32) -> str {
     if l.doc.is(k, "link") { return l.doc.attr(k, "href") ?? "" }
+    if l.doc.knots[k.to_u64()].tag == "image" { return resolved(l.page.dom.base, (l.doc.attr(k, "href") ?? l.doc.attr(k, "xlink:href") ?? "").trim().clone()) }
     file_and_dense(l, k).0
 }
 
@@ -2106,6 +2223,14 @@ priv fn crossing(a: [f64; 2], b: [f64; 2], x: f64, y: f64) -> i64 {
 }
 
 /// Whether a point is in a shape, or in its line.
+priv fn in_round(path: svg.PathBuf, x: f64, y: f64) -> bool {
+    let b: svg.BBox = box_over(path)
+    let (rx, ry): (f64, f64) = ((b.max_x - b.min_x) / 2.0, (b.max_y - b.min_y) / 2.0)
+    if !b.valid || !(rx > 0.0) || !(ry > 0.0) { return false }
+    let (dx, dy): (f64, f64) = ((x - b.min_x - rx) / rx, (y - b.min_y - ry) / ry)
+    dx * dx + dy * dy <= 1.0 + 1e-9
+}
+
 /// app: .inShape
 fn app_in_shape(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
     let k: u32 = node_arg(mut e, e.arg(c, 0))?
@@ -2126,6 +2251,8 @@ fn app_in_shape(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val 
     }
     let .Some(path) = outline_of(one, one.tag, reach) else { return .Bool(false) }
     fleam.js.spend(mut e, path.cmds.len() * 8)?
+    // A circle and an ellipse are asked of themselves, as a point on their edge is in them and their pieces are straight.
+    if !line && one.tag is "circle" | "ellipse" { return .Bool(in_round(path, x, y)) }
     if !line { return .Bool(in_outline(path, x, y, s.text.even())) }
     let how: svg.StrokeStyle = stroke_style(s.text)
     if !(how.width > 0.0) { return .Bool(false) }

@@ -28,7 +28,9 @@ function lit(x, on, seen) {
   for (const at of litAround) n.setBit(at, 16, false);
   for (const at of litHosts) n.setBit(at, 4, false);
   litAround = []; litHosts = [];
-  if (on) for (let at = x; at; at = at.nodeType === 11 ? at.host : at.assignedSlot ?? at.parentNode) if (at.nodeType === 1) { n.setBit(at, 16, true); litAround.push(at); } else if (at.host) { n.setBit(at.host, 4, true); litHosts.push(at.host); }
+  if (on) for (let at = x; at; at = at.nodeType === 11 ? at.host : at.assignedSlot ?? at.parentNode) if (at.nodeType === 1) { n.setBit(at, 16, true); litAround.push(at); } 
+  // Only a shadow that it stands in itself gives its host the focus, not one it is shown in by a slot.
+  if (on) for (let r = n.root(x, false); n.isShadow(r); r = n.root(r.host, false)) { n.setBit(r.host, 4, true); litHosts.push(r.host); }
 }
 // `always` is for a dialog, which takes the focus when nothing in it does. False when the element cannot have it.
 function focusOn(x, keys, o, always) {
@@ -105,11 +107,11 @@ function follow(a, ev) {
   const to = a instanceof HTMLElement ? a.href : address(a.getAttribute('href')) ?? '';
   if (/^javascript:/i.test(to)) { try { n.runScript('javascript:', decodeURIComponent(to.slice(11))); } catch (e) { complain(e); } return; }
   const w = aimAt(a.getAttribute('target') || undefined), file = a.hasAttribute('download'), user = ev.isTrusted;
-  const rel = (a.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), mute = rel.includes('noreferrer');
+  const rel = (a.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), mute = rel.includes('noreferrer'), ref = toldBy(a);
   // Whoever follows a link by hand gets a page of the host's, unless that wants all windows here.
-  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { const name = a.getAttribute('target') ?? '', alone = mute || rel.includes('noopener') || (/^_blank$/i.test(name) && !rel.includes('opener')); if (file || to === '' || ev.ctrlKey || ev.metaKey || ev.shiftKey || !n.popups()[1]) n.go(to, file ? 'download' : 'open', ''); else openAt(to, name, { alone, user, ref: mute ? '' : undefined }); return; }
+  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { const name = a.getAttribute('target') ?? '', alone = mute || rel.includes('noopener') || (/^_blank$/i.test(name) && !rel.includes('opener')); if (file || to === '' || ev.ctrlKey || ev.metaKey || ev.shiftKey || !n.popups()[1]) { const who = ref ?? refersTo(); n.go(to, file ? 'download' : 'open', '', undefined, undefined, undefined, who[0], who[1]); } else openAt(to, name, { alone, user, ref }); return; }
   if (file) { setOut({ how: 'push', url: to, by: a, user, file: a.getAttribute('download'), go: () => n.go(to, 'download', '') }); return; }
-  if (w === n.thisFrame()) goTo(to, false, { by: a, user, ref: mute ? '' : undefined }); else sendWindow(w, to, false, 'get', '', null, { by: a, user, ref: mute ? '' : undefined });
+  if (w === n.thisFrame()) goTo(to, false, { by: a, user, ref }); else sendWindow(w, to, false, 'get', '', null, { by: a, user, ref });
 }
 // ── the pointer ──
 

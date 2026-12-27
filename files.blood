@@ -866,8 +866,15 @@ pub fn page_text(move b: Vec<u8>, kind: str, around: str) -> (str, str, str) {
     (text_from(move b), name.clone(), if ascii { "" } else { name })
 }
 
-/// Bytes with one letter each, in an encoding that has a table here.
+/// The text of bytes in an encoding that has a table here.
 fn in_letters(b: [u8], name: str) -> Option<str> {
+    let how: u8 = eastern_kind(name)
+    if how != 0 {
+        let tables: Eastern = Eastern {}
+        let out: str = str.with_capacity(b.len + b.len / 2)
+        let _ = decode_eastern(mut tables, how, b, false, mut 0u32, mut out)
+        return .Some(move out)
+    }
     let table: str = charset_letters(name)
     if table == "" { return .None }
     let all: Vec<std.text.Char> = [c for c in table.chars()]
@@ -876,27 +883,42 @@ fn in_letters(b: [u8], name: str) -> Option<str> {
     .Some(move out)
 }
 
+/// The text of bytes that are said to be in `name`, but for a mark at their start, which goes first.
+fn text_in(move b: Vec<u8>, name: str) -> str {
+    if b.len() > 2 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF || b.len() > 1 && (b[0] == 0xFF && b[1] == 0xFE || b[0] == 0xFE && b[1] == 0xFF) || name == "utf-8" { return text_from(move b) }
+    if name.starts_with("utf-16") {
+        let marked: Vec<u8> = if name == "utf-16le" { [0xFF, 0xFE] } else { [0xFE, 0xFF] }
+        for x in b { marked.push(x) }
+        return text_of_wide(marked)
+    }
+    if move in_letters(b, name) is .Some(t) { t } else { text_from(move b) }
+}
+
 /// What windows-1252 has at `code`, 128 to 159.
 fn western(code: u32) -> u32 { let k: u32 = 128; for c in charset_letters("windows-1252").chars() { if k == code { return c + 0 }; k += 1 }; code }
 
-/// The text of a sheet or script on a page that is written in `charset`. UTF-8 goes first, as what the server said of the file is not known here.
+/// The text of a sheet or script on a page that is written in `charset`, when nothing says what the file is in. UTF-8 goes first, as a host need not say
+/// what the server said of it.
 fn text_on_page(move b: Vec<u8>, charset: str) -> str {
-    if charset == "" || std.bytes.is_ascii(b) { return text_from(move b) }
-    let good: Option<str> = try std.text.from_utf8_slice(b)
-    if good is .Some(_) { return text_from(move b) }
-    if move in_letters(b, charset) is .Some(t) { t } else { text_from(move b) }
+    // ISO-2022-JP is all ASCII.
+    if charset == "" || charset != "iso-2022-jp" && std.bytes.is_ascii(b) { return text_from(move b) }
+    if charset != "iso-2022-jp" { let good: Option<str> = try std.text.from_utf8_slice(b); if good is .Some(_) { return text_from(move b) } }
+    text_in(move b, charset)
 }
 
-/// The same for a sheet, which can say itself what it is written in, by its first bytes.
-fn text_of_sheet(move b: Vec<u8>, charset: str) -> str {
+/// The same for a sheet, which can say itself what it is written in, by its first bytes: after the mark at its start and what the server said (`said`), and
+/// before the `charset` of its `<link>` (`linked`) and that of the page.
+fn text_of_sheet(move b: Vec<u8>, charset: str, said: str = "", linked: str = "") -> str {
     if b.len() > 2 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return text_from(move b) }
+    if said != "" { return text_in(move b, said) }
     let start: str = "@charset \""
     let own: str = ""
     if b.len() > start.len() && std.bytes.starts_with(b, start) { for k in start.len()..std.num.min(b.len(), start.len() + 100) { if b[k] == '"' { break }; own.push_char(std.text.Char(b[k].to_u32())) } }
     let name: str = charset_named(lower(own))
     // Whoever can read that does not have two bytes per letter.
     if name.starts_with("utf-") { return text_from(move b) }
-    text_on_page(move b, if name == "" { charset.clone() } else { name })
+    if name != "" { return text_on_page(move b, name) }
+    if linked != "" { text_in(move b, linked) } else { text_on_page(move b, charset.clone()) }
 }
 
 /// What a script hears of the encoding of a page.
@@ -909,21 +931,53 @@ fn charset_shown(name: str) -> str {
 
 /// `s` as it stands in the address of a question on a page that is written in `charset`: letters behind ASCII by the bytes they have there, or by their number.
 fn asked_by(s: str, charset: str) -> str {
-    let all: Vec<std.text.Char> = [c for c in charset_letters(charset).chars()]
-    if all.len() == 0 { return s.clone() }
-    let hex: [u8; 16] = b"0123456789ABCDEF"
+    if eastern_kind(charset) == 0 && charset_letters(charset) == "" { return s.clone() }
+    let tables: Eastern = Eastern {}
+    let mode: u32 = 0
     let out: str = ""
+    let bytes: Vec<u8> = []
     for c in s.chars() {
-        if c < 128 { out.push_char(c); continue }
-        let at: Option<u64> = .None
-        for k in 0..all.len() { if all[k] == c && c != 0xFFFD { at = .Some(k); break } }
-        if at is .Some(k) { let x: u64 = k + 128; out.push("%"); out.push_byte(hex[x / 16]); out.push_byte(hex[x % 16]) } else { out.push("%26%23${c + 0}%3B") }
+        bytes.clear()
+        let there: bool = encode_letter(mut tables, charset, c + 0, mut mode, mut bytes)
+        for x in bytes {
+            if c < 128 && x.to_u32() == c + 0 || x > 0x20 && x < 0x7F && x != '#' { out.push_char(std.text.Char(x.to_u32())) } else { percent(mut out, x) }
+        }
+        if !there { out.push("%26%23${told_number(c + 0, charset)}%3B") }
+    }
+    if mode != 0 { out.push("%1B(B") }
+    out
+}
+
+/// The number that is said of a letter that cannot be written: ISO-2022-JP does not say which of its own three it was.
+priv fn told_number(c: u32, charset: str) -> u32 { if charset == "iso-2022-jp" && c is 0x0E | 0x0F | 0x1B { 0xFFFD } else { c } }
+
+priv fn percent(mut out: str, x: u8) {
+    let hex: [u8; 16] = b"0123456789ABCDEF"
+    out.push("%")
+    out.push_byte(hex[(x / 16).to_u64()])
+    out.push_byte(hex[(x % 16).to_u64()])
+}
+
+/// A name or value of a form as it is sent by a page that is written in `charset`: `application/x-www-form-urlencoded`.
+fn formed_by(s: str, charset: str) -> str {
+    let tables: Eastern = Eastern {}
+    let mode: u32 = 0
+    let bytes: Vec<u8> = []
+    for c in s.chars() {
+        if !encode_letter(mut tables, charset, c + 0, mut mode, mut bytes) { let none: str = "&#${told_number(c + 0, charset)};"; for x in std.bytes.of_str(none) { bytes.push(x) } }
+    }
+    if mode != 0 { bytes.push(0x1B); bytes.push('('); bytes.push('B') }
+    let out: str = ""
+    for x in bytes {
+        if x >= '0' && x <= '9' || x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x is '*' | '-' | '.' | '_' { out.push_char(std.text.Char(x.to_u32())) }
+        else if x == ' ' { out.push("+") } else { percent(mut out, x) }
     }
     out
 }
+
 /// An address as it is written on a page in `charset`: only what stands behind the `?` goes by that.
 fn address_by(s: str, charset: str) -> str {
-    if charset == "" || std.bytes.is_ascii(s) { return s.clone() }
+    if charset == "" || charset != "iso-2022-jp" && std.bytes.is_ascii(s) { return s.clone() }
     let hash: u64 = std.bytes.find_byte(s, 0, s.len(), '#')
     let from: u64 = std.bytes.find_byte(s, 0, hash, '?')
     let colon: u64 = std.bytes.find_byte(s, 0, s.len(), ':')

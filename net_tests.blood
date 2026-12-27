@@ -45,7 +45,7 @@ test "an XMLHttpRequest tells of its steps in order" {
     assert app.load("<script>var o = []; const x = new XMLHttpRequest(); x.onreadystatechange = () => o.push(x.readyState); for (const k of ['loadstart', 'progress', 'load', 'loadend', 'error', 'timeout', 'abort']) { x.addEventListener(k, e => o.push(k + e.loaded)); x.upload.addEventListener(k, e => o.push('up' + k)) } x.open('POST', '/a'); x.setRequestHeader('x-a', '1'); x.setRequestHeader('Host', 'b'); x.send('hey')</script>", "https://a.test/", 100.0, 100.0)
     let _ = app.run(0.0)
     let asks: Vec<Errand> = app.asks()
-    assert asks[0].headers == "content-type: text/plain;charset=UTF-8\r\nx-a: 1"
+    assert asks[0].headers == "content-type: text/plain;charset=UTF-8\r\nx-a: 1\r\nreferer: https://a.test/"
     app.answer(asks[0].id, 200, "Content-Type: application/xml\nB: 2", std.bytes.of_str("<a><b>1</b></a>"), "https://a.test/a")
     let _ = app.run(10.0)
     assert app.script("o.join()") == "1,loadstart0,uploadstart,upprogress,upload,uploadend,2,3,progress15,4,load15,loadend15"
@@ -186,4 +186,54 @@ test "what `document.write` says comes in order, piece by piece" {
     let _ = app.run(40.0)
     assert app.script("document.head.lastChild.localName + document.body.innerHTML.trim()") == "style<b>x</b><i>y</i><p>p</p>"
     assert app.script("'onbeforematch' in document.body") == "true"
+}
+
+test "an errand says who asks, by the policy of the page" {
+    let app: App = App.new()
+    app.came("", "")
+    assert app.load("<script>fetch('/a'); fetch('https://b.test/b'); fetch('http://b.test/c'); fetch('/d', { referrerPolicy: 'no-referrer' }); fetch('/e', { referrer: '' }); fetch('/f', { referrer: '/other#x', mode: 'same-origin', redirect: 'manual' })</script>", "https://a.test/p?q#h", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let asks: Vec<Errand> = app.asks()
+    assert [x.headers.clone() for x in asks] == ["referer: https://a.test/p?q", "referer: https://a.test/", "", "", "", "referer: https://a.test/other"]
+    assert asks[5].mode == "same-origin" && asks[5].redirect == "manual" && asks[1].mode == "cors" && asks[1].referrer == "https://a.test/p?q"
+    app = App.new()
+    app.came("https://c.test/", "origin")
+    assert app.load("<img src=i.png referrerpolicy=no-referrer><img src=j.png><script>var r = document.referrer; fetch('/a')</script>", "https://a.test/p", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let got: str = ""
+    for x in app.asks() { got.push("${x.url} ${x.headers};") }
+    assert got.contains("/a referer: https://a.test/;") && got.contains("i.png ;") && got.contains("j.png referer: https://a.test/;")
+    assert app.script("r") == "https://c.test/"
+    assert app.load("<meta name=referrer content=never><script>fetch('/a')</script>", "https://a.test/p", 100.0, 100.0)
+    let _ = app.run(0.0)
+    assert app.asks()[0].headers == ""
+}
+
+test "`no-cors` gives nothing to read, and a redirect can be refused" {
+    let app: App = App.new()
+    assert app.load("<script>var o = []; const say = r => o.push([r.type, r.status, r.statusText, r.url, r.body === null].join(' ')); fetch('https://b.test/1', { mode: 'no-cors' }).then(say); fetch('/2').then(say); fetch('/3', { redirect: 'manual' }).then(say); fetch('/4', { redirect: 'error' }).catch(e => o.push(e.name)); const x = new XMLHttpRequest(); x.open('GET', '/5'); x.onload = () => o.push(x.statusText); x.send()</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let asks: Vec<Errand> = app.asks()
+    assert asks.len() == 5
+    app.answer_as(asks[0].id, 200, "OK", "a: 1", std.bytes.of_str("secret"), "https://b.test/1")
+    app.answer_as(asks[1].id, 404, "Not Here", "a: 1", std.bytes.of_str("x"), "https://a.test/2")
+    app.answer(asks[2].id, 302, "", [], "https://a.test/3")
+    app.answer(asks[3].id, 301, "", [], "https://a.test/4")
+    app.answer_as(asks[4].id, 200, "Fine", "a: 1", [], "https://a.test/5")
+    let _ = app.run(10.0)
+    assert app.script("o.join()") == "Fine,opaque 0   true,basic 404 Not Here https://a.test/2 false,opaqueredirect 0  https://a.test/3 true,TypeError"
+}
+
+test "an XMLHttpRequest tells how long the server said, what goes up to who listened, and of being stopped" {
+    let app: App = App.new()
+    assert app.load("<script>var o = []; const x = new XMLHttpRequest(); x.onprogress = e => o.push(e.lengthComputable, e.loaded, e.total); x.open('POST', '/a'); x.send('abc'); x.upload.onprogress = () => o.push('late'); const y = new XMLHttpRequest(); y.onabort = () => o.push('abort', y.readyState); y.open('GET', '/b'); y.send(); window.stop(); o.push('after')</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let _ = app.run(5.0)
+    assert app.script("o.join()") == "after,abort,4" && app.asks().len() == 0
+    assert app.load("<script>var o = []; const x = new XMLHttpRequest(); x.onprogress = e => o.push(e.lengthComputable, e.loaded, e.total); x.open('POST', '/a'); x.send('abc'); x.upload.onprogress = () => o.push('late')</script>", "https://a.test/", 100.0, 100.0)
+    let _ = app.run(0.0)
+    let one: Vec<Errand> = app.asks()
+    app.answer(one[0].id, 200, "content-length: 9", std.bytes.of_str("ab"), "https://a.test/a")
+    let _ = app.run(5.0)
+    assert app.script("o.join()") == "true,2,9"
 }

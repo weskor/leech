@@ -241,7 +241,7 @@ class MutationObserver {
     if ((o.attributeOldValue || o.attributeFilter !== undefined) && !o.attributes || o.characterDataOldValue && !o.characterData) refuse('`observe` asks for more of something it does not look at');
     if (!o.childList && !o.attributes && !o.characterData) refuse('`observe` has to be told what to look at');
     const had = this[IN].find(x => x.at === at);
-    if (had) had.o = o; else this[IN].push({ at, o });
+    if (had) { had.o = o; if (this[SPACED]) this[SPACED] = this[SPACED].filter(x => x.of !== had); } else this[IN].push({ at, o });
     if (!watchers.includes(this)) { watchers.push(this); lookOn(); }
   }
   disconnect() { this[IN] = []; this[LISTS] = []; this[SPACED] = null; const k = watchers.indexOf(this); if (k >= 0) { watchers.splice(k, 1); lookOn(); } }
@@ -267,7 +267,11 @@ function record(kind, at, added, gone, prev, next, name, old) {
       want = true;
       if (kind === 1 ? o.attributeOldValue : o.characterDataOldValue) tell = true;
     }
-    if (kind === 0 && gone && gone.length) for (const { at: from, o } of w[IN]) if (o.subtree && (from === at || from.contains(at)) && (w[SPACED]?.length ?? 0) < 1000) { (w[SPACED] ??= []).push(...gone.map(x => ({ at: x, o }))); soonTold(); }
+    // Those are watched for what stands around them, and so is what is taken out of them.
+    if (kind === 0 && gone && gone.length) for (const list of [w[IN], w[SPACED]]) if (list) for (let i = 0, end = list.length; i < end; i++) {
+      const e = list[i], { at: from, o } = e;
+      if (o.subtree && (from === at || from.contains(at)) && (w[SPACED]?.length ?? 0) < 1000) { const all = w[SPACED] ??= []; for (const x of gone) all.push({ at: x, o, of: e.of ?? e }); soonTold(); }
+    }
     if (!want) continue;
     const o = { type: ['childList', 'attributes', 'characterData'][kind], target: at, addedNodes: fixed(added || []), removedNodes: fixed(gone || []), previousSibling: prev, nextSibling: next, attributeName: name, attributeNamespace: space, oldValue: tell ? old : null };
     w[LISTS].push(rec = row(MutationRecord, o));
@@ -311,6 +315,7 @@ function changed(came, went, set, changes) {
     if (cameEarly) { cameEarly.push(x); continue; }
     if (tag === 'script') runWritten(x);
     else if (tag === 'img') pictureCame(x);
+    else if (tag === 'image') { if (x instanceof SVGElement && !x[WAIT]) watchFile(x); }
     else if (tag === 'link') watchFile(x);
     else if (tag === 'details') detailsCame(x);
     else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
@@ -334,6 +339,7 @@ function changed(came, went, set, changes) {
     else if (x.localName === 'meta') { if (n.here(x) && (k === 'http-equiv' || k === 'content')) metaCame(x); }
     else if (x.localName === 'source') { if (k === 'srcset' || k === 'sizes' || k === 'media' || k === 'type') sourceCame(x); }
     else if (x.localName === 'style') { if (k === 'type' && n.here(x) && set[i + 2] !== set[i + 3]) styleCame(x); }
+    else if (x.localName === 'image') { if ((k === 'href' || k === 'xlink:href') && x instanceof SVGElement && set[i + 2] !== set[i + 3]) watchFile(x); }
     else if (x.localName === 'img') { if (k === 'src' || k === 'srcset' || k === 'sizes' || (k === 'crossorigin' && set[i + 2] !== set[i + 3])) watchFile(x); }
     // `onload="this.rel = 'stylesheet'"` would go on for ever if what stays the same counted.
     else if ((k === 'href' || k === 'rel' || k === 'type' || k === 'disabled') && x.localName === 'link' && n.here(x) && set[i + 2] !== set[i + 3]) { if (k === 'disabled') sheets.delete(x); watchFile(x); }

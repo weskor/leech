@@ -1,0 +1,88 @@
+namespace fleam
+
+priv fn read_as(name: str, b: [u8]) -> str { text_in(std.slice.to_vec(b), name) }
+
+test "known texts in the encodings with more than one byte a letter" {
+    assert read_as("shift_jis", [0x93, 0xFA, 0x96, 0x7B, 0xB1]) == "日本ｱ"
+    assert read_as("euc-jp", [0xC6, 0xFC, 0xCB, 0xDC, 0x8E, 0xB1]) == "日本ｱ"
+    assert read_as("iso-2022-jp", [0x1B, '$', 'B', 0x46, 0x7C, 0x4B, 0x5C, 0x1B, '(', 'J', 0x5C, 0x1B, '(', 'I', '1']) == "日本¥ｱ"
+    assert read_as("euc-kr", [0xC7, 0xD1, 0xB1, 0xDB, 0x8C, 0x63]) == "한글똠"
+    assert read_as("gbk", [0xD6, 0xD0, 0xCE, 0xC4, 0x80]) == "中文€"
+    assert read_as("gb18030", [0xD6, 0xD0, 0x94, 0x39, 0xFC, 0x36, 0x81, 0x35, 0xF4, 0x37]) == "中\u{1F600}\u{E7C7}"
+    assert read_as("big5", [0xA4, 0xA4, 0xA4, 0xE5, 0x88, 0x62]) == "中文\u{CA}\u{304}"
+}
+
+test "what the standard says of bytes that are wrong" {
+    // A lead byte before an ASCII one gives the ASCII letter back.
+    for name in ["shift_jis", "euc-jp", "euc-kr", "gbk", "gb18030", "big5"] { assert read_as(name, [0x81, '<', 'p']) == "\u{FFFD}<p" }
+    // A letter cut off at the end is one mistake.
+    assert read_as("euc-jp", [0x8F, 0xA1]) == "\u{FFFD}"
+    assert read_as("gb18030", [0x81, '0', 0x81]) == "\u{FFFD}"
+    // Three bytes of four: all but the first are read again.
+    assert read_as("gb18030", [0x81, '0', 0x81, 'a']) == "\u{FFFD}0\u{4E64}"
+    assert read_as("iso-2022-jp", [0x1B, '$']) == "\u{FFFD}$"
+    assert read_as("iso-2022-jp", [0x1B, '(', 'B', 0x1B, '(', 'B', 'P']) == "\u{FFFD}P"
+    assert read_as("iso-2022-jp", [0x1B, '$', 'B', 0x46, '\n', 'a']) == "\u{FFFD}\u{FFFD}"
+    // A mark at the start goes before what the server says.
+    assert read_as("big5", [0xEF, 0xBB, 0xBF, 0xC3, 0xA9]) == "é"
+    assert read_as("utf-16le", [0x61, 0]) == "a"
+}
+
+test "forms and addresses of pages in these encodings" {
+    assert formed_by("日 a~€", "shift_jis") == "%93%FA+a%7E%26%238364%3B"
+    assert formed_by("日a", "iso-2022-jp") == "%1B%24BF%7C%1B%28Ba"
+    assert formed_by("¥s本", "iso-2022-jp") == "%1B%28J%5Cs%1B%24BK%5C%1B%28B"
+    assert formed_by("\u{1F600}€", "gb18030") == "%949%FC6%A2%E3"
+    assert formed_by("€\u{E5E5}", "gbk") == "%80%26%2358853%3B"
+    assert formed_by("中\u{5341}", "big5") == "%A4%A4%A4Q"
+    assert formed_by("한é", "euc-kr") == "%C7%D1%26%23233%3B"
+    assert formed_by("\u{1B}", "iso-2022-jp") == "%26%2365533%3B"
+    assert asked_by("a=日&b=\u{2212}", "euc-jp") == "a=%C6%FC&b=%A1%DD"
+}
+
+test "a sheet goes by the server, then itself, then its link, then the page" {
+    let b: Vec<u8> = [0x93, 0xFA]
+    assert text_of_sheet(b.clone(), "", "shift_jis", "gbk") == "日"
+    assert text_of_sheet(std.slice.to_vec("@charset \"utf-8\";é"), "shift_jis", "", "gbk").ends_with("é")
+    assert text_of_sheet(b.clone(), "euc-kr", "", "shift_jis") == "日"
+    assert text_of_sheet(b.clone(), "shift_jis") == "日"
+}
+
+/// Bytes read in parts of a few, as a stream brings them.
+priv fn in_parts(mut t: Eastern, how: u8, b: [u8], from: u64) -> str {
+    let x: u64 = from
+    let out: str = ""
+    let kept: Vec<u8> = []
+    let mode: u32 = 0
+    let at: u64 = 0
+    while at < b.len {
+        let to: u64 = std.num.min(at + 1 + x % 3, b.len)
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        for k in at..to { kept.push(b[k]) }
+        at = to
+        let (used, _): (u64, bool) = decode_eastern(mut t, how, kept, at < b.len, mut mode, mut out)
+        kept = std.slice.to_vec(kept[used..kept.len()])
+    }
+    out
+}
+
+test "random bytes never stop a decoder" (seed: u64) {
+    let x: u64 = (seed * 104_729 + 7) % 2_147_483_648
+    let how: u8 = (seed % 7 + 1).to_u8()
+    let t: Eastern = Eastern {}
+    let b: Vec<u8> = []
+    for _ in 0..seed / 7 % 40 {
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        let r: u64 = x >> 16
+        let of: [u8; 12] = [0x1B, '$', '(', 'B', '0', 0x81, 0x8F, 0xA1, 0xFE, 0x84, 0x39, 0x40]
+        b.push(if r % 3 == 0 { (r / 3 % 256).to_u8() } else { of[r / 3 % 12] })
+    }
+    let whole: str = ""
+    let mode: u32 = 0
+    let (used, _): (u64, bool) = decode_eastern(mut t, how, b, false, mut mode, mut whole)
+    assert used == b.len()
+    assert in_parts(mut t, how, b, x) == whole
+    // What was read can be written, whether there are bytes for it or not.
+    let name: str = match how { 1 => "shift_jis", 2 => "euc-jp", 3 => "iso-2022-jp", 4 => "euc-kr", 5 => "gbk", 6 => "gb18030", _ => "big5" }
+    let _ = formed_by(whole, name)
+}

@@ -49,7 +49,7 @@ bool fleam_add_font(uint64_t handle, const uint8_t *data, size_t len);
    this, hand one over then, and ask for its answers again. */
 bool fleam_needs_emoji(uint64_t handle);
 
-/* Takes a page, in UTF-8, UTF-16 with its mark or an encoding with one byte a letter that it names itself, and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
+/* Takes a page, in UTF-8, UTF-16 with its mark or any encoding of the web that it names itself (a name nobody knows is passed over), and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
    and its files. */
 bool fleam_load(uint64_t handle, const uint8_t *html, size_t len, double width, double height);
 bool fleam_resize(uint64_t handle, double width, double height);

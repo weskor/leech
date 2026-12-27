@@ -69,7 +69,7 @@ class TextEncoder {
   encodeInto(s, to) { if (!(to instanceof Uint8Array)) refuse('`encodeInto` takes a `Uint8Array`'); s = String(s); let b = n.encode(s), read = s.length; if (b.length > to.length) { let k = to.length; while (k > 0 && (b[k] & 0xC0) === 0x80) k--; b = b.subarray(0, k); read = n.decode(b, false).length; } to.set(b); return { read, written: b.length }; }
 }
 const bytesOf = v => v instanceof ArrayBuffer ? new Uint8Array(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : n.encode(String(v));
-const tables = new Map();
+const tables = new Map(), MANY_BYTES = /^(big5|shift_jis|euc-jp|iso-2022-jp|euc-kr|gbk|gb18030)$/;
 function fromPlain(b, name) {
   let s = '';
   if (name.startsWith('utf-16')) { const big = name === 'utf-16be'; for (let i = 0; i + 1 < b.length; i += 2) s += String.fromCharCode(big ? b[i] << 8 | b[i + 1] : b[i + 1] << 8 | b[i]); if (b.length % 2) s += '\ufffd'; return s.toWellFormed(); }
@@ -80,20 +80,27 @@ function fromPlain(b, name) {
   return s;
 }
 class TextDecoder {
-  constructor(name = 'utf-8', o) { name = String(name).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''); const known = n.charsetOf(name); if (!known || !(/^utf|^x-user/.test(known) || n.lettersOf(known))) { if (known) n.missing(`the encoding \`${known}\``); throw new RangeError(`the encoding \`${name}\` is not known`); } this[OF] = { encoding: known, fatal: !!o?.fatal, ignoreBOM: !!o?.ignoreBOM, rest: null, on: false }; }
-  // What is left of a letter that goes on waits in `rest`, and `on` says that this is not the start.
+  constructor(name = 'utf-8', o) { name = String(name).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''); const known = n.charsetOf(name); if (!known) throw new RangeError(`the encoding \`${name}\` is not known`); this[OF] = { encoding: known, fatal: !!o?.fatal, ignoreBOM: !!o?.ignoreBOM, rest: null, on: false, mode: 0 }; }
+  // What is left of a letter that goes on waits in `rest`, `mode` is what ISO-2022-JP is at, and `on` says that this is not the start.
   decode(v, o) {
-    const me = this[OF], more = !!o?.stream, first = !me.on && !me.ignoreBOM;
+    const me = this[OF], more = !!o?.stream, first = !me.on && !me.ignoreBOM, many = MANY_BYTES.test(me.encoding);
     let b = v === undefined || (v.buffer ?? v).detached ? new Uint8Array(0) : bytesOf(v), s;
     if (me.rest) { const all = new Uint8Array(me.rest.length + b.length); all.set(me.rest); all.set(b, me.rest.length); b = all; me.rest = null; }
-    if (me.encoding !== 'utf-8') { const odd = more && me.encoding.startsWith('utf-16') ? b.length % 2 : 0; if (odd) { me.rest = b.slice(-1); b = b.slice(0, -1); } s = fromPlain(b, me.encoding); if (me.fatal && s.includes('\ufffd')) throw new TypeError('these bytes are not a text'); }
+    const fail = () => { me.on = false; me.rest = null; me.mode = 0; throw new TypeError('these bytes are not a text'); };
+    if (many) {
+      const [text, used, mode, bad] = n.decodeMany(me.encoding, b, more, me.mode);
+      if (bad && me.fatal) fail();
+      if (more && +used < b.length) me.rest = b.slice(+used);
+      me.mode = more ? +mode : 0; s = text;
+    }
+    else if (me.encoding !== 'utf-8') { const odd = more && me.encoding.startsWith('utf-16') ? b.length % 2 : 0; if (odd) { me.rest = b.slice(-1); b = b.slice(0, -1); } s = fromPlain(b, me.encoding); if (me.fatal && s.includes('\ufffd')) fail(); }
     else {
       if (more) { let k = b.length, back = 0; while (back < 3 && k > 0 && (b[k - 1] & 0xC0) === 0x80) { k--; back++; } if (k > 0 && b[k - 1] >= 0xC0 && back < (b[k - 1] >= 0xF0 ? 3 : b[k - 1] >= 0xE0 ? 2 : 1)) { me.rest = b.slice(k - 1); b = b.slice(0, k - 1); } }
       s = n.decode(b, me.fatal);
-      if (s === null) { me.on = false; throw new TypeError('these bytes are not a text'); }
+      if (s === null) fail();
     }
     me.on = more && (me.on || s !== '');
-    return first && s[0] === '\ufeff' ? s.slice(1) : s;
+    return first && s[0] === '\ufeff' && me.encoding.startsWith('utf') ? s.slice(1) : s;
   }
 }
 n.slots(TextDecoder.prototype, 'encoding fatal ignoreBOM');

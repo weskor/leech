@@ -65,8 +65,10 @@ function frameCame(x) {
 // An empty page can have an address that says more, as `about:blank#a`.
 function blankAt(w, to) { if (/[?#]/.test(to)) { tree().of(w).all[0].url = to; n.tellFrame(w, 'saysAt', to); } }
 const saysAt = to => { n.setAddress(to); };
-// What the page that comes is told of this one, by what `<meta name=referrer>` allows.
-function refersTo(to) { const how = n.find(document, 'meta[name=referrer i]').at(-1)?.getAttribute('content')?.trim().toLowerCase() || (S.tree && me()?.began.doc.policy), s = n.referrer(to), all = here(); if (s === '' || how === 'no-referrer' || how === 'never') return ''; const own = URL.parse(to)?.origin === all.origin; return how === 'origin' || (how === 'origin-when-cross-origin' && !own) ? all.origin + '/' : how === 'same-origin' && !own ? '' : how === 'unsafe-url' ? bareOf(all.href) : s; }
+// Who the page that comes is told of, and by what policy: the pair a `ref` is.
+function refersTo() { return n.referring(); }
+// What that comes to at `to`. An empty page is told as one of the same site.
+const toldAt = (who, to) => n.referrerFor(who[0], who[1], /^about:/i.test(to) ? who[0] : to);
 function frameWent(x) { const w = n.frameOf(x); comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; if (w >= 0) { n.closeFrame(w); tree().drop(w); } later(atEnd); }
 function loadFrame(x) {
   const src = x.getAttribute('src')?.trim() ?? '';
@@ -83,7 +85,7 @@ let nearby = null;
 function comesNow(x) { const to = farOff.get(x); if (to !== undefined) { farOff.delete(x); nearby.unobserve(x); } return to; }
 function comesNear(x) { const to = comesNow(x); if (to !== undefined && n.here(x)) turnFrame(x, to); }
 // The page in it hears of that, when it is of the same site.
-function turnFrame(x, to) { const w = n.frameOf(x), how = frameHow(x, to); if (w >= 0 && !tree().of(w)?.blank && n.isAwake(w) && n.isNear(w) && !/^javascript:/i.test(to)) n.tellFrame(w, 'goTo', to, how === 'replace', { from: n.thisFrame(), ref: refersTo(to), sure: true }); else goFrame(x, to, how); }
+function turnFrame(x, to) { const w = n.frameOf(x), how = frameHow(x, to); if (w >= 0 && !tree().of(w)?.blank && n.isAwake(w) && n.isNear(w) && !/^javascript:/i.test(to)) n.tellFrame(w, 'goTo', to, how === 'replace', { from: n.thisFrame(), ref: toldBy(x) ?? refersTo(), sure: true }); else goFrame(x, to, how); }
 // A page that was not all there yet, or that comes once more, leaves no place behind.
 const frameHow = (x, to) => { const w = tree().of(n.frameOf(x)); return coming.has(x) || !w || w.blank || tree().now(w).url === to ? 'replace' : 'get'; };
 // What holds a window: its `<iframe>`, or for one that a script opened a record with its number, which the page itself has.
@@ -102,7 +104,7 @@ function goFrame(x, to, how = 'get', body = '', kind = null, from = -1, o = null
   if (n.heard('beforeunload')) { if (tree().asks(me)) n.say('warn', 'the page wants somebody to be asked before it goes (`beforeunload`)'); if (!still()) return; }
   if (own) coming.add(x);
   if (own && from < 0 && n.isInside(to)) { n.say('error', `the page \`${to}\` is not shown in an \`<iframe>\` of itself`); to = 'about:blank'; }
-  const back = o?.to ?? (how === 'reload' ? tree().now(me) : null);
+  const back = o?.to ?? (how === 'reload' ? tree().now(me) : null), who = o?.ref || (own && toldBy(x)) || refersTo();
   if (/^about:/i.test(to)) { later(() => { if (still()) fillFrame(x, /^about:srcdoc/i.test(to) ? back?.doc.markup ?? (own ? x.getAttribute('srcdoc') : null) ?? '' : '', to, from, how, o); }); return; }
   const done = (status, headers, got, url) => {
     if (!still()) return;
@@ -112,11 +114,11 @@ function goFrame(x, to, how = 'get', body = '', kind = null, from = -1, o = null
     if (status === 0) n.say('error', `the page \`${to}\` ${own ? 'of an `<iframe>`' : 'of a window'} did not come`);
     const type = typeOf(headers, url);
     const [text, set] = status === 0 ? [''] : markupOf(headers, got, url);
-    fillFrame(x, text, status === 0 ? to : url, from, how, status === 0 ? o : { ...o, set, type: type || undefined, policy: /^referrer-policy:\s*(\S+)/im.exec(headers ?? '')?.[1].toLowerCase() });
+    fillFrame(x, text, status === 0 ? to : url, from, how, status === 0 ? { ...o, ref: who } : { ...o, ref: who, set, type: type || undefined, policy: [...(headers ?? '').matchAll(/^referrer-policy:(.*)$/gim)].map(m => m[1]).join(',') });
   };
   const near = atHand(to);
   if (near) { later(() => done(...near, to)); return; }
-  const id = ask(own ? 'frame' : 'page', to, how === 'push' && kind !== null || o?.post ? 'POST' : 'GET', kind ? `content-type: ${kind}` : '', typeof body === 'string' ? body === '' ? null : n.encode(body) : body, done);
+  const id = ask(own ? 'frame' : 'page', to, how === 'push' && kind !== null || o?.post ? 'POST' : 'GET', kind ? `content-type: ${kind}` : '', typeof body === 'string' ? body === '' ? null : n.encode(body) : body, done, undefined, { referrer: who[0], policy: who[1] || 'strict-origin-when-cross-origin' });
   if (!own) n.askedBy(id, from < 0 ? 0 : from, w);
 }
 function fillFrame(x, markup, url, from, how, o) {
@@ -130,7 +132,7 @@ function fillFrame(x, markup, url, from, how, o) {
   const stays = me.blank && !me.solid && n.keepsWindow(w, url, from < 0 ? n.thisFrame() : from);
   if (!stays && n.isAwake(w) && !n.leaveFrame(w, { how, at: p })) return;
   if (x[GOES] !== turn || !tree().enter(me, how, p, /^about:srcdoc/i.test(url) ? markup : null)) return;
-  if (n.fillFrame(w, markup, url, from < 0 ? n.thisFrame() : from, o?.ref ?? refersTo(url), stays, o?.set) || x[WIN] !== undefined) return;
+  if (n.fillFrame(w, markup, url, from < 0 ? n.thisFrame() : from, toldAt(o?.ref || refersTo(), url), stays, o?.set, p.doc.policy) || x[WIN] !== undefined) return;
   me.loads = true; files.set(x, true); soonFiles();
 }
 const plainly = s => s.replace(/[&<"]/g, c => ({ '&': '&amp;', '<': '&lt;', '"': '&quot;' })[c]);
@@ -156,8 +158,8 @@ function frameFocus(x) { if (typeof x !== 'number' && focused !== x) focusOn(x, 
 // This window goes somewhere: a frame by the one around it, one that was opened by the page itself, and that by the host.
 function travel(to, how, body = '', kind = null, o = null) {
   const w = n.thisFrame();
-  if (w > 0) n.tellHolder(w, 'frameGoes', to, how, body, kind, o?.from ?? w, { ref: o?.ref ?? refersTo(to), to: o?.to, instead: o?.instead, post: o?.post, mark: o?.mark });
-  else if (w === 0) { const asks = n.heard('beforeunload') && tree().asks(me()); if (!isGone()) n.go(to, how, body, kind, 0, asks); }
+  if (w > 0) n.tellHolder(w, 'frameGoes', to, how, body, kind, o?.from ?? w, { ref: o?.ref ?? refersTo(), to: o?.to, instead: o?.instead, post: o?.post, mark: o?.mark });
+  else if (w === 0) { const asks = n.heard('beforeunload') && tree().asks(me()), who = o?.ref ?? refersTo(); if (!isGone()) n.go(to, how, body, kind, 0, asks, who[0], who[1]); }
 }
 // Whether something is around this window.
 const isInner = () => n.thisFrame() !== n.topFrame();
@@ -168,7 +170,7 @@ function sendWindow(w, to, instead, how = 'get', body = '', kind = null, o = nul
   const near = n.isNear(w);
   if (w >= 0) { S.went ??= []; S.went[w] = (S.went[w] ?? 0) + 1; }
   if (/^javascript:/i.test(to) && !near) return;
-  const more = { from: n.thisFrame(), ref: o?.ref ?? refersTo(to), post: o?.post, sure: true };
+  const more = { from: n.thisFrame(), ref: o?.ref ?? refersTo(), post: o?.post, sure: true };
   // One of the same site hears of it by itself.
   if (near) { Object.assign(more, { user: o?.user, by: o?.by, data: o?.data, body, kind }); n.tellFrame(w, 'goTo', to, instead, more); return; }
   // What a page of another site asks for is said there only when it stays the same page.
@@ -195,7 +197,7 @@ function openWindow(to, name, s, from) {
   if (isGone() || leavings) return null;
   let at = '';
   if (to !== '') { at = URL.parse(to, from === n.thisFrame() || !n.isNear(from) ? document.baseURI : n.tellFrame(from, 'baseNow'))?.href; if (at === undefined) bad(`\`${to}\` is not an address`, 'SyntaxError'); }
-  const l = wishesIn(s), mute = isMeant(l, 'noreferrer', false), alone = mute || isMeant(l, 'noopener', false), ref = mute ? '' : from === n.thisFrame() || !n.isNear(from) || at === '' ? undefined : n.tellFrame(from, 'refersTo', at), own = /^_(self|parent|top)$/i.test(name), w = name === '' || (alone && !own) ? -1 : aimAt(name);
+  const l = wishesIn(s), mute = isMeant(l, 'noreferrer', false), alone = mute || isMeant(l, 'noopener', false), ref = mute ? ['', 'no-referrer'] : from === n.thisFrame() || !n.isNear(from) || at === '' ? undefined : n.tellFrame(from, 'refersTo'), own = /^_(self|parent|top)$/i.test(name), w = name === '' || (alone && !own) ? -1 : aimAt(name);
   if (w >= 0) {
     if (at !== '') sendWindow(w, at, false, 'get', '', null, { user: isActing(), ref });
     if (alone) return null;
@@ -214,7 +216,7 @@ function openAt(to, name, { alone = false, wishes: l = null, ref, user = false, 
   if (!unasked && !user && most > 0 && !isActing()) { n.say('error', `the window for \`${to}\` is not opened, as nobody did something that asks for it`); return -1; }
   const side = (k, i) => { const v = parseInt(l?.get(k)); return v ? Math.max(100, v) : n.wholeSize()[i]; };
   const w = most > 0 && (lone || !alone) ? n.openWindow(name[0] === '_' && /^_blank$/i.test(name) ? '' : name, side('width', 0), side('height', 1), alone || !n.isBarred('allow-popups-to-escape-sandbox')) : -1;
-  if (w < 0) { if (most > 0 && !alone) n.say('error', `the window for \`${to}\` is not opened here, as there are ${most} already`); n.go(to, how === 'post' ? how : 'open', body, kind); return -1; }
+  if (w < 0) { if (most > 0 && !alone) n.say('error', `the window for \`${to}\` is not opened here, as there are ${most} already`); const who = ref ?? refersTo(); n.go(to, how === 'post' ? how : 'open', body, kind, undefined, undefined, who[0], who[1]); return -1; }
   actedAt = -1e9;
   const it = tree().add(w, null, alone ? null : mine);
   it.popup = !!l && isPopup(l);
@@ -222,7 +224,7 @@ function openAt(to, name, { alone = false, wishes: l = null, ref, user = false, 
   if (!alone) for (const [k, m] of [...S.session ?? []]) if (k.endsWith(` ${n.topFrame()}`)) S.session.set(k.slice(0, k.lastIndexOf(' ') + 1) + w, new Map(m));
   (S.pops ??= new Map()).set(w, { [WIN]: w });
   n.go(to, 'window', name, null, w);
-  if (to !== '' && !isBlank(to)) n.tellHolder(w, 'frameGoes', to, how, body, kind, mine, { ref: ref ?? refersTo(to), post: how === 'post' });
+  if (to !== '' && !isBlank(to)) n.tellHolder(w, 'frameGoes', to, how, body, kind, mine, { ref: ref ?? refersTo(), post: how === 'post' });
   else if (to !== '') { blankAt(w, to); it.solid = true; }
   return w;
 }
@@ -436,7 +438,7 @@ let leavings = 0, unseen = false;
 function leave(o) {
   leavings++;
   try {
-    if (o !== true && S.tree && me()) { const here = at(); here.doc.mute = refersTo(n.address()) === '' && /^http/.test(here.url); here.scroll = [n.scrollX(), n.scrollY()]; if (n.heard('pageswap') && o) fire(G, 'pageswap', { activation: inNav().swaps(o.how, o.at) }, kinds.PageSwapEvent); }
+    if (o !== true && S.tree && me()) { const here = at(); here.doc.mute = toldAt(refersTo(), n.address()) === '' && /^http/.test(here.url); here.scroll = [n.scrollX(), n.scrollY()]; if (n.heard('pageswap') && o) fire(G, 'pageswap', { activation: inNav().swaps(o.how, o.at) }, kinds.PageSwapEvent); }
     if (isGone()) return;
     fire(G, 'pagehide', { bubbles: true, cancelable: true, persisted: false, bubbles: true, cancelable: true }, kinds.PageTransitionEvent);
     if (isGone()) return;

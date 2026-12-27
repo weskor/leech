@@ -144,7 +144,7 @@ for (const [k, many] of [['ActiveDescendant', 0], ['Controls', 1], ['DescribedBy
   const attr = 'aria-' + k.toLowerCase(), prop = 'aria' + k + (many ? 'Elements' : 'Element');
   const seenFrom = (at, x) => { for (let r = n.root(at, false); ; r = n.root(r.host, false)) { if (n.root(x, false) === r) return true; if (!n.isShadow(r)) return false; } };
   define(Element.prototype, prop, {
-    get() { const set = this[LISTS]?.[prop]; if (set && this.getAttribute(attr) === '') { const l = set.filter(x => seenFrom(this, x)); return many ? Object.freeze(l) : l[0] ?? null; } const v = this.getAttribute(attr); if (v === null) return null; const r = n.root(this, false), l = v.split(/[ \t\n\f\r]+/).filter(Boolean).map(id => r.getElementById?.(id)).filter(Boolean); return many ? Object.freeze(l) : l[0] ?? null; },
+    get() { const set = this[LISTS]?.[prop]; if (set && this.getAttribute(attr) === '') { const l = set.filter(x => seenFrom(this, x)); return many ? Object.freeze(l) : l[0] ?? null; } const v = this.getAttribute(attr); if (v === null) return null; const r = n.root(this, false), l = v.split(/[ \t\n\f\r]+/).filter(Boolean).map(id => r.getElementById ? r.getElementById(id) : r.id === id ? r : idIn(r, id)).filter(Boolean); return many ? Object.freeze(l) : l[0] ?? null; },
     set(v) { const all = this[LISTS] || (this[LISTS] = make(null)); if (v === null || v === undefined) { all[prop] = undefined; this.removeAttribute(attr); return; } const l = many ? [...v] : [v]; for (const x of l) if (!(x instanceof Element)) refuse(`\`${prop}\` takes elements`); this.setAttribute(attr, ''); all[prop] = l; },
     enumerable: true, configurable: true,
   });

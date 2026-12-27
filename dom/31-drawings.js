@@ -9,8 +9,8 @@ class SVGElement extends Element {
   get dataset() { return Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset').get.call(this); }
   get ownerSVGElement() { let at = this.parentElement; while (at instanceof SVGElement && at.localName !== 'foreignObject') { if (at instanceof SVGSVGElement) return at; at = at.parentElement; } return null; }
   get viewportElement() { return this.ownerSVGElement; }
-  get tabIndex() { return parseInt(this.getAttribute('tabindex'), 10) || 0; }
-  set tabIndex(v) { this.setAttribute('tabindex', v | 0); }
+  get tabIndex() { const v = wholeIn(this.getAttribute('tabindex')); return Number.isNaN(v) ? (this.localName === 'a' ? 0 : -1) : v; }
+  set tabIndex(v) { this.setAttribute('tabindex', toInt(v, 32)); }
   focus(o) { focusSeen(this, o); }
   blur() { if (focused === this) focusOn(null, false); }
 }
@@ -44,7 +44,7 @@ class SVGSVGElement extends SVGGraphicsElement {
 const DRAWN_AT = Symbol();
 class SVGGeometryElement extends SVGGraphicsElement {
   getTotalLength() { return n.pathLength(this); }
-  getPointAtLength(at) { return new DOMPoint(...n.pathPoint(this, +at)); }
+  getPointAtLength(at) { if (this.localName === 'path' && !this.getAttribute('d')?.trim() && !(n.here(this) && getComputedStyle(this).d !== 'none')) bad('the path is empty', 'InvalidStateError'); return new DOMPoint(...n.pathPoint(this, +at)); }
   isPointInFill(p) { const { x = 0, y = 0 } = named(p); return n.inShape(this, +x, +y, false); }
   isPointInStroke(p) { const { x = 0, y = 0 } = named(p); return n.inShape(this, +x, +y, true); }
 }
@@ -89,8 +89,10 @@ n.proto('svg:', SVGElement.prototype); n.proto('svg:svg', SVGSVGElement.prototyp
 for (const [Up, names] of [[SVGGeometryElement, 'Path Rect Circle Ellipse Line Polyline Polygon'], [SVGGraphicsElement, 'G Use Image A Defs ForeignObject Switch'], [SVGTextPositioningElement, 'Text TSpan'], [SVGTextContentElement, 'TextPath'], [SVGGradientElement, 'LinearGradient RadialGradient'], [SVGAnimationElement, 'Animate AnimateMotion AnimateTransform Set'], [SVGComponentTransferFunctionElement, 'FEFuncA FEFuncB FEFuncG FEFuncR'],
   [SVGElement, 'Stop ClipPath Mask Pattern Marker Symbol Title Desc Metadata Style Script View Filter MPath FEBlend FEColorMatrix FEComponentTransfer FEComposite FEConvolveMatrix FEDiffuseLighting FEDisplacementMap FEDistantLight FEDropShadow FEFlood FEGaussianBlur FEImage FEMerge FEMergeNode FEMorphology FEOffset FEPointLight FESpecularLighting FESpotLight FETile FETurbulence']])
   for (const k of names.split(' ')) { const name = `SVG${k}Element`; classes[name] = { [name]: class extends Up {} }[name]; n.proto('svg:' + k.toLowerCase(), classes[name].prototype); }
-reflect(classes.SVGScriptElement, 'type crossOrigin');
+reflect(classes.SVGScriptElement, 'type crossOrigin async?');
 reflect(classes.SVGStyleElement, 'type media title');
+reflect(classes.SVGAElement, 'rel hreflang type referrerPolicy download ping');
+for (const [C, names] of [[classes.SVGAElement, ['relList']], [classes.SVGStyleElement, ['sheet', 'disabled']]]) for (const k of names) { const of = Object.getOwnPropertyDescriptor(k === 'relList' ? classes.HTMLAnchorElement.prototype : classes.HTMLStyleElement.prototype, k); define(C.prototype, k, of); }
 
 // What an attribute says is an object that goes along with it, both ways: `x: 'L'` is a length. The objects and their classes are made when somebody asks.
 let drawingParts = null;
@@ -149,8 +151,9 @@ function makeDrawings() {
     }
     const view = /^[sld]?v(.*)$/.exec(u)?.[1]; if (view) { const { innerWidth: w, innerHeight: h } = G; return { w, h, i: w, b: h, min: Math.min(w, h), max: Math.max(w, h) }[view] / 100; }
     const of = u[0] === 'r' ? document.documentElement : (el && n.here(el)) ? el : null, css = of && getComputedStyle(of), size = css ? parseFloat(css.fontSize) : 16;
-    if (u === 'em' || u === 'rem') return size; if (/lh$/.test(u)) return css && css.lineHeight !== 'normal' ? parseFloat(css.lineHeight) : size * 1.2;
-    pen ??= new G.OffscreenCanvas(1, 1).getContext('2d'); pen.font = css ? `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}` : '16px serif'; const m = pen.measureText({ ch: '0', ex: 'x', cap: 'H', ic: '\u6c34' }[u]);
+    if (u === 'em' || u === 'rem') return size; if (/lh$/.test(u) && css && css.lineHeight !== 'normal') return parseFloat(css.lineHeight);
+    pen ??= new G.OffscreenCanvas(1, 1).getContext('2d'); pen.font = css ? `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}` : '16px serif'; const m = pen.measureText({ ch: '0', ex: 'x', cap: 'H', ic: '\u6c34' }[u] ?? '0');
+    if (/lh$/.test(u)) return m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
     return u === 'ch' || u === 'ic' ? m.width : m.actualBoundingBoxAscent;
   }
   const lengthIn = s => s.name === 'width' && s.on?.localName === 'svg' && s.v[1] === 2 && !s.on.ownerSVGElement ? s.on.getBoundingClientRect().width * s.v[0] / (s.raw === null ? 100 : s.v[0] || 1) : s.name === 'height' && s.on?.localName === 'svg' && s.v[1] === 2 && !s.on.ownerSVGElement ? s.on.getBoundingClientRect().height * s.v[0] / (s.raw === null ? 100 : s.v[0] || 1) : s.v[0] * unitOf(s, s.v[2]);

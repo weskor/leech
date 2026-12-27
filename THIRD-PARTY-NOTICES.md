@@ -11,6 +11,7 @@ Fleam is under the Apache License 2.0 (see [LICENSE](LICENSE)). This lists what 
 | Time zones | `js/zone_data.blood` | tzdata 2026f of IANA | public domain |
 | Where English words may be parted | `hyphen_data.blood` | `hyph-en-us.tex` of hyph-utf8 | below |
 | Encodings with one byte a letter, and the names of all | `charset_data.blood` | the tables of web-platform-tests, which follow the Encoding Standard of WHATWG | BSD 3-Clause, below |
+| Encodings with more than one byte a letter | `eastern_data.blood` | the indexes of the Encoding Standard of WHATWG, read out of Chromium | BSD 3-Clause, Copyright © WHATWG (Apple, Google, Mozilla, Microsoft) |
 | The rarer names of characters | `entity_data.blood` | the list in web-platform-tests, which follows the HTML Standard of WHATWG | BSD 3-Clause, below |
 | The dictionary of Brotli | `brotli_data.blood` | RFC 7932, as in Brotli | MIT |
 | Tables of AV1 | `avif/data.blood` | the text of the AV1 specification of the Alliance for Open Media | its Patent License 1.0 goes with that specification |

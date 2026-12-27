@@ -66,7 +66,9 @@ static void check_promises(Bytes font) {
     /* Nothing is loaded yet. */
     MUST(!fleam_draw(l, 0, 8, px, sizeof px) && !fleam_height(l) && !fleam_ask(l, FLEAM_REPORT, NULL, 0) && !fleam_resize(l, 8, 8));
     MUST(!load(l, "<p>x", 0, 8) && !load(l, "<p>x", 8, 1e9) && !load(l, "<p>x", 0.0 / 0.0, 8));
-    MUST(!fleam_load(l, (const uint8_t *)"<meta charset=big5>\xc1", 20, 8, 8));
+    /* An encoding that the page names is read; a name that nobody knows is passed over. */
+    MUST(fleam_load(l, (const uint8_t *)"<meta charset=big5>\xa4\xa4", 21, 8, 8));
+    MUST(fleam_load(l, (const uint8_t *)"<meta charset=no-such-one>\xc3\xa9", 28, 8, 8));
     MUST(!fleam_add_font(l, (const uint8_t *)"not a font", 10) && !fleam_add_font(l, NULL, 0));
     MUST(fleam_add_font(l, font.at, font.len));
 

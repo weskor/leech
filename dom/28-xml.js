@@ -68,13 +68,14 @@ function readXml(src, type) {
 function nameIn(space, name, attr) {
   space = space === null || space === undefined || space === '' ? null : String(space);
   const cut = name.indexOf(':'), before = cut < 0 ? null : name.slice(0, cut), local = name.slice(cut + 1);
-  // What an element may be called is looked at where it is made.
+  // What an element may be called is looked at where it is made, but it comes before what the space says.
+  if (!attr && !/^(?:[a-zA-Z][^\0\t\n\f\r />]*|[:_\u0080-\uFFFF][-.:_0-9a-zA-Z\u0080-\uFFFF]*)$/.test(local)) bad(`\`${name}\` cannot be the name of an element`, 'InvalidCharacterError');
   if ((before !== null && (/^$|[\0\t\n\f\r />]/.test(before) || local === '')) || (attr && /^$|[\0\t\n\f\r />=]/.test(local))) bad(`\`${name}\` cannot be the name of an ${attr ? 'attribute' : 'element'}`, 'InvalidCharacterError');
   if ((before !== null && space === null) || (before === 'xml' && space !== XML) || ((name === 'xmlns' || before === 'xmlns') !== (space === XMLNS))) bad(`\`${name}\` does not go with \`${space}\``, 'NamespaceError');
   return space;
 }
 // One of HTML that was made with a prefix, which is all it takes from that.
-function withPrefix(x, prefix) { const name = `${prefix}:${x.localName}`.toUpperCase(); define(x, 'prefix', { value: prefix, configurable: true }); for (const k of ['nodeName', 'tagName']) define(x, k, { value: name, configurable: true }); return x; }
+function withPrefix(x, prefix) { const name = `${prefix}:${x.localName}`, shown = () => x.ownerDocument.contentType === 'text/html' ? name.toUpperCase() : name; define(x, 'prefix', { value: prefix, configurable: true }); for (const k of ['nodeName', 'tagName']) define(x, k, { get: shown, configurable: true }); return x; }
 const elementIn = (space, name) => { const k = SPACES.indexOf(space || null); const x = n.element(name, k < 0 ? 3 : k); if (k < 0) x[SPACED] = space; return x; };
 
 const escaped = (s, more) => s.replace(more ? /[&<>"\n\t\r]/g : /[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\n': '&#xA;', '\t': '&#x9;', '\r': '&#xD;' })[c]);
@@ -124,6 +125,8 @@ class DOMImplementation {
   hasFeature() { return true; }
   createHTMLDocument(title) { const d = n.page('<!doctype html>', false); if (title !== undefined) { const t = n.element('title', 0); t.appendChild(n.text(String(title))); d.head.appendChild(t); } d[IN] = { away: true }; strayMade(); return d; }
   createDocument(space, name, type = null) {
+    if (arguments.length < 2) refuse('`createDocument` takes a namespace and a name');
+    if (type !== null && !(type instanceof DocumentType)) refuse('that is no doctype');
     space = space === null || space === undefined ? null : String(space);
     const d = Object.setPrototypeOf(n.page(null, false), XMLDocument.prototype);
     d[IN] = { away: true, type: space === SPACES[0] ? 'application/xhtml+xml' : space === SPACES[1] ? 'image/svg+xml' : 'application/xml' };
