@@ -17,7 +17,7 @@ const performance = make(Performance.prototype);
 let times = null;
 const inTimes = () => times ??= makeTimes();
 lazily(inTimes, 'PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming PerformanceNavigationTiming PerformancePaintTiming PerformanceObserver PerformanceObserverEntryList PerformanceTiming PerformanceNavigation');
-// later: n G refuse bad define listed tagged row rows named copied performance document stamps later fire out steady hired OF IN
+// later: n G refuse bad define listed tagged row rows named copied performance document stamps later fire out steady hired OF IN cameBy bornAt
 function makeTimes() {
   const TIMES = 'initiatorType deliveryType nextHopProtocol workerStart redirectStart redirectEnd fetchStart domainLookupStart domainLookupEnd connectStart secureConnectionStart connectEnd requestStart responseStart responseEnd transferSize encodedBodySize decodedBodySize responseStatus contentType renderBlockingStatus serverTiming', LOADS = 'unloadEventStart unloadEventEnd domInteractive domContentLoadedEventStart domContentLoadedEventEnd domComplete loadEventStart loadEventEnd type redirectCount activationStart';
   const OLD = 'navigationStart unloadEventStart unloadEventEnd redirectStart redirectEnd fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart requestStart responseStart responseEnd domLoading domInteractive domContentLoadedEventStart domContentLoadedEventEnd domComplete loadEventStart loadEventEnd';
@@ -56,7 +56,7 @@ function makeTimes() {
   let arrival = null, marks = [], files = [], paints = [], most = 250, full = false;
   function arrived() {
     if (hired) return [];
-    arrival ??= row(PerformanceNavigationTiming, { ...zeros(`${TIMES} ${LOADS}`), ...plain, name: document.URL, entryType: 'navigation', startTime: 0, duration: 0, initiatorType: 'navigation', type: 'navigate', responseStatus: 200, contentType: document.contentType });
+    arrival ??= row(PerformanceNavigationTiming, { ...zeros(`${TIMES} ${LOADS}`), ...plain, name: bornAt(), entryType: 'navigation', startTime: 0, duration: 0, initiatorType: 'navigation', type: cameBy(), responseStatus: 200, contentType: document.contentType });
     Object.assign(arrival[OF], stamps); arrival[OF].duration = arrival[OF].loadEventEnd;
     return [arrival];
   }

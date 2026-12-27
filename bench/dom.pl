@@ -62,7 +62,10 @@ for my $r (@rows) {
     my $after = $doc =~ /^mut/ ? 'heard(mut e)?; ' : '';
     $does = $r->{out} eq '' ? "$set$call; $after.Undef" : "${set}let r: $r->{out} = $call; $after$give";
   }
+  $count = 2 if $r->{path} eq 'Node.insertBefore';
   push @table, "$r->{how} $count $r->{path}";
+  # What hangs on a class says so when it is called with too little; `n.x` is ours.
+  if ($own && $r->{how} eq 'f' && $r->{by} ne 'app') { $does = "enough(mut e, c, $count)?; $does" if $count; }
   my $key = "$does";
   push @{ $arm{$key} }, $k;
   push @calls, $key if @{ $arm{$key} } == 1;

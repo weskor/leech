@@ -18,7 +18,7 @@ n.lend(HEARING, SVGElement.prototype);
 class SVGGraphicsElement extends SVGElement {
   getBBox(o) { if (o && (o.stroke || o.markers || o.clipped || o.fill === false)) n.missing('`getBBox` with lines, markers or clips'); const r = n.drawnBox(this); return r ? new DOMRect(...r) : new DOMRect(); }
   getCTM() { const m = this.getScreenCTM(); let top = this.ownerSVGElement; if (!m || !top) return m; while (top.ownerSVGElement) top = top.ownerSVGElement; const r = top.getBoundingClientRect(); m.e -= r.x + top.clientLeft; m.f -= r.y + top.clientTop; return m; }
-  getScreenCTM() { const m = n.drawnWay(this); if (m) return matrixOf(m); if (!this.isConnected || !n.seen()) return null;
+  getScreenCTM() { const m = n.drawnWay(this); if (m) return matrixOf(m); if (!n.here(this) || !n.seen()) return null;
     // One that draws nothing stands where its drawing does.
     const top = this.farthestViewportElement, r = top?.getBoundingClientRect(); return matrixOf([1, 0, 0, 1, r ? r.x + top.clientLeft : 0, r ? r.y + top.clientTop : 0]); }
   get nearestViewportElement() { return this.ownerSVGElement; }
@@ -94,6 +94,13 @@ for (const [Up, names] of [[SVGGeometryElement, 'Path Rect Circle Ellipse Line P
 let drawingParts = null;
 const inDrawings = () => drawingParts ??= makeDrawings();
 lazily(inDrawings, 'SVGNumber SVGLength SVGAngle SVGNumberList SVGLengthList SVGPointList SVGTransformList SVGStringList SVGPreserveAspectRatio SVGTransform SVGUnitTypes SVGAnimatedString SVGAnimatedNumber SVGAnimatedInteger SVGAnimatedBoolean SVGAnimatedEnumeration SVGAnimatedLength SVGAnimatedAngle SVGAnimatedRect SVGAnimatedPreserveAspectRatio SVGAnimatedNumberList SVGAnimatedLengthList SVGAnimatedTransformList');
+// Read ahead as an `<img>` with the same file is.
+classes.SVGImageElement.prototype.decode = function decode() {
+  const at = () => this.getAttribute('href') ?? this.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '', was = at(), pic = new Image();
+  pic.src = was;
+  const wrong = () => new DOMException('the picture cannot be read', 'EncodingError');
+  return new Promise((ok, no) => queueMicrotask(() => at() === was ? pic.decode().then(() => at() === was ? ok() : no(wrong()), no) : no(wrong())));
+};
 classes.SVGElement = SVGElement; n.pair(SVGElement.prototype, 'className', function () { const all = this[DRAWN] ??= make(null); return all.className ??= inDrawings().of(this, 'class', 'S'); }, function () {});
 // What stands for an attribute is made at the first look; which class has which is in `DRAWN_PARTS`.
 n.drawnParts(classes, (el, k, kind, usual) => { const all = el[DRAWN] ??= make(null); return all[k] ??= inDrawings().of(el, k, kind, 'NI'.includes(kind) ? +usual : usual || undefined); }, n);
@@ -139,7 +146,7 @@ function makeDrawings() {
       return (s.way === 0 ? w : s.way === 1 ? h : Math.hypot(w, h) / Math.SQRT2) / 100;
     }
     const view = /^[sld]?v(.*)$/.exec(u)?.[1]; if (view) { const { innerWidth: w, innerHeight: h } = G; return { w, h, i: w, b: h, min: Math.min(w, h), max: Math.max(w, h) }[view] / 100; }
-    const of = u[0] === 'r' ? document.documentElement : el?.isConnected ? el : null, css = of && getComputedStyle(of), size = css ? parseFloat(css.fontSize) : 16;
+    const of = u[0] === 'r' ? document.documentElement : (el && n.here(el)) ? el : null, css = of && getComputedStyle(of), size = css ? parseFloat(css.fontSize) : 16;
     if (u === 'em' || u === 'rem') return size; if (/lh$/.test(u)) return css && css.lineHeight !== 'normal' ? parseFloat(css.lineHeight) : size * 1.2;
     pen ??= new G.OffscreenCanvas(1, 1).getContext('2d'); pen.font = css ? `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}` : '16px serif'; const m = pen.measureText({ ch: '0', ex: 'x', cap: 'H', ic: '\u6c34' }[u]);
     return u === 'ch' || u === 'ic' ? m.width : m.actualBoundingBoxAscent;

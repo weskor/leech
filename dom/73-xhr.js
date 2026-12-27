@@ -3,7 +3,7 @@
 let xhrs = null;
 const inXhr = () => xhrs ??= makeXhr();
 lazily(inXhr, 'XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest');
-// later: n G refuse bad listed tagged handlers steady make OF IN WAIT ask waiting atHand atOnce bodyOf mimeOf usv address inFetch blobOf fire kinds later hired EventTarget Document DOMParser XMLSerializer DOMException TextDecoder setTimeout clearTimeout
+// later: unasked n G refuse bad listed tagged handlers steady make OF IN WAIT ask waiting atHand atOnce bodyOf mimeOf usv plainAddress address inFetch blobOf fire kinds later hired EventTarget Document DOMParser XMLSerializer DOMException TextDecoder setTimeout clearTimeout
 function makeXhr() {
   const { headed, unheaded, isHeld, TOKEN } = inFetch();
   class XMLHttpRequestEventTarget extends EventTarget { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); } }
@@ -34,8 +34,8 @@ function makeXhr() {
   function paper(s) {
     if (s.made !== undefined) return s.made;
     const kind = type(s).kind; let d = null;
-    if (kind === 'text/html') { if (s.responseType === 'document') d = new DOMParser().parseFromString(read(s), 'text/html'); }
-    else if (/^(text|application)\/xml$|\+xml$/.test(kind) && s.got.length) { d = new DOMParser().parseFromString(read(s), kind === 'application/xhtml+xml' || kind === 'image/svg+xml' ? kind : 'application/xml'); if (d.getElementsByTagName('parsererror').length) d = null; }
+    if (kind === 'text/html') { if (s.responseType === 'document') { let text, set; if (type(s).with_.has('charset')) text = read(s); else [text, set] = n.frameText(s.got, '', false); d = new DOMParser().parseFromString(text, 'text/html'); if (set && !/^windows-1252$/.test(set)) (d[IN] ??= {}).charset = set; } }
+    else if (/^(text|application)\/xml$|\+xml$/.test(kind) && s.got.length) { d = unasked(() => new DOMParser().parseFromString(read(s), kind === 'application/xhtml+xml' || kind === 'image/svg+xml' ? kind : 'application/xml')); if (d.getElementsByTagName('parsererror').length) d = null; }
     return s.made = d;
   }
   const waits = 'an `XMLHttpRequest` that is waited for';
@@ -45,7 +45,7 @@ function makeXhr() {
       const s = own(this); if (arguments.length < 2) refuse('`open` takes a method and an address');
       method = `${method}`; if (!TOKEN.test(method)) bad(`\`${method}\` cannot be asked with`, 'SyntaxError'); if (/^(connect|trace|track)$/i.test(method)) bad(`\`${method}\` cannot be asked with`, 'SecurityError');
       if (/^(delete|get|head|options|post|put)$/i.test(method)) method = method.toUpperCase();
-      const to = address(usv(url)) ?? bad(`\`${url}\` is not an address`, 'SyntaxError');
+      const to = plainAddress(usv(url)) ?? bad(`\`${url}\` is not an address`, 'SyntaxError');
       now = arguments.length < 3 || !!now;
       if (user !== null && user !== undefined && `${user}` !== '' || word !== null && word !== undefined && `${word}` !== '') n.missing('a name and a password in `open` of an `XMLHttpRequest`');
       if (!now && !hired && (s.timeout || s.responseType)) bad(`${waits} takes no \`timeout\` and no \`responseType\``, 'InvalidAccessError');

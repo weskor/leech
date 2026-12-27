@@ -11,8 +11,10 @@ pub struct Module {
     pub cells: Vec<u32> = [],
     /// The cell with all it exports, for `import * as`.
     pub whole: u32 = NOTHING,
-    /// 0 read, 1 its cells are there, 2 it runs or has run, 4 it cannot run.
+    /// 0 read, 1 its cells are there, 2 it runs or has run, 4 it cannot be read, 5 it went wrong as it ran.
     pub state: u8 = 0,
+    /// The host has no such file.
+    pub lost: bool = false,
     pub space: Val = .Undef, pub promise: Val = .Undef, pub meta: Val = .Undef, pub why: Val = .Undef,
     /// The promise of the code itself.
     pub ran: Val = .Undef,
@@ -110,6 +112,23 @@ fn run_eval<H: Host>(mut e: Engine<H>, move text: str, eval: u32, move cells: Ve
     call(mut e, f, me, [])?
 }
 
+/// `f` is asked by the realm at work about everything `eval` and `Function` get, and gives what is to be run or throws.
+pub fn guard_code<H>(mut e: Engine<H>, f: Val) {
+    if e.guard_key == NO_KEY { let name: Val = e.heap.text("guard"); let s: u32 = e.heap.symbol(name, false); e.heap.symbols[s.to_u64()].inner = true; e.guard_key = SYMBOL | s }
+    let (g, key): (u32, u32) = (e.global, e.guard_key)
+    e.heap.put_over(g, key, 0, f, .Undef)
+}
+
+/// What becomes of `list` by that function: the text for `eval`, or for `Function` whether `made`, the text of the whole, may be run. Without one, what it was.
+fn guarded<H: Host>(mut e: Engine<H>, v: Val, made: Option<str>) -> Val fails { Halt } {
+    if e.guard_key == NO_KEY { return v }
+    let (g, key): (u32, u32) = (e.global, e.guard_key)
+    let f: Val = get(mut e, g, key, .Obj(g))?
+    if !e.is_callable(f) { return v }
+    let more: Val = if made is .Some(s) { e.heap.text(s) } else { .Undef }
+    call(mut e, f, .Undef, [v, more])?
+}
+
 /// Whether `v` is `eval` itself, or what a page has in its place.
 fn is_eval<H>(e: Engine<H>, v: Val) -> bool {
     let .Obj(f) = v else { return false }
@@ -136,15 +155,69 @@ pub fn add_module<H: Host>(mut e: Engine<H>, name: str, move text: str) fails { 
     let why: Val = .Undef
     let code: u32 = compile(mut e, name, move text, true, mut links) catch { Halt.Thrown(v) => { why = v; 0 }, Halt.Stopped => fail Halt.Stopped }
     let files: Vec<str> = []
-    for f in links.files { files.push(H.host_file(mut e, f, name)) }
+    // A word nobody knows comes before a name that leads nowhere.
+    for f in links.files { if why == .Undef { if odd_word(f) is .Some(w) { why = thrown(syntax_error(mut e, "`$w` is not known after `with`", name, 1)) } } }
+    if why == .Undef {
+        for f in links.files {
+            let (at, kind): (str, str) = parted_file(f)
+            let full: str = H.host_file(mut e, at, name)
+            if full == "" || full.starts_with("invalid:") { why = thrown(e.type_error("`$at` leads to no file")); break }
+            if !is_kind(kind) { why = thrown(e.type_error("`$kind` is no type of a module")); break }
+            files.push(typed_file(full, kind))
+        }
+        if why != .Undef { files = [] }
+    }
     e.new_module(Module { name: name.clone(), code, links: move links, files: move files, state: if why == .Undef { 0 } else { 4 }, why })
+}
+
+priv fn thrown(h: Halt) -> Val { match h { .Thrown(v) => v, .Stopped => .Undef } }
+
+/// The name of a file as it is written, without what stands after `with`, and the type that is asked for there: `js` without any.
+priv fn parted_file(f: str) -> (str, str) {
+    let at: u64 = std.bytes.find_byte(f, 0, f.len(), 1)
+    if at >= f.len() { return (f.clone(), "js") }
+    let kind: str = "js"
+    let rest: str = f[at + 1..f.len()].clone()
+    for one in std.text.split(rest, "\u{1}") { if one.starts_with("type\u{2}") { kind = one[5..one.len()].clone(); if kind == "js" { kind = "" } } }
+    (f[0..at].clone(), kind)
+}
+/// A word after `with` other than `type`.
+priv fn odd_word(f: str) -> Option<str> {
+    let at: u64 = std.bytes.find_byte(f, 0, f.len(), 1)
+    if at >= f.len() { return .None }
+    let rest: str = f[at + 1..f.len()].clone()
+    for one in std.text.split(rest, "\u{1}") { if !one.starts_with("type\u{2}") { let w: str = one[0..std.bytes.find_byte(one, 0, one.len(), 2)].clone(); return .Some(w) } }
+    .None
+}
+priv fn is_kind(s: str) -> bool { s is "js" | "json" | "text" | "css" }
+/// What a module is called: the same file read as something else is another one. The host is asked for `KIND`, 1 and the file.
+priv fn typed_file(file: str, kind: str) -> str { if kind == "js" { file.clone() } else { "$kind\u{1}$file" } }
+
+/// A module that is one value: a file of JSON, a text or a sheet, which the host has read.
+pub fn give_module<H>(mut e: Engine<H>, name: str, v: Val) {
+    if e.module_at(name) != NOTHING.to_u64() { return }
+    let c: u32 = e.heap.cell(v)
+    let p: Val = e.promise()
+    if p is .Obj(id) { settle(mut e, id, 1, .Undef) }
+    e.new_module(Module { name: name.clone(), links: Links { gives: [("default", 0)] }, cells: [c], state: 2, ran: p })
+}
+/// The same for one that could not be read: `why` is thrown at whoever needs it.
+pub fn spoil_module<H>(mut e: Engine<H>, name: str, why: Val) { if e.module_at(name) == NOTHING.to_u64() { e.new_module(Module { name: name.clone(), state: 4, why }) } }
+
+/// Whether a file that `name` needs is lost. Then it does not run and nothing is thrown.
+pub fn lacks_file<H>(e: Engine<H>, name: str) -> bool {
+    let k: u64 = e.module_at(name)
+    let (seen, order): (Vec<bool>, Vec<u64>) = (Vec.filled<bool>(e.modules.len(), false), [])
+    if k == NOTHING.to_u64() || !needed(e, k, mut seen, mut order) { return false }
+    for j in order { if e.modules[j].lost { return true } }
+    false
 }
 
 /// A module that the host could not get.
 pub fn miss_module<H>(mut e: Engine<H>, name: str) {
     if e.module_at(name) != NOTHING.to_u64() { return }
     let why: Val = match e.type_error("the module `$name` could not be loaded") { .Thrown(v) => v, .Stopped => .Undef }
-    e.new_module(Module { name: name.clone(), state: 4, why })
+    e.new_module(Module { name: name.clone(), state: 4, lost: true, why })
 }
 
 pub fn has_module<H>(e: Engine<H>, name: str) -> bool { e.module_at(name) != NOTHING.to_u64() }
@@ -178,26 +251,36 @@ pub fn run_module<H: Host>(mut e: Engine<H>, name: str) -> Option<Val> fails { H
     let (seen, order): (Vec<bool>, Vec<u64>) = (Vec.filled<bool>(e.modules.len(), false), [])
     if !needed(e, k, mut seen, mut order) { return .None }
     let p: Val = e.promise()
+    if e.modules[k].state == 5 { if p is .Obj(id) { settle(mut e, id, 2, e.modules[k].why) }; return .Some(p) }
     e.modules[k].promise = if e.modules[k].promise == .Undef { p } else { e.modules[k].promise }
     e.heap.born.push(p)
     let list: Vec<Val> = [p]
     for j in order { list.push(.Num(j.to_f64())) }
     let rest: Val = e.array(move list)
     e.heap.born.push(rest)
-    start_modules(mut e, order, rest) catch { Halt.Thrown(v) => module_failed(mut e, rest, v), Halt.Stopped => fail Halt.Stopped }
+    let why: Option<Val> = .None
+    link_modules(mut e, order) catch { Halt.Thrown(v) => { why = .Some(v) }, Halt.Stopped => fail Halt.Stopped }
+    if why is .Some(v) { if p is .Obj(id) { settle(mut e, id, 2, v) } } else {
+        run_rest(mut e, rest)?
+    }
     e.heap.born.truncate(e.heap.born.len() - 2)
     .Some(p)
 }
 
-fn module_failed<H>(mut e: Engine<H>, rest: Val, v: Val) {
-    let .Obj(r) = rest else { return }
-    // Whoever needs it later hears the same.
-    if e.heap.things[r.to_u64()].items.len() > 1 && e.heap.things[r.to_u64()].items[1] is .Num(k) { e.modules[k.to_u64()].state = 4; e.modules[k.to_u64()].why = v }
-    if e.heap.things[r.to_u64()].items[0] is .Obj(p) { settle(mut e, p, 2, v) }
+
+/// Gives modules their variables and what they take from each other. When that goes wrong they are as they were: another file may still use some of them.
+fn link_modules<H: Host>(mut e: Engine<H>, order: [u64]) fails { Halt } {
+    for k in order { if e.modules[k].state == 4 { fail Halt.Thrown(e.modules[k].why) } }
+    let was: Vec<u64> = [k for k in order if e.modules[k].state == 0]
+    let why: Option<Halt> = .None
+    tie_modules(mut e, order) catch { Halt.Thrown(v) => { why = .Some(Halt.Thrown(v)) }, Halt.Stopped => fail Halt.Stopped }
+    if why is .Some(h) {
+        for k in was { e.modules[k].state = 0; e.modules[k].cells = []; e.modules[k].whole = NOTHING; e.modules[k].space = .Undef }
+        fail h
+    }
 }
 
-fn start_modules<H: Host>(mut e: Engine<H>, order: [u64], rest: Val) fails { Halt } {
-    for k in order { if e.modules[k].state == 4 { fail Halt.Thrown(e.modules[k].why) } }
+fn tie_modules<H: Host>(mut e: Engine<H>, order: [u64]) fails { Halt } {
     // Every variable gets its cell first, so that modules can take from each other in a circle.
     let fresh: Vec<u64> = []
     for k in order {
@@ -216,7 +299,7 @@ fn start_modules<H: Host>(mut e: Engine<H>, order: [u64], rest: Val) fails { Hal
             let j: u64 = e.module_at(from)
             let got: u32 = NOTHING
             if there == "*" { got = space_cell(mut e, j) } else { let seen: Vec<(u64, str)> = []; got = find_export(mut e, j, there, mut seen) }
-            if got == NOTHING { let here: str = e.modules[k].name.clone(); fail syntax_error(mut e, "`$from` does not export `$there`", here, 1) }
+            if got >= TWOFOLD { let here: str = e.modules[k].name.clone(); fail syntax_error(mut e, "`$from` does not export `$there`", here, 1) }
             e.modules[k].cells[place.to_u64()] = got
         }
     }
@@ -227,7 +310,7 @@ fn start_modules<H: Host>(mut e: Engine<H>, order: [u64], rest: Val) fails { Hal
             let from: str = e.modules[k].files[file.to_u64()].clone()
             let j: u64 = e.module_at(from)
             let seen: Vec<(u64, str)> = []
-            if find_export(mut e, j, real, mut seen) == NOTHING { let here: str = e.modules[k].name.clone(); fail syntax_error(mut e, "`$from` does not export `$real`", here, 1) }
+            if find_export(mut e, j, real, mut seen) >= TWOFOLD { let here: str = e.modules[k].name.clone(); fail syntax_error(mut e, "`$from` does not export `$real`", here, 1) }
         }
     }
     for k in fresh {
@@ -235,7 +318,6 @@ fn start_modules<H: Host>(mut e: Engine<H>, order: [u64], rest: Val) fails { Hal
         let f: Val = bare(mut e, e.modules[k].links.first, move cells)
         let _ = call(mut e, f, .Undef, [])?
     }
-    run_rest(mut e, rest)?
 }
 
 fn space_cell<H>(mut e: Engine<H>, k: u64) -> u32 {
@@ -243,6 +325,8 @@ fn space_cell<H>(mut e: Engine<H>, k: u64) -> u32 {
     e.modules[k].whole
 }
 
+/// Two files pass on different things by the same name: nothing is exported, and no other file makes up for it.
+priv const TWOFOLD: u32 = NOTHING - 1
 /// The cell that holds what module `k` exports as `name`.
 fn find_export<H>(mut e: Engine<H>, k: u64, name: str, mut seen: Vec<(u64, str)>) -> u32 {
     for s in seen { if s.0 == k && s.1 == name { return NOTHING } }
@@ -274,7 +358,7 @@ fn find_export<H>(mut e: Engine<H>, k: u64, name: str, mut seen: Vec<(u64, str)>
         let from: str = e.modules[k].files[e.modules[k].links.passes[i].1.to_u64()].clone()
         let j: u64 = e.module_at(from)
         let got: u32 = find_export(mut e, j, name, mut seen)
-        if got != NOTHING && found != NOTHING && got != found { return NOTHING }
+        if got == TWOFOLD || (got != NOTHING && found != NOTHING && got != found) { return TWOFOLD }
         if got != NOTHING { found = got }
     }
     found
@@ -299,7 +383,7 @@ fn space_of<H>(mut e: Engine<H>, k: u64) -> Val {
     for n in names {
         let been: Vec<(u64, str)> = []
         let c: u32 = find_export(mut e, k, n, mut been)
-        if c == NOTHING { continue }
+        if c >= TWOFOLD { continue }
         let f: u32 = e.native("", 0, N_READ_CELL, .Cell(c), .Undef, false)
         let key: u32 = e.heap.key(n)
         e.heap.put_new(o, key, LIST | PAIR, .Obj(f), .Undef)
@@ -317,43 +401,104 @@ fn read_cell<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     v
 }
 
-/// Runs the modules that are left, one after the other; one that waits for something holds up the rest.
+/// Runs the modules that are left, one after the other; one that waits for something holds up those that need it, and no others.
 fn run_rest<H: Host>(mut e: Engine<H>, rest: Val) fails { Halt } {
     let .Obj(r) = rest else { return }
-    loop {
-        if e.heap.things[r.to_u64()].items.len() < 2 { break }
-        let .Num(n) = e.heap.things[r.to_u64()].items[1] else { break }
-        let k: u64 = n.to_u64()
-        if e.modules[k].state == 4 { module_failed(mut e, rest, e.modules[k].why); return }
-        let p: Val = e.modules[k].promise
+    let count: u64 = e.heap.things[r.to_u64()].items.len()
+    // Those that are not done yet, by the number of the module: what needs them waits as well.
+    let (left, keep): (Vec<bool>, Vec<Val>) = (Vec.filled<bool>(e.modules.len(), false), [])
+    for i in 1..count {
+        let .Num(n) = e.heap.things[r.to_u64()].items[i] else { continue }
+        // Below zero is one that says itself when it is done.
+        let k: u64 = if n < 0.0 { (-n - 1.0).to_u64() } else { n.to_u64() }
+        if e.modules[k].state == 1 {
+            let waits: bool = false
+            for f in e.modules[k].files {
+                let j: u64 = e.module_at(f)
+                if left[j] { waits = true }
+                if e.modules[j].state == 5 { let why: Val = e.modules[j].why; e.modules[k].state = 5; e.modules[k].why = why; break }
+            }
+            if waits && e.modules[k].state == 1 { left[k] = true; keep.push(.Num(k.to_f64())); continue }
+        }
         if e.modules[k].state == 1 {
             e.modules[k].state = 2
             let cells: Vec<Val> = [Val.Cell(c) for c in e.modules[k].cells]
             let f: Val = bare(mut e, e.modules[k].code, move cells)
             let out: Val = call(mut e, f, .Undef, [])?
-            p = out
             e.modules[k].ran = out
-        } else { p = e.modules[k].ran }
-        let (state, v): (u8, Val) = e.promise_state(p)
-        if state == 2 { react(mut e, p, .Undef, .Undef, .Undef, 0); module_failed(mut e, rest, v); return }
-        if state == 0 { react(mut e, p, .Undef, .Undef, rest, 6); return }
-        let _ = try e.heap.things[r.to_u64()].items.remove(1)
-        e.heap.things[r.to_u64()].len -= 1
+        }
+        if e.modules[k].state == 2 {
+            let p: Val = e.modules[k].ran
+            let (state, v): (u8, Val) = e.promise_state(p)
+            if state == 0 { if n >= 0.0 { react(mut e, p, .Undef, .Undef, rest, 6) }; left[k] = true; keep.push(.Num(-k.to_f64() - 1.0)); continue }
+            if state == 2 {
+                react(mut e, p, .Undef, .Undef, .Undef, 0)
+                e.modules[k].state = 5
+                e.modules[k].why = v
+                // One that throws right away stops all that is still to run, and those that need it have the same mistake for good.
+                if n >= 0.0 { stop_rest(mut e, r, i + 1); return }
+            }
+        }
+        // The last one is what all the others are for.
+        if i + 1 == count && e.heap.things[r.to_u64()].items[0] is .Obj(p) { if e.modules[k].state == 5 { settle(mut e, p, 2, e.modules[k].why) } else { settle(mut e, p, 1, .Undef) } }
     }
-    if e.heap.things[r.to_u64()].items[0] is .Obj(p) { settle(mut e, p, 1, .Undef) }
+    let list: Vec<Val> = [e.heap.things[r.to_u64()].items[0]]
+    for v in keep { list.push(v) }
+    e.heap.things[r.to_u64()].len = list.len().to_u32()
+    e.heap.things[r.to_u64()].items = move list
+}
+
+fn stop_rest<H>(mut e: Engine<H>, r: u32, from: u64) {
+    let last: u64 = 0
+    for i in 1..e.heap.things[r.to_u64()].items.len() {
+        let .Num(n) = e.heap.things[r.to_u64()].items[i] else { continue }
+        last = if n < 0.0 { (-n - 1.0).to_u64() } else { n.to_u64() }
+        if i < from || e.modules[last].state != 1 { continue }
+        for f in e.modules[last].files { let j: u64 = e.module_at(f); if e.modules[j].state == 5 { let why: Val = e.modules[j].why; e.modules[last].state = 5; e.modules[last].why = why; break } }
+    }
+    if e.heap.things[r.to_u64()].items[0] is .Obj(p) { settle(mut e, p, 2, e.modules[last].why) }
 }
 
 /// `import(..)`: the host gets the file when it is not there.
-fn import_later<H: Host>(mut e: Engine<H>, v: Val, source: u32) -> Val {
+fn import_later<H: Host>(mut e: Engine<H>, v: Val, how: Val, source: u32) -> Val {
     let p: Val = e.promise()
     let .Obj(id) = p else { return p }
     let name: str = to_str(mut e, v) catch { Halt.Thrown(w) => { settle(mut e, id, 2, w); return p }, Halt.Stopped => return p }
+    let kind: str = asked_kind(mut e, how) catch { Halt.Thrown(w) => { settle(mut e, id, 2, w); return p }, Halt.Stopped => return p }
     let from: u32 = source
     while e.program.sources[from.to_u64()].by != NOTHING { from = e.program.sources[from.to_u64()].by }
     let here: str = e.program.sources[from.to_u64()].name.clone()
     let file: str = H.host_file(mut e, name, here)
-    e.asks.push((file, p))
+    let why: Val = if file == "" || file.starts_with("invalid:") { thrown(e.type_error("`$name` leads to no file")) } else if !is_kind(kind) { thrown(e.type_error("`$kind` is no type of a module")) } else { .Undef }
+    if why != .Undef { settle(mut e, id, 2, why); return p }
+    e.asks.push((typed_file(file, kind), p))
     p
+}
+
+/// The type that `{ with: { type } }` asks for.
+fn asked_kind<H: Host>(mut e: Engine<H>, how: Val) -> str fails { Halt } {
+    if how == .Undef { return "js" }
+    let .Obj(_) = how else { fail e.type_error("what comes with the name in `import()` is no object") }
+    let all: Val = get_str(mut e, how, "with")?
+    if all == .Undef { return "js" }
+    let .Obj(o) = all else { fail e.type_error("`with` in `import()` is no object") }
+    let _ = held(mut e, all)
+    let kind: str = "js"
+    let odd: str = ""
+    for key in keys_of(mut e, o)? {
+        if is_symbol(key) { continue }
+        let one: Option<Prop> = own_any(mut e, o, key)?
+        if one is .Some(x) { if x.flags & LIST == 0 { continue } } else { continue }
+        let got: Val = get(mut e, o, key, all)?
+        if !(got is .Str(_)) { fail e.type_error("a word in `with` in `import()` is no text") }
+        let said: Val = e.heap.key_value(key)
+        let word: str = to_str(mut e, said)?
+        if word != "type" { odd = move word; continue }
+        kind = to_str(mut e, got)?
+        if kind == "js" { kind = "" }
+    }
+    if odd != "" { fail e.type_error("`$odd` is not known after `with`") }
+    kind
 }
 
 /// Goes on with every `import(..)` whose files are there. True when there was one.
@@ -369,7 +514,7 @@ pub fn answer_imports<H: Host>(mut e: Engine<H>) -> bool fails { Halt } {
         any = true
         e.heap.born.push(p)
         e.heap.born.push(done)
-        let space: Val = if e.modules[at].state == 4 { .Undef } else { space_of(mut e, at) }
+        let space: Val = if e.modules[at].state is 0 | 4 | 5 { .Undef } else { space_of(mut e, at) }
         let f: Val = .Obj(e.native("", 0, N_GIVE, space, .Undef, false))
         react(mut e, done, f, .Undef, p, 0)
         e.heap.born.truncate(e.heap.born.len() - 2)
@@ -384,8 +529,18 @@ fn import_meta<H: Host>(mut e: Engine<H>, source: u32) -> Val {
     let o: u32 = e.heap.object(NOTHING)
     let v: Val = e.heap.text(name)
     e.put_str(o, "url", v)
+    let f: u32 = e.native("resolve", 1, N_META_RESOLVE, v, .Undef, false)
+    e.put_str(o, "resolve", .Obj(f))
     if k != NOTHING.to_u64() { e.modules[k].meta = .Obj(o) }
     .Obj(o)
+}
+
+/// js: %meta_resolve 1
+fn meta_resolve<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
+    let (name, here): (str, str) = (to_str(mut e, e.arg(c, 0))?, to_str(mut e, c.a)?)
+    let file: str = H.host_file(mut e, name, here)
+    if file == "" || file.starts_with("invalid:") { fail e.type_error("`$name` leads to no file") }
+    e.heap.text(file)
 }
 
 /// Whether some `import(..)` has no answer yet.

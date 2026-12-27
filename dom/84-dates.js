@@ -150,7 +150,7 @@ function makeDates() {
     draw();
   }
   // Whoever listens hears of every step by `input`, and once by `change` when it closes.
-  function close() { const c = card; card = null; n.closeCard(); if (c && c.at.isConnected && c.at.value !== c.was) fire(c.at, 'change', { bubbles: true }); }
+  function close() { const c = card; card = null; n.closeCard(); if (c && n.here(c.at) && c.at.value !== c.was) fire(c.at, 'change', { bubbles: true }); }
   const isOpen = () => { const at = n.card(); if (!at) card = null; return card ? at : null; };
   function apply(at, v) {
     if (v === at.value) return;

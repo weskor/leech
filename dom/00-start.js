@@ -4,6 +4,11 @@
 'use strict';
 const G = globalThis;
 const hidden = n.hidden;
+// What `dom/64-trust.js` made, once a page asked for any of it. What the engine itself makes of a text is not for the page to allow.
+let trusts = null;
+const makesCode = Function;
+function unasked(f) { const t = trusts; if (t) t.loose = true; try { return f(); } finally { if (t) t.loose = false; } }
+function madeFrom(takes, text) { return unasked(() => new makesCode(takes, text)); }
 // What belongs to an object and nobody gets to see.
 const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
 OWN_KEYS;
@@ -21,19 +26,33 @@ const tidy = { f: null, after: null };
 function checkpoint() { if (S.busy === 0) { S.busy = 1; try { do { if (n.hasJobs()) asJob(afterJobs); n.jobs(); } while (settleObservers()); } finally { S.busy = 0; } if (tidy.f) tidy.f(); if (tidy.after) { const f = tidy.after; tidy.after = null; f(); } } }
 // Goes to the back of the line until it is the last one. Then the page hears of the promises that went wrong with nobody there to see it.
 function afterJobs() {
-  if (!n.hasJobs(true)) { const l = n.lonely(); for (let i = 0; i < l.length; i += 3) if (l[i + 2] < 0 ? lonely(l[i + 1], l[i]) : n.tellFrame(l[i + 2], 'lonely', l[i + 1], l[i]) !== false) n.sayLonely(l[i + 1]); }
+  { const l = n.lonely(2); for (let i = 1; i < l.length; i += 3) if (l[i + 1] < 0) complain(l[i]); else n.tellFrame(l[i + 1], 'complain', l[i]); }
+  if (!n.hasJobs(true)) {
+    const l = n.lonely(), gone = new Set();
+    for (let i = 0; i < l.length; i += 3) {
+      if (gone.has(l[i])) continue;
+      if (l[i + 2] < 0 ? lonely(l[i + 1], l[i]) : n.tellFrame(l[i + 2], 'lonely', l[i + 1], l[i]) !== false) n.sayLonely(l[i + 1]);
+      // Whoever hears of one may see to the others as well, and those were never told.
+      const seen = n.lonely(1); for (let k = 0; k < seen.length; k += 3) gone.add(seen[k]);
+    }
+  }
+  { const l = n.lonely(1); for (let i = 0; i < l.length; i += 3) if (l[i + 2] < 0) heardLate(l[i + 1], l[i]); else n.tellFrame(l[i + 2], 'heardLate', l[i + 1], l[i]); }
   if (n.hasJobs()) asJob(afterJobs);
 }
 
 // Calls something of the page. What goes wrong in it is said, and does not stop what comes after.
 function out(f, self, ...args) {
   S.busy++;
-  try { return f.apply(self, args); } catch (e) { complain(e); } finally { S.busy--; checkpoint(); }
+  try { return f.apply(self, args); } catch (e) { complainOf(f, e); } finally { S.busy--; checkpoint(); }
 }
 
 // Runs something as if no script were at work, so that promises get their turn after every listener.
 function freely(f) { const was = S.busy; S.busy = 0; try { f(); checkpoint(); } finally { S.busy = was; } }
 
+// What goes wrong in a function of another window is said there.
+function complainOf(f, e) { const w = n.realmOf(f); if (w < 0) complain(e); else n.tellFrame(w, 'complain', e); }
+// Nothing is asked of what is thrown and is no `Error`.
+const isMistake = e => Error.isError(e) || e instanceof DOMException;
 let complaining = false;
 const troubles = { n: 0 };
 function complain(e) {
@@ -43,8 +62,8 @@ function complain(e) {
   if (!again || hired) {
     complaining = true;
     try {
-      const said = e !== null && typeof e === 'object' && 'message' in e ? String(e.message) : String(e), at = typeof e?.stack === 'string' ? /^    at (?:.* \()?(.+?):(\d+)(?::(\d+))?\)?$/m.exec(e.stack) : null;
-      const o = { message: 'Uncaught ' + (e && e.name ? e.name + ': ' : '') + said, filename: at ? at[1] : hired ? hired.to : document.URL, lineno: at ? +at[2] : 0, colno: +(at?.[3] ?? 0) };
+      const said = e !== null && typeof e === 'object' && isMistake(e) && 'message' in e ? String(e.message) : String(e), at = isMistake(e) && typeof e.stack === 'string' ? /^    at (?:.* \()?(.+?):(\d+)(?::(\d+))?\)?$/m.exec(e.stack) : null;
+      const o = { message: 'Uncaught ' + (isMistake(e) && e.name ? e.name + ': ' : '') + said, filename: at ? at[1] : hired ? hired.to : document.URL, lineno: at ? +at[2] : 0, colno: +(at?.[3] ?? 0) };
       if (G[HEARS] && !again) { const ev = trust(new ErrorEvent('error', { ...o, error: e, cancelable: true })); send(G, ev, false); quiet = ev.defaultPrevented; }
       if (!quiet && hired) { hired.failed(o, () => n.report(e)); quiet = true; }
     } catch (_) {} finally { complaining = again; }

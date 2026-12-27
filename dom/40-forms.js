@@ -14,7 +14,6 @@ function willCheck(at) {
 }
 
 const idIn = (r, id) => r.getElementById ? r.getElementById(id) : n.find(r, '[id]').find(x => x.id === id) ?? null;
-const ownText = at => { let s = ''; for (const x of at.childNodes) if (x.nodeType === 3 || x.nodeType === 4) s += x.data; return s; };
 // The words of an option: not those of a script or of what hangs in a picture.
 const shownText = at => { let s = ''; for (const x of at.childNodes) if (x.nodeType === 3 || x.nodeType === 4) s += x.data; else if (x.nodeType === 1 && !(x.localName === 'script' && (x.namespaceURI === SPACES[0] || x.namespaceURI === SPACES[1])) && !(x.localName === 'img' && x.namespaceURI === SPACES[0])) s += shownText(x); return s; };
 
@@ -64,7 +63,7 @@ function faultsOf(at) {
   const o = { customError: !!at[WAIT] }, tag = at.localName;
   if (tag === 'button' || tag === 'output' || tag === 'fieldset' || tag === 'object') return o;
   const type = tag === 'input' ? n.type(at) : tag, asks = at.hasAttribute('required');
-  if (type === 'select') { if (asks) { const all = n.options(at), on = at.multiple ? all.filter(x => n.ticked(x)) : [n.chosen(at)].filter(Boolean), first = all[0]; o.valueMissing = !on.length || (!at.multiple && (+at.getAttribute('size') || 1) === 1 && on[0] === first && first.value === '' && first.parentNode === at); } return o; }
+  if (type === 'select') { if (asks) { const all = n.options(at), on = at.multiple ? all.filter(x => n.ticked(x)) : [n.chosen(at)].filter(Boolean), first = all[0]; o.valueMissing = !on.length || (!at.multiple && (+at.getAttribute('size') || 1) === 1 && on[0] === first && first.value === '' && !first.closest('optgroup, select')?.matches('optgroup')); } return o; }
   if (type === 'checkbox') { o.valueMissing = asks && !at.checked; return o; }
   if (type === 'radio') { const g = n.group(at); o.valueMissing = !!at.getAttribute('name') && (asks || g.some(x => x.hasAttribute('required'))) && !at.checked && !g.some(x => x.checked); return o; }
   if (type === 'file') { o.valueMissing = asks && !at.files.length; return o; }
@@ -286,8 +285,21 @@ function stepBy(at, k) {
 }
 // Ticks a box; of radio buttons that go together only one is, which Blood sees to.
 const tick = (at, yes) => n.setTicked(at, yes);
-const setRef = (at, name, x) => { if (x === null || x === undefined) { at.removeAttribute(name); at[IN] = null; } else { at.setAttribute(name, ''); at[IN] = x; } };
-const byRef = (at, name) => at[IN] instanceof Element ? at[IN] : at.hasAttribute(name) ? n.root(at, false).getElementById(at.getAttribute(name)) : null;
+// Elements that a script pointed at stand here, as the attribute is empty then. One is only told where it is in a tree around `at`.
+const pointedAt = new WeakMap();
+const setRef = (at, name, x) => {
+  if (x === null || x === undefined) { at.removeAttribute(name); return; }
+  if (!(x instanceof Element)) refuse('this takes an element');
+  at.setAttribute(name, '');
+  if (!pointedAt.has(at)) pointedAt.set(at, {});
+  pointedAt.get(at)[name] = x;
+};
+const byRef = (at, name) => {
+  const id = at.getAttribute(name);
+  if (id === null) return null;
+  const x = id === '' ? pointedAt.get(at)?.[name] : null;
+  return x ? within(at, n.root(x, false)) ? x : null : n.root(at, false).getElementById?.(id) ?? null;
+};
 
 element('TextArea', 'textarea', 'cols#~20 dirName disabled? maxLength#! minLength#! name placeholder readOnly? required? rows#~2 wrap', class extends HTMLElement {
   get type() { return 'textarea'; }
@@ -296,7 +308,7 @@ element('TextArea', 'textarea', 'cols#~20 dirName disabled? maxLength#! minLengt
   get defaultValue() { return ownText(this); }
   set defaultValue(v) { this.textContent = v; }
 });
-element('Button', 'button', 'disabled? formEnctype formMethod formNoValidate? formTarget name value popoverTargetAction', class extends HTMLElement { get type() { const t = lowered(this.getAttribute('type') ?? ''); return t === 'submit' || t === 'reset' || t === 'button' ? t : this.hasAttribute('command') || this.hasAttribute('commandfor') ? 'button' : 'submit'; } set type(v) { this.setAttribute('type', v); } get command() { const v = this.getAttribute('command') ?? '', w = lowered(v); return v.startsWith('--') ? v : ['toggle-popover', 'show-popover', 'hide-popover', 'close', 'request-close', 'show-modal'].includes(w) ? w : ''; } set command(v) { this.setAttribute('command', v); } get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { this[IN] = x; } get commandForElement() { return byRef(this, 'commandfor'); } set commandForElement(x) { this[IN] = x; } });
+element('Button', 'button', 'disabled? formEnctype formMethod formNoValidate? formTarget name value popoverTargetAction', class extends HTMLElement { get type() { const t = lowered(this.getAttribute('type') ?? ''); return t === 'submit' || t === 'reset' || t === 'button' ? t : this.hasAttribute('command') || this.hasAttribute('commandfor') ? 'button' : 'submit'; } set type(v) { this.setAttribute('type', v); } get command() { const v = this.getAttribute('command') ?? '', w = lowered(v); return v.startsWith('--') ? v : ['toggle-popover', 'show-popover', 'hide-popover', 'close', 'request-close', 'show-modal'].includes(w) ? w : ''; } set command(v) { this.setAttribute('command', v); } get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { setRef(this, 'popovertarget', x); } get commandForElement() { return byRef(this, 'commandfor'); } set commandForElement(x) { setRef(this, 'commandfor', x); } });
 element('Output', 'output', 'name', class extends HTMLElement { get type() { return 'output'; } get value() { return this.textContent; } set value(v) { if (this[OF] === undefined) this[OF] = this.textContent; this.textContent = v; } get defaultValue() { return this[OF] ?? this.textContent; } set defaultValue(v) { if (this[OF] === undefined) this.textContent = v; else this[OF] = String(v); } get htmlFor() { return wordsOf(this, 'for'); } set htmlFor(v) { wordsOf(this, 'for').value = v; } });
 element('FieldSet', 'fieldset', 'disabled? name', class extends HTMLElement { get type() { return 'fieldset'; } get elements() { const all = this[LISTS] || (this[LISTS] = make(null)); return all.elements ??= n.list(() => n.find(this, '*').filter(x => n.canForm(x) && !(x.localName === 'input' && n.type(x) === 'image')), HTMLCollection.prototype, true); } });
 element('Legend', 'legend', '', class extends HTMLElement { get form() { const f = this.parentNode; return f && f.localName === 'fieldset' ? n.form(f) : null; } });
@@ -307,13 +319,13 @@ element('Label', 'label', 'htmlFor', class extends HTMLElement {
   get form() { return this.control ? n.form(this.control) : null; }
 });
 element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElement {
-  get label() { return this.getAttribute('label') ?? this.text; } set label(v) { this.setAttribute('label', v); }
-  get value() { return this.getAttribute('value') ?? this.text; } set value(v) { this.setAttribute('value', v); }
+  get label() { return this.getAttributeNS(null, 'label') ?? this.text; } set label(v) { this.setAttribute('label', v); }
+  get value() { return this.getAttributeNS(null, 'value') ?? this.text; } set value(v) { this.setAttribute('value', v); }
   get text() { return strip(shownText(this)).replace(/[\t\n\f\r ]+/g, ' '); } set text(v) { this.textContent = v; }
   get selected() { return n.ticked(this); }
   set selected(v) { n.setTicked(this, !!v); }
   get index() { const s = this.closest('select'); return s ? n.options(s).indexOf(this) : 0; }
-  get form() { const s = this.closest('select'); return s ? n.form(s) : null; }
+  get form() { const s = n.listOf(this); return s ? n.form(s) : null; }
 });
 element('Select', 'select', 'disabled? multiple? name required? size#+0', class extends HTMLElement {
   get type() { return this.multiple ? 'select-multiple' : 'select-one'; }
@@ -351,7 +363,7 @@ for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototy
 for (const k of ['Input', 'Button']) define(classes[`HTML${k}Element`].prototype, 'formAction', { get() { return this.getAttribute('formaction') ? address(this.getAttribute('formaction')) ?? this.getAttribute('formaction') : n.address(); }, set(v) { this.setAttribute('formaction', v); }, enumerable: true, configurable: true });
 const fieldList = f => { const all = f[LISTS] || (f[LISTS] = make(null)); return all.elements ??= n.list(() => n.controls(f).filter(x => !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype, 3); };
 // A field may have any name, that of a method too, so nothing here asks a form by a name.
-const fieldsCalled = (f, name) => fieldList(f).namedItem(name), resetForm = f => HTMLFormElement.prototype.reset.call(f);
+const fieldsCalled = (f, name) => (f instanceof HTMLFormControlsCollection ? f : fieldList(f)).namedItem(name), resetForm = f => HTMLFormElement.prototype.reset.call(f);
 // What `autocomplete` says once it is read: nothing when a word in it is wrong or does not go with the others.
 const FILLS = new Set('name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password one-time-code organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 address-level2 address-level1 country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency transaction-amount language bday bday-day bday-month bday-year sex url photo'.split(' '));
 const REACHES = new Set('tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension email impp'.split(' ')), PLACES = ['home', 'work', 'mobile', 'fax', 'pager'];
@@ -384,6 +396,7 @@ const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocompl
         x[IN] = undefined;
       }
       for (const x of faces) react(x, 'formResetCallback');
+      tellOwn();
     } finally { this[QUIET] = false; }
   }
   checkValidity() { let ok = true; for (const x of n.controls(this)) if (checks(x) && !(x[FACE] ?? x).checkValidity()) ok = false; return ok; }
@@ -396,34 +409,47 @@ const checks = x => x[FACE] ? x[FACE].willValidate : !x[MAKES] && willCheck(x);
 function mustSend(by, form) { const t = by instanceof HTMLElement ? by.localName === 'button' ? by.type : by.localName === 'input' ? n.type(by) : '' : ''; if (t !== 'submit' && t !== 'image') refuse('that is no button that sends a form'); if (n.form(by) !== form) bad('the button is not of this form', 'NotFoundError'); }
 // `user` is true when a press or a key of someone sends it.
 function submitForm(form, by, user) {
-  if (!form.isConnected || form[STOP]) return;
+  if (!n.here(form) || form[STOP]) return;
   if (!form.noValidate && !(by && by.formNoValidate)) { form[STOP] = true; try { if (!form.reportValidity()) return; } finally { form[STOP] = false; } }
   if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by })))) sendForm(form, by, user);
 }
 const PLAN = Symbol();
+// Forms that are about to go: a link that is followed goes after them, and so instead of them.
+let plans = [];
+function sendPlans() { while (plans.length) plans.shift()(); }
 function sendForm(form, by, user) {
-  if (!form.isConnected) return;
+  if (!n.here(form)) return;
   if (n.isBarred('allow-forms')) { n.say('error', 'a form in a `sandbox` without `allow-forms` is not sent'); return; }
   const own = (k, usual) => (by && by.hasAttribute('form' + k) ? by.getAttribute('form' + k) : form.getAttribute(k)) ?? usual;
   const method = own('method', 'get').toLowerCase();
   if (method === 'dialog') { const d = form.closest('dialog'); if (d) d.close(by && by.localName !== 'form' ? by.getAttribute('value') ?? undefined : undefined); return; }
   if (form[LISTS]?.busy) return;
-  const data = new FormData(form, by && by.nodeType ? by : null), to = URL.parse(own('action', '') || n.address(), document.baseURI);
+  const data = new FormData(form, by && by.nodeType ? by : null, FORM_SENDS), to = URL.parse(address(own('action', '') || n.address()));
   if (!to) return;
-  const w = aimAt(own('target', undefined)), send = (at, how, body, kind) => !maySend(w) ? undefined : w === n.thisFrame() || w < 0 ? travel(at, how, body, kind) : w === 0 ? n.tellFrame(0, 'travel', at, how, body, kind) : n.tellHolder(w, 'frameGoes', at, how, body, kind, n.thisFrame());
+  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), alone = rel.includes('noopener') || rel.includes('noreferrer') || (/^_blank$/i.test(name ?? '') && !rel.includes('opener'));
+  const send = (at, how, body, kind) => { const o = { post: how === 'post', by: from, user, data: how === 'post' ? data : undefined }; if (w === n.thisFrame()) travel(at, how, body, kind, { ...o, instead: plan.instead }); else if (w >= 0) sendWindow(w, at, false, how, body, kind ?? null, o); else openAt(at, name ?? '', { alone, user, how, body, kind }); };
+  // It is sent as the page is written, unless the form says otherwise.
+  const set = formCharset(form), written = list => set === '' ? new URLSearchParams(list).toString() : list.map(l => l.map(v => v.split(/([^\x00-\x7f]+)/).map((s, i) => i % 2 ? n.queryIn(s, set) : new URLSearchParams([['', s]]).toString().slice(1)).join('')).join('=')).join('&');
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();
-  const from = by && by.nodeType ? by : form, o = { by: from, user, how: to.href === n.address() ? 'replace' : 'push' };
-  // Sent twice before the page hears of it, it goes once.
-  const plan = o => { form[PLAN] = o; later(() => { if (form[PLAN] === o) { form[PLAN] = null; if (w === n.thisFrame()) setOut(o); else o.go(); } }); };
-  if (method !== 'post') { const h = to.hash, at = to.href.replace(/[?#].*$/s, '') + '?' + new URLSearchParams(pairs) + h; plan({ ...o, url: at, go: () => send(at, 'get', '') }); return; }
-  const [body, type] = kind === 'multipart/form-data' ? bodyOf(data) : kind === 'text/plain' ? [pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind] : [new URLSearchParams(pairs).toString(), 'application/x-www-form-urlencoded'];
+  const from = by && by.nodeType ? by : form, o = { by: from, user, how: to.href === n.address() || (!isWhole() && !isActing()) ? 'replace' : 'push' };
+  // Sent twice before the page hears of it, it goes once; a script may send it to several frames. What a button does comes in the place of all of that.
+  // Who goes elsewhere after that goes there.
+  const went = S.went?.[w];
+  const plan = o => { const all = form[PLAN] ??= new Map(); if (from !== form) all.clear(); all.set(w, o); plans.push(() => { if (all.get(w) === o) { all.delete(w); if (S.went?.[w] !== went) return; plan.instead = o.how === 'replace'; if (w === n.thisFrame()) { if (!isGone()) setOut(o); } else o.go(); } }); later(sendPlans); };
+  if (method !== 'post') { const h = to.hash, at = to.href.replace(/[?#].*$/s, '') + '?' + written(pairs) + h; plan({ ...o, url: at, go: () => send(at, 'get', '') }); return; }
+  const [body, type] = kind === 'multipart/form-data' ? bodyOf(data) : kind === 'text/plain' ? [pairs.map(([k, v]) => `${k}=${v}\r\n`).join(''), kind] : [written(pairs), 'application/x-www-form-urlencoded'];
   plan({ ...o, url: to.href, data, go: () => send(to.href, 'post', body, type) });
 }
+const formCharset = form => { for (const w of (form.getAttribute('accept-charset') ?? '').split(/[\s,]+/)) { const k = w && n.charsetOf(w); if (k && (k === 'utf-8' || n.lettersOf(k))) return k === 'utf-8' ? '' : k; } return writtenIn.startsWith('utf-16') ? '' : writtenIn; };
+const FORM_SENDS = Symbol();
 class FormData {
   constructor(form, by) {
+    // One that goes to the server says in what letters it is written.
+    const sends = arguments[2] === FORM_SENDS;
     this[OF] = [];
     if (form === undefined) return;
-    if (!(form instanceof HTMLFormElement)) refuse('`FormData` takes a form');
+    // It may be one of another window.
+    if (!isNode(form) || form.localName !== 'form') refuse('`FormData` takes a form');
     if (by !== undefined && by !== null) mustSend(by, form);
     const kept = form[LISTS] || (form[LISTS] = make(null));
     if (kept.busy) bad('the form is being read already', 'InvalidStateError');
@@ -440,7 +466,7 @@ class FormData {
         if ((type === 'checkbox' || type === 'radio') && !x.checked) continue;
         if (tag === 'select') { for (const o of n.options(x)) if ((x.multiple ? n.ticked(o) : o === n.chosen(x)) && !n.off(o)) put(name, o.value); continue; }
         if (type === 'file') { const l = [...x.files]; if (!l.length) put(name, new File([], '', { type: 'application/octet-stream' })); for (const f of l) put(name, f); continue; }
-        put(name, type === 'hidden' && name.toLowerCase() === '_charset_' ? 'UTF-8' : tag === 'button' ? x.getAttribute('value') ?? '' : x.value);
+        put(name, type === 'hidden' && name.toLowerCase() === '_charset_' ? n.charsetShown(sends ? formCharset(form) : 'utf-8') : tag === 'button' ? x.getAttribute('value') ?? '' : x.value);
         const way = x.getAttribute('dirname');
         if (way && (tag === 'textarea' || TEXTS[type] || type === 'hidden')) put(way, x.matches(':dir(rtl)') ? 'rtl' : 'ltr');
       }

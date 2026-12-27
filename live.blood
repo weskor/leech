@@ -5,7 +5,15 @@ namespace fleam
 
 /// What a script or the page wants from outside: a script, a module, or what `fetch` asks for.
 /// `from` is the origin of the window it is for, as a frame may be from elsewhere: whether the answer may be read there is up to the host.
-pub struct Errand { pub id: u32, pub kind: str, pub url: str, pub method: str = "GET", pub headers: str = "", pub body: Vec<u8> = [], pub from: str = "" }
+/// `window` is the one it came from by its number, as `App.windows` gives them: 0 for the page itself.
+pub struct Errand { pub id: u32, pub kind: str, pub url: str, pub method: str = "GET", pub headers: str = "", pub body: Vec<u8> = [], pub from: str = "", pub window: u32 = 0 }
+
+/// What a page may do with windows of its own: how many it may have open at a time, whether it has those here as well that cannot reach back to it (`noopener`, as
+/// all links with `target=_blank`), and whether nobody has to have pressed something first. What it may not have here the host hears of as `open`, as without all this.
+pub struct Popups { pub most: u32 = 0, pub alone: bool = false, pub unasked: bool = false }
+
+/// A window with a page: the first is the page itself, with 0 for `id`; the others are those that scripts opened. `opener` is who did.
+pub struct Window { pub id: u32, pub opener: u32 = 0, pub name: str = "", pub url: str, pub title: str = "", pub w: f64, pub h: f64 }
 
 /// A line for whoever looks after the page: `log`, `warn`, `error` and the like, or `go` when the page wants to go to another address.
 pub struct Said { pub kind: str, pub text: str }
@@ -39,6 +47,11 @@ pub struct Live {
     /// Files of the page the host was asked for: the number of the errand and the name on the page. `loose` are pictures that only scripts have.
     files: Vec<(u32, str)> = [],
     loose: Vec<str> = [],
+    /// What the page was written in, in small letters; empty for UTF-8. What it asks of a server goes by that, and files that are no UTF-8.
+    charset: str = "",
+    next_charset: str = "",
+    /// The script that holds up the page right now: lazy pictures behind it wait, as one of the scripts may hide them.
+    reads_to: u32 = NO_NODE,
     /// What was asked for and when it came, until scripts ask, and when the page was first drawn and first had something on it (`live_times.blood`).
     fetched: Vec<Fetched> = [],
     painted: [f64; 2] = [-1.0, -1.0],
@@ -60,11 +73,15 @@ pub struct Live {
     snaps: Option<bool> = .None,
     /// What boxes that snap rest on, for both directions; `NO_NODE` stands for the page itself.
     rests: Map<u32, [Vec<u32>; 2]> = Map.new(),
+    /// What was scrolled along with what is seen, for the event.
+    shifted: Vec<u32> = [],
     /// How far boxes on the page are scrolled, and how far there is to scroll in those that were asked about.
     inner: Map<u32, [f64; 2]> = Map.new(),
     /// What the fields of the form asked last go by: the names, and `NO_NODE` where there are more of one name.
     form_at: u32 = 0,
     form_turn: u64 = 0,
+    /// Whether some document gives something of its own by name (`titled_by`).
+    names_docs: bool = false,
     form_names: Vec<(str, u32)> = [],
     /// What a list goes over is kept under this name.
     list_key: u32 = 0,
@@ -106,6 +123,9 @@ pub struct Live {
     /// A worker stopped itself, to start anew.
     halted: bool = false,
     pane: u16 = 0,
+    /// The one the host looks at: that of the page itself, or one that a script opened. Between two calls of the host it is at work.
+    front: u16 = 0,
+    popups: Popups = Popups {},
     /// How many there have been.
     windows: u32 = 0,
     /// Which one has the keys, the button that is held down, and the pointer.
@@ -135,6 +155,8 @@ pub struct Live {
     /// The highlights of scripts, the lowest first: a name and the ranges in it. `glow_names` are those whose style was asked for.
     glowing: Vec<(str, Vec<Chosen>)> = [],
     glow_names: Vec<str> = [],
+    /// What `getComputedStyle` lists, once somebody asked.
+    long_props: Vec<str> = [],
     /// The view transition that is on.
     swap: Option<Swap> = .None,
     /// What the host kept for the site, until a script asks for it.
@@ -169,7 +191,7 @@ priv const FUEL: u64 = 200_000_000
 impl fleam.js.Host for Live {
     fn host_call(mut e: fleam.js.Engine<Self>, id: u32, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { if e.host.panes.len() > 1 { turn_for(mut e, c) }; { let v: fleam.js.Val = dom_call(mut e, id - fleam.js.HOST, c)?; if e.host.doc.work > 0 || e.host.doc.grown > e.host.room { charged(mut e, v)? }; v } }
     fn host_get(mut e: fleam.js.Engine<Self>, id: u32, key: u32) -> Option<fleam.js.Val> fails { fleam.js.Halt } { turn_home(mut e, id); list_get(mut e, id, key)? }
-    fn host_set(mut e: fleam.js.Engine<Self>, id: u32, key: u32, v: fleam.js.Val) -> bool fails { fleam.js.Halt } { turn_home(mut e, id); list_set(mut e, id, key, v)? }
+    fn host_set(mut e: fleam.js.Engine<Self>, id: u32, key: u32, v: fleam.js.Val) -> Option<bool> fails { fleam.js.Halt } { turn_home(mut e, id); list_set(mut e, id, key, v)? }
     fn host_shows(e: fleam.js.Engine<Self>, id: u32) -> bool { shows_names(e, id) }
     fn host_keys(mut e: fleam.js.Engine<Self>, id: u32) -> Vec<u32> { turn_home(mut e, id); list_keys(mut e, id) }
     fn host_marks(mut e: fleam.js.Engine<Self>, mut m: fleam.js.Marker) {
@@ -229,15 +251,16 @@ impl fleam.js.Host for Live {
         if e.host.panes.len() > 1 { let w: u16 = e.realm(); turn_to(mut e.host, w) }
         // A bare name has to be in the map.
         let found: Option<Url> = if is_bare_name(name) { read_url(name, .None) } else { let base: Option<Url> = read_url(from, .Some(e.host.near())); read_url(name, base) }
-        let whole: str = match found { .Some(u) => u.text(), .None => name.clone() }
+        let whole: str = match found { .Some(u) => u.text(), .None => "invalid:$name" }
         // Names with a scheme of their own that is not one of the web have to be there as a whole.
         let parts: bool = match found { .Some(u) => is_special(u.scheme), .None => true }
         for m in e.host.imports {
             if m.scope != "" && m.scope != from && !(m.scope.ends_with("/") && from.starts_with(m.scope)) { continue }
-            if m.word == whole { return if m.to == "" { "invalid:$name" } else { m.to.clone() } }
-            if !parts || !m.word.ends_with("/") || !whole.starts_with(m.word) { continue }
+            if m.word == whole || (found is .None && m.word == name) { return if m.to == "" { "invalid:$name" } else { m.to.clone() } }
+            let asked: str = if found is .None { name } else { whole }
+            if !parts || !m.word.ends_with("/") || !asked.starts_with(m.word) { continue }
             let base: Option<Url> = read_url(m.to, .None)
-            let rest: str = whole[m.word.len()..whole.len()].clone()
+            let rest: str = asked[m.word.len()..asked.len()].clone()
             if base is .Some(_) { if read_url(rest, base) is .Some(u) { let to: str = u.text(); if to.starts_with(m.to) { return to } } }
             return "invalid:$name"
         }
@@ -291,6 +314,7 @@ fn node_in(e: fleam.js.Engine<Live>, v: fleam.js.Val) -> u32 {
 }
 fn node_arg(mut e: fleam.js.Engine<Live>, v: fleam.js.Val) -> u32 fails { fleam.js.Halt } { let k: u32 = node_in(e, v); if k == NO_NODE { let s: str = e.show(v); fail e.type_error("$s is not a node") }; k }
 fn maybe_node(mut e: fleam.js.Engine<Live>, v: fleam.js.Val) -> Option<u32> fails { fleam.js.Halt } { if fleam.js.is_missing(v) { .None } else { .Some(node_arg(mut e, v)?) } }
+fn enough(mut e: fleam.js.Engine<Live>, c: fleam.js.Call, n: u64) fails { fleam.js.Halt } { if c.n < n { fail e.type_error("this takes $n arguments, and got ${c.n}") } }
 fn text_arg(mut e: fleam.js.Engine<Live>, v: fleam.js.Val) -> str fails { fleam.js.Halt } { fleam.js.to_str(mut e, v)? }
 fn texts_arg(mut e: fleam.js.Engine<Live>, v: fleam.js.Val) -> Vec<str> fails { fleam.js.Halt } { let out: Vec<str> = []; for x in fleam.js.list_from(mut e, v)? { out.push(fleam.js.to_str(mut e, x)?) }; out }
 fn nodes_arg(mut e: fleam.js.Engine<Live>, v: fleam.js.Val) -> Vec<u32> fails { fleam.js.Halt } { let out: Vec<u32> = []; for x in fleam.js.list_from(mut e, v)? { out.push(node_arg(mut e, x)?) }; out }
@@ -307,7 +331,7 @@ fn node_value_of(mut e: fleam.js.Engine<Live>, k: u32) -> fleam.js.Val {
     let more: u32 = e.heap.add_more(.Host { a: k, b: 0 })
     e.heap.things[id.to_u64()].more = more
     // The fields of a form can be asked for by name.
-    e.heap.things[id.to_u64()].hooked = is_form(e.host.doc, k) || e.host.doc.is(k, "select")
+    e.heap.things[id.to_u64()].hooked = is_form(e.host.doc, k) || e.host.doc.is(k, "select") || (e.host.doc.sort(k) == .Page && e.host.names_docs)
     e.host.wraps[i] = .Obj(id)
     fleam.js.held(mut e, .Obj(id))
 }
@@ -347,6 +371,11 @@ fn tell(mut e: fleam.js.Engine<Live>, name: str, args: [fleam.js.Val]) -> fleam.
 
 /// After a change of the tree: what the page has to do about it, and who waits to hear.
 fn heard(mut e: fleam.js.Engine<Live>) fails { fleam.js.Halt } {
+    // Asking a document for a name costs more than asking it for what it always has, so only pages that have such names pay for it.
+    if !e.host.names_docs && e.host.doc.titled.len() > 0 {
+        e.host.names_docs = true
+        for k in 0..e.host.wraps.len() { if e.host.doc.knots[k].sort == .Page && e.host.wraps[k] is .Obj(id) { e.heap.things[id.to_u64()].hooked = true } }
+    }
     let d: view Doc = e.host.doc
     if d.came.len() == 0 && d.went.len() == 0 && d.set.len() == 0 && d.changes.len() == 0 { return }
     let came: Vec<u32> = std.mem.take(mut e.host.doc.came)
@@ -483,6 +512,10 @@ fn app_pair(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fail
 }
 
 /// What the page has in the place of `eval` is called as that is: see `stand_for_eval`.
+/// Has `f` asked about all that `eval` and `Function` get in this window.
+/// app: .guardCode
+fn app_guard_code(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let f: fleam.js.Val = e.arg(c, 0); fleam.js.guard_code(mut e, f); .Undef }
+
 /// app: .standsForEval
 fn app_stands_for_eval(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let f: fleam.js.Val = e.arg(c, 0); fleam.js.stand_for_eval(mut e, f); .Undef }
 
@@ -614,7 +647,7 @@ fn app_hidden(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fa
 
 /// False when the bytes are not a font this reads. Fonts stay when another page is loaded.
 pub fn App.add_font(mut me: App, move data: Vec<u8>) -> bool {
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     if !me.e.host.page.add_font(move data) { return false }
     for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.more_fonts(me.e.host.page.own) } }
     true
@@ -652,14 +685,18 @@ pub fn App.keep(mut me: App) -> str { let v: fleam.js.Val = me.act("keepAll", []
 /// Hands that back, before `load`.
 pub fn App.kept(mut me: App, move s: str) { me.e.host.kept = s }
 
+/// What the next page was written in before it was made a text, as `page_text` says it; empty for UTF-8. To be called before `load`.
+pub fn App.charset(mut me: App, name: str) { me.e.host.next_charset = charset_named(name) }
+
 /// Reads a page and starts its scripts; `url` is where it came from. False when the size or the address makes no sense.
 /// After this: `asks`, `answer` them, and `run` when it is time.
 pub fn App.load(mut me: App, html: str, url: str, w: f64, h: f64) -> bool {
     let .Some(at) = read_url(url, .None) else { return false }
     if !is_window(w, h) { return false }
     let kept: str = std.mem.take(mut me.e.host.kept)
+    let charset: str = std.mem.take(mut me.e.host.next_charset)
     let anew: Option<Anew> = if html.contains("<script") { .Some(Anew { html: .Some(html.clone()), kept: kept.clone(), turns: me.e.host.turns, from: me.e.host.now, at: at.clone() }) } else { .None }
-    me.open_page(html, move at, w, h, move kept, move anew)
+    me.open_page(html, move at, w, h, move kept, move anew, if charset == "utf-8" { "" } else { charset })
 }
 /// The page once more, now that all it waited for is there.
 priv fn App.load_again(mut me: App) {
@@ -669,13 +706,17 @@ priv fn App.load_again(mut me: App) {
     let .Some(html) = own.html else { return }
     let text: str = html.clone()
     own.rounds += 1
+    own.mended = ""
     own.whole = -1.0
     me.e.host.turns = own.turns
     let (at, w, h, kept): (Url, f64, f64, str) = (own.at.clone(), me.e.host.page.w, me.e.host.page.h, own.kept.clone())
-    let _ = me.open_page(text, move at, w, h, move kept, .Some(move own))
-}
-priv fn App.open_page(mut me: App, html: str, move at: Url, w: f64, h: f64, move kept: str, move anew: Option<Anew>) -> bool {
     turn_to(mut me.e.host, 0)
+    let charset: str = me.e.host.charset.clone()
+    let _ = me.open_page(text, move at, w, h, move kept, .Some(move own), charset)
+}
+priv fn App.open_page(mut me: App, html: str, move at: Url, w: f64, h: f64, move kept: str, move anew: Option<Anew>, charset: str) -> bool {
+    me.e.host.front = 0
+    to_front(mut me.e.host)
     let page: Page = std.mem.replace(mut me.e.host.page, Page {})
     let (now, turns): (f64, u64) = (me.e.host.now, me.e.host.turns)
     let _ = page.load("", w, h)
@@ -685,7 +726,8 @@ priv fn App.open_page(mut me: App, html: str, move at: Url, w: f64, h: f64, move
     page.motion = !me.e.host.still
     let doc: Doc = doc_of(html)
     doc.runs = !me.e.host.still
-    me.e = fleam.js.Engine.new(Live { doc: move doc, page: move page, url: at, now, turns, born: me.e.host.born, still: me.e.host.still, kept, anew, asked, screen: [w, h] })
+    page.charset = charset.clone()
+    me.e = fleam.js.Engine.new(Live { doc: move doc, page: move page, url: at, now, turns, born: me.e.host.born, still: me.e.host.still, kept, anew, charset: charset.clone(), asked, screen: [w, h], popups: me.e.host.popups })
     let _ = me.e.set_zone(zone)
     let home: str = origin_of(me.e.host.url)
     me.e.host.panes.push(WinPane { open: true, runs: true, shown: me.e.me, origin: move home })
@@ -707,7 +749,7 @@ fn time_now(mut e: fleam.js.Engine<Live>) -> f64 {
 }
 
 /// Has the scripts do something. What goes wrong in it is said, and a script that goes on for too long is stopped.
-fn App.act(mut me: App, name: str, args: [fleam.js.Val]) -> fleam.js.Val { let out: fleam.js.Val = me.act_in(0, name, args); out }
+fn App.act(mut me: App, name: str, args: [fleam.js.Val]) -> fleam.js.Val { let w: u16 = me.e.host.front; let out: fleam.js.Val = me.act_in(w, name, args); out }
 /// The same for those of one window, which is at work after this.
 fn App.act_in(mut me: App, w: u16, name: str, args: [fleam.js.Val]) -> fleam.js.Val {
     turn_to(mut me.e.host, w)
@@ -743,8 +785,8 @@ pub fn App.run(mut me: App, now: f64) -> f64 {
     grow_up(mut me.e.host)
     let next: f64 = me.run_scripts(now)
     if !me.e.host.still { for w in 0..me.e.host.panes.len() {
-        if w > 0 && !me.e.host.panes[w].open { continue }
-        let (news, due): (bool, f64) = if w == 0 { me.e.host.page.turn_reels(me.e.host.now) } else { me.e.host.panes[w].side.page.turn_reels(me.e.host.now) }
+        if !me.e.host.panes[w].open { continue }
+        let (news, due): (bool, f64) = if w == me.e.host.pane.to_u64() { me.e.host.page.turn_reels(me.e.host.now) } else { me.e.host.panes[w].side.page.turn_reels(me.e.host.now) }
         if news { me.e.host.doc.inked += 1 }
         if due >= 0.0 && (next < 0.0 || due < next) { next = due }
     } }
@@ -763,7 +805,7 @@ priv fn App.run_scripts(mut me: App, now: f64) -> f64 {
     }
     // What one window does can give another something to do.
     for _ in 0..100 {
-        if stands_still(me.e.host) { turn_to(mut me.e.host, 0); return -1.0 }
+        if stands_still(me.e.host) { to_front(mut me.e.host); return -1.0 }
         next = -1.0
         let again: bool = false
         for w in 0..me.e.host.panes.len() {
@@ -776,7 +818,7 @@ priv fn App.run_scripts(mut me: App, now: f64) -> f64 {
         if me.gather() { again = true }
         if !again || (me.e.host.awaited > 0 && me.e.host.now >= now + 8.0) { break }
     }
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     next
 }
 
@@ -799,7 +841,7 @@ priv fn App.gather(mut me: App) -> bool {
     if me.e.host.page.faced is .Some(_) { laid(mut me.e.host) } else { rooted(mut me.e.host) }
     let woke: bool = me.ask_files()
     for w in 1..me.e.host.panes.len() { if me.e.host.panes[w].open && !me.e.host.panes[w].works { me.ready_in(w.to_u16()); if me.ask_files() { woke = true } } }
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     woke
 }
 /// Whether this number is that of a style sheet of the page itself.
@@ -851,7 +893,7 @@ priv fn is_mislabelled(headers: str, body: Vec<u8>) -> bool {
 
 /// The answer to what was asked: `status` as in HTTP, or 0 when nothing came; `headers` as lines of `name: value`; `url` where it came from in the end.
 pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Vec<u8>, url: str) {
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     if me.e.host.awaited > 0 { me.e.host.awaited -= 1 }
     // While it waits all else is let go: the page asks for it again.
     if stands_still(me.e.host) { if keep_answer(mut me.e.host, id, status, headers, move body, url) { me.load_again() }; return }
@@ -876,9 +918,9 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
         if data.len() == 0 { wait_again(mut me.e.host, s) }
         if !me.e.host.page.add_file(s, move data) { let _ = me.e.host.page.add_file(s, []); me.e.host.lines.push(Said { kind: "error", text: "`$s` is no file this reads" }) }
         // A page without scripts of its own has the one around it wait for its files.
-        while w != 0 && !me.e.host.panes[w.to_u64()].runs { w = me.e.host.panes[w.to_u64()].up }
+        while !me.e.host.panes[w.to_u64()].runs && !is_top(me.e.host, w) { w = me.e.host.panes[w.to_u64()].up }
         let _ = me.act_in(w, "filesCame", [])
-        turn_to(mut me.e.host, 0)
+        to_front(mut me.e.host)
         return
     }
     let data: fleam.js.Val = fleam.js.bytes_view(mut me.e, move body)
@@ -886,13 +928,13 @@ pub fn App.answer(mut me: App, id: u32, status: u32, headers: str, move body: Ve
     let (h, u): (fleam.js.Val, fleam.js.Val) = (me.e.heap.text(headers), me.e.heap.text(url))
     let _ = me.act_in(w, "answer", [.Num(id.to_f64()), .Num(status.to_f64()), h, data, u])
     let _ = try me.e.stack.pop()
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
 }
 
 /// News of a line the page asked for (`socket`, `stream`), by the number of that errand: `open` with the protocol that was chosen, or for a `stream` with the status
 /// and then the headers, a line each; `text` and `bytes` for what comes in; `close` with a code and a reason (`1000 bye`), or nothing when it broke.
 pub fn App.feed(mut me: App, id: u32, what: str, move data: Vec<u8>) {
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     let (w, there): (u16, bool) = (0, true)
     for k in 0..me.e.host.sent.len() { if me.e.host.sent[k].0 == id { w = me.e.host.sent[k].1; there = me.e.host.panes[w.to_u64()].open; if what == "close" { let _ = try me.e.host.sent.remove(k) }; break } }
     if !there || !(what is "open" | "text" | "bytes" | "close") { return }
@@ -902,7 +944,7 @@ pub fn App.feed(mut me: App, id: u32, what: str, move data: Vec<u8>) {
     let k: fleam.js.Val = me.e.heap.text(what)
     let _ = me.act_in(w, "feed", [.Num(id.to_f64()), k, b])
     let _ = try me.e.stack.pop()
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
 }
 
 /// The pointer: `kind` is `move`, `down`, `up` or `leave`, the place is in the window, `button` is 0 for the left one, 1 for the middle, 2 for the
@@ -926,7 +968,7 @@ priv fn App.pointer_in(mut me: App, kind: str, x: f64, y: f64, button: u32, mods
     if menu_pane(me.e.host) is .Some(m) {
         let there: Vec<(u16, [f64; 2])> = way_to(mut me.e.host, x, y, .Some(m))
         let at: [f64; 2] = there[there.len() - 1].1
-        if kind == "down" || (kind != "leave" && on_menu(me.e.host, at)) { me.e.host.pressed_in = .None; me.point(m, kind, at, button, mods); turn_to(mut me.e.host, 0); return }
+        if kind == "down" || (kind != "leave" && on_menu(me.e.host, at)) { me.e.host.pressed_in = .None; me.point(m, kind, at, button, mods); to_front(mut me.e.host); return }
     }
     let way: Vec<(u16, [f64; 2])> = way_to(mut me.e.host, x, y, me.e.host.pressed_in)
     let (w, at): (u16, [f64; 2]) = way[way.len() - 1]
@@ -934,14 +976,14 @@ priv fn App.pointer_in(mut me: App, kind: str, x: f64, y: f64, button: u32, mods
     let gone: bool = kind == "leave"
     if was != w || gone {
         let old: u16 = was
-        while old != 0 {
+        while !is_top(me.e.host, old) {
             let still: bool = false
             for p in way { if p.0 == old && !gone { still = true } }
             let up: u16 = me.e.host.panes[old.to_u64()].up
             if !still { me.point(old, "leave", at, button, mods) }
             old = up
         }
-        if gone { me.e.host.over_in = 0; me.e.host.pressed_in = .None; me.point(0, "leave", [x, y], button, mods); turn_to(mut me.e.host, 0); return }
+        if gone { me.e.host.over_in = me.e.host.front; me.e.host.pressed_in = .None; me.point(me.e.host.front, "leave", [x, y], button, mods); to_front(mut me.e.host); return }
         me.e.host.over_in = w
         for p in way { if p.0 != w { me.point(p.0, "enter", p.1, button, mods) } }
     }
@@ -950,7 +992,7 @@ priv fn App.pointer_in(mut me: App, kind: str, x: f64, y: f64, button: u32, mods
         me.point(w, kind, at, button, mods)
     }
     if kind == "up" { me.e.host.pressed_in = .None }
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
 }
 /// Has window `w` ready to hear something: false when it was closed meanwhile.
 fn App.wakes(mut me: App, w: u16) -> bool {
@@ -967,7 +1009,7 @@ pub fn App.wheel(mut me: App, x: f64, y: f64, dx: f64, dy: f64, mods: u32) {
     if menu_pane(me.e.host) is .Some(m) {
         let there: Vec<(u16, [f64; 2])> = way_to(mut me.e.host, x, y, .Some(m))
         let at: [f64; 2] = there[there.len() - 1].1
-        if on_menu(me.e.host, at) { let _ = me.act_in(m, "wheel", [.Num(at[0]), .Num(at[1]), .Num(dx), .Num(dy), .Num(mods.to_f64())]); turn_to(mut me.e.host, 0); return }
+        if on_menu(me.e.host, at) { let _ = me.act_in(m, "wheel", [.Num(at[0]), .Num(at[1]), .Num(dx), .Num(dy), .Num(mods.to_f64())]); to_front(mut me.e.host); return }
         shut_menu(mut me.e.host)
     }
     let way: Vec<(u16, [f64; 2])> = way_to(mut me.e.host, x, y, .None)
@@ -977,11 +1019,11 @@ pub fn App.wheel(mut me: App, x: f64, y: f64, dx: f64, dy: f64, mods: u32) {
         let (w, at): (u16, [f64; 2]) = way[way.len() - 1]
         way.truncate(way.len() - 1)
         if !me.wakes(w) { continue }
-        let fixed: bool = w != 0 && lower(me.e.host.doc.attr(me.e.host.panes[w.to_u64()].holder, "scrolling") ?? "") is "no" | "off"
+        let fixed: bool = me.e.host.panes[w.to_u64()].holder != NO_NODE && lower(me.e.host.doc.attr(me.e.host.panes[w.to_u64()].holder, "scrolling") ?? "") is "no" | "off"
         if me.act_in(w, "wheel", [.Num(at[0]), .Num(at[1]), .Num(dx), .Num(dy), .Num(mods.to_f64()), .Bool(!first), .Bool(fixed)]) == .Bool(true) { break }
         first = false
     }
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
 }
 
 /// A key: `kind` is `down` or `up`, `key` and `code` as in `KeyboardEvent`. True when the page did something with it.
@@ -991,13 +1033,13 @@ pub fn App.key(mut me: App, kind: str, key: str, code: str, mods: u32, again: bo
     let (a, b, c): (fleam.js.Val, fleam.js.Val, fleam.js.Val) = (me.e.heap.text(kind), me.e.heap.text(key), me.e.heap.text(code))
     let w: u16 = me.typed_in()
     let did: bool = me.act_in(w, "key", [a, b, c, .Num(mods.to_f64()), .Bool(again)]) == .Bool(true)
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     did
 }
 /// Text that is put in at once where someone types: pasted, or put together from more than one key.
-pub fn App.text(mut me: App, s: str) -> bool { let v: fleam.js.Val = me.e.heap.text(s); let w: u16 = me.typed_in(); let did: bool = me.act_in(w, "text", [v]) == .Bool(true); turn_to(mut me.e.host, 0); did }
+pub fn App.text(mut me: App, s: str) -> bool { let v: fleam.js.Val = me.e.heap.text(s); let w: u16 = me.typed_in(); let did: bool = me.act_in(w, "text", [v]) == .Bool(true); to_front(mut me.e.host); did }
 /// The window that has the keys.
-fn App.typed_in(me: App) -> u16 { let w: u16 = me.e.host.typed_in; if w != 0 && me.e.host.panes[w.to_u64()].open && me.e.host.panes[w.to_u64()].runs { w } else { 0 } }
+fn App.typed_in(me: App) -> u16 { let w: u16 = me.e.host.typed_in; if w != me.e.host.front && is_front(me.e.host, w.to_u64()) && me.e.host.panes[w.to_u64()].runs { w } else { me.e.host.front } }
 
 /// Something for the next `paste` or `drag`, or for a script that wants to read the clipboard (the errand `paste`), before its `answer`: text of a kind such as `text/plain` or `text/html`, or with a name a file.
 pub fn App.hand(mut me: App, kind: str, name: str, move data: Vec<u8>) {
@@ -1014,12 +1056,12 @@ priv fn App.hand_to(mut me: App, w: u16) {
     }
 }
 /// Pastes what was handed over, as control and V do: the page hears of it first. True when it did something with it.
-pub fn App.paste(mut me: App) -> bool { let w: u16 = me.typed_in(); me.hand_to(w); let did: bool = me.act_in(w, "paste", []) == .Bool(true); turn_to(mut me.e.host, 0); did }
+pub fn App.paste(mut me: App) -> bool { let w: u16 = me.typed_in(); me.hand_to(w); let did: bool = me.act_in(w, "paste", []) == .Bool(true); to_front(mut me.e.host); did }
 
 pub fn App.resize(mut me: App, w: f64, h: f64) -> bool {
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     if !me.e.host.page.resize(w, h) { return false }
-    me.e.host.screen = [w, h]
+    if me.e.host.front == 0 { me.e.host.screen = [w, h] } else { let k: u64 = me.e.host.front.to_u64(); me.e.host.panes[k].size = [w, h]; me.e.host.panes[k].told = [w, h] }
     shut_menu(mut me.e.host)
     let _ = me.act("resized", [])
     true
@@ -1043,7 +1085,7 @@ pub fn App.motion(mut me: App, on: bool) {
         me.e.host.page.forget_styles()
         if me.e.host.page.w > 0.0 { let _ = me.act_in(w.to_u16(), "resized", []) }
     }
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
 }
 
 /// Lines of the console, what is missing here that scripts ask for (`missing`), new addresses (`address`), and `alert` and the like.
@@ -1051,7 +1093,7 @@ pub fn App.said(mut me: App) -> Vec<Said> { me.e.host.loud = 0; std.mem.take(mut
 
 /// Runs a script on the page as if it stood there, and answers what it comes to as text.
 pub fn App.script(mut me: App, src: str) -> str {
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     me.e.fuel = me.e.host.most
     me.e.host.since = me.e.host.now
     let floor: u64 = me.e.stack.len()
@@ -1062,7 +1104,17 @@ pub fn App.script(mut me: App, src: str) -> str {
     me.e.stack.truncate(floor)
     s
 }
+/// Runs it in the window that all calls are about.
 priv fn scripted(mut e: fleam.js.Engine<Live>, src: str) -> str fails { fleam.js.Halt } {
+    let (w, from): (u16, u16) = (e.host.front, e.realm())
+    if w == from { return scripted_here(mut e, src)? }
+    give_realm(mut e, w)?
+    fleam.js.turn_realm(mut e, w)
+    let out: str = scripted_here(mut e, src) catch { fleam.js.Halt.Thrown(v) => { fleam.js.turn_realm(mut e, from); fail fleam.js.Halt.Thrown(v) }, fleam.js.Halt.Stopped => { fleam.js.turn_realm(mut e, from); fail fleam.js.Halt.Stopped } }
+    fleam.js.turn_realm(mut e, from)
+    out
+}
+priv fn scripted_here(mut e: fleam.js.Engine<Live>, src: str) -> str fails { fleam.js.Halt } {
     let v: fleam.js.Val = fleam.js.run_script(mut e, "host", src)?
     e.stack.push(v)
     let _ = tell(mut e, "checkpoint", [])?
@@ -1072,7 +1124,7 @@ priv fn scripted(mut e: fleam.js.Engine<Live>, src: str) -> str fails { fleam.js
 }
 
 /// The page as it is now is laid out and scrolled; the rest is as with `Page`.
-fn App.ready(mut me: App) { me.ready_in(0) }
+fn App.ready(mut me: App) { let w: u16 = me.e.host.front; me.ready_in(w) }
 /// The same for a window in a frame, which is at work after this.
 priv fn App.ready_in(mut me: App, w: u16) { turn_to(mut me.e.host, w); if is_owed(mut me.e.host) { me.write_sheets() }; laid(mut me.e.host); me.set_off(); bring_near(mut me.e.host) }
 /// Lets what became another one on the page of the window at work go there slowly.
@@ -1087,11 +1139,11 @@ priv fn App.set_off(mut me: App) {
     seen_moves(mut me.e.host)
 }
 /// All windows, when there are more.
-priv fn App.all_ready(mut me: App) { for w in 1..me.e.host.panes.len() { if me.e.host.panes[w].open && !me.e.host.panes[w].works { me.ready_in(w.to_u16()) } }; me.ready() }
+priv fn App.all_ready(mut me: App) { for w in 1..me.e.host.panes.len() { if is_front(me.e.host, w) && !me.e.host.panes[w].works { me.ready_in(w.to_u16()) } }; me.ready() }
 /// What is picked, or where someone types, in the page itself; each of the frames has its own put on its page.
 priv fn App.lit_all(mut me: App) {
     for w in 1..me.e.host.panes.len() {
-        if !me.e.host.panes[w].open || me.e.host.panes[w].works || !me.e.host.panes[w].runs { continue }
+        if !is_front(me.e.host, w) || w == me.e.host.front.to_u64() || me.e.host.panes[w].works || !me.e.host.panes[w].runs { continue }
         let _ = me.act_in(w.to_u16(), "pickedNow", [])
         glow_all(mut me.e.host)
     }
@@ -1110,7 +1162,7 @@ pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     me.lit_all()
     let clock: f64 = if me.e.host.still { AT_REST } else { me.e.host.now }
     me.e.host.page.clock = clock
-    for w in 1..me.e.host.panes.len() { me.e.host.panes[w].side.page.clock = clock }
+    for w in 0..me.e.host.panes.len() { me.e.host.panes[w].side.page.clock = clock }
     let (first, hung): (u64, Vec<(u64, u32)>) = hang_slates(mut me.e.host)
     let left: u64 = MOST_FRAMED
     let frames: Vec<(u32, u32)> = hang_frames(mut me.e.host, top.to_f64(), (top + rows).to_f64(), mut left)
@@ -1119,10 +1171,10 @@ pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     if !held { hang_swaps(mut me.e.host) }
     let out: Option<svg.Canvas> = if held { move was } else { me.e.host.page.draw(top, rows) }
     if !held { take_swaps(mut me.e.host) }
-    for w in 0..me.e.host.panes.len() { if w == 0 || (me.e.host.panes[w].open && me.e.host.panes[w].boxed) { turn_to(mut me.e.host, w.to_u16()); note_painted(mut me.e.host) } }
-    turn_to(mut me.e.host, 0)
+    for w in 0..me.e.host.panes.len() { if is_front(me.e.host, w) && (me.e.host.panes[w].boxed || w == 0) { turn_to(mut me.e.host, w.to_u16()); note_painted(mut me.e.host) } }
+    to_front(mut me.e.host)
     take_frames(mut me.e.host, frames)
-    for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.light([], []) } }
+    for k in 0..me.e.host.panes.len() { if me.e.host.panes[k].open { me.e.host.panes[k].side.page.light([], []) } }
     me.e.host.page.light([], [])
     take_slates(mut me.e.host, first, hung)
     if me.e.host.menu is .None && me.e.host.card is .None && me.e.host.drag is .None { return move out }
@@ -1132,13 +1184,13 @@ pub fn App.draw(mut me: App, top: u64, rows: u64) -> Option<svg.Canvas> {
     if me.e.host.drag is .Some(_) { draw_drag(mut me.e.host, mut cv, top.to_f64()) }
     .Some(move cv)
 }
-pub fn App.inspect(mut me: App) -> str { me.all_ready(); open_all(mut me.e.host); if me.e.host.panes.len() < 2 { me.e.host.page.inspect() } else { inspect_pane(mut me.e.host, 0) } }
+pub fn App.inspect(mut me: App) -> str { me.all_ready(); open_all(mut me.e.host); if me.e.host.panes.len() < 2 { me.e.host.page.inspect() } else { inspect_pane(mut me.e.host, me.e.host.front) } }
 /// The page by role and name, a line for each, as `Page.names`. The number behind an `@` stays with its element for as long as that is there,
 /// and `find_point` says where to press for it. Pages in frames are told by the `<iframe>` only.
 pub fn App.names(mut me: App) -> str { me.all_ready(); open_all(mut me.e.host); me.e.host.page.names() }
 /// The middle of an element by the number that `names` gave it, after scrolling it into sight.
 pub fn App.find_point(mut me: App, k: u32) -> Option<(f64, f64)> {
-    turn_to(mut me.e.host, 0)
+    to_front(mut me.e.host)
     if k.to_u64() >= me.e.host.doc.knots.len() { return .None }
     let x: fleam.js.Val = node_value_of(mut me.e, k)
     let v: fleam.js.Val = me.act("pointIn", [x])
@@ -1152,7 +1204,7 @@ pub fn App.report(mut me: App) -> str {
     let left: u64 = MOST_FRAMED
     let frames: Vec<(u32, u32)> = hang_frames(mut me.e.host, 0.0, me.e.host.page.height(), mut left)
     let more: Vec<Problem> = []
-    for k in 1..me.e.host.panes.len() { if me.e.host.panes[k].open { frame_problems(me.e.host, k, mut more) } }
+    for k in 0..me.e.host.panes.len() { if k != me.e.host.pane.to_u64() && is_front(me.e.host, k) { frame_problems(me.e.host, k, mut more) } }
     let out: str = me.e.host.page.report_with(more)
     take_frames(mut me.e.host, frames)
     take_slates(mut me.e.host, first, hung)
@@ -1166,4 +1218,61 @@ pub fn App.scroll(mut me: App, y: f64) { let _ = me.act("scroll", [.Num(y)]) }
 /// Changes whenever the page has to be drawn again.
 pub fn App.turn(me: App) -> u64 { me.e.host.doc.seen + me.e.host.doc.inked }
 pub fn App.address(me: App) -> str { me.e.host.url.text() }
-pub fn App.markup(me: App) -> str { me.e.host.doc.markup(0, false) }
+pub fn App.markup(me: App) -> str { me.e.host.doc.markup(me.e.host.root(), false) }
+
+// ── windows that the page opened ────────────────────────────────────────────────────────────
+
+/// What the page may do with windows, `Popups {}` for none, as it is without this. It holds for the pages after this one too.
+pub fn App.popups(mut me: App, may: Popups) { me.e.host.popups = may.clone() }
+
+/// The windows that are open. They share the scripts of the page, so all of them get their time from `run` and their files by `asks`.
+pub fn App.windows(mut me: App) -> Vec<Window> {
+    let out: Vec<Window> = []
+    let front: u16 = me.e.host.front
+    for k in 0..me.e.host.panes.len() {
+        if !me.e.host.panes[k].open || me.e.host.panes[k].works || !is_top(me.e.host, k.to_u16()) { continue }
+        turn_to(mut me.e.host, k.to_u16())
+        let (root, title): (u32, str) = (me.e.host.root(), "")
+        let at: u32 = root
+        while at != NO_NODE { if me.e.host.doc.is(at, "title") { title = std.text.join(words_of(me.e.host.doc.text_of(at)), " "); break }; at = me.e.host.doc.after(root, at, true) }
+        let p: view WinPane = me.e.host.panes[k]
+        out.push(Window { id: p.id, opener: if p.opener == NO_NODE { 0 } else { p.opener }, name: p.name.clone(), url: me.e.host.url.text(), title, w: me.e.host.page.w, h: me.e.host.page.h })
+    }
+    turn_to(mut me.e.host, front)
+    out
+}
+
+/// Which window all other calls are about from now on: what is drawn and inspected, where the pointer and the keys go, what `script` runs in. False when there is none of that number.
+/// It is the page itself again when that window closes.
+pub fn App.look(mut me: App, id: u32) -> bool {
+    let .Some(w) = pane_of(me.e.host, id) else { return false }
+    if me.e.host.panes[w.to_u64()].works || !is_top(me.e.host, w) { return false }
+    if w == me.e.host.front { return true }
+    shut_menu(mut me.e.host)
+    me.e.host.front = w
+    me.e.host.typed_in = w
+    me.e.host.over_in = w
+    me.e.host.pressed_in = .None
+    me.e.host.fingers = Map.new()
+    me.e.host.doc.inked += 1
+    to_front(mut me.e.host)
+    let _ = me.act("takeKeys", [])
+    to_front(mut me.e.host)
+    true
+}
+
+/// Closes a window that a script opened, as somebody does who presses its cross: the page in it hears of it.
+pub fn App.shut(mut me: App, id: u32) -> bool {
+    let .Some(w) = pane_of(me.e.host, id) else { return false }
+    if w == 0 || me.e.host.panes[w.to_u64()].works || !is_top(me.e.host, w) { return false }
+    let _ = me.act_in(0, "shutWindow", [.Num(id.to_f64())])
+    to_front(mut me.e.host)
+    true
+}
+
+/// Asks the page and its frames whether somebody may leave: false when one of them wants that to be asked first (`beforeunload`), as when something is not saved.
+/// It only says so when somebody has done something on the page, as in browsers.
+pub fn App.may_leave(mut me: App) -> bool { let v: fleam.js.Val = me.act("mayLeave", []); to_front(mut me.e.host); v != .Bool(false) }
+
+/// The page is about to go: it hears so (`pagehide`, `unload`), and can still put something away. After this take what it keeps (`keep`), send what it still `asks` for, and let go of it.
+pub fn App.leave(mut me: App) { let _ = me.act("farewell", []); to_front(mut me.e.host) }

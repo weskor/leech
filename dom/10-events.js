@@ -65,13 +65,14 @@ function asField(k, was, v) {
   if (typeof was === 'number') return REALS.has(k) ? +v : k === 'button' ? toInt(v, 16) : k === 'code' ? (+v & 0xFFFF) : toInt(v, 32);
   if (typeof was === 'string') return String(v);
   if (typeof was === 'boolean') return !!v;
-  if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
+  if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' || k === 'source' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
   return v;
 }
-function kind(name, up, rest, keyed, more) {
+function kind(name, up, rest, keyed, more, needs) {
+  if (typeof more === 'string') { needs = more; more = null; }
   const keys = Object.keys(rest).sort();
   const C = { [name]: class extends kinds[up] {
-    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); if (keyed && o) for (const k of LOCKS) if (o['modifier' + k]) (s.locks ??= []).push(k); if (more && o) more(s, o); }
+    constructor(type, o) { if (!arguments.length) refuse('an event without a type'); if (needs && (!o || o[needs] === undefined)) refuse(`this event needs \`${needs}\``); super(type, o); const s = this[OF]; for (const k of keys) s[k] = asField(k, rest[k], o ? o[k] : undefined); if (keyed && o) for (const k of LOCKS) if (o['modifier' + k]) (s.locks ??= []).push(k); if (more && o) more(s, o); }
   } }[name];
   if (keys.length) n.slots(C.prototype, keys.join(' '));
   if (keyed) C.prototype.getModifierState = getModifierState;
@@ -132,17 +133,20 @@ kind('CompositionEvent', 'UIEvent', { data: '' });
 kind('TextEvent', 'UIEvent', { data: '' });
 kind('TouchEvent', 'UIEvent', { touches: [], targetTouches: [], changedTouches: [], ...MODS });
 kind('ErrorEvent', 'Event', { message: '', filename: '', lineno: 0, colno: 0, error: undefined });
-kind('PromiseRejectionEvent', 'Event', { promise: null, reason: undefined });
+kind('PromiseRejectionEvent', 'Event', { promise: null, reason: undefined }, false, 'promise');
 kind('MessageEvent', 'Event', { data: null, origin: '', lastEventId: '', source: null, ports: [] });
 kind('PopStateEvent', 'Event', { state: null, hasUAVisualTransition: false });
 kind('HashChangeEvent', 'Event', { oldURL: '', newURL: '' });
 kind('PageTransitionEvent', 'Event', { persisted: false });
 kind('BeforeUnloadEvent', 'Event', {});
+kind('PageSwapEvent', 'Event', { activation: null, viewTransition: null });
+kind('PageRevealEvent', 'Event', { viewTransition: null });
 define(kinds.BeforeUnloadEvent.prototype, 'returnValue', { get() { return this[OF].back ?? ''; }, set(v) { this[OF].back = String(v); }, configurable: true, enumerable: true });
 kind('ProgressEvent', 'Event', { lengthComputable: false, loaded: 0, total: 0 });
 kind('SubmitEvent', 'Event', { submitter: null });
 kind('SecurityPolicyViolationEvent', 'Event', { documentURI: '', referrer: '', blockedURI: '', violatedDirective: '', effectiveDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 });
-kind('FormDataEvent', 'Event', { formData: null });
+kind('FormDataEvent', 'Event', { formData: null }, false, 'formData');
+kinds.FormDataEvent = tagged(class FormDataEvent extends kinds.FormDataEvent { constructor(type, o) { super(type, o); if (!(o.formData instanceof FormData)) refuse('`formData` is no `FormData`'); } });
 kind('ContentVisibilityAutoStateChangeEvent', 'Event', { skipped: false });
 kind('ToggleEvent', 'Event', { oldState: '', newState: '', source: null });
 kind('CommandEvent', 'Event', { command: '', source: null });
@@ -205,9 +209,10 @@ function seenAs(x, at) { while (isNode(x)) { const r = n.root(x, false); if (!n.
 // Everything an event comes by, from the inside out. `aims` says for each what the target is seen from there, or nothing where that is
 // the same as further in, and `related` the same for the other element. An event that would tell nothing about either stops there.
 function wayOf(target, ev) {
-  const list = [target], other = ev[OF].relatedTarget ?? null;
+  // `source` of a popover goes the same way, but whoever is asked for hears of it also when it looks like the source from there.
+  const list = [target], from = isNode(ev[OF].source), other = ev[OF].relatedTarget ?? (from ? ev[OF].source : null);
   let related = other && seenAs(other, target);
-  if (other && related === target && target !== other) return null;
+  if (other && !from && related === target && target !== other) return null;
   const aims = [target], others = [related], doors = [0], s = ev[OF];
   if (isNode(target)) {
     const home = n.root(target, false);
@@ -231,9 +236,10 @@ function wayOf(target, ev) {
   let last = aims.length - 1;
   while (!aims[last]) last--;
   const inside = x => isNode(x) && n.isShadow(n.root(x, false));
-  return { list, aims, others, doors: doors.some(x => x) ? doors : null, hides: inside(aims[last]) || inside(others[last]) };
+  return { list, aims, others, doors: doors.some(x => x) ? doors : null, hides: inside(aims[last]) || (!from && inside(others[last])), from: from ? other : null };
 }
 
+const ABOUT_PAGE = new Set(['load', 'pageshow', 'pagehide', 'unload', 'beforeunload']);
 function send(target, ev, act) {
   const s = ev[OF], way = wayOf(target, ev);
   if (!way) { s.target = s.relatedTarget = null; ev[STOP] = ev[NOW] = false; return !s.defaultPrevented; }
@@ -244,12 +250,14 @@ function send(target, ev, act) {
   const other = s.relatedTarget;
   let aim = null;
   const seen = aims.map(x => aim = x ?? aim);
+  // What the window hears of its page has that for its target.
+  if (target === G && s.trusted && !hired && ABOUT_PAGE.has(s.type)) seen[0] = document;
   for (let i = last - 1; i >= 0; i--) { if (ev[STOP]) break; hearAt(list[i], seen[i], others[i], ev, true, aims[i] ? 2 : 1); }
   // What a form does stays inside it, also where a script has put one form in another.
   const own = s.trusted && (s.type === 'submit' || s.type === 'reset');
   for (let i = 0; i < last; i++) { if (ev[STOP] || (own && i && list[i].localName === 'form')) break; if (aims[i]) hearAt(list[i], seen[i], others[i], ev, false, 2); else if (s.bubbles) hearAt(list[i], seen[i], others[i], ev, false, 3); }
   s.eventPhase = 0; s.currentTarget = null; ev[PATH] = null; ev[STOP] = ev[NOW] = false;
-  s.target = seen[last - 1]; if (other) s.relatedTarget = others[last - 1];
+  s.target = seen[last - 1]; if (other) s.relatedTarget = others[last - 1]; if (way.from) s.source = seenAs(way.from, null);
   if (way.hides) { s.target = null; if (other) s.relatedTarget = null; }
   if (acts) acts(ev);
   return !s.defaultPrevented;
@@ -265,7 +273,7 @@ function hearAt(at, target, related, ev, capture, phase) {
   const written = !capture && (at[OF] === undefined || isNode(at)) ? writtenHandler(at, s.type) : null;
   if (!list && !written) { if (s.trusted && all && OLDER[s.type] && all[OLDER[s.type]]) { const was = s.type; s.type = OLDER[was]; hearAt(at, target, related, ev, capture, phase); s.type = was; } return; }
   s.target = target;
-  if (related) s.relatedTarget = related;
+  if (related) { if (s.relatedTarget) s.relatedTarget = related; else s.source = related; }
   s.currentTarget = at;
   s.eventPhase = phase;
   const before = hearing;
@@ -288,13 +296,15 @@ function hearWith(ev) { const f = this.handleEvent; if (typeof f !== 'function')
 function callHandler(f, at, ev) {
   if (typeof f !== 'function') return;
   if (ev.type === 'error' && ev[OF].lineno !== undefined && at === G) { if (out(f, at, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) === true) ev.preventDefault(); return; }
-  if (out(f, at, ev) === false) ev.preventDefault();
+  const said = out(f, at, ev);
+  // What this one answers is what to ask somebody.
+  if (ev.type === 'beforeunload' && ev instanceof kinds.BeforeUnloadEvent) { if (said !== undefined && said !== null) { ev.preventDefault(); if (ev.returnValue === '') ev.returnValue = said; } } else if (said === false && !(ev.type === 'beforeunload' && at === G)) ev.preventDefault();
 }
 
 // `onclick` and the like: what a script sets, and what is written in the page.
 // Not those of touching: sites take `'ontouchstart' in window` for a screen without a pointer.
 const HANDLERS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel';
-const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload', BOTH = 'blur error focus load resize scroll';
+const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pagereveal pageshow pageswap popstate rejectionhandled storage unhandledrejection unload', BOTH = 'blur error focus load resize scroll';
 const ofWindow = new Set([...WINDOWS.split(' '), ...BOTH.split(' ')]);
 // What a `<body>` has of these belongs to the window.
 const hearer = (me, type) => me === undefined || me === null || (ofWindow.has(type) && me !== G && me.localName === 'body') ? G : me;
@@ -314,19 +324,44 @@ const HEARING = make(null);
 handlers(HEARING, HANDLERS);
 
 const compiled = new Map();
+// `onchange="submit()"` calls what the element has, then its form, then the document. Looking there for every name is slow, so only a text with such a name in it gets them around it.
+function aroundOf(at, text) {
+  const form = IN_FORM.has(at.localName) || at[MAKES]?.own ? n.form(at) : null;
+  for (const [w] of text.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) if (!USUAL_NAMES.has(w) && (w in at || w in document || (form && w in form))) return [document, form ?? {}, at];
+  return null;
+}
+const IN_FORM = new Set(['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea', 'img']);
+const USUAL_NAMES = new Set(['document', 'window', 'this', 'event', 'return', 'if', 'else', 'var', 'let', 'const', 'function', 'true', 'false', 'null', 'new', 'typeof', 'try', 'catch', 'location', 'console', 'self']);
+function compile(text, type, takes, around) {
+  // It goes by its name for others only: one in it means that of the page.
+  const own = text.includes('on' + type), whole = `function ${own ? '' : 'on' + type}(${takes}) {\n${text}\n}`, named = f => own ? Object.defineProperty(f, 'name', { value: 'on' + type }) : f;
+  try {
+    // A bracket too many must not end the function here.
+    if (text.includes('}')) try { madeFrom(takes, text); } catch (e) { n.runScript(document.URL, `(${whole})`); throw e; }
+    return named(around ? n.runScript(document.URL, `(function(a, b, c) { with (a) with (b) with (c) return ${whole} })`)(...around) : n.runScript(document.URL, `(${whole})`));
+  } catch (e) { complain(e); return null; }
+}
 // Those of animations in drawings are called `beginEvent` and written `onbegin`.
 const SAID_AS = { __proto__: null, beginEvent: 'onbegin', endEvent: 'onend', repeatEvent: 'onrepeat', begin: '', end: '', repeat: '' };
 function writtenHandler(at, type, by = G) {
   if (!n.heard(type) || n.isBarred('allow-scripts')) return null;
   let from = at;
   if (at === G) { if (!ofWindow.has(type)) return null; from = by === G ? document.body : by; if (!from) return null; }
-  else if (!isNode(at) || at.nodeType !== 1 || (ofWindow.has(type) && at === document.body)) return null;
+  else if (type === 'readystatechange' || type === 'visibilitychange' || !isNode(at) || at.nodeType !== 1 || documentOf(at) !== document || (ofWindow.has(type) && at === document.body)) return null;
   const text = from.getAttribute(SAID_AS[type] ?? 'on' + type);
   if (text === null || (at[LISTS] && at[LISTS]['on' + type])) return null;
   const key = type === 'error' && at === G ? '!' + text : text;
+  const around = at === G ? null : aroundOf(at, text);
+  if (around) {
+    const own = at[LISTS] || (at[LISTS] = make(null)), had = own['=' + type];
+    if (had && had.text === text) return had.f;
+    own['=' + type] = { text, f: null };
+    return own['=' + type].f = compile(text, type, 'event', around);
+  }
   let f = compiled.get(key);
   if (f === undefined) {
-    try { f = key === text ? new Function('event', text) : new Function('event', 'source', 'lineno', 'colno', 'error', text); } catch (e) { complain(e); f = null; }
+    compiled.set(key, null);
+    f = compile(text, type, key === text ? 'event' : 'event, source, lineno, colno, error');
     compiled.set(key, f);
   }
   return f;

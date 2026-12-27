@@ -1,0 +1,120 @@
+/// Scroll anchoring: what is seen on a live page stays where it is when something above it grows, comes or goes. Before a layout is
+/// let go, the first box in view is noted for all that is scrolled down (`grips_of`), and after the next one it is scrolled by as much
+/// as that box moved (`hold_on`). Nothing is done when a rule changed where or how large something on the way to that box is, and
+/// `overflow-anchor: none` keeps an element and what is in it from being held on to.
+namespace fleam
+
+/// What the page, or a box that scrolls, holds on to. `y` is how far below its top that is; the other numbers are those of the `Knot`s.
+/// `out` are the boxes in it that were out of the flow, and `all` is past the last `Knot` there was.
+struct Grip { priv box: u32, priv node: u32, priv y: f64, priv way: Vec<Stood>, priv out: Set<u32>, priv all: u64 }
+
+/// What a rule says of a box that would move something by itself.
+@derive(Eq)
+priv struct Stood { priv knot: u32, priv sizes: Vec<Size>, priv position: str, priv moves: Vec<Move> }
+
+priv fn stood(s: Style, knot: u32) -> Stood {
+    let list: Vec<Size> = [s.width, s.height, s.min_width(), s.min_height(), s.max_width(), s.max_height()]
+    for k in 0..4 { list.push(s.margin[k]); list.push(s.padding[k]); list.push(s.inset()[k]) }
+    Stood { knot, sizes: move list, position: s.position.clone(), moves: s.moves() }
+}
+
+@derive(Copy, Eq)
+priv enum Grasp { No, Whole, Part, Inside }
+
+/// What is seen, from `y` to `end` and from `x` to `side`.
+@derive(Copy)
+priv struct Sight { priv y: f64, priv end: f64, priv x: f64, priv side: f64 }
+
+fn grips_of(f: Flow, ids: Vec<u32>, w: f64, h: f64) -> Vec<Grip> {
+    let out: Vec<Grip> = []
+    let all: u64 = 0
+    for k in ids { if k != NO_NODE && k.to_u64() >= all { all = k.to_u64() + 1 } }
+    f.moved_in.for_each { id, by => if by[1] < 0.0 && id.to_u64() < f.frames.len() {
+        let r: Rect = inset(frame_rect(f, id), f.look(id).border)
+        if grip_of(f, ids, id, id, Sight { y: r.y, end: r.y + r.h, x: r.x, side: r.x + r.w }, all) is .Some(one) { out.push(one) }
+    } }
+    if f.scroll > 0.0 && f.frames.len() > 0 { if grip_of(f, ids, 0, NO_NODE, Sight { y: f.scroll, end: f.scroll + h, x: 0.0, side: w }, all) is .Some(one) { out.push(one) } }
+    out
+}
+
+priv fn knot_of(f: Flow, ids: Vec<u32>, id: u32) -> u32 { let n: u32 = f.frames[id.to_u64()].node; if n != NO_NODE && n.to_u64() < ids.len() { ids[n.to_u64()] } else { NO_NODE } }
+
+priv fn grip_of(f: Flow, ids: Vec<u32>, id: u32, box: u32, seen: Sight, all: u64) -> Option<Grip> {
+    let s: view Style = f.look(id)
+    if s.adrift() { return .None }
+    let at: Sight = seen
+    let h: f64 = seen.end - seen.y
+    if s.snap.len() > 0 { if s.snap[0].pad[0] is .Some(z) { at.y += px_or(z, h, 0.0) }; if s.snap[0].pad[2] is .Some(z) { at.end -= px_or(z, h, 0.0) } }
+    let best: u32 = NO_NODE
+    let _ = look_for(f, id, box, at, mut best, 0)
+    while best != NO_NODE && knot_of(f, ids, best) == NO_NODE { best = above(f, best) }
+    if best == NO_NODE || best == id { return .None }
+    let way: Vec<Stood> = []
+    let up: u32 = best
+    while up != NO_NODE { let k: u32 = knot_of(f, ids, up); if k != NO_NODE { way.push(stood(f.look(up), k)) }; if up == id { break }; up = above(f, up) }
+    .Some(Grip { box: if box == NO_NODE { NO_NODE } else { knot_of(f, ids, id) }, node: knot_of(f, ids, best), y: frame_rect(f, best).y - seen.y, way: move way, out: drifting_in(f, ids, id), all })
+}
+
+/// The boxes in `id` that are out of the flow: when one goes back in it, or another one leaves it, nothing is held on to.
+priv fn drifting_in(f: Flow, ids: Vec<u32>, id: u32) -> Set<u32> {
+    let out: Set<u32> = Set.new()
+    for k in 0..f.frames.len() {
+        if !f.frames[k].out || f.frames[k].left_out || !(f.look(k.to_u32()).position is "absolute" | "fixed") { continue }
+        let knot: u32 = knot_of(f, ids, k.to_u32())
+        if knot == NO_NODE { continue }
+        let up: u32 = k.to_u32()
+        while up != NO_NODE && up != id { up = above(f, up) }
+        if up == id { let _ = out.insert(knot) }
+    }
+    out
+}
+
+/// Goes into what is in `id`, in the order of the page, until a box is found that is seen as a whole.
+priv fn look_for(f: Flow, id: u32, box: u32, at: Sight, mut best: u32, deep: u64) -> bool {
+    if deep > 500 { return false }
+    for k in f.frames[id.to_u64()].kids.view_of() {
+        match judged_as(f, k, box, at) {
+            .No => {},
+            .Whole => { best = k; return true },
+            .Part => { best = k; let _ = look_for(f, k, box, at, mut best, deep + 1); return true },
+            .Inside => if look_for(f, k, box, at, mut best, deep + 1) { return true },
+        }
+    }
+    false
+}
+
+@inline(never)
+priv fn judged_as(f: Flow, k: u32, box: u32, at: Sight) -> Grasp {
+    let one: view Frame = f.frames[k.to_u64()]
+    if one.what == .Text || one.what == .Break { return .No }
+    let s: view Style = f.look(k)
+    if s.adrift() || s.position is "fixed" | "sticky" { return .No }
+    // What stands by a box further out does not scroll along.
+    if box != NO_NODE && s.position == "absolute" { let up: u32 = holder_of(f, k); while up != NO_NODE && up != box { up = above(f, up) }; if up == NO_NODE { return .No } }
+    if one.what == .Inline || one.node == NO_NODE { return .Inside }
+    let r: Rect = frame_rect(f, k)
+    if r.w <= 0.0 || r.h <= 0.0 { return if clips(s) { .No } else { .Inside } }
+    if r.y >= at.end || r.y + r.h <= at.y || r.x >= at.side || r.x + r.w <= at.x { return .No }
+    if (r.y >= at.y && r.y + r.h <= at.end) || s.overflow[1] is "auto" | "scroll" { return .Whole }
+    .Part
+}
+
+/// How far what was held on to moved since, or nothing.
+fn moved_since(f: Flow, g: Grip, to: Vec<u32>, ids: Vec<u32>, frame_of: Vec<u32>, from: f64) -> f64 {
+    let node: u32 = NO_NODE
+    for z in g.way {
+        let id: u32 = if z.knot.to_u64() < to.len() && to[z.knot.to_u64()] != NO_NODE { frame_of[to[z.knot.to_u64()].to_u64()] } else { NO_NODE }
+        if id == NO_NODE || f.look(id).adrift() || stood(f.look(id), z.knot) != z { return 0.0 }
+        if z.knot == g.node { node = id }
+    }
+    if node == NO_NODE { return 0.0 }
+    let by: f64 = std.f64.round(frame_rect(f, node).y - from - g.y)
+    if !by.is_finite() || by == 0.0 { return 0.0 }
+    let top: u32 = if g.box == NO_NODE { 0 } else { frame_of[to[g.box.to_u64()].to_u64()] }
+    let now: Set<u32> = drifting_in(f, ids, top)
+    let turned: bool = false
+    now.for_each { k => if k.to_u64() < g.all && !g.out.contains(k) { turned = true } }
+    // What is gone from the page is no matter.
+    g.out.for_each { k => if !now.contains(k) && k.to_u64() < to.len() && to[k.to_u64()] != NO_NODE && frame_of[to[k.to_u64()].to_u64()] != NO_NODE { turned = true } }
+    if turned { 0.0 } else { by }
+}

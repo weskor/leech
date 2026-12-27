@@ -1,6 +1,23 @@
 // ── elements of a page's own ──
 
-function react(el, name, ...args) { const d = el[MAKES], f = d && d.on[name]; if (f) out(f, el, ...args); }
+// What an element of the page's own still has to hear waits with it until the call that changed something is over (`tellOwn`), and all that waits for it goes before
+// anything newer, also when a callback of another one is at work then.
+let toTell = [];
+// While `moveBefore` is at work: what it moves on the page stays open there.
+let staysOpen = false;
+const making = new Set(), homes = S.homes ??= new WeakMap();
+function waitFor(el, f, args) { const all = el[LISTS] ??= make(null); (all.told ??= []).push(f, args); toTell.push(el); }
+function react(el, name, ...args) { const f = el[MAKES]?.on[name]; if (f && !making.has(el)) waitFor(el, f, args); }
+function tellOwn() {
+  while (toTell.length) {
+    const list = toTell; toTell = [];
+    for (const el of list) { const l = el[LISTS].told; while (l.length) { const f = l.shift(), args = l.shift(); if (f === null) wakeUp(el, args, l); else out(f, el, ...args); } }
+  }
+}
+// An element that goes to another document hears from which, when its class asks.
+function movedHome(el, now) { const was = homes.get(el); if (was && was !== now) { homes.set(el, now); react(el, 'adoptedCallback', was, now); } }
+// What was put in something that is not on the page wakes up as well, as `innerHTML` gives it.
+function wokenIn(x) { if (customs.size > 0 && !n.here(x) && documentOf(x) === document) for (const k of n.kids(x)) if (k.nodeType === 1) upgradeAll(k); }
 // A new one by its class, as `createElement` does.
 function made(d) {
   let el;
@@ -13,21 +30,25 @@ function made(d) {
   } catch (e) { complain(e); el = n.element(d.name, 0); el[MAKES] = null; Object.setPrototypeOf(el, classes.HTMLUnknownElement.prototype); return el; } finally { S.busy--; }
 }
 // `createElement('p', { is: 'x-y' })`: what it is comes from its tag, and more from the class when there is one.
-function madeAs(tag, as) { const own = customs.get(tag.toLowerCase()), el = own && !own.tag ? made(own) : n.element(tag, 0); n.makeFor(el, as); const d = customs.get(as); if (d && d.tag && d.tag === el.localName) upgrade(el, d); return el; }
-function upgrade(el, d) {
+function madeAs(tag, as) { const own = customs.get(tag.toLowerCase()), el = own && !own.tag ? made(own) : n.element(tag, 0); n.makeFor(el, as); const d = customs.get(as); if (d && d.tag && d.tag === el.localName) { upgrade(el, d); tellOwn(); } return el; }
+function upgrade(el, d) { if (el[MAKES] === undefined) waitFor(el, null, d); }
+function wakeUp(el, d, waits) {
   if (el[MAKES] !== undefined) return;
   el[MAKES] = d;
-  const names = d.watches.size ? el.getAttributeNames().filter(k => d.watches.has(k)) : [], on = el.isConnected;
-  d.stack.push(el);
+  if (d.watches.size) for (const k of n.attrKeys(el)) { const [, space, local] = n.attrParts(el, k); if (d.watches.has(local)) react(el, 'attributeChangedCallback', local, null, n.attrAt(el, k), space || null); }
+  if (el.isConnected) react(el, 'connectedCallback');
+  if (d.on.adoptedCallback) S.adopts = true, homes.set(el, document);
+  // What its constructor does to it is nothing it hears of.
+  making.add(el); d.stack.push(el);
+  // Nor does a call in it, such as `innerHTML` on its shadow, tell it what waits here.
+  const rest = toTell; toTell = [];
   S.busy++;
   try { if (d.noShadow && n.shadowOf(el)) bad('this element has a shadow, which its class does not want', 'NotSupportedError'); if (new d.C() !== el) refuse('the constructor gave another element'); n.setBit(el, 256, true); }
-  catch (e) { el[MAKES] = null; complain(e); return; }
-  finally { d.stack.pop(); S.busy--; checkpoint(); }
-  for (const k of names) react(el, 'attributeChangedCallback', k, null, el.getAttribute(k), null);
-  if (on && el.isConnected) react(el, 'connectedCallback');
+  catch (e) { el[MAKES] = null; waits.length = 0; complain(e); return; }
+  finally { toTell = rest.concat(toTell); d.stack.pop(); making.delete(el); S.busy--; checkpoint(); }
   if (d.own) joinForms(el);
 }
-function upgradeAll(top) { for (const x of [top, ...n.find(top, ':not(:defined)')]) if (x.nodeType === 1) { const d = ownKind(x); if (d && x[MAKES] === undefined) upgrade(x, d); const s = n.shadowOf(x); if (s) upgradeAll(s); } }
+function upgradeAll(top) { for (const x of [top, ...n.find(top, ':not(:defined)')]) if (x.nodeType === 1) { const d = ownKind(x); if (d && x[MAKES] === undefined) upgrade(x, d); const s = n.shadowOf(x); if (s) upgradeAll(s); } tellOwn(); }
 
 // Elements of the page's own that take part in forms hear which form they are in, and whether they are switched off.
 let faces = [];
@@ -40,7 +61,7 @@ const canMake = C => { if (typeof C !== 'function') return false; try { new (new
 const isOwnName = s => /^[a-z][^\0\t\n\f\r />A-Z]*$/.test(s) && s.includes('-') && !['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].includes(s);
 let defining = false;
 // All of a kind that are on the page already.
-function wakeAll(d) { for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, d.tag || d.name)) if (!d.tag || n.madeFor(x) === d.name) upgrade(x, d); }
+function wakeAll(d) { for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, d.tag || d.name)) if (!d.tag || n.madeFor(x) === d.name) upgrade(x, d); tellOwn(); }
 class CustomElementRegistry {
   define(name, C, o) {
     if (arguments.length < 2) refuse('`define` takes a name and a class');
@@ -65,6 +86,7 @@ class CustomElementRegistry {
       d = { name, tag, C, on, watches: new Set(watches), stack: [], own, noInternals: without.includes('internals'), noShadow: without.includes('shadow') };
     } finally { defining = false; }
     customs.set(name, d); madeBy.set(C, d); if (tag) S.others = true;
+    S.kinds = true; if (S.stray) n.heedAfar();
     wakeAll(d);
     this[WAIT]?.get(name)?.ok(C);
   }
@@ -84,10 +106,11 @@ listed(CustomElementRegistry); tagged(CustomElementRegistry);
 // ── who waits for changes ──
 
 const watchers = [];
+let watcherCount = 0;
 class MutationRecord { constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); } }
 n.slots(MutationRecord.prototype, 'type target addedNodes removedNodes previousSibling nextSibling attributeName attributeNamespace oldValue');
 class MutationObserver {
-  constructor(f) { if (typeof f !== 'function') refuse('`MutationObserver` takes a function'); this[OF] = f; this[IN] = []; this[LISTS] = []; }
+  constructor(f) { if (typeof f !== 'function') refuse('`MutationObserver` takes a function'); this[OF] = f; this[NOW] = ++watcherCount; this[SPACED] = null; this[IN] = []; this[LISTS] = []; }
   observe(at, o = {}) {
     if (!isNode(at)) refuse('`observe` takes a node');
     o = { ...o };
@@ -99,11 +122,13 @@ class MutationObserver {
     if (had) had.o = o; else this[IN].push({ at, o });
     if (!watchers.includes(this)) { watchers.push(this); lookOn(); }
   }
-  disconnect() { this[IN] = []; this[LISTS] = []; const k = watchers.indexOf(this); if (k >= 0) { watchers.splice(k, 1); lookOn(); } }
+  disconnect() { this[IN] = []; this[LISTS] = []; this[SPACED] = null; const k = watchers.indexOf(this); if (k >= 0) { watchers.splice(k, 1); lookOn(); } }
   takeRecords() { const l = this[LISTS]; this[LISTS] = []; return l; }
 }
 let observersWait = false;
 function record(kind, at, added, gone, prev, next, name, old) {
+  let space = null;
+  if (kind === 1) { const l = n.attrParts(at, name); space = l[1] || null; name = l[2]; }
   let rec = null;
   for (const w of watchers) {
     let want = false, tell = false;
@@ -113,8 +138,16 @@ function record(kind, at, added, gone, prev, next, name, old) {
       want = true;
       if (kind === 1 ? o.attributeOldValue : o.characterDataOldValue) tell = true;
     }
+    // What was taken out of something that is watched stays so until its watcher has heard of that.
+    if (!want && w[SPACED]) for (const { at: from, o } of w[SPACED]) {
+      if (kind === 0 ? !o.childList : kind === 1 ? !o.attributes || (o.attributeFilter && !o.attributeFilter.includes(name)) : !o.characterData) continue;
+      if (from !== at && !from.contains(at)) continue;
+      want = true;
+      if (kind === 1 ? o.attributeOldValue : o.characterDataOldValue) tell = true;
+    }
+    if (kind === 0 && gone && gone.length) for (const { at: from, o } of w[IN]) if (o.subtree && (from === at || from.contains(at)) && (w[SPACED]?.length ?? 0) < 1000) { (w[SPACED] ??= []).push(...gone.map(x => ({ at: x, o }))); soonTold(); }
     if (!want) continue;
-    const o = { type: ['childList', 'attributes', 'characterData'][kind], target: at, addedNodes: fixed(added || []), removedNodes: fixed(gone || []), previousSibling: prev, nextSibling: next, attributeName: name, attributeNamespace: null, oldValue: tell ? old : null };
+    const o = { type: ['childList', 'attributes', 'characterData'][kind], target: at, addedNodes: fixed(added || []), removedNodes: fixed(gone || []), previousSibling: prev, nextSibling: next, attributeName: name, attributeNamespace: space, oldValue: tell ? old : null };
     w[LISTS].push(rec = row(MutationRecord, o));
     soonTold();
   }
@@ -124,11 +157,16 @@ function tellObservers() {
   observersWait = false;
   const slots = [...slotsWait];
   slotsWait.clear();
-  for (const w of watchers.filter(x => x[LISTS].length)) { const l = w.takeRecords(); if (l.length) out(w[OF], w, l, w); }
+  for (const w of watchers) w[SPACED] = null;
+  for (const w of watchers.filter(x => x[LISTS].length).sort((a, b) => a[NOW] - b[NOW])) { const l = w.takeRecords(); if (l.length) out(w[OF], w, l, w); }
   for (const x of slots) fire(x, 'slotchange', { bubbles: true });
 }
 const settleObservers = () => false;
 
+// One without a file and without lines has nothing to do.
+function filmCame(x) { if (x.localName === 'track' ? x.parentNode instanceof HTMLMediaElement : x.namespaceURI === SPACES[0] && (x.hasAttribute('src') || x.firstElementChild)) inFilms().came(x); }
+// What came with the page before it began: `begin` has a turn for each of those.
+let cameEarly = [];
 // What Blood says after a change of the tree.
 function changed(came, went, set, changes) {
   for (let i = 0; i < changes.length; i += 9) { followChange(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 7], changes[i + 8]); if (watchers.length) record(changes[i], changes[i + 1], changes[i + 2], changes[i + 3], changes[i + 4], changes[i + 5], changes[i + 6], changes[i + 7]); }
@@ -136,33 +174,46 @@ function changed(came, went, set, changes) {
     slotsAround(changes[i + 1], changes[i] === 1);
     if (changes[i] === 0) for (const x of changes[i + 3] ?? []) if (x.nodeType === 1) for (const k of [x, ...n.tagged(x, 'slot')]) if (k.localName === 'slot') slotGone(k);
   }
-  for (const x of went) if (x.localName === 'iframe') frameWent(x);
-  for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x);
-  for (const x of went) if (!x.isConnected) { if (focused === x) lostFocus(); leftPage(x); react(x, 'disconnectedCallback'); }
+  for (const x of went) if (x.localName === 'iframe') frameWent(x); else if (films && (x[OF] && x instanceof HTMLMediaElement || x.localName === 'track')) films.went(x);
+  for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x); else if (x.localName === 'details') seenOpen.delete(x);
+  for (const x of went) { if (focused === x && (!staysOpen || !n.here(x))) lostFocus(); if (!staysOpen || !n.here(x)) leftPage(x); react(x, 'disconnectedCallback'); }
   for (const x of came) {
-    if (!x.isConnected) continue;
+    if (x[MAKES]?.on.adoptedCallback) movedHome(x, documentOf(x));
+    // In a document that a script made only elements of a page's own hear of it.
+    if (!n.here(x)) { if ((x.localName === 'track' || x.localName === 'source') && x.parentNode instanceof HTMLMediaElement && documentOf(x) === document) inFilms().came(x); if (x[MAKES] && x.isConnected) react(x, 'connectedCallback'); continue; }
     const tag = x.localName;
+    if (cameEarly) { cameEarly.push(x); continue; }
     if (tag === 'script') runWritten(x);
     else if (tag === 'img') pictureCame(x);
     else if (tag === 'link') watchFile(x);
     else if (tag === 'details') detailsCame(x);
     else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
-    else if (tag === 'style') { if (/@import/i.test(x.textContent)) { files.set(x, true); soonFiles(); } else later(() => fire(x, 'load')); }
+    else if (tag === 'style') styleCame(x);
+    else if (tag === 'meta') metaCame(x);
+    else if (tag === 'source') { sourceCame(x); if (x.parentNode instanceof HTMLMediaElement) inFilms().came(x); }
+    else if (tag === 'video' || tag === 'audio' || tag === 'track') filmCame(x);
     if (customs.size) { const d = ownKind(x); if (d) { if (x[MAKES] === undefined) upgrade(x, d); else react(x, 'connectedCallback'); } }
   }
   for (let i = 0; i < set.length; i += 4) {
     const x = set[i], k = set[i + 1], d = x[MAKES];
-    if (d && d.watches.has(k)) react(x, 'attributeChangedCallback', k, set[i + 2], set[i + 3], null);
+    if (d && d.watches.size) { const [, space, local] = n.attrParts(x, k); if (d.watches.has(local)) react(x, 'attributeChangedCallback', local, set[i + 2], set[i + 3], space || null); }
     if (d && !d.tag) continue;
     if (k === 'popover') { if (n.bit(x, 128) && (set[i + 3] === null || x.popover !== x[PATH])) { if (x.popover === null) { hideFrom(x, true, true); soonToggle(x, 'open', 'closed'); letDown(x); } else hidePopover(x, true, true, false); } }
+    else if (k === 'name' && x.localName === 'details') { if (x.open && seenOpen.has(x)) onlyOne(x); }
     else if (k === 'open' && x.localName === 'details') { if ((set[i + 2] === null) !== (set[i + 3] === null)) detailsChanged(x, set[i + 3] !== null); }
-    else if (x.localName === 'iframe') { if (x.isConnected) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc'))) loadFrame(x); else if (k === 'loading' && !isLazy(x)) comesNear(x); else if (k === 'name') n.nameFrame(x); } }
-    else if (k === 'src' && x.localName === 'script' && x.isConnected) runWritten(x);
+    else if (x.localName === 'iframe') { if (n.here(x)) { if (k === 'srcdoc' || (k === 'src' && !x.hasAttribute('srcdoc'))) loadFrame(x); else if (k === 'loading' && !isLazy(x)) comesNear(x); else if (k === 'name') n.nameFrame(x); } }
+    else if (x.localName === 'script') { if ((x.namespaceURI === SPACES[0] ? k === 'src' : k === 'href' || k === 'xlink:href') && set[i + 2] === null && set[i + 3] !== null && n.here(x)) runWritten(x); }
+    else if (k === 'src' && x instanceof HTMLMediaElement) { if (set[i + 3] !== null) inFilms().load(x); }
+    else if (x.localName === 'track') { if (k === 'src' && films) films.read(x, true); }
+    else if (x.localName === 'meta') { if (n.here(x) && (k === 'http-equiv' || k === 'content')) metaCame(x); }
+    else if (x.localName === 'source') { if (k === 'srcset' || k === 'sizes' || k === 'media' || k === 'type') sourceCame(x); }
+    else if (x.localName === 'style') { if (k === 'type' && n.here(x) && set[i + 2] !== set[i + 3]) styleCame(x); }
     else if (x.localName === 'img') { if (k === 'src' || k === 'srcset' || k === 'sizes' || (k === 'crossorigin' && set[i + 2] !== set[i + 3])) watchFile(x); }
     // `onload="this.rel = 'stylesheet'"` would go on for ever if what stays the same counted.
-    else if ((k === 'href' || k === 'rel' || k === 'type' || k === 'disabled') && x.localName === 'link' && x.isConnected && set[i + 2] !== set[i + 3]) { if (k === 'disabled') sheets.delete(x); watchFile(x); }
+    else if ((k === 'href' || k === 'rel' || k === 'type' || k === 'disabled') && x.localName === 'link' && n.here(x) && set[i + 2] !== set[i + 3]) { if (k === 'disabled') sheets.delete(x); watchFile(x); }
   }
   if (faces.length) for (let i = 0; i < changes.length; i += 9) if (changes[i] === 0 || (changes[i] === 1 && ['disabled', 'form', 'id'].includes(changes[i + 6]))) { lookAtFaces(); break; }
+  if (toTell.length) tellOwn();
 }
 
 // ── what is seen ──
@@ -230,7 +281,7 @@ class IntersectionObserver {
     const pack = o.pack ??= [[...this[IN].keys()], [...this[IN].values()]], zero = [0, 0, 0, 0];
     for (const i of n.sights(pack[0], pack[1], root, [...(o.more.length ? o.more : [...zero, ...zero]), +boxed, ...(edge ? [edge.x, edge.y, edge.width, edge.height] : zero), ...margin.map(m => m[0]), ...margin.map(m => +m[1]), ...steps])) {
       const at = pack[0][i], was = pack[1][i];
-      const got = at.isConnected ? n.uncut(at, root, ...o.more) : null, wx = got?.[4], wy = got?.[5], [bx, by, bw, bh] = got ? got.slice(8) : [0, 0, 0, 0];
+      const got = n.here(at) ? n.uncut(at, root, ...o.more) : null, wx = got?.[4], wy = got?.[5], [bx, by, bw, bh] = got ? got.slice(8) : [0, 0, 0, 0];
       let r = null, part = 0, meets = false, cut = null;
       if (got) {
         const [vx, vy, vw, vh, , , ww, wh] = got, near = boxed || ww > 0;

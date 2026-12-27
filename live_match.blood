@@ -17,10 +17,18 @@ priv fn fits_from(d: Doc, s: Selector, part: u64, k: u32, scope: u32) -> u8 {
     let at: u32 = k
     loop {
         if comb is ' ' | '>' { at = d.up(at) } else { at = prev_element(d, at) }
+        // Seen from inside a shadow its host stands above all of it, for `:host` only.
+        if comb is ' ' | '>' && part == 1 && at != NO_NODE && d.knots[at.to_u64()].sort == .Piece && d.knots[at.to_u64()].host != NO_NODE && scope != NO_NODE && d.root(scope, false) == at && names_host(s.parts[0].simples) { return if fits_host(d, s.parts[0].simples, d.knots[at.to_u64()].host, scope) { 0 } else { 2 } }
         if at == NO_NODE || d.sort(at) != .Element { return if comb is ' ' | '>' { 2 } else { 1 } }
         let r: u8 = fits_from(d, s, part - 1, at, scope)
         if r != 1 || comb is '>' | '+' { return r }
     }
+}
+
+priv fn names_host(list: Vec<Simple>) -> bool { for one in list { if one is .Host(_) { return true } }; false }
+priv fn fits_host(d: Doc, list: Vec<Simple>, k: u32, scope: u32) -> bool {
+    for one in list { let ok: bool = match one { .Host(l) => l.len() == 0 || fits_any(d, l, k, scope), _ => fits_simples(d, [one.clone()], k, scope) }; if !ok { return false } }
+    true
 }
 
 fn prev_element(d: Doc, k: u32) -> u32 { let at: u32 = d.knots[k.to_u64()].prev; while at != NO_NODE && d.sort(at) != .Element { at = d.knots[at.to_u64()].prev }; at }
@@ -64,7 +72,7 @@ priv fn fits_simples(d: Doc, list: Vec<Simple>, k: u32, scope: u32) -> bool {
     for one in list {
         let ok: bool = match one {
             .Any => true,
-            .Tag(t) => n.tag == t,
+            .Tag(t) => n.tag == t || (n.space == 3 && { let own: str = lower(n.tag); own == t || own[std.num.min(std.bytes.find_byte(own, 0, own.len(), ':') + 1, own.len())..own.len()] == t }),
             .Class(c) => { let has: bool = false; for a in n.attrs { if a.name == "class" { has = has_class(a.value, c); break } }; has },
             .Id(v) => { let has: bool = false; for a in n.attrs { if a.name == "id" { has = a.value == v; break } }; has },
             .Attr(t) => { let has: bool = false; for a in n.attrs { if same_name(a.name, t[0].name) { has = if t[0].fold { attr_fits(lower(a.value), t[0].op, t[0].value) } else { attr_fits(a.value, t[0].op, t[0].value) }; break } }; has },
@@ -119,10 +127,10 @@ priv fn leads_from(d: Doc, s: Selector, part: u64, at: u32, from: u32) -> bool {
 priv fn speaks_of(d: Doc, k: u32, names: Vec<str>) -> bool {
     let at: u32 = k
     while at != NO_NODE {
-        if d.attr(at, "lang") is .Some(v) { let own: str = lower(v); for x in names { if own == x || own.starts_with("$x-") || (x == "*" && own != "") { return true } }; return false }
+        if d.attr(at, "lang") is .Some(v) { return is_tongue(lower(v), names) }
         at = d.up(at)
     }
-    false
+    is_tongue(d.speaks, names)
 }
 
 /// Whether a control is switched off, by itself or by a `<fieldset>` around it.
@@ -131,11 +139,14 @@ fn shut_off(d: Doc, k: u32) -> bool {
     if !(n.tag is "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option" || n.bits & FACE != 0) { return false }
     if d.has_attr(k, "disabled") { return true }
     let (at, from): (u32, u32) = (n.up, k)
+    if n.tag == "option" {
+        while at != NO_NODE && !d.is(at, "optgroup") { if holds_no_options(d, at) { return false }; at = d.up(at) }
+        return at != NO_NODE && !holds_no_options(d, at) && d.has_attr(at, "disabled")
+    }
     while at != NO_NODE {
         if d.has_attr(at, "disabled") {
-            if n.tag == "option" && d.is(at, "optgroup") { return true }
             // Its first `<legend>` stays on.
-            if n.tag != "option" && d.is(at, "fieldset") && !(d.is(from, "legend") && first_legend(d, at) == from) { return true }
+            if d.is(at, "fieldset") && !(d.is(from, "legend") && first_legend(d, at) == from) { return true }
         }
         from = at
         at = d.up(at)
@@ -163,7 +174,7 @@ fn is_ticked(d: Doc, k: u32) -> bool { match d.knots[k.to_u64()].ticked { .Some(
 fn value_of(d: Doc, k: u32) -> str {
     let n: view Knot = d.knots[k.to_u64()]
     if n.value is .Some(v) { return v.clone() }
-    if n.tag == "textarea" { d.text_of(k) } else { n.attr("value") ?? "" }
+    if n.tag == "textarea" { d.own_text(k) } else { n.attr("value") ?? "" }
 }
 
 /// Whether someone can type in it.
@@ -195,6 +206,51 @@ priv fn is_first_sender(d: Doc, k: u32) -> bool {
 
 priv fn sends_form(n: Knot) -> bool { n.sort == .Element && (n.tag == "button" && !(lower(n.attr("type") ?? "") is "button" | "reset") || n.tag == "input" && type_of(n) is "submit" | "image") }
 
+/// Whether an element runs from right to left, as HTML has it: what rules say of `direction` does not count.
+priv fn goes_left(d: Doc, k: u32) -> bool {
+    let at: u32 = k
+    while at != NO_NODE {
+        let n: view Knot = d.knots[at.to_u64()]
+        if n.sort == .Element && n.space == HTML {
+            let way: str = lower(n.attr("dir") ?? "")
+            if way is "rtl" | "ltr" { return way == "rtl" }
+            if way == "auto" || n.tag == "bdi" {
+                if n.tag == "textarea" || n.tag == "input" && type_of(n) is "text" | "hidden" | "search" | "tel" | "url" | "email" | "password" | "submit" | "reset" | "button" { return strong_in(value_of(d, at)) == .Some(true) }
+                // A slot goes by what is put in it, and by what stands in it only when that is nothing.
+                let top: u32 = if n.tag == "slot" { d.root(at, false) } else { NO_NODE }
+                if top != NO_NODE && d.knots[top.to_u64()].host != NO_NODE {
+                    let any: bool = false
+                    let hand: bool = d.knots[top.to_u64()].by_hand
+                    let kid: u32 = d.knots[d.knots[top.to_u64()].host.to_u64()].first
+                    while kid != NO_NODE {
+                        let one: view Knot = d.knots[kid.to_u64()]
+                        if if hand { one.put == at } else { one.sort is .Element | .Text && (one.attr("slot") ?? "") == (n.attr("name") ?? "") } { any = true; let way: Option<bool> = strong_below(d, NO_NODE, kid, 1); if way is .Some(_) { return way == .Some(true) } }
+                        kid = d.next(kid)
+                    }
+                    if any { return false }
+                }
+                return strong_below(d, at, at, 0) == .Some(true)
+            }
+            if n.tag == "input" && type_of(n) == "tel" { return false }
+        }
+        at = if n.host != NO_NODE { n.host } else { n.up }
+    }
+    false
+}
+
+/// Which way the first letter goes that has a way of its own: true for right to left.
+priv fn strong_in(text: str) -> Option<bool> { for c in text.chars() { let k: u64 = bidi_in(kind_of(c)); if k is R | AL { return .Some(true) }; if k == L { return .Some(false) } }; .None }
+
+priv fn strong_below(d: Doc, top: u32, k: u32, depth: u64) -> Option<bool> {
+    let n: view Knot = d.knots[k.to_u64()]
+    if n.sort == .Text { return strong_in(n.text) }
+    if n.sort != .Element || depth > 512 { return .None }
+    if k != top && (n.tag is "bdi" | "textarea" | "script" | "style" || lower(n.attr("dir") ?? "") is "rtl" | "ltr" | "auto") { return .None }
+    let at: u32 = n.first
+    while at != NO_NODE { let way: Option<bool> = strong_below(d, top, at, depth + 1); if way is .Some(_) { return way }; at = d.next(at) }
+    .None
+}
+
 priv fn state_of(d: Doc, n: Knot, k: u32, s: State) -> bool {
     let control: bool = n.tag is "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup" | "option" || n.bits & FACE != 0
     let field: bool = n.tag is "input" | "select" | "textarea"
@@ -203,19 +259,14 @@ priv fn state_of(d: Doc, n: Knot, k: u32, s: State) -> bool {
         .Checked => if n.tag == "option" { is_chosen(d, k) || (n.up != NO_NODE && shown_option(d, k)) } else { n.tag == "input" && type_of(n) is "checkbox" | "radio" && is_ticked(d, k) },
         .Link => (n.tag is "a" | "area") && d.has_attr(k, "href"),
         .Open => (n.tag is "details" | "dialog") && d.has_attr(k, "open") || n.marks.contains(" :open "),
-        .PlaceholderShown => (n.tag is "input" | "textarea") && d.has_attr(k, "placeholder") && value_of(d, k) == "",
+        .PlaceholderShown => (n.tag == "textarea" || n.tag == "input" && takes_hint(type_of(n))) && d.has_attr(k, "placeholder") && value_of(d, k) == "",
         .Disabled => control && shut_off(d, k),
         .Enabled => control && !shut_off(d, k),
-        .Required => field && d.has_attr(k, "required"),
-        .Optional => field && !d.has_attr(k, "required"),
-        .ReadWrite => can_type(d, k) || is_edited(d, k),
-        .ReadOnly => !can_type(d, k) && !is_edited(d, k),
-        .Defined => n.space != HTML || n.bits & DEFINED != 0 || (!n.tag.contains("-") && made_for(d, k) is .None),
-        .Back | .Forth => {
-            let (back, at): (bool, u32) = (false, k)
-            while at != NO_NODE { let way: str = lower(d.attr(at, "dir") ?? ""); if way is "rtl" | "ltr" { back = way == "rtl"; break }; at = d.up(at) }
-            back == (s == .Back)
-        },
+        .Required => field && (n.tag != "input" || takes_need(type_of(n))) && d.has_attr(k, "required"),
+        .Optional => field && !(d.has_attr(k, "required") && (n.tag != "input" || takes_need(type_of(n)))),
+        .ReadWrite | .ReadOnly => (can_type(d, k) || !(n.tag is "input" | "textarea") && is_edited(d, k)) == (s == .ReadWrite),
+        .Defined => n.space != HTML || n.bits & DEFINED != 0 || ((!n.tag.contains("-") || n.tag is "annotation-xml" | "color-profile" | "font-face" | "font-face-src" | "font-face-uri" | "font-face-format" | "font-face-name" | "missing-glyph") && made_for(d, k) is .None),
+        .Back | .Forth => goes_left(d, k) == (s == .Back),
         .Valid | .Invalid => {
             if !(n.tag is "input" | "select" | "textarea" | "form" | "fieldset" | "button" || n.bits & FACE != 0) { return false }
             // What nobody can fill in, or what sends nothing, is neither.
@@ -227,11 +278,7 @@ priv fn state_of(d: Doc, n: Knot, k: u32, s: State) -> bool {
         .Indeterminate => (n.bits & HALF != 0 && type_of(n) == "checkbox") || (n.tag == "progress" && !d.has_attr(k, "value")) || (n.tag == "input" && type_of(n) == "radio" && !group_ticked(d, k)),
         .Default => n.tag == "option" && d.has_attr(k, "selected") || n.tag == "input" && type_of(n) is "checkbox" | "radio" && d.has_attr(k, "checked") || is_first_sender(d, k),
         .InRange | .OutOfRange => {
-            let (low, top): (Option<f64>, Option<f64>) = (try std.num.parse_f64(n.attr("min") ?? ""), try std.num.parse_f64(n.attr("max") ?? ""))
-            if n.tag != "input" || !(type_of(n) is "number" | "range") || (low is .None && top is .None) { return false }
-            let now: Option<f64> = try std.num.parse_f64(value_of(d, k))
-            let v: f64 = now ?? (low ?? (top ?? 0.0))
-            (v >= (low ?? v) && v <= (top ?? v)) == (s == .InRange)
+            n.tag == "input" && in_range(type_of(n), n.attr("min") ?? "", n.attr("max") ?? "", value_of(d, k)) == .Some(s == .InRange)
         },
     }
 }

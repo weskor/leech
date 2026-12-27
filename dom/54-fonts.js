@@ -11,7 +11,7 @@ class FontFace {
   constructor(family, source, o = {}) {
     need(arguments.length, 2);
     const own = this[OF] = { family: String(family) };
-    for (const [k, , usual] of FACE_WORDS) own[k] = o?.[k] === undefined ? usual : String(o[k]);
+    for (const [k, name, usual] of FACE_WORDS) own[k] = o?.[k] === undefined ? usual : n.inFace(name, String(o[k])) ?? String(o[k]);
     this[WAIT] = 'unloaded';
     const bytes = source instanceof ArrayBuffer ? new Uint8Array(source) : ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : null;
     own.src = bytes ? `url("data:font/ttf;base64,${n.toBase64(bytes)}")` : String(source);
@@ -28,7 +28,7 @@ class FontFace {
   }
 }
 function settleFace(f, s) { if (s === 1) { f[WAIT] = 'loaded'; f[STOP].resolve(f); } else { f[WAIT] = 'error'; f[STOP].reject(new DOMException('the font cannot be read', 'NetworkError')); } }
-for (const k of ['family', ...FACE_WORDS.map(w => w[0])]) define(FontFace.prototype, k, { get() { return this[OF][k]; }, set(v) { this[OF][k] = String(v); if (this[MAKES]) this[MAKES].style.setProperty(k === 'family' ? 'font-family' : FACE_WORDS.find(w => w[0] === k)[1], this[OF][k]); else if (fontSet[LISTS].has(this)) hangFaces(); }, enumerable: true, configurable: true });
+for (const k of ['family', ...FACE_WORDS.map(w => w[0])]) define(FontFace.prototype, k, { get() { return this[OF][k]; }, set(v) { v = String(v); if (k !== 'family' && (v = n.inFace(FACE_WORDS.find(w => w[0] === k)[1], v)) === null) bad(`that is no \`${k}\` of a font`, 'SyntaxError'); this[OF][k] = v; if (this[MAKES]) this[MAKES].style.setProperty(k === 'family' ? 'font-family' : FACE_WORDS.find(w => w[0] === k)[1], this[OF][k]); else if (fontSet[LISTS].has(this)) hangFaces(); }, enumerable: true, configurable: true });
 
 // Those that scripts add stand in a sheet nobody sees.
 const faceText = f => `@font-face { font-family: ${quoted(f[OF].family)}; src: ${f[OF].src}; ${FACE_WORDS.filter(([k, , usual]) => f[OF][k] !== usual).map(([k, name]) => `${name}: ${f[OF][k]};`).join(' ')} }`;

@@ -284,6 +284,8 @@ pub struct Flow {
     grid_at: Map<u32, u64> = Map.new(),
     /// Something moved without a layout, so what goes by scrolling has to be measured again.
     swung: bool = false,
+    /// Containers that got their marker while what is in them was made.
+    marked_late: Vec<u32> = [],
     /// The last styles that were made for blocks without an element (`wrap_runs`).
     nameless: Vec<u32> = [],
     /// The frame of each `<foreignObject>`.
@@ -1450,7 +1452,7 @@ priv fn faces_in(fonts: Vec<Font>, family: str, t: TextStyle) -> Vec<u32> { face
 /// The same, or with `hosts` only among those of the host.
 priv fn faces_from(fonts: Vec<Font>, family: str, t: TextStyle, hosts: bool) -> Vec<u32> {
     let out: Vec<u32> = []
-    let least: f64 = 1e9
+    let least: f64 = 1e18
     let paged: bool = false
     let asked: str = lower(family)
     let want: str = host_family(fonts, asked)
@@ -1475,7 +1477,7 @@ priv fn faces_from(fonts: Vec<Font>, family: str, t: TextStyle, hosts: bool) -> 
 /// How far a font is from what a style asks for: its width first, then its slant, its weight, and last the rest of its axes.
 priv fn font_gap(one: Font, t: TextStyle) -> f64 {
     let off: f64 = weight_gap(one.weight.to_f64(), one.top.to_f64(), t.weight) + stretch_gap(one.stretch, t.stretch())
-    if one.italic != (t.slant != "normal") { off += 10_000.0 }
+    off += slant_gap(one.italic, one.tilt, t.slant)
     // A variable font that is not set to anything only stands in for its instances.
     if one.axes.len() > 0 && one.coords.len() == 0 { off += 0.9 }
     if one.leans != (t.slant != "normal") && one.coords.len() > 0 && (one.leans || one.axis(ITALIC) is .Some(_) || one.axis(SLANT) is .Some(_)) { off += 0.6 }
@@ -2168,15 +2170,30 @@ priv fn spans_inside(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     block_spans(d, mut f, id)
 }
 
-/// How far the first line of `id` goes in. Text behind a block is not the first line of the box that holds both.
-priv fn indent_in(f: Flow, id: u32, cw: f64) -> f64 {
+/// How far lines go in by `text-indent`: the first, those after a forced break too with `each`, or all others with `hanging`.
+@derive(Copy)
+struct Dent { priv by: f64 = 0.0, priv hanging: bool = false, priv each: bool = false, priv first: bool = true }
+
+/// The same for the line that starts at a cell.
+@inline
+fn Dent.at(me: Dent, cells: Vec<Cell>, start: u64) -> f64 {
+    if me.by == 0.0 { return 0.0 }
+    if (if start == 0 { me.first } else { me.each && cells[start - 1].kind == .Newline }) != me.hanging { me.by } else { 0.0 }
+}
+
+/// The first line of `id` by itself. Text behind a block is not the first line of the box that holds both.
+priv fn indent_in(f: Flow, id: u32, cw: f64) -> f64 { let one: Dent = dent_in(f, id, cw); if one.first != one.hanging { one.by } else { 0.0 } }
+
+priv fn dent_in(f: Flow, id: u32, cw: f64) -> Dent {
     let size: Size = f.look(id).text.indent()
-    if size == ZERO { return 0.0 }
+    if size == ZERO { return Dent {} }
+    let how: u8 = f.look(id).text.dents()
+    let first: bool = true
     let one: view Frame = f.frames[id.to_u64()]
     if one.node == NO_NODE && one.what == .Block && one.up != NO_NODE && f.look(one.up).display is "block" | "inline-block" | "list-item" | "flow-root" | "table-cell" {
-        for k in f.frames[one.up.to_u64()].kids { if k == id { break }; if !f.frames[k.to_u64()].out && !floats(f, k) { return 0.0 } }
+        for k in f.frames[one.up.to_u64()].kids { if k == id { break }; if !f.frames[k.to_u64()].out && !floats(f, k) { first = false } }
     }
-    px_or(size, cw, 0.0)
+    Dent { by: px_or(size, cw, 0.0), hanging: how & 1 != 0, each: how & 2 != 0, first }
 }
 
 priv fn has_part_ends(s: Style) -> bool { asks_part(s.margin[1]) || asks_part(s.margin[3]) || asks_part(s.padding[1]) || asks_part(s.padding[3]) }
@@ -2221,8 +2238,11 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let i: u64 = id.to_u64()
     let lo: f64 = 0.0
     let hi: f64 = 0.0
-    let line: f64 = indent_in(f, id, 0.0)
+    let dent: Dent = dent_in(f, id, 0.0)
+    let line: f64 = dent.at(f.frames[i].cells, 0)
     let word: f64 = line
+    // What every line has that is not the first.
+    let hang: f64 = if dent.hanging { dent.by } else { 0.0 }
     // Spaces only count once something follows them on the line, unless they are kept.
     let held: f64 = 0.0
     let kept: f64 = 0.0
@@ -2245,7 +2265,7 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
             lo = std.f64.max(lo, word + more)
             // Passing over them adds their width again.
             aside = [0.0, 0.0]
-            line = -more; word = 0.0; held = 0.0; kept = 0.0; pause = 0.0; counted = end
+            line = dent.at(f.frames[i].cells, k + 1) - more; word = line + more; held = 0.0; kept = 0.0; pause = 0.0; counted = end
             continue
         }
         if marks_float(f, id, c) {
@@ -2254,9 +2274,9 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
             aside_with(f, c.frame, mut hi, line, mut aside)
             aside[if goes_right(f, c.frame) { 1 } else { 0 }] += b
         }
-        if c.kind == .Wall { if c.split { lo = std.f64.max(lo, word); word = 0.0 }; continue }
+        if c.kind == .Wall { if c.split { lo = std.f64.max(lo, word); word = hang }; continue }
         if c.kind == .Tab { c.w = tab_reach(c, line + held) }
-        if trails(c) && c.kept != 1 { held += c.w; if c.kept == 2 { kept += c.w }; if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more); word = 0.0; pause = 0.0; counted = end } else { pause += c.w }; continue }
+        if trails(c) && c.kept != 1 { held += c.w; if c.kept == 2 { kept += c.w }; if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more); word = hang; pause = 0.0; counted = end } else { pause += c.w }; continue }
         if c.kind == .Glyph || c.kept & 1 == 1 {
             if soft && !c.tied { lo = std.f64.max(lo, word - since); word = since; pause = 0.0 }
             soft = c.loose == 2
@@ -2266,7 +2286,7 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         if c.kind is .Close | .Open { line += b } else { line += held + b; held = 0.0; kept = 0.0 }
         if c.kind != .Close && (a != 0.0 || c.kind != .Open) { word += pause; pause = 0.0 }
         word += a
-        if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more + std.f64.max(0.0, c.shy)); word = 0.0; pause = 0.0; counted = end }
+        if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more + std.f64.max(0.0, c.shy)); word = hang; pause = 0.0; counted = end }
     }
     (std.f64.max(lo, word), std.f64.max(hi, line + kept + aside[0] + aside[1]))
 }
@@ -2613,9 +2633,9 @@ priv fn grow_held(d: Dom, mut f: Flow, id: u32, cw: f64, ch: Option<f64>) {
     let node: u32 = f.frames[i].node
     // What is in it says nothing of its height.
     let tall: Option<f64> = if f.look(id).container() == "size" { .Some(ch ?? bare_height(f, id)) } else { .None }
-    let me: u32 = f.css.hold(node, up, names, if f.look(id).display.contains("table") { -1.0 } else { cw }, tall, f.look(id).scope, f.look(id).text.size)
+    let me: u32 = f.css.hold(node, up, names, if f.look(id).display.contains("table") { -1.0 } else { cw }, tall, f.look(id).scope, f.look(id).text.size, f.look(id).text.zoom)
     f.frames[i].set_held(f.css.holders[me.to_u64()].mark)
-    if f.frames[i].mark() != NO_NODE && node != NO_NODE && f.css.speaks_of(d, node, "marker", .Some(me)) { mark_item(d, mut f, id, .Some(me)) }
+    if f.frames[i].mark() != NO_NODE && node != NO_NODE && f.css.speaks_of(d, node, "marker", .Some(me)) { mark_item(d, mut f, id, .Some(me)); f.marked_late.push(id) }
     // What is in a drawing is styled when it is drawn.
     if node == NO_NODE || d.nodes[node.to_u64()].tag != "svg" { grow(d, mut f, id, .Some(me)) }
     // Whether something floats in it was not known before.
@@ -2631,6 +2651,9 @@ priv fn let_go(mut f: Flow, id: u32, from: [u64; 2]) {
     for k in from[0]..f.frames.len() { let up: u32 = f.frames[k].up; if up != id && (up == NO_NODE || up.to_u64() < from[0]) { return } }
     let one: view Frame = f.frames[id.to_u64()]
     if (one.mark() != NO_NODE && one.mark().to_u64() >= from[1]) || (one.mark_box() != NO_NODE && one.mark_box().to_u64() >= from[0]) || (one.legend() != NO_NODE && one.legend().to_u64() >= from[0]) { return }
+    // A container beside this one may have got its marker since, with no box to show for it.
+    for k in f.marked_late { if k.to_u64() < from[0] && f.frames[k.to_u64()].mark() != NO_NODE && f.frames[k.to_u64()].mark().to_u64() >= from[1] { return } }
+    f.marked_late.retain { (k: u32) -> bool => k.to_u64() < from[0] }
     f.frames.truncate(from[0])
     forget_columns(mut f, from[0])
     while f.movers.len() > 0 && f.movers[f.movers.len() - 1].0.to_u64() >= from[0] { f.movers.truncate(f.movers.len() - 1) }
@@ -2643,6 +2666,7 @@ priv fn let_go(mut f: Flow, id: u32, from: [u64; 2]) {
 /// Empties the frames that were in containers before those were made anew, so that nobody takes them for boxes of the page.
 @inline(never)
 priv fn drop_old(mut f: Flow) {
+    f.marked_late.clear()
     // 0 is not known yet, 1 stays and 2 goes.
     let state: Vec<u8> = Vec.filled<u8>(f.frames.len(), 0u8)
     let way: Vec<u64> = []
@@ -3341,11 +3365,11 @@ priv fn closed_after(f: Flow, id: u32, from: u64) -> (u64, f64) {
 }
 
 /// Where each line starts and ends when lines are `wide`.
-priv fn break_lines(mut cells: Vec<Cell>, wide: f64, indent: f64, anywhere: bool) -> Vec<(u64, u64)> {
+priv fn break_lines(mut cells: Vec<Cell>, wide: f64, indent: Dent, anywhere: bool) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let tail: u64 = last_word(cells)
     let start: u64 = 0
-    while start < cells.len() { let end: u64 = next_line(mut cells, start, wide, if start == 0 { indent } else { 0.0 }, anywhere, tail); out.push((start, end)); start = end }
+    while start < cells.len() { let end: u64 = next_line(mut cells, start, wide, indent.at(cells, start), anywhere, tail); out.push((start, end)); start = end }
     out
 }
 
@@ -3390,19 +3414,19 @@ priv fn show_hyphens(mut cells: Vec<Cell>, rows: Vec<(u64, u64)>) {
 /// Makes lines alike in width, without taking more of them: the least sum of what is left over on each, squared. As in Chromium only up to the
 /// first forced break, and only where that takes at most six lines.
 @inline(never)
-priv fn even_lines(f: Flow, mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wide: f64, indent: f64, dear: f64) -> u64 {
+priv fn even_lines(f: Flow, mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wide: f64, indent: Dent, dear: f64) -> u64 {
     let n: u64 = 1
     while n < rows.len() && n <= 6 && !ends_forced(cells, rows[n - 1]) { n += 1 }
     if n < 2 || n > 6 { return 0 }
     let to: u64 = rows[n - 1].1
-    let words: Vec<(u64, u64)> = break_lines(mut cells, 0.0, 0.0, false)
+    let words: Vec<(u64, u64)> = break_lines(mut cells, 0.0, Dent {}, false)
     let m: u64 = 0
     while m < words.len() && words[m].0 < to { m += 1 }
     // Three words before a `<br>` stay as they are in Chromium.
     if m < n || m > 400 || m < 4 && ends_forced(cells, rows[n - 1]) { return 0 }
     for w in 0..m {
         // With a word that sticks out the width alone is made smaller.
-        if line_width(cells, words[w].0, if w + 1 == m { to } else { words[w + 1].0 }) + (if w == 0 { indent } else { 0.0 }) <= wide + HAIR { continue }
+        if line_width(cells, words[w].0, if w + 1 == m { to } else { words[w + 1].0 }) + indent.at(cells, words[w].0) <= wide + HAIR { continue }
         if n == rows.len() { narrow_rows(mut cells, mut rows, Vec.filled(n, wide), indent) }
         return 0
     }
@@ -3417,7 +3441,7 @@ priv fn even_lines(f: Flow, mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wid
         let i: u64 = j
         while i > 0 {
             i -= 1
-            let w: f64 = line_width(cells, words[i].0, stop) + (if i == 0 { indent } else { 0.0 })
+            let w: f64 = line_width(cells, words[i].0, stop) + indent.at(cells, words[i].0)
             if w > wide + HAIR && i + 1 < j { break }
             if j < m { let more: f64 = walled_tail(f, cells, words[i].0, stop); if w + more <= wide + HAIR { w += more } }
             // Chromium's price for a last line of one word.
@@ -3451,7 +3475,7 @@ priv fn walled_tail(f: Flow, cells: Vec<Cell>, from: u64, to: u64) -> f64 {
 
 /// Makes lines alike in width by breaking them as in the narrowest box that takes no more of them, as Chromium does beside floats.
 @inline(never)
-priv fn narrow_rows(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, rooms: Vec<f64>, indent: f64) {
+priv fn narrow_rows(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, rooms: Vec<f64>, indent: Dent) {
     let n: u64 = rows.len()
     if n < 2 || n > 6 { return }
     let tail: u64 = last_word(cells)
@@ -3465,7 +3489,7 @@ priv fn narrow_rows(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, rooms: Vec<
         while fits && start < cells.len() {
             let r: u64 = tried.len()
             if r == n { fits = false; break }
-            let first: f64 = if r == 0 { indent } else { 0.0 }
+            let first: f64 = indent.at(cells, rows[r].0)
             let end: u64 = next_line(mut cells, start, rooms[r] - less, first, true, tail)
             if end <= start || (line_width(cells, start, end) + first > rooms[r] - less + HAIR && line_width(cells, start, end) + first <= rooms[r]) { fits = false }
             tried.push((start, end))
@@ -3495,8 +3519,8 @@ priv fn is_trailed(f: Flow, home: u32, cells: Vec<Cell>, from: u64, end: u64) ->
 /// `text-wrap: pretty` as Chromium does it: where one short word is left for the last line, the last four lines are broken again,
 /// so that they are as even as they can be with more than that word at the end. Text up to a `<br>` goes by itself.
 @inline(never)
-priv fn pretty_lines(f: Flow, home: u32, mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wide: f64, indent: f64, dear: f64) {
-    for r in 0..rows.len() { let (a, b): (u64, u64) = rows[r]; if line_width(cells, a, b) + (if r == 0 { indent } else { 0.0 }) > wide + HAIR { return } }
+priv fn pretty_lines(f: Flow, home: u32, mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, wide: f64, indent: Dent, dear: f64) {
+    for r in 0..rows.len() { let (a, b): (u64, u64) = rows[r]; if line_width(cells, a, b) + indent.at(cells, a) > wide + HAIR { return } }
     // Lines without room hold one word each.
     let words: Vec<(u64, u64)> = []
     let out: Vec<(u64, u64)> = []
@@ -3507,10 +3531,10 @@ priv fn pretty_lines(f: Flow, home: u32, mut cells: Vec<Cell>, mut rows: Vec<(u6
         let part: Vec<(u64, u64)> = rows[from..to].to_vec()
         let (a, b): (u64, u64) = (rows[from].0, rows[to - 1].1)
         if to > from + 1 && line_width(cells, rows[to - 1].0, b) < wide / 3.0 && !is_trailed(f, home, cells, a, b) {
-            if words.len() == 0 { words = break_lines(mut cells, 0.0, 0.0, false) }
+            if words.len() == 0 { words = break_lines(mut cells, 0.0, Dent {}, false) }
             let own: Vec<(u64, u64)> = []
             for w in words { if w.0 >= a && w.0 < b { own.push(w) } }
-            pretty_part(mut cells, mut part, own, wide, if from == 0 { indent } else { 0.0 }, dear)
+            pretty_part(mut cells, mut part, own, wide, indent, dear)
         }
         for p in part { out.push(p) }
         from = to
@@ -3519,7 +3543,7 @@ priv fn pretty_lines(f: Flow, home: u32, mut cells: Vec<Cell>, mut rows: Vec<(u6
 }
 
 @inline(never)
-priv fn pretty_part(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, words: Vec<(u64, u64)>, wide: f64, indent: f64, dear: f64) {
+priv fn pretty_part(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, words: Vec<(u64, u64)>, wide: f64, indent: Dent, dear: f64) {
     let n: u64 = rows.len()
     let (last, end): (u64, u64) = rows[n - 1]
     if words.len() < 4 || words[words.len() - 1].0 != last { return }
@@ -3538,7 +3562,7 @@ priv fn pretty_part(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, words: Vec<
         let i: u64 = j
         while i > 0 {
             i -= 1
-            let w: f64 = line_width(cells, words[first + i].0, to) + (if first + i == 0 { indent } else { 0.0 })
+            let w: f64 = line_width(cells, words[first + i].0, to) + indent.at(cells, words[first + i].0)
             if w > wide + HAIR { break }
             // The last line may be as short as it likes, but not a single word.
             let price: f64 = if j < m { (wide - w) * (wide - w) + (if hyphen_at(cells, words[first + i].0, to) { dear } else { 0.0 }) } else if i + 1 == m { 50000.0 } else { 0.0 }
@@ -3673,7 +3697,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let among: bool = f.low > f.at[1]
     for c in cells { if marks_float(f, id, c) { among = true } }
     if hollow {
-        if among { let _ = rows_among(d, mut f, id, e, cw, mut cells, 0.0) }
+        if among { let _ = rows_among(d, mut f, id, e, cw, mut cells, Dent {}) }
         // An indent leaves less room for the line, and moves its start.
         let first: f64 = indent_in(f, id, cw)
         let start: f64 = empty_start(f, id)
@@ -3695,7 +3719,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     size_atoms(f, mut cells, cw)
     hide_hyphens(mut cells)
     let style: u32 = f.frames[me].style
-    let indent: f64 = indent_in(f, id, cw)
+    let indent: Dent = dent_in(f, id, cw)
     let rows: Vec<(u64, u64)> = []
     // Beside floats, every line has a place and room of its own.
     let (near, filled): (Vec<RowAt>, f64) = if among { rows_among(d, mut f, id, e, cw, mut cells, indent) } else { ([], 0.0) }
@@ -3751,7 +3775,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let (from, to): (u64, u64) = rows[r]
         let end: u64 = to
         while end > from && (is_trail(cells[end - 1]) || cells[end - 1].kind == .Newline) { end -= 1 }
-        let wide: f64 = if r == 0 { indent } else { 0.0 }
+        let wide: f64 = indent.at(cells, rows[r].0)
         for i in from..to { if i < end || cells[i].kind is .Open | .Close { wide += cells[i].w } }
         let (left_room, right_room): (f64, f64) = if among { (near[r].l, near[r].r) } else { (0.0, 0.0) }
         if among { y = e.t + near[r].y - lift }
@@ -3779,7 +3803,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         if trims(f, id, 1) { let (_, b) = trimmed_reach(f, line_look(f, id, r == 0)); cut = down - b }
         for i in from..to { if cells[i].kind == .Atom { f.frames[cells[i].frame.to_u64()].set_line_ends([up, down]) } }
         let base: f64 = y + up
-        let x: f64 = e.l + shift + left_room + (if r == 0 { indent } else { 0.0 })
+        let x: f64 = e.l + shift + left_room + indent.at(cells, rows[r].0)
         if both {
             // From right to left, spaces at the end hang out at the left.
             let hang: f64 = 0.0
@@ -4195,7 +4219,7 @@ priv fn atom_reach(f: Flow, id: u32, home: u32, cw: f64, lifts: Vec<(u32, f64)>)
     if s.vertical == "length" { raise += raise_of(f, id) }
     if s.vertical is "sub" | "super" { raise += half_line(s.vertical, f.look(one.up).text.size) }
     let flexes: bool = s.display is "inline-flex" | "inline-grid"
-    let base: f64 = if flexes { one.told.first } else if one.told.last > NO_BASE { past_scrolled(f, id, one.told.last) } else { one.told.last }
+    let base: f64 = if s.base_from() == "first" || flexes && s.base_from() != "last" { one.told.first } else if one.told.last > NO_BASE { past_scrolled(f, id, one.told.last) } else { one.told.last }
     if (one.replaced && !(one.control() is "text" | "date" | "select" | "push")) || base <= NO_BASE || !flexes && !one.button && s.display != "inline-table" && !(s.overflow[1] is "visible" | "clip") {
         // Lines of vertical text go through the middle of their letters, and so through that of a picture.
         if is_upright(f.look(one.up).text) && s.vertical == "baseline" && f.look(one.up).text.mode().starts_with("vertical") { let (a, b, _) = font_reach(f, f.frames[one.up.to_u64()].style); raise += (a - b) / 2.0 - whole / 2.0 }
@@ -4508,7 +4532,8 @@ priv fn flex_places(d: Dom, mut f: Flow, id: u32, g: FlexWork) -> Flowed {
     let at: f64 = g.lead
     // The line that is on top gives the baseline.
     let chief: u64 = if back { g.lines.len() - std.num.min(g.lines.len(), 1) } else { 0 }
-    let led: bool = false
+    let tail: u64 = if back { 0 } else { g.lines.len() - std.num.min(g.lines.len(), 1) }
+    let (led, ended): (bool, bool) = (false, false)
     let tops: Vec<f64> = []
     for l in 0..g.lines.len() {
         let top: f64 = if back { g.cross - at - g.thick[l] } else { at }
@@ -4540,11 +4565,14 @@ priv fn flex_places(d: Dom, mut f: Flow, id: u32, g: FlexWork) -> Flowed {
             // The first item, or where they are reversed the last, gives the baseline: that of its text, or else its bottom edge.
             if l == chief && (!led || flip) {
                 led = true
-                out.first = f.frames[i2].y + (if base > NO_BASE { base } else { f.frames[i2].h }); out.last = out.first }
+                out.first = f.frames[i2].y + (if base > NO_BASE { base } else { f.frames[i2].h }) }
+            // The last one is that at the other end.
+            let under: f64 = f.frames[i2].told.last
+            if l == tail && (!ended || !flip) { ended = true; out.last = f.frames[i2].y + (if under > NO_BASE { under } else { f.frames[i2].h }) }
             x += it.main + it.m1 + (if it.am1 { each } else { 0.0 }) + g.gap + apart
         }
-        if row && l == chief && shared > NO_BASE { out.first = shared; out.last = shared }
-        if row && l == chief && shared_last > NO_BASE { out.last = shared_last; if shared <= NO_BASE { out.first = shared_last } }
+        if row && l == chief && (shared > NO_BASE || shared_last > NO_BASE) { out.first = if shared > NO_BASE { shared } else { shared_last } }
+        if row && l == tail && (shared > NO_BASE || shared_last > NO_BASE) { out.last = if shared_last > NO_BASE { shared_last } else { shared } }
         at += g.thick[l] + g.cross_gap + g.between
     }
     if has_rules(f.look(id)) {

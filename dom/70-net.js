@@ -1,6 +1,10 @@
 // ── addresses ──
 
-const address = v => URL.parse(v, document.baseURI)?.href ?? null;
+// What the page was written in when that is not UTF-8: questions to a server go by that.
+let writtenIn = '';
+// What scripts give is sent in UTF-8, whatever the page is written in.
+const plainAddress = v => URL.parse(v, document.baseURI)?.href ?? null;
+const address = v => URL.parse(writtenIn ? n.addressBy(String(v), writtenIn) : v, document.baseURI)?.href ?? null;
 class URL {
   constructor(text, base) { const p = n.url(String(text), base === undefined ? null : String(base)); if (!p) throw new TypeError(`\`${text}\` is not an address`); this[OF] = p; }
   static parse(text, base) { try { return new URL(text, base); } catch (_) { return null; } }
@@ -65,23 +69,24 @@ class TextEncoder {
   encodeInto(s, to) { if (!(to instanceof Uint8Array)) refuse('`encodeInto` takes a `Uint8Array`'); s = String(s); let b = n.encode(s), read = s.length; if (b.length > to.length) { let k = to.length; while (k > 0 && (b[k] & 0xC0) === 0x80) k--; b = b.subarray(0, k); read = n.decode(b, false).length; } to.set(b); return { read, written: b.length }; }
 }
 const bytesOf = v => v instanceof ArrayBuffer ? new Uint8Array(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : n.encode(String(v));
-// Letters of one byte, where they differ from the first 256 of Unicode, and those of two.
-const LATIN = '\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178';
+const tables = new Map();
 function fromPlain(b, name) {
   let s = '';
-  if (name === 'windows-1252') for (const c of b) s += c >= 128 && c < 160 ? LATIN[c - 128] : String.fromCharCode(c);
-  else { const big = name === 'utf-16be'; for (let i = 0; i + 1 < b.length; i += 2) s += String.fromCharCode(big ? b[i] << 8 | b[i + 1] : b[i + 1] << 8 | b[i]); if (b.length % 2) s += '\ufffd'; s = s.toWellFormed(); }
+  if (name.startsWith('utf-16')) { const big = name === 'utf-16be'; for (let i = 0; i + 1 < b.length; i += 2) s += String.fromCharCode(big ? b[i] << 8 | b[i + 1] : b[i + 1] << 8 | b[i]); if (b.length % 2) s += '\ufffd'; return s.toWellFormed(); }
+  // Programs from before there were typed arrays carry bytes in this one.
+  if (name === 'x-user-defined') { for (const c of b) s += String.fromCharCode(c < 128 ? c : 0xF700 + c); return s; }
+  let t = tables.get(name); if (!t) tables.set(name, t = n.lettersOf(name));
+  for (const c of b) s += c < 128 ? String.fromCharCode(c) : t[c - 128];
   return s;
 }
-const ENCODINGS = { 'utf-8': 'utf-8 utf8 unicode-1-1-utf-8 unicode11utf8 unicode20utf8 x-unicode20utf8', 'utf-16le': 'utf-16le utf-16 ucs-2 unicode csunicode iso-10646-ucs-2 unicodefeff', 'utf-16be': 'utf-16be unicodefffe', 'windows-1252': 'windows-1252 latin1 iso-8859-1 iso8859-1 iso88591 ascii us-ascii l1 cp1252 x-cp1252 cp819 ansi_x3.4-1968' };
 class TextDecoder {
-  constructor(name = 'utf-8', o) { name = String(name).trim().toLowerCase(); const known = Object.keys(ENCODINGS).find(k => ENCODINGS[k].split(' ').includes(name)); if (!known) { n.missing(`the encoding \`${name}\``); throw new RangeError(`the encoding \`${name}\` is not known`); } this[OF] = { encoding: known, fatal: !!o?.fatal, ignoreBOM: !!o?.ignoreBOM, rest: null, on: false }; }
+  constructor(name = 'utf-8', o) { name = String(name).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''); const known = n.charsetOf(name); if (!known || !(/^utf|^x-user/.test(known) || n.lettersOf(known))) { if (known) n.missing(`the encoding \`${known}\``); throw new RangeError(`the encoding \`${name}\` is not known`); } this[OF] = { encoding: known, fatal: !!o?.fatal, ignoreBOM: !!o?.ignoreBOM, rest: null, on: false }; }
   // What is left of a letter that goes on waits in `rest`, and `on` says that this is not the start.
   decode(v, o) {
     const me = this[OF], more = !!o?.stream, first = !me.on && !me.ignoreBOM;
     let b = v === undefined || (v.buffer ?? v).detached ? new Uint8Array(0) : bytesOf(v), s;
     if (me.rest) { const all = new Uint8Array(me.rest.length + b.length); all.set(me.rest); all.set(b, me.rest.length); b = all; me.rest = null; }
-    if (me.encoding !== 'utf-8') { const odd = more && me.encoding !== 'windows-1252' ? b.length % 2 : 0; if (odd) { me.rest = b.slice(-1); b = b.slice(0, -1); } s = fromPlain(b, me.encoding); }
+    if (me.encoding !== 'utf-8') { const odd = more && me.encoding.startsWith('utf-16') ? b.length % 2 : 0; if (odd) { me.rest = b.slice(-1); b = b.slice(0, -1); } s = fromPlain(b, me.encoding); if (me.fatal && s.includes('\ufffd')) throw new TypeError('these bytes are not a text'); }
     else {
       if (more) { let k = b.length, back = 0; while (back < 3 && k > 0 && (b[k - 1] & 0xC0) === 0x80) { k--; back++; } if (k > 0 && b[k - 1] >= 0xC0 && back < (b[k - 1] >= 0xF0 ? 3 : b[k - 1] >= 0xE0 ? 2 : 1)) { me.rest = b.slice(k - 1); b = b.slice(0, k - 1); } }
       s = n.decode(b, me.fatal);
@@ -154,7 +159,7 @@ handlers(BroadcastChannel.prototype, 'message messageerror');
 
 const kindIn = x => x === null || typeof x !== 'object' ? '' : n.kindOf(x) || String(x[Symbol.toStringTag] ?? '');
 const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, ...(typeof Float16Array === 'function' ? { Float16Array } : {}) };
-function structuredClone(v, o) { return copied(v, Array.isArray(o) ? o : o?.transfer)[0]; }
+function structuredClone(v, o) { const w = callsOf(this); if (w) return w.structuredClone(v, o); if (!arguments.length) refuse('`structuredClone` takes what to copy'); return copied(v, Array.isArray(o) ? o : o?.transfer)[0]; }
 // A copy made of the classes of this window, whichever one `v` is from. `moved` has the ports that go along, and gets what they become.
 function cloned(v, moved) {
   const seen = new Map();
@@ -185,7 +190,7 @@ function cloned(v, moved) {
       case 'ImageBitmap': if (!x[OF]) bad('the picture was closed', 'DataCloneError'); y = keep(copiedBitmap(x, moved?.has(x))); if (moved?.has(x)) moved.set(x, y); return y;
       case 'Object': case '': case 'Arguments': y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y;
     }
-    if (x[OF] === undefined && (typeof x[Symbol.toStringTag] !== 'string' || !(kindIn(x) in shown) && !['Promise', 'WeakMap', 'WeakSet', 'WeakRef'].includes(kindIn(x)))) { y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y; }
+    if (x[OF] === undefined && (typeof x[Symbol.toStringTag] !== 'string' || !(kindIn(x) in shown) && !/^(Readable|Writable|Transform)Stream/.test(kindIn(x)) && !['Promise', 'WeakMap', 'WeakSet', 'WeakRef'].includes(kindIn(x)))) { y = keep({}); for (const k of Object.keys(x)) y[k] = go(x[k]); return y; }
     bad('this cannot be cloned', 'DataCloneError');
   };
   return go(v);

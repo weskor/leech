@@ -33,6 +33,7 @@ priv const MOST_SHEETS: u64 = 200
 /// A `@font-face`: the files for it, the best first, and which letters, weights and slants it is for.
 @derive(Eq)
 pub struct FaceRule {
+    layer: u32 = NO_LAYER,
     pub family: str = "",
     /// `local:` stands before the name of a font the host has.
     pub files: Vec<str> = [],
@@ -41,7 +42,13 @@ pub struct FaceRule {
     /// No weight or width was named, so a variable font may be set to all it has.
     pub any_weight: bool = true,
     pub any_stretch: bool = true,
+    pub any_slant: bool = true,
     pub italic: bool = false,
+    /// How far the letters lean, in degrees, from the first to the second.
+    pub tilt: [f64; 2] = [0.0, 0.0],
+    /// `font-feature-settings` as wishes, and `font-variation-settings`.
+    pub forms: str = "",
+    pub vary: str = "normal",
     /// In percent, from the first to the second.
     pub stretch: [f64; 2] = [100.0, 100.0],
     pub ranges: Vec<(u32, u32)> = [],
@@ -226,18 +233,29 @@ priv fn read_face(mut sh: Sheet, src: str, base: str, line: u32) {
             "font-family" => { face.family = family_of(d.value.trim()) },
             "src" => { let list: Vec<str> = sources_of(d.value, base); if list.len() > 0 { face.files = move list } },
             "font-weight" => { ok = false; let w: Vec<f64> = [weight_of(t) for t in words_of(v)]; if (w.len() == 1 || w.len() == 2) && w[0] > 0.0 && w[w.len() - 1] > 0.0 { face.weight = std.f64.min(w[0], w[w.len() - 1]); face.top = std.f64.max(w[0], w[w.len() - 1]); face.any_weight = false; ok = true } else if v == "auto" { ok = true } },
-            "font-style" => { face.italic = v.starts_with("italic") || v.starts_with("oblique"); ok = face.italic || v is "normal" | "auto" },
+            "font-style" => {
+                let w: Vec<str> = split_top(v, ' ')
+                let ends: Vec<f64> = [angle(x, Around {}) ?? 1000.0 for x in w.slice(1, w.len())]
+                ok = v is "normal" | "auto" | "italic" | "oblique" || (w.len() is 2 | 3 && w[0] == "oblique" && ends[0].abs() <= 90.0 && ends[ends.len() - 1].abs() <= 90.0)
+                if ok {
+                    face.any_slant = v == "auto"
+                    face.italic = v == "italic"
+                    face.tilt = if v == "oblique" { [14.0, 14.0] } else if ends.len() > 0 { [std.f64.min(ends[0], ends[ends.len() - 1]), std.f64.max(ends[0], ends[ends.len() - 1])] } else { [0.0, 0.0] }
+                }
+            },
             "unicode-range" => { match ranges_in(v) { .Some(r) => { face.ranges = r }, .None => { ok = false } } },
             "size-adjust" => { ok = false; if percent_in(v) is .Some(x) { face.scale = std.f64.max(x, 0.001); ok = true } },
-            "ascent-override" => { ok = v == "normal"; if percent_in(v) is .Some(x) { face.up = .Some(x); ok = true } },
-            "descent-override" => { ok = v == "normal"; if percent_in(v) is .Some(x) { face.down = .Some(x); ok = true } },
-            "line-gap-override" => { ok = v == "normal"; if percent_in(v) is .Some(x) { face.gap = .Some(x); ok = true } },
+            "ascent-override" => { ok = v == "normal"; face.up = .None; if percent_in(v) is .Some(x) { face.up = .Some(x); ok = true } },
+            "descent-override" => { ok = v == "normal"; face.down = .None; if percent_in(v) is .Some(x) { face.down = .Some(x); ok = true } },
+            "line-gap-override" => { ok = v == "normal"; face.gap = .None; if percent_in(v) is .Some(x) { face.gap = .Some(x); ok = true } },
             "font-stretch" | "font-width" => {
                 let w: Vec<f64> = [stretch_of(t) ?? -1.0 for t in words_of(v)]
                 ok = v == "auto" || ((w.len() == 1 || w.len() == 2) && w[0] >= 0.0 && w[w.len() - 1] >= 0.0)
                 if ok && v != "auto" { face.any_stretch = false; face.stretch = [std.f64.min(w[0], w[w.len() - 1]), std.f64.max(w[0], w[w.len() - 1])] }
             },
-            "font-variant" | "font-feature-settings" | "font-variation-settings" | "font-language-override" => { ok = v == "normal" },
+            "font-feature-settings" => { if read_features(d.value) is .Some(x) { let t: TextStyle = TextStyle { features: x }; face.forms = wishes(t) } else { ok = false } },
+            "font-variation-settings" => { ok = v == "normal" || read_places(d.value).len() > 0; if ok { face.vary = d.value.clone() } },
+            "font-variant" | "font-language-override" => { ok = v == "normal" },
             // When a letter shows is no matter for a page that has all its files.
             "font-display" => {},
             _ => { ok = for_others(d.name) },
@@ -264,7 +282,7 @@ priv fn stretch_of(s: str) -> Option<f64> {
 priv fn read_places(v: str) -> Vec<(u32, f64)> {
     let out: Vec<(u32, f64)> = []
     for one in split_top(v, ',') {
-        let w: Vec<str> = words_of(one.trim())
+        let w: Vec<str> = split_top(one.trim(), ' ')
         if w.len() != 2 { return [] }
         let tag: str = bare(w[0])
         let .Some(n) = plain(w[1], Around {}) else { return [] }
@@ -283,6 +301,7 @@ priv fn sources_of(v: str, base: str) -> Vec<str> {
     for one in split_top(v, ',') {
         let words: Vec<str> = words_of(one.trim())
         if words.len() == 0 { continue }
+        if !source_fits(words) { continue }
         let good: bool = true
         for w in words {
             let low: str = lower(w)
@@ -297,6 +316,76 @@ priv fn sources_of(v: str, base: str) -> Vec<str> {
         if name != "" && !(words.len() == 1 && (end.ends_with(".eot") || end.ends_with(".svg"))) { out.push(resolved(base, name)) }
     }
     out
+}
+
+/// Whether one file or font of a `src` is written as it has to be, whether it can be read or not.
+priv fn source_fits(words: Vec<str>) -> bool {
+    let first: str = lower(words[0])
+    if first.starts_with("local(") && first.ends_with(")") {
+        let inner: str = words[0][6..words[0].len() - 1].trim().clone()
+        if words.len() > 1 || inner == "" { return false }
+        if is_quoted(inner) { return split_top(inner, ' ').len() == 1 }
+        for w in words_of(inner) { if ident_end(w, 0) != w.len() || !starts_name(w) && !w.starts_with("\\") { return false } }
+        return !is_kept_word(inner)
+    }
+    if !first.starts_with("url(") && !first.starts_with("src(") || !first.ends_with(")") { return false }
+    let bare_one: str = first[4..first.len() - 1].trim().clone()
+    if !is_quoted(bare_one) && std.bytes.find_byte(bare_one, 0, bare_one.len(), ' ') < bare_one.len() { return false }
+    let at: u64 = 1
+    if at < words.len() && lower(words[at]).starts_with("format(") && words[at].ends_with(")") {
+        let kind: str = words[at][7..words[at].len() - 1].trim().clone()
+        if if is_quoted(kind) { split_top(kind, ' ').len() != 1 || split_top(kind, ',').len() != 1 } else { !(lower(kind) is "collection" | "embedded-opentype" | "opentype" | "svg" | "truetype" | "woff" | "woff2") } { return false }
+        at += 1
+    }
+    if at < words.len() && lower(words[at]).starts_with("tech(") && words[at].ends_with(")") {
+        for t in split_top(lower(words[at][5..words[at].len() - 1]), ',') { if !(t.trim().clone() is "variations" | "palettes" | "incremental" | "features-opentype" | "features-aat" | "features-graphite" | "color-colrv0" | "color-colrv1" | "color-svg" | "color-sbix" | "color-cbdt") { return false } }
+        at += 1
+    }
+    at == words.len()
+}
+
+/// Words that mean something in every property, so no name is one of them.
+priv fn is_kept_word(s: str) -> bool { lower(s) is "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule" | "default" }
+
+/// A value in a `@font-face` as browsers tell it; nothing when it is wrong there.
+fn face_told(name: str, v: str) -> Option<str> {
+    let low: str = lower(v.trim())
+    let w: Vec<str> = split_top(low, ' ')
+    let good: bool = match name {
+        "src" => { let any: bool = false; for one in split_top(v, ',') { let t: Vec<str> = words_of(one.trim()); if t.len() > 0 && source_fits(t) { any = true } }; any },
+        "size-adjust" => percent_in(low).is_some(),
+        "ascent-override" | "descent-override" | "line-gap-override" => low == "normal" || percent_in(low).is_some(),
+        "font-feature-settings" => return read_features(v),
+        "font-variation-settings" => return places_said(v),
+        "font-style" => {
+            if w.len() is 1 | 2 && low != "auto" { return slant_said(low, Around {}) }
+            low == "auto" || (w.len() == 3 && slant_said("${w[0]} ${w[1]}", Around {}).is_some() && slant_said("${w[0]} ${w[2]}", Around {}).is_some())
+        },
+        "font-weight" => low == "auto" || ((w.len() is 1 | 2) && [x.clone() for x in w if !(x is "normal" | "bold") && (match plain(x, Around {}) { .Some(n) => (n < 1.0 || n > 1000.0) && !x.contains("("), .None => true })].len() == 0),
+        "font-stretch" | "font-width" => low == "auto" || ((w.len() is 1 | 2) && [x.clone() for x in w if !((stretch_of(x) ?? -1.0) >= 0.0)].len() == 0),
+        "unicode-range" => ranges_in(low).is_some(),
+        "font-display" => low is "auto" | "block" | "swap" | "fallback" | "optional",
+        _ => true,
+    }
+    if good { .Some(v.clone()) } else { .None }
+}
+
+/// `font-variation-settings` as browsers tell it: every axis once, in the order of their names.
+priv fn places_said(v: str, c: Around = Around {}) -> Option<str> {
+    if lower(v) == "normal" { return .Some("normal") }
+    if v.trim() == "" || v.trim().ends_with(",") { return .None }
+    let all: Vec<(str, str)> = []
+    for one in split_top(v, ',') {
+        let w: Vec<str> = split_top(one.trim(), ' ')
+        if w.len() != 2 || !is_quoted(w[0]) || w[0].len() != 6 || w[0].byte(5) != w[0].byte(0) { return .None }
+        for i in 1u64..5 { let c: u8 = w[0].byte(i); if c < 0x20 || c > 0x7E || c == '"' || c == '\\' { return .None } }
+        let .Some(n) = plain(w[1], c) else { return .None }
+        let tag: str = w[0][1..5].clone()
+        all.retain { (x: (str, str)) -> bool => x.0 != tag }
+        all.push((tag, short(n)))
+    }
+    fleam.js.arrange(mut all) { (a: (str, str), b: (str, str)) -> Ordering => a.0.cmp(b.0) }
+    .Some(std.text.join(["\"${x.0}\" ${x.1}" for x in all], ", "))
 }
 
 /// `U+0-7F, U+4??, U+26`.
@@ -335,11 +424,26 @@ priv fn weight_gap(lo: f64, hi: f64, want: f64) -> f64 {
     if have > want { if have <= 500.0 { off / 1000.0 } else { off + 1000.0 } } else { off + 1.0 }
 }
 
+/// How far a font is from the slant a style asks for: first what leans as far or further, then what leans less, and italics and upright ones as the standard has it.
+priv fn slant_gap(italic: bool, tilt: [f64; 2], want: str) -> f64 {
+    // More than any two weights are apart, and less than any two widths.
+    let (step, tier): (f64, f64) = (5000.0, 2e6)
+    if want == "italic" { return if italic { 0.0 } else if tilt[1] >= 11.0 { tier + step * std.f64.max(tilt[0] - 11.0, 0.0) } else if tilt[1] >= 0.0 { 2.0 * tier + step * (11.0 - tilt[1]) } else { 3.0 * tier - step * tilt[1] } }
+    // To the left it goes as to the right.
+    let x: f64 = lean_of(want)
+    let (lo, hi): (f64, f64) = if x < 0.0 { (-tilt[1], -tilt[0]) } else { (tilt[0], tilt[1]) }
+    x = x.abs()
+    if italic { return 2.0 * tier }
+    if x >= lo && x <= hi { return 0.0 }
+    if hi <= 0.0 { return 3.0 * tier - step * hi }
+    (if (lo > x) == (x == 0.0 || x >= 11.0) { step } else { tier }) + step * (if lo > x { lo - x } else { x - hi })
+}
+
 priv fn stretch_gap(have: [f64; 2], want: f64) -> f64 {
     if want >= have[0] && want <= have[1] { return 0.0 }
     let off: f64 = if want < have[0] { have[0] - want } else { want - have[1] }
     // Up to 100% narrower fonts go first, above that wider ones.
-    (if (want <= 100.0) == (want < have[0]) { off + 1000.0 } else { off }) * 100_000.0
+    (if (want <= 100.0) == (want < have[0]) { off + 1000.0 } else { off }) * 1e8
 }
 
 /// What text on the page asks for, one of its families at a time, and once without one, for when none of them is there.
@@ -380,7 +484,7 @@ priv fn may_have(d: Dom, n: Node, s: Style, part: str) -> bool {
     !(n.tag is "source" | "link" | "meta" | "script" | "style" | "template" | "head" | "title" | "base" | "track" | "param" | "area" | "br") && !in_drawing(d, n)
 }
 
-priv fn wish_rest(t: TextStyle, sized: bool) -> str { "${t.weight} ${t.slant != "normal"} ${t.stretch()} ${if sized { t.size } else { 0.0 }} ${t.optical()} ${t.vary()}" }
+priv fn wish_rest(t: TextStyle, sized: bool) -> str { "${t.weight} ${t.slant} ${t.stretch()} ${if sized { t.size } else { 0.0 }} ${t.optical()} ${t.vary()}" }
 priv fn note_wish(t: TextStyle, sized: bool, varied: bool, mut asked: Set<str>, mut out: Vec<Wished>) {
     let rest: str = wish_rest(t, sized)
     if varied && asked.insert("${std.text.join(t.family, ",")}; $rest") { out.push(Wished { family: "", text: t.clone() }) }
@@ -537,7 +641,7 @@ fn Faced.hand_over(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given:
 
 /// The rules for the letters of the page that fit a wish best.
 priv fn rules_for(css: Cascade, w: Wished, letters: Vec<u32>) -> Vec<u64> {
-    let gaps: Vec<f64> = [if lower(f.family) != w.family { 1e18 } else { weight_gap(f.weight, f.top, w.text.weight) + stretch_gap(f.stretch, w.text.stretch()) + (if f.italic != (w.text.slant != "normal") { 10_000.0 } else { 0.0 }) } for f in css.sheet.faces]
+    let gaps: Vec<f64> = [if lower(f.family) != w.family { 1e18 } else { weight_gap(f.weight, f.top, w.text.weight) + stretch_gap(f.stretch, w.text.stretch()) + slant_gap(f.italic, f.tilt, w.text.slant) } for f in css.sheet.faces]
     let least: f64 = 1e18
     for g in gaps { least = std.f64.min(least, g) }
     let out: Vec<u64> = []
@@ -593,7 +697,7 @@ priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given:
     for w in me.wishes {
         if !me.varied { break }
         let mine: Option<u64> = .None
-        let least: f64 = 1e9
+        let least: f64 = 1e18
         // Text gets the first font of the host when none that it names is there.
         if w.family == "" && is_met(css, fonts, own, given, w.text) { continue }
         let want: str = if w.family == "" { lower(fonts[first_face(fonts)].family) } else { host_family(fonts, w.family) }
@@ -641,7 +745,7 @@ priv fn Faced.make(mut me: Faced, mut css: Cascade, mut fonts: Vec<Font>, given:
                 me.names.push(key.clone())
                 if move old.remove(key) is .Some(x) { x.from = f.from; fonts.push(move x); continue }
                 let one: Font = f.clone()
-                if f.axes.len() > 0 { one = instance_for(Type { own: f, d: fonts[f.from.to_u64()].data.view_of() }, w.text, if rule.any_weight { f.weight.to_f64() } else { rule.weight }, if rule.any_weight { f.top.to_f64() } else { rule.top }, if rule.any_stretch { f.stretch } else { rule.stretch }) }
+                if f.axes.len() > 0 { one = instance_for(Type { own: f, d: fonts[f.from.to_u64()].data.view_of() }, w.text, if rule.any_weight { f.weight.to_f64() } else { rule.weight }, if rule.any_weight { f.top.to_f64() } else { rule.top }, if rule.any_stretch { f.stretch } else { rule.stretch }, if rule.any_slant || rule.italic { .None } else { .Some(rule.tilt) }, rule.vary) }
                 fit_to(mut one, rule)
                 fonts.push(move one)
             } else {
@@ -687,6 +791,8 @@ priv fn fit_to(mut f: Font, rule: FaceRule) {
     f.family = rule.family.clone()
     if f.axes.len() == 0 { f.weight = rule.weight.to_u32(); f.top = rule.top.to_u32(); f.stretch = rule.stretch }
     f.italic = rule.italic
+    f.forms = rule.forms.clone()
+    if f.axis(SLANT) is .None { f.tilt = rule.tilt }
     f.ranges = rule.ranges.clone()
     f.paged = true
     // These go by the size of the font before `size-adjust`, and are scaled along with it.
@@ -697,16 +803,20 @@ priv fn fit_to(mut f: Font, rule: FaceRule) {
 }
 
 /// What of a style makes a difference for a variable font.
-priv fn instance_key(f: Font, t: TextStyle) -> str { "${t.weight} ${t.stretch()} ${t.slant != "normal"} ${t.vary()} ${if f.axis(OPTICAL) is .Some(_) && t.optical() { t.size } else { 0.0 }}" }
+priv fn instance_key(f: Font, t: TextStyle) -> str { "${t.weight} ${t.stretch()} ${t.slant} ${t.vary()} ${if f.axis(OPTICAL) is .Some(_) && t.optical() { t.size } else { 0.0 }}" }
 
 /// The font as a style wants it, within the weights and widths it is for.
-priv fn instance_for(from: Type, t: TextStyle, lo: f64, hi: f64, stretch: [f64; 2]) -> Font {
+priv fn instance_for(from: Type, t: TextStyle, lo: f64, hi: f64, stretch: [f64; 2], tilt: Option<[f64; 2]> = .None, vary: str = "normal") -> Font {
     let f: view Font = from.own
     let weight: f64 = std.f64.clamp(t.weight, lo, hi)
     let wide: f64 = std.f64.clamp(t.stretch(), stretch[0], stretch[1])
     let places: Vec<(u32, f64)> = [(WEIGHT, weight), (WIDTH, wide)]
     if t.optical() { places.push((OPTICAL, t.size)) }
-    if t.slant != "normal" { places.push((SLANT, -14.0)); places.push((ITALIC, 1.0)) }
+    // How far it leans, within what its rule says, or else its axis.
+    let ends: [f64; 2] = tilt ?? (match f.axis(SLANT) { .Some(a) => [-a.max, -a.min], .None => [-90.0, 90.0] })
+    let lean: f64 = std.f64.clamp(lean_of(t.slant), ends[0], ends[1])
+    if t.slant != "normal" { places.push((SLANT, -lean)); if (t.slant == "italic" || f.axis(SLANT) is .None) && (ends[0] < ends[1] || tilt is .None) { places.push((ITALIC, 1.0)) } } else if lean != 0.0 { places.push((SLANT, -lean)) }
+    if vary != "normal" { for x in read_places(vary) { places.push(x) } }
     if t.vary() != "normal" { for x in read_places(t.vary()) { places.push(x) } }
     let out: Font = from.set_to(places)
     out.weight = std.f64.round(weight).to_u32()
@@ -716,6 +826,8 @@ priv fn instance_for(from: Type, t: TextStyle, lo: f64, hi: f64, stretch: [f64; 
     if f.axis(WIDTH) is .None { out.stretch = stretch }
     if f.axis(OPTICAL) is .Some(_) { out.size = if t.optical() { std.f64.max(t.size, 0.001) } else { 0.0 } }
     out.vary = t.vary().to_owned()
+    // One whose rule lets it lean by itself is never made to lean, also not the other way.
+    if f.axis(SLANT) is .Some(_) { out.tilt = [lean, lean]; if t.slant != "normal" && ends[0] < ends[1] { out.italic = true } }
     out.leans = t.slant != "normal" && (f.axis(ITALIC) is .Some(_) || f.axis(SLANT) is .Some(_))
     out
 }
@@ -728,54 +840,180 @@ fn text_from(move b: Vec<u8>) -> str {
 }
 
 /// The text of a page, by the mark at its start, by `kind` (its `content-type`), or by what it says of itself; one that says nothing and is no UTF-8 is in
-/// windows-1252, as in browsers. The second is the name of an encoding that is not known here: what is not ASCII is lost then.
-pub fn page_text(move b: Vec<u8>, kind: str) -> (str, str) {
-    if b.len() > 2 && (b[0] == 0xFF && b[1] == 0xFE || b[0] == 0xFE && b[1] == 0xFF || b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) { return (text_from(move b), "") }
-    let told: str = charset_in(lower(kind))
-    if told == "" { told = charset_of_page(b) }
-    if told is "utf-8" | "utf8" || told.starts_with("utf-16") || std.bytes.is_ascii(b) { return (text_from(move b), "") }
-    if told == "" {
-        let good: Option<str> = try std.text.from_utf8_slice(b)
-        if move good is .Some(t) { return (move t, "") }
+/// `around`, what the page around it is in, or in windows-1252, as in browsers. The second is what it was written in, empty for UTF-8. The third is the name of
+/// an encoding that is not read here: what is not ASCII is lost then.
+pub fn page_text(move b: Vec<u8>, kind: str, around: str) -> (str, str, str) {
+    if b.len() > 2 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return (text_from(move b), "", "") }
+    if b.len() > 1 && (b[0] == 0xFF && b[1] == 0xFE || b[0] == 0xFE && b[1] == 0xFF) { let wide: str = if b[0] == 0xFF { "utf-16le" } else { "utf-16be" }; return (text_from(move b), wide, "") }
+    let said: str = charset_in(lower(kind))
+    let name: str = charset_named(said)
+    if name == "" {
+        let own: str = charset_of_page(b)
+        if own != "" { name = charset_named(own); said = move own }
+        // Whoever can read that line does not have two bytes per letter.
+        if name.starts_with("utf-16") { name = "utf-8" } else if name == "x-user-defined" { name = "windows-1252" }
     }
-    if !(told is "" | "windows-1252" | "cp1252" | "x-cp1252" | "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "l1" | "us-ascii" | "ascii" | "ansi_x3.4-1968") { return (text_from(move b), told) }
-    let out: str = ""
-    for x in b { out.push_char(std.text.Char(if x >= 128 && x < 160 { WESTERN[(x - 128).to_u64()] } else { x.to_u32() })) }
-    (out, "")
+    if name == "" {
+        name = if around != "" { around.clone() } else { "windows-1252" }
+        if !std.bytes.is_ascii(b) {
+            let good: Option<str> = try std.text.from_utf8_slice(b)
+            if move good is .Some(t) { return (move t, "", move said) }
+        }
+    }
+    if name == "utf-8" { return (text_from(move b), "", "") }
+    if move in_letters(b, name) is .Some(t) { return (move t, name, "") }
+    let ascii: bool = std.bytes.is_ascii(b)
+    (text_from(move b), name.clone(), if ascii { "" } else { name })
 }
 
-/// What windows-1252 has at 128 to 159.
-priv const WESTERN: [u32; 32] = [
-    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
-    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178,
-]
+/// Bytes with one letter each, in an encoding that has a table here.
+fn in_letters(b: [u8], name: str) -> Option<str> {
+    let table: str = charset_letters(name)
+    if table == "" { return .None }
+    let all: Vec<std.text.Char> = [c for c in table.chars()]
+    let out: str = str.with_capacity(b.len + b.len / 8)
+    for x in b { out.push_char(if x < 128 { std.text.Char(x.to_u32()) } else { all[(x - 128).to_u64()] }) }
+    .Some(move out)
+}
+
+/// What windows-1252 has at `code`, 128 to 159.
+fn western(code: u32) -> u32 { let k: u32 = 128; for c in charset_letters("windows-1252").chars() { if k == code { return c + 0 }; k += 1 }; code }
+
+/// The text of a sheet or script on a page that is written in `charset`. UTF-8 goes first, as what the server said of the file is not known here.
+fn text_on_page(move b: Vec<u8>, charset: str) -> str {
+    if charset == "" || std.bytes.is_ascii(b) { return text_from(move b) }
+    let good: Option<str> = try std.text.from_utf8_slice(b)
+    if good is .Some(_) { return text_from(move b) }
+    if move in_letters(b, charset) is .Some(t) { t } else { text_from(move b) }
+}
+
+/// The same for a sheet, which can say itself what it is written in, by its first bytes.
+fn text_of_sheet(move b: Vec<u8>, charset: str) -> str {
+    if b.len() > 2 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return text_from(move b) }
+    let start: str = "@charset \""
+    let own: str = ""
+    if b.len() > start.len() && std.bytes.starts_with(b, start) { for k in start.len()..std.num.min(b.len(), start.len() + 100) { if b[k] == '"' { break }; own.push_char(std.text.Char(b[k].to_u32())) } }
+    let name: str = charset_named(lower(own))
+    // Whoever can read that does not have two bytes per letter.
+    if name.starts_with("utf-") { return text_from(move b) }
+    text_on_page(move b, if name == "" { charset.clone() } else { name })
+}
+
+/// What a script hears of the encoding of a page.
+fn charset_shown(name: str) -> str {
+    match name {
+        "" => "UTF-8", "big5" => "Big5", "shift_jis" => "Shift_JIS", "gb18030" => "gb18030",
+        _ => if name.starts_with("windows-") || name.contains("mac") || name.starts_with("x-") { name.clone() } else { let out: str = ""; for c in name.chars() { out.push_char(std.text.Char(if c >= 'a' && c <= 'z' { c - 32 } else { c + 0 })) }; out },
+    }
+}
+
+/// `s` as it stands in the address of a question on a page that is written in `charset`: letters behind ASCII by the bytes they have there, or by their number.
+fn asked_by(s: str, charset: str) -> str {
+    let all: Vec<std.text.Char> = [c for c in charset_letters(charset).chars()]
+    if all.len() == 0 { return s.clone() }
+    let hex: [u8; 16] = b"0123456789ABCDEF"
+    let out: str = ""
+    for c in s.chars() {
+        if c < 128 { out.push_char(c); continue }
+        let at: Option<u64> = .None
+        for k in 0..all.len() { if all[k] == c && c != 0xFFFD { at = .Some(k); break } }
+        if at is .Some(k) { let x: u64 = k + 128; out.push("%"); out.push_byte(hex[x / 16]); out.push_byte(hex[x % 16]) } else { out.push("%26%23${c + 0}%3B") }
+    }
+    out
+}
+/// An address as it is written on a page in `charset`: only what stands behind the `?` goes by that.
+fn address_by(s: str, charset: str) -> str {
+    if charset == "" || std.bytes.is_ascii(s) { return s.clone() }
+    let hash: u64 = std.bytes.find_byte(s, 0, s.len(), '#')
+    let from: u64 = std.bytes.find_byte(s, 0, hash, '?')
+    let colon: u64 = std.bytes.find_byte(s, 0, s.len(), ':')
+    if from >= hash || (colon < from && !(lower(s[0..colon]).trim() is "http" | "https" | "file" | "ftp") && !s[0..colon].contains("/")) { return s.clone() }
+    let out: str = s[0..from].clone()
+    let part: str = s[from..hash].clone()
+    out.push(asked_by(part, charset))
+    out.push(s[hash..s.len()])
+    out
+}
 
 /// The name behind `charset=`, in small letters.
 priv fn charset_in(s: str) -> str {
-    let at: u64 = std.bytes.find(s, 0, s.len(), "charset")
-    if at >= s.len() { return "" }
-    let i: u64 = at + 7
-    while i < s.len() && s.byte(i) <= ' ' { i += 1 }
-    if i >= s.len() || s.byte(i) != '=' { return "" }
+    let i: u64 = 0
+    loop {
+        i = std.bytes.find(s, i, s.len(), "charset")
+        if i >= s.len() { return "" }
+        i += 7
+        while i < s.len() && s.byte(i) <= ' ' { i += 1 }
+        if i < s.len() && s.byte(i) == '=' { break }
+    }
     i += 1
-    while i < s.len() && (s.byte(i) <= ' ' || s.byte(i) is '"' | '\'') { i += 1 }
+    while i < s.len() && s.byte(i) <= ' ' { i += 1 }
+    if i < s.len() && s.byte(i) is '"' | '\'' { let end: u64 = std.bytes.find_byte(s, i + 1, s.len(), s.byte(i)); return s[i + 1..end].trim().clone() }
     let from: u64 = i
     while i < s.len() && s.byte(i) > ' ' && !(s.byte(i) is '"' | '\'' | ';' | '>' | '/' | ',') { i += 1 }
     s[from..i].clone()
 }
 
-/// What a `<meta>` among the first 1,024 bytes says.
+/// What a `<meta>` says that stands in the head, or anywhere among the first 1,024 bytes, or `<?xml .. encoding=..?>` at the start. Notes, scripts and the like are passed over.
 priv fn charset_of_page(b: [u8]) -> str {
-    let head: str = ""
-    for i in 0..std.num.min(b.len, 1024) { head.push_char(std.text.Char(if b[i] < 128 { b[i].to_u32() } else { 63 })) }
-    head = lower(head)
-    for piece in head.split("<meta") {
-        // What stands before the first one is no `<meta>`.
-        if head.starts_with(piece) { continue }
-        let name: str = charset_in(piece[0..std.bytes.find_byte(piece, 0, piece.len(), '>')])
-        if name != "" { return name }
+    // Most pages say it at once, so what is looked at grows as it is needed.
+    let most: u64 = 4096
+    loop {
+        let head: str = ""
+        for k in 0..std.num.min(b.len, most) { head.push_char(std.text.Char(if b[k] < 128 { b[k].to_u32() } else { 63 })) }
+        let (name, done): (str, bool) = charset_in_head(lower(head))
+        if name == "" && (done || most >= b.len || most > 1000000) { return charset_of_xml(b) }
+        if done || most >= b.len || most > 1000000 { return name }
+        most *= 8
     }
     ""
+}
+/// `<?xml version="1.0" encoding=".."?>` at the very start counts on a page as well, in small letters only.
+priv fn charset_of_xml(b: [u8]) -> str {
+    let s: str = ""
+    for k in 0..std.num.min(b.len, 200) { if b[k] == '>' { break }; s.push_char(std.text.Char(if b[k] < 128 { b[k].to_u32() } else { 63 })) }
+    let i: u64 = std.bytes.find(s, 0, s.len(), "encoding") + 8
+    if !s.starts_with("<?xml") || i >= s.len() { return "" }
+    while i < s.len() && s.byte(i) <= ' ' { i += 1 }
+    if i >= s.len() || s.byte(i) != '=' { return "" }
+    i += 1
+    while i < s.len() && s.byte(i) <= ' ' { i += 1 }
+    if i >= s.len() || !(s.byte(i) is '"' | '\'') { return "" }
+    let end: u64 = std.bytes.find_byte(s, i + 1, s.len(), s.byte(i))
+    let name: str = lower(s[i + 1..end])
+    if end < s.len() && charset_named(name) != "" { name } else { "" }
+}
+/// The second is false when the end came first.
+priv fn charset_in_head(s: str) -> (str, bool) {
+    let i: u64 = 0
+    let body: bool = false
+    while i < s.len() {
+        i = std.bytes.find_byte(s, i, s.len(), '<')
+        if body && i >= 1024 { return ("", true) }
+        if i + 1 >= s.len() { break }
+        if s[i..s.len()].starts_with("<!--") { i = std.bytes.find(s, i + 4, s.len(), "-->"); continue }
+        let from: u64 = i + 1
+        i = from
+        while i < s.len() && (s.byte(i) >= 'a' && s.byte(i) <= 'z' || s.byte(i) is '-' | '/' | '!') { i += 1 }
+        let tag: str = s[from..i].clone()
+        // A `>` in quotes does not end it.
+        let quote: u8 = 0
+        let at: u64 = i
+        while i < s.len() && (quote != 0 || s.byte(i) != '>') { let c: u8 = s.byte(i); if quote != 0 { if c == quote { quote = 0 } } else if c is '"' | '\'' { quote = c }; i += 1 }
+        if i >= s.len() { break }
+        let rest: str = s[at..i].clone()
+        if tag == "meta" {
+            // As an attribute of its own it goes before what stands in `content`.
+            let (own, inside): (u64, u8) = (rest.len(), 0)
+            for k in 0..rest.len() {
+                let c: u8 = rest.byte(k)
+                if inside != 0 { if c == inside { inside = 0 } } else if c is '"' | '\'' { inside = c } else if c == 'c' && k > 0 && is_space(rest.byte(k - 1)) && rest[k..rest.len()].starts_with("charset") { own = k; break }
+            }
+            let name: str = if own < rest.len() { charset_in(rest[own..rest.len()]) } else if rest.contains("http-equiv") { charset_in(rest) } else { "" }
+            if charset_named(name) != "" { return (name, true) }
+        } else if tag is "script" | "style" | "title" | "textarea" | "xmp" | "iframe" | "noembed" | "noframes" { i = std.bytes.find(s, i, s.len(), "</$tag"); if tag is "textarea" | "xmp" | "iframe" { body = true } }
+        else if tag != "" && !(tag is "html" | "head" | "base" | "link" | "noscript" | "!doctype" | "object" | "/html" | "/noscript" | "/script" | "/style" | "/title" | "/object") { body = true }
+    }
+    ("", false)
 }
 
 priv fn text_of_wide(b: [u8]) -> str {

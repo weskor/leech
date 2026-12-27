@@ -66,7 +66,7 @@ static void check_promises(Bytes font) {
     /* Nothing is loaded yet. */
     MUST(!fleam_draw(l, 0, 8, px, sizeof px) && !fleam_height(l) && !fleam_ask(l, FLEAM_REPORT, NULL, 0) && !fleam_resize(l, 8, 8));
     MUST(!load(l, "<p>x", 0, 8) && !load(l, "<p>x", 8, 1e9) && !load(l, "<p>x", 0.0 / 0.0, 8));
-    MUST(!fleam_load(l, (const uint8_t *)"<meta charset=koi8-r>\xc1", 22, 8, 8));
+    MUST(!fleam_load(l, (const uint8_t *)"<meta charset=big5>\xc1", 20, 8, 8));
     MUST(!fleam_add_font(l, (const uint8_t *)"not a font", 10) && !fleam_add_font(l, NULL, 0));
     MUST(fleam_add_font(l, font.at, font.len));
 
@@ -189,6 +189,19 @@ static void check_live(Bytes font) {
     fleam_live_run(l, from + 516);
     MUST(fleam_live_script(l, TEXT("getComputedStyle(b).marginLeft + matchMedia('(prefers-reduced-motion)').matches")) && says(l, FLEAM_RESULT, "30pxtrue"));
     /* The two kinds of handles do not go together. */
+    /* A window that a script opened: its page is asked for, it can be looked at, and it closes. */
+    MUST(fleam_live_popups(l, 1, true, true) && fleam_live_script(l, TEXT("w = open('two.html', 'two'); w.opener === window && open('three.html') === null")) && says(l, FLEAM_RESULT, "true"));
+    fleam_live_run(l, from + 520);
+    asks = live_ask(l, FLEAM_ASKS);
+    MUST(strstr(asks, "\"method\":\"window\"") && strstr(asks, "\"window\":1") && strstr(asks, "\"method\":\"open\"") && strstr(asks, "\"kind\":\"page\""));
+    { char *at = strstr(asks, "\"kind\":\"page\""); while (strncmp(at, "{\"id\":", 6)) at--; id = (uint32_t)strtoul(at + 6, NULL, 10); }
+    free(asks);
+    MUST(fleam_live_answer(l, id, 200, TEXT("content-type: text/html"), TEXT("<title>Two</title><p>two"), TEXT("https://a.test/x/two.html")));
+    fleam_live_run(l, from + 530);
+    MUST(says(l, FLEAM_WINDOWS, "\"name\":\"two\"") && says(l, FLEAM_WINDOWS, "\"title\":\"Two\"") && fleam_live_look(l, 1) && !fleam_live_look(l, 7) && says(l, FLEAM_ADDRESS, "two.html"));
+    MUST(fleam_live_shut(l, 1) && !fleam_live_shut(l, 0) && says(l, FLEAM_ADDRESS, "/x/y") && fleam_live_script(l, TEXT("w.closed")) && says(l, FLEAM_RESULT, "true"));
+    MUST(fleam_live_script(l, TEXT("onbeforeunload = e => e.preventDefault(); onpagehide = () => { localStorage.bye = 1 }; 0")) && !fleam_live_may_leave(l) && fleam_live_leave(l) && says(l, FLEAM_KEPT, "bye"));
+
     MUST(!fleam_height(l) && !fleam_close(l) && fleam_live_close(l) && !fleam_live_close(l) && fleam_live_run(l, 1) == -2);
     MUST(fleam_last_trap_code() == 0);
 }

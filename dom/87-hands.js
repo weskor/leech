@@ -4,20 +4,20 @@
 
 // By the number of a pointer: what holds it, and what wants to from the next event on. Number 1 is the mouse, and the others are fingers.
 const holders = new Map([[1, { at: null, wants: null }]]);
-const isHeld = id => { const h = holders.get(1); return id === 1 ? h.at?.isConnected ? h.at : null : holders.get(id)?.at ?? null; };
+const isHeld = id => { const h = holders.get(1); return id === 1 ? (h.at && n.here(h.at)) ? h.at : null : holders.get(id)?.at ?? null; };
 const holdOf = id => holders.get(+id) ?? bad('there is no pointer with this number', 'NotFoundError');
-function holdOn(at, id) { const h = holdOf(id); if (!at.isConnected) bad('only what is on the page can hold a pointer', 'InvalidStateError'); if (+id !== 1 || last.buttons) h.wants = at; }
+function holdOn(at, id) { const h = holdOf(id); if (!n.here(at)) bad('only what is on the page can hold a pointer', 'InvalidStateError'); if (+id !== 1 || last.buttons) h.wants = at; }
 function letGoOf(at, id) { const h = holdOf(id); if (h.wants === at) h.wants = null; }
 const isHolding = (at, id) => !!at && holders.get(+id)?.wants === at;
 // Who has it from now on is told right before the next event of the pointer.
 function settleHold(id, o) {
   const h = holders.get(id), was = h.at;
-  if (h.wants && !h.wants.isConnected) h.wants = null;
+  if (h.wants && !n.here(h.wants)) h.wants = null;
   if (was === h.wants) return;
   h.at = null;
-  if (was) mouse(was.isConnected ? was : document, 'lostpointercapture', { ...o, cancelable: false }, PointerEvent);
+  if (was) mouse(n.here(was) ? was : document, 'lostpointercapture', { ...o, cancelable: false }, PointerEvent);
   const to = h.wants;
-  if (!to?.isConnected) { h.wants = null; return; }
+  if (!(to && n.here(to))) { h.wants = null; return; }
   h.at = to;
   const got = () => mouse(to, 'gotpointercapture', { ...o, cancelable: false }, PointerEvent);
   if (id === 1) { hover(to, o, got); return; }
@@ -54,7 +54,7 @@ function scrollKey(from, k, shift) {
   const [dx, dy] = by(G.innerHeight), was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
   if (G.scrollX !== was[0] || G.scrollY !== was[1]) return true;
-  if (n.thisFrame() > 0) { n.tellHolder(n.thisFrame(), 'scrollKey', k, shift); return true; }
+  if (isInner()) { n.tellHolder(n.thisFrame(), 'scrollKey', k, shift); return true; }
   return false;
 }
 
@@ -84,7 +84,7 @@ function panBy(at, dx, dy) {
   for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return; }
   const was = [G.scrollX, G.scrollY];
   G.scrollBy(dx, dy);
-  if (n.thisFrame() > 0 && G.scrollX === was[0] && G.scrollY === was[1]) n.tellHolder(n.thisFrame(), 'panBy', dx, dy);
+  if (isInner() && G.scrollX === was[0] && G.scrollY === was[1]) n.tellHolder(n.thisFrame(), 'panBy', dx, dy);
 }
 // The finger is taken from the page: what it goes on to do is scrolling.
 function takeFinger(f, o) {
@@ -177,6 +177,6 @@ const KEYBOARDS = { email: 'email', tel: 'tel', url: 'url', number: 'decimal', s
 // What keys a field wants on a screen, and what its Enter says; empty when nobody types.
 function keysNow() {
   const at = focused;
-  if (!at?.isConnected || isDated(at) || !(n.canType(at) || n.edited(at)) || at.readOnly) return '\n';
+  if (!(at && n.here(at)) || isDated(at) || !(n.canType(at) || n.edited(at)) || at.readOnly) return '\n';
   return `${at.inputMode || (at.localName === 'input' && KEYBOARDS[n.type(at)]) || 'text'}\n${at.enterKeyHint}`;
 }

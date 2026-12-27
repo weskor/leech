@@ -29,6 +29,8 @@ pub struct Node {
 pub struct Dom {
     pub nodes: Vec<Node> = [],
     pub css: Vec<StyleText> = [],
+    /// The title of the first sheet with one: those with another title are a choice nobody made.
+    pub choice: str = "",
     /// The line where elements first went more than 512 deep, as far as Chromium goes; 0 when they never did.
     pub too_deep: u32 = 0,
     /// What is wrong with `&...;` in the page.
@@ -37,6 +39,8 @@ pub struct Dom {
     tops: Vec<u32> = [],
     /// Popovers with what they were opened by.
     openers: Vec<(u32, u32)> = [],
+    /// How wide lazy pictures with `sizes: auto` are, those whose file was asked for.
+    slots: Map<u32, f64> = Map.new(),
     /// `::view-transition` with the parts in it while a transition is on, and the elements that are shown in there and not on the page. Those parts stand
     /// at the end of `nodes`, under the root but not among its kids.
     swap: u32 = NO_NODE,
@@ -44,12 +48,37 @@ pub struct Dom {
     written: Written = Written {},
     /// What names on the page start from, by its first `<base href>`.
     base: str = "",
+    /// Whether there was a `<base href>`: only the first one counts, also when it leads nowhere.
+    priv based: bool = false,
+    /// The page likes dark colours only, by `<meta name="color-scheme">`, and whether one of those said something.
+    dark: bool = false,
+    priv toned: bool = false,
+    /// The language of what says none itself, by `<meta http-equiv="content-language">`.
+    speaks: str = "",
     /// Scripts are at work on it.
     live: bool = false,
     /// The `<iframe>`s that have their page, or are not to get one.
     framed: Vec<u32> = [],
     /// What fields for dates and times show that someone is at work in, as `Bit`s.
     parts: Map<u32, str> = Map.new(),
+}
+
+/// What a `<base>` or `<meta>` says of the page as a whole.
+fn Dom.note_head(mut d: Dom, tag: str, attrs: Vec<Attr>) {
+    if tag == "base" {
+        if d.based { return }
+        for a in attrs { if a.name == "href" { d.based = true; let s: str = a.value.trim().clone(); if !is_data(s) && !lower(s).starts_with("javascript:") { d.base = s } } }
+        return
+    }
+    let said: str = lower(attr_in(attrs, "content"))
+    if !d.toned && lower(attr_in(attrs, "name")) == "color-scheme" {
+        let words: Vec<str> = classes_of(said)
+        for w in words { for i in 0..w.len() { if !is_word(w.byte(i)) { return } } }
+        if words.len() == 0 { return }
+        d.toned = true
+        d.dark = words.contains("dark") && !words.contains("light")
+    }
+    if d.speaks == "" && lower(attr_in(attrs, "http-equiv")) == "content-language" && !said.contains(",") { let words: Vec<str> = classes_of(said); if words.len() > 0 { d.speaks = words[0].clone() } }
 }
 
 /// The text of one `<style>` and the line it starts on, or the file a `<link>` asks for.
@@ -98,7 +127,7 @@ priv fn entity(name: str) -> u32 {
             if code < 0x110000 { code = code * (if hex { 16 } else { 10 }) + v }
         }
         // The controls from 128 are what old pages wrote for the characters windows-1252 has there.
-        return if code >= 0x110000 || code == 0 || (code >= 0xD800 && code <= 0xDFFF) { 0xFFFD } else if code >= 128 && code < 160 { WESTERN[(code - 128).to_u64()] } else { code }
+        return if code >= 0x110000 || code == 0 || (code >= 0xD800 && code <= 0xDFFF) { 0xFFFD } else if code >= 128 && code < 160 { western(code) } else { code }
     }
     let at: u64 = match (try ENTITIES.find_from(" $name=", 0)) { .Ok(p) => p + name.len() + 2, .Err(_) => return 0 }
     while ENTITIES.byte(at) != ' ' { code = code * 10 + (ENTITIES.byte(at) - '0').to_u32(); at += 1 }
@@ -240,6 +269,8 @@ priv fn read_tags(src: str, page: bool, mut t: Tree) {
 }
 
 priv fn read_lines(src: str, page: bool, mut t: Tree) {
+    // Hardly any page has a character 0 in it: in text it goes, anywhere else it shows as a lost one.
+    let nulls: bool = src.contains("\0")
     // Without this line browsers go by the rules of long ago.
     let typed: bool = false
     // Attributes from before CSS, each of which is told once.
@@ -255,6 +286,7 @@ priv fn read_lines(src: str, page: bool, mut t: Tree) {
             if t.skip_break && part.starts_with("\n") { part = part[1..part.len()].clone() }
             t.skip_break = false
             let plain: str = unescape(mut t.d, part, line, true)
+            if nulls { plain = if t.drawn() { filled(plain) } else { plain.replace("\0", "") } }
             if plain != "" { t.text_here(plain, line) }
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
@@ -272,7 +304,8 @@ priv fn read_lines(src: str, page: bool, mut t: Tree) {
             if same_word(src, i + 2, "doctype") { typed = true }
             let said: bool = src[i..src.len()].starts_with("<!--")
             let end: u64 = if said { end_of_comment(b, i + 2) } else { std.num.min(std.bytes.find_byte(b, i, b.len, '>') + 1, b.len) }
-            if t.whole { if said { let part: str = src[i + 4..std.num.max(end, i + 4)].clone(); t.put_comment(comment_text(part), line) } else if !same_word(src, i + 2, "doctype") { t.put_comment(src[i + 2..std.num.max(end, i + 3) - 1].clone(), line) } else if t.type_name == "" { t.type_name = src[i + 9..std.num.max(end, i + 10) - 1].trim().clone() } }
+            if said && end == b.len && !src.ends_with("-->") { t.cut_off = true }
+            if t.whole { if said { let part: str = src[i + 4..std.num.max(end, i + 4)].clone(); t.put_comment(if nulls { filled(comment_text(part)) } else { comment_text(part) }, line) } else if !same_word(src, i + 2, "doctype") { { let part: str = src[i + 2..std.num.max(end, i + 3) - 1].clone(); t.put_comment(if nulls { filled(part) } else { part }, line) } } else if t.type_name == "" { t.type_name = read_type(src[i + 9..std.num.max(end, i + 10) - 1].trim()) } }
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = end
             continue
@@ -326,11 +359,13 @@ priv fn read_lines(src: str, page: bool, mut t: Tree) {
         }
         i = std.num.min(j + 1, b.len)
         if closing { if tag != "" { t.end(tag, here); t.astray = false; if t.floor > 0 { t.keep_floor() } }; continue }
+        if nulls { tag = filled(tag); for a in mut attrs { a.name = filled(a.name); a.value = filled(a.value) } }
         // Names of attributes do not mind capitals, but for those of an SVG.
         let drawn: bool = !page || tag is "svg" | "math" || t.drawn()
         if drawn && page { for a in mut attrs { a.name = drawn_name(a.name) } }
         if !drawn { for a in mut attrs { for k in 0..a.name.len() { if a.name.byte(k) >= 'A' && a.name.byte(k) <= 'Z' { a.name = lower(a.name); break } } } }
         attrs = one_each(move attrs)
+        if page && !drawn && tag is "html" | "body" | "head" && t.in_template() { continue }
         if page && (tag == "html" || tag == "body") && !t.in_template() {
             if t.floor > 0 { continue }
             let had: u32 = if tag == "html" { t.html } else { t.body }
@@ -344,21 +379,24 @@ priv fn read_lines(src: str, page: bool, mut t: Tree) {
         // Nothing in a `<template>` is there yet.
         let within: u32 = t.shadow_here()
         let apart: bool = within == NO_NODE
-        if t.whole {} else if tag == "base" && page && !drawn && within == 0 && t.d.base == "" { let base: str = attr_in(attrs, "href").trim().clone(); if !is_data(base) { t.d.base = base } }
+        if tag is "base" | "meta" && !t.whole && page && !drawn && within == 0 { t.d.note_head(tag, attrs) }
         if tag == "link" && page && !apart && !t.whole { add_link(mut t.d, attrs, here, within) }
         let (kind, media): (str, str) = if tag == "style" { (attr_in(attrs, "type"), attr_in(attrs, "media")) } else { ("", "") }
         if !drawn && !apart && !t.whole { for a in attrs { if is_old(tag, a.name) && !old.contains(a.name) { old.push(a.name.clone()); t.d.odd.push(StyleText { text: if is_read(tag, a.name) { "the attribute `${a.name}` of `<$tag>` is out of date: use CSS" } else { "the attribute `${a.name}` of `<$tag>` is left to CSS today, so it does nothing here" }, line: here }) } } }
+        let worn: bool = tag != "style" || t.whole || apart || t.d.is_chosen(attrs, within)
         let id: u32 = t.start(tag, move attrs, here, self_close)
         t.astray = false
         if t.floor > 0 { t.keep_floor() }
         if self_close && drawn { continue }
-        if (one_of(RAW_TAGS, tag) || (tag == "noscript" && t.whole && !drawn)) && !(tag == "textarea" && drawn) {
+        if (one_of(RAW_TAGS, tag) || (tag == "noscript" && t.whole && !t.still && !drawn)) && !(tag == "textarea" && drawn) {
             let end: u64 = end_of_raw(src, i, tag)
             let part: str = src[i..end].clone()
+            if nulls { part = filled(part) }
+            if end == b.len { t.cut_off = true }
             // In a drawing a sheet may stand in a part of XML that is taken as it is written.
             if tag == "style" && drawn && part.contains("<![CDATA[") { part = part.replace("<![CDATA[", "").replace("]]>", "") }
             if t.whole && !(tag is "textarea" | "xmp") { if id != NO_NODE && part != "" { let plain: str = if tag == "title" { unescape(mut t.d, part, line, true) } else { part.clone() }; t.open.push(id); t.put_text(plain, line); t.pop() } }
-            else if tag == "style" && !apart { if id != NO_NODE && part != "" { t.d.nodes[id.to_u64()].full = true }; if lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media, within, node: id }) } }
+            else if tag == "style" && !apart { if id != NO_NODE && part != "" { t.d.nodes[id.to_u64()].full = true }; if worn && lower(kind) is "" | "text/css" { t.d.css.push(StyleText { text: part, line, media, within, node: id }) } }
             else if tag is "textarea" | "xmp" | "title" && id != NO_NODE {
                 if t.skip_break && part.starts_with("\n") { part = part[1..part.len()].clone() }
                 let plain: str = if tag == "xmp" { part.clone() } else { unescape(mut t.d, part, line, true) }
@@ -368,9 +406,41 @@ priv fn read_lines(src: str, page: bool, mut t: Tree) {
             t.skip_break = false
             for k in i..end { if b[k] == '\n' { line += 1 } }
             i = std.num.min(std.bytes.find_byte(b, end, b.len, '>') + 1, b.len)
+            if t.marking && tag == "script" { t.ends.push((id, i)) }
+        } else if tag == "plaintext" && !drawn {
+            // All that follows is text.
+            let part: str = src[i..b.len].clone()
+            if part != "" { t.put_text(part, line) }
+            t.cut_off = true
+            i = b.len
         }
     }
 }
+
+/// A page as it is read: without a mark at its start, and with one sign for the end of a line.
+fn even_lines_of(src: str) -> str { let s: str = if src.starts_with("\u{FEFF}") { src[3..src.len()].clone() } else { src.clone() }; if s.contains("\r") { s.replace("\r\n", "\n").replace("\r", "\n") } else { s } }
+
+/// Where the script ends that is the `nth` on the page, those in a `<template>` not counted.
+fn script_end(src: str, nth: u64) -> Option<u64> {
+    let t: Tree = Tree { whole: true, marking: true }
+    t.d.nodes.push(Node { tag: "#document" })
+    read_tags(src, true, mut t)
+    let todo: Vec<u32> = [0]
+    let count: u64 = 0
+    while todo.len() > 0 {
+        let k: u32 = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let n: view Node = t.d.nodes[k.to_u64()]
+        if n.tag == "script" {
+            if count == nth { for (x, end) in t.ends { if x == k { return .Some(end) } }; return .None }
+            count += 1
+        }
+        if n.tag != "template" { for i in 0..n.kids.len() { todo.push(n.kids[n.kids.len() - 1 - i]) } }
+    }
+    .None
+}
+
+priv fn filled(s: str) -> str { s.replace("\0", "\u{FFFD}") }
 
 /// What is between `<!--` and `-->`.
 priv fn comment_text(s: str) -> str {
@@ -379,12 +449,20 @@ priv fn comment_text(s: str) -> str {
     if s == ">" || s == "->" { "" } else { s.clone() }
 }
 
+/// Whether a sheet counts by its title. One without a title always does, as do all in a shadow.
+fn Dom.is_chosen(mut d: Dom, attrs: Vec<Attr>, within: u32) -> bool {
+    let title: str = if within == 0 { attr_in(attrs, "title") } else { "" }
+    if title == "" { return true }
+    if d.choice == "" { d.choice = title.clone() }
+    d.choice == title
+}
+
 /// The style sheet that a `<link>` asks for, if it does.
 priv fn add_link(mut d: Dom, attrs: Vec<Attr>, line: u32, within: u32) {
     let rel: Vec<str> = classes_of(lower(attr_in(attrs, "rel")))
     let link: str = attr_in(attrs, "href").trim().clone()
     for a in attrs { if a.name == "disabled" { return } }
-    if rel.contains("stylesheet") && !rel.contains("alternate") && link != "" { let media: str = attr_in(attrs, "media"); d.css.push(StyleText { text: "", line, link, media, within }) }
+    if rel.contains("stylesheet") && !rel.contains("alternate") && link != "" && lower(attr_in(attrs, "type")).trim() is "" | "text/css" && d.is_chosen(attrs, within) { let media: str = attr_in(attrs, "media"); d.css.push(StyleText { text: "", line, link, media, within }) }
 }
 
 /// Whether an attribute says how things look, which browsers still follow and fleam does not.
@@ -438,4 +516,23 @@ priv fn classes_of(v: str) -> Vec<str> {
         out.push(move c)
     }
     out
+}
+
+/// What stands behind `<!doctype`: the name, and in a line each the two addresses that old pages have there.
+fn read_type(s: str) -> str {
+    let n: u64 = 0
+    while n < s.len() && !is_space(s.byte(n)) { n += 1 }
+    let out: str = lower(s[0..n])
+    let rest: str = s[n..s.len()].trim().clone()
+    let open: bool = same_word(rest, 0, "public")
+    if !open && !same_word(rest, 0, "system") { return "$out\n\n" }
+    rest = rest[6..rest.len()].trim().clone()
+    let words: Vec<str> = []
+    while rest.len() > 1 && words.len() < 2 && rest.byte(0) is '"' | '\'' {
+        let end: u64 = std.bytes.find_byte(rest, 1, rest.len(), rest.byte(0))
+        words.push(rest[1..end].clone())
+        rest = rest[std.num.min(end + 1, rest.len())..rest.len()].trim().clone()
+    }
+    let (a, b): (str, str) = (if words.len() > 0 { words[0].clone() } else { "" }, if words.len() > 1 { words[1].clone() } else { "" })
+    if open { "$out\n$a\n$b" } else { "$out\n\n$a" }
 }

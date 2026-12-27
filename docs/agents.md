@@ -31,6 +31,7 @@ open, so read `names`, then use `click @22`. After another page has opened, read
 | `draw FILE.png` | a picture of the window |
 | `scroll Y`, `size W H`, `wait MS` | |
 | `open ADDRESS` | another page, with the same cookies |
+| `windows`, `window 1`, `shut 1` | the windows the page opened; look at one, 0 is the page itself; close one |
 | `inspect` | JSON: every box, the rules that count on it, problems and faults |
 | `lost` | what the page asked for and did not get, and why |
 

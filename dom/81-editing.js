@@ -18,7 +18,7 @@ function paste() {
 // Data that can be read and not changed.
 function closed(all) { all[OF].shut = true; return all; }
 
-// later: n G OF NOW WAIT document selection Range StaticRange InputEvent DataTransfer DOMParser fire getComputedStyle compare inWhole placeOf isText isLetters isBlock line scrollBox isScroller type_in caretOf picked focusOn copyOut pickAll
+// later: unasked n G OF NOW WAIT document selection Range StaticRange InputEvent DataTransfer DOMParser fire getComputedStyle compare inWhole placeOf isText isLetters isBlock line scrollBox isScroller type_in caretOf picked focusOn copyOut pickAll
 function makeEditor() {
   // The steps `n.walk` knows, as in live_edit.blood.
   const LEFT = 0, RIGHT = 1, BACK = 2, ON = 3, WORD_BACK = 4, WORD_ON = 5, UP = 6, DOWN = 7, LINE_START = 8, LINE_END = 9, PARA_START = 10, PARA_END = 11, TOP = 12, BOTTOM = 13, STAY = 14;
@@ -103,7 +103,7 @@ function makeEditor() {
   function turnBack(again) {
     const [list, other] = again ? [undone, done] : [done, undone], how = again ? 'historyRedo' : 'historyUndo';
     let s;
-    while ((s = list.at(-1)) && !(s.host.isConnected && (!s.field || (n.canType(s.host) && s.host.value === (again ? s.was : s.now))))) list.pop();
+    while ((s = list.at(-1)) && !(n.here(s.host) && (!s.field || (n.canType(s.host) && s.host.value === (again ? s.was : s.now))))) list.pop();
     if (!s) return false;
     if (!ask(s.field ? null : s.host, how, null, null, null, s.host)) return true;
     list.pop(); other.push(s); s.kind = 0; kept = null;
@@ -111,7 +111,7 @@ function makeEditor() {
     else {
       for (const [k, x, a, b, c] of again ? s.ops : s.ops.toReversed()) if (!s.host.contains(x)) continue; else if (k === 2) again ? replay.letters(x, a, b, c) : replay.letters(x, a, c, b); else if ((k === 0) === again) replay.put(x, a, b); else replay.take(a);
       const to = again ? s.to : s.from;
-      if (to && [0, 2].every(i => to[i].isConnected)) selection.setBaseAndExtent(to[0], Math.min(to[1], sized(to[0])), to[2], Math.min(to[3], sized(to[2])));
+      if (to && [0, 2].every(i => n.here(to[i]))) selection.setBaseAndExtent(to[0], Math.min(to[1], sized(to[0])), to[2], Math.min(to[3], sized(to[2])));
     }
     focusOn(s.host, true);
     tell(s.host, how);
@@ -126,7 +126,7 @@ function makeEditor() {
   function ask(host, how, data = null, all = null, at = null, to = host) {
     if (!quiet && !fire(to, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: how, data, dataTransfer: all, targetRanges: host ? at ?? ranges() : [] }, InputEvent)) return false;
     const r = selection[NOW]();
-    return !host || (host.isConnected && !!r && host.contains(r.startContainer) && host.contains(r.endContainer));
+    return !host || (n.here(host) && !!r && host.contains(r.startContainer) && host.contains(r.endContainer));
   }
   function tell(host, how, data = null, all = null) { reveal(host); fire(host, 'input', { bubbles: true, composed: true, inputType: how, data, dataTransfer: all }, InputEvent); }
   // Scrolls until the place where someone types can be seen.
@@ -177,11 +177,11 @@ function makeEditor() {
       if (isLetters(a)) letters(a, i, a.length - i, '');
       if (isLetters(b)) letters(b, 0, j, '');
       for (const x of gone) take(x);
-      for (let x = b; x !== host && !x.contains(a) && x.isConnected && !isBlock(x) && (isText(x) ? !x.length : !x.childNodes.length);) { const up = x.parentNode; b = up; take(x); x = up; }
+      for (let x = b; x !== host && !x.contains(a) && n.here(x) && !isBlock(x) && (isText(x) ? !x.length : !x.childNodes.length);) { const up = x.parentNode; b = up; take(x); x = up; }
       if (!isLetters(b)) j = b === a ? i : stays ? placeOf(stays) + 1 : 0; else j = 0;
     }
     let at = [a, i];
-    if (A !== B && B.isConnected && !apart) at = join(at, b, j, A, B, host);
+    if (A !== B && n.here(B) && !apart) at = join(at, b, j, A, B, host);
     return tidy(at, host);
   }
   // Brings the line that starts at `b` to the end of the one in `A`.
@@ -194,10 +194,10 @@ function makeEditor() {
     const had = A.childNodes[k - 1];
     for (const x of run) put(A, x, next);
     if (ender) take(ender);
-    for (let x = B; x !== host && x.isConnected && !x.contains(A) && !x.firstElementChild && !/[^ \t\n\r\f]/.test(x.textContent);) { const up = x.parentNode; take(x); x = up; }
+    for (let x = B; x !== host && n.here(x) && !x.contains(A) && !x.firstElementChild && !/[^ \t\n\r\f]/.test(x.textContent);) { const up = x.parentNode; take(x); x = up; }
     // Two texts that now touch become one.
     if (had && isText(had) && run[0] && isText(run[0])) { const len = had.length; letters(had, len, 0, run[0].data); take(run[0]); return [had, len]; }
-    if (had && !isText(had) && isText(a) && a.isConnected) return [a, a.length];
+    if (had && !isText(had) && isText(a) && n.here(a)) return [a, a.length];
     return [A, had && had.parentNode === A ? placeOf(had) + 1 : 0];
   }
   // After something was taken out: elements in a line that are empty go, and are remembered for what is typed next; an empty line gets a `<br>`.
@@ -242,7 +242,7 @@ function makeEditor() {
     let [x, k] = place(host);
     const block = blockOf(x, host), next = beside(x, k, block, false), prev = beside(x, k, block, true);
     const filler = isBr(next) && (!prev || isBr(prev)) && !beside(next.parentNode, placeOf(next) + 1, block, false) ? next : null;
-    let wraps = kept && kept.x.isConnected && kept.k <= sized(kept.x) ? kept : null;
+    let wraps = kept && n.here(kept.x) && kept.k <= sized(kept.x) ? kept : null;
     if (wraps && (wraps.x !== x || wraps.k !== k)) { const [y, i] = settled(host, [wraps.x, wraps.k]); if (y !== x || i !== k) wraps = null; }
     kept = null;
     // What is typed at either end of a link is not part of it, but what takes the place of something in it is.
@@ -263,7 +263,7 @@ function makeEditor() {
     if (fold && k < x.length && BLANK.test(x.data[k]) && ((k && BLANK.test(x.data[k - 1])) || (/^[ \t\n\r\f]+$/.test(x.data.slice(k)) && !beside(x, x.length, block, false)))) { let e = k; while (e < x.length && BLANK.test(x.data[e])) e++; letters(x, k, e - k, ''); }
     if (!fold && k === x.length - 1 && x.data[k] === '\n' && (!k || x.data[k - 1] === '\n') && !beside(x, x.length, block, false)) letters(x, k, 1, '');
     letters(x, k, 0, s);
-    if (filler && filler.isConnected) { let up = filler.parentNode; take(filler); while (up !== block && !up.childNodes.length && !isBlock(up)) { const on = up.parentNode; take(up); up = on; } }
+    if (filler && n.here(filler)) { let up = filler.parentNode; take(filler); while (up !== block && !up.childNodes.length && !isBlock(up)) { const on = up.parentNode; take(up); up = on; } }
     if (fold) even(x, k, k + s.length, block);
     return [x, k + s.length];
   }
@@ -309,9 +309,9 @@ function makeEditor() {
     }
     if (atEnd) { for (const y of [...carry.querySelectorAll('br')]) take(y); }
     if (li && carry.nodeType === 1 && carry.firstElementChild && isBlock(carry.firstElementChild)) fill(carry.firstElementChild);
-    if (isBr(prev) && b.isConnected && b.contains(prev)) put(prev.parentNode, n.element('br', 0), prev.nextSibling);
+    if (isBr(prev) && n.here(b) && b.contains(prev)) put(prev.parentNode, n.element('br', 0), prev.nextSibling);
     fill(b); fill(carry);
-    if (isText(x) && x.isConnected && x.length) even(x, x.length, x.length, b);
+    if (isText(x) && n.here(x) && x.length) even(x, x.length, x.length, b);
     const to = inmost(carry);
     if (isText(to[0])) even(to[0], 0, 0, blockOf(to[0], host));
     return to;
@@ -405,13 +405,13 @@ function makeEditor() {
     });
     if (did) { moved(); tell(host, how); }
   }
-  const tidyAround = (host, [x, k]) => x.isConnected ? [x, Math.min(k, sized(x))] : [host, 0];
+  const tidyAround = (host, [x, k]) => n.here(x) ? [x, Math.min(k, sized(x))] : [host, 0];
 
   // ── bringing in what was copied or dragged ──
 
   const NEVER = 'script, style, meta, link, title, base, template, noscript, object, embed, iframe, frame';
   function cleaned(html) {
-    const d = new DOMParser().parseFromString(html.replace(/^.*<!--\s*StartFragment\s*-->/s, '').replace(/<!--\s*EndFragment\s*-->.*$/s, ''), 'text/html'), p = n.piece();
+    const d = unasked(() => new DOMParser().parseFromString(html.replace(/^.*<!--\s*StartFragment\s*-->/s, '').replace(/<!--\s*EndFragment\s*-->.*$/s, ''), 'text/html')), p = n.piece();
     for (const x of [...d.querySelectorAll(NEVER)]) x.remove();
     for (const x of d.querySelectorAll('*')) for (const { name, value } of [...x.attributes]) if (/^on/i.test(name) || (/^(href|src|action|formaction|xlink:href)$/i.test(name) && /^\s*javascript:/i.test(value)) || name === 'contenteditable') x.removeAttribute(name);
     const look = x => { for (const y of [...x.childNodes]) if (y.nodeType === 8) y.remove(); else look(y); };
@@ -467,13 +467,13 @@ function makeEditor() {
     let end = null;
     if (right && !bare(right) && groups.length && groups.at(-1).in) {
       const g = groups.pop(), last = g.in.at(-1);
-      if (g.el) { const at = right.childNodes.length ? [...right.childNodes] : []; put(up, g.el, next); for (const y of at) put(g.el, y); take(right); right = g.el; } else for (const y of g.in) put(right, y, right.firstChild === y ? null : rest[0].isConnected && right.contains(rest[0]) ? [...right.childNodes].find(z => z.contains(rest[0])) ?? null : null);
+      if (g.el) { const at = right.childNodes.length ? [...right.childNodes] : []; put(up, g.el, next); for (const y of at) put(g.el, y); take(right); right = g.el; } else for (const y of g.in) put(right, y, right.firstChild === y ? null : n.here(rest[0]) && right.contains(rest[0]) ? [...right.childNodes].find(z => z.contains(rest[0])) ?? null : null);
       if (last) end = lastIn(last);
     }
     const before = right ?? next;
     for (const g of groups) { let el = g.el; if (!el) { el = b === host ? block() : b.cloneNode(false); el.removeAttribute('id'); for (const y of g.in) el.appendChild(y); } put(up, el, before); end ??= null; g.at = el; }
     if (empty) take(b);
-    end ??= groups.length ? lastIn(groups.at(-1).at) : left && left.isConnected ? lastIn(left) : rest;
+    end ??= groups.length ? lastIn(groups.at(-1).at) : left && n.here(left) ? lastIn(left) : rest;
     if (right && bare(right) && !right.contains(end[0])) take(right);
     return end;
   }

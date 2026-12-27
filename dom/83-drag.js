@@ -43,14 +43,14 @@ function lift(g, mods, now) {
   o.shut = 'hidden';
   for (const x of o.list) { const d = x[OF]; n.dragAdd(d.type, d.kind === 'file' ? d.what.name : '', d.kind === 'file' ? d.what[OF] : n.encode(d.what)); }
   const [pic, dx, dy] = o.shown ?? [];
-  if (pic && !pic.isConnected && !(pic.localName === 'img' && pic.naturalWidth * pic.naturalHeight <= 1)) n.missing('`setDragImage` with something that is not on the page');
-  if (rect) n.dragBegin(o.may, null, g.x - rect[0], g.y - rect[1], g.x, g.y, ...rect); else { const r = (pic ?? shown).getBoundingClientRect(); n.dragBegin(o.may, pic ? pic.isConnected ? pic : null : shown, pic ? dx : g.x - r.left, pic ? dy : g.y - r.top, g.x, g.y); }
+  if (pic && !n.here(pic) && !(pic.localName === 'img' && pic.naturalWidth * pic.naturalHeight <= 1)) n.missing('`setDragImage` with something that is not on the page');
+  if (rect) n.dragBegin(o.may, null, g.x - rect[0], g.y - rect[1], g.x, g.y, ...rect); else { const r = (pic ?? shown).getBoundingClientRect(); n.dragBegin(o.may, pic ? n.here(pic) ? pic : null : shown, pic ? dx : g.x - r.left, pic ? dy : g.y - r.top, g.x, g.y); }
   const p = pressed, had = isHeld(1);
   unpress(); picking = null; lastClick = null;
   if (p) for (const z of upFrom(p.at)) n.setBit(z, 2, false);
   last.buttons = 0;
   const from = had ?? now;
-  if (from.isConnected) for (const t of ['pointercancel', 'pointerout']) mouse(from, t, { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false }, PointerEvent);
+  if (n.here(from)) for (const t of ['pointercancel', 'pointerout']) mouse(from, t, { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false }, PointerEvent);
   for (const z of upFrom(from)) mouse(z, 'pointerleave', { ...POINTER, clientX: g.x, clientY: g.y, button: 0, cancelable: false, bubbles: false }, PointerEvent);
   holders.get(1).wants = null; settleHold(1, { ...POINTER, clientX: g.x, clientY: g.y });
   return true;
@@ -85,9 +85,9 @@ const goesAlong = (to, mods) => !to.file && !!hauled && (hauled.sort === 'field'
 let landing = 'none', lands = null;
 // `kind`: `drag` and `end` for the window it comes from, `over`, `leave` and `drop` for the one the pointer is on. Answers with what a drop would do.
 function dragStep(kind, x, y, mods, first, eff) {
-  if (kind === 'drag') { if (hauled) { const o = hauled.all[OF]; o.drop = 'none'; if (hauled.at.isConnected) dragEvent(hauled.at, 'drag', x, y, first ? 0 : 1, mods, hauled.all); } return 'none'; }
-  if (kind === 'end') { const h = hauled; hauled = null; fetched = null; if (h) { h.all[OF].drop = eff; if (h.at.isConnected) dragEvent(h.at, 'dragend', x, y, 0, mods, h.all); } return 'none'; }
-  if (kind === 'leave') { const was = below; below = null; lands = null; landing = 'none'; n.dragMark(); if (was?.isConnected) { const all = dragData('hidden'); all[OF].drop = 'none'; all[OF].may = n.dragNow()[1]; dragEvent(was, 'dragleave', x, y, 0, mods, all); } if (!hauled) fetched = null; return 'none'; }
+  if (kind === 'drag') { if (hauled) { const o = hauled.all[OF]; o.drop = 'none'; if (n.here(hauled.at)) dragEvent(hauled.at, 'drag', x, y, first ? 0 : 1, mods, hauled.all); } return 'none'; }
+  if (kind === 'end') { const h = hauled; hauled = null; fetched = null; if (h) { h.all[OF].drop = eff; if (n.here(h.at)) dragEvent(h.at, 'dragend', x, y, 0, mods, h.all); } return 'none'; }
+  if (kind === 'leave') { const was = below; below = null; lands = null; landing = 'none'; n.dragMark(); if ((was && n.here(was))) { const all = dragData('hidden'); all[OF].drop = 'none'; all[OF].may = n.dragNow()[1]; dragEvent(was, 'dragleave', x, y, 0, mods, all); } if (!hauled) fetched = null; return 'none'; }
   if (kind === 'over') {
     const to = n.at(x, y) ?? document.documentElement, was = below, fresh = to !== was, may = n.dragNow()[1];
     if (!to) return 'none';
@@ -99,16 +99,16 @@ function dragStep(kind, x, y, mods, first, eff) {
       if (!lands) return landing = 'none';
       return landing = goesAlong(lands, mods) && mayDo(may, 'move') ? 'move' : mayDo(may, 'copy') ? 'copy' : usual(may);
     };
-    if (fresh) { below = to; say('dragenter'); if (was?.isConnected) { const all = dragData('hidden'); all[OF].drop = 'none'; dragEvent(was, 'dragleave', x, y, 1, mods, all, to); } }
+    if (fresh) { below = to; say('dragenter'); if ((was && n.here(was))) { const all = dragData('hidden'); all[OF].drop = 'none'; dragEvent(was, 'dragleave', x, y, 1, mods, all, to); } }
     if (!fresh || first) say('dragover');
-    const p = landing !== 'none' && lands?.host?.isConnected && lands.x.isConnected ? n.markRect(lands.host, lands.x, lands.k, lands.upper) : null;
+    const p = landing !== 'none' && lands?.host && n.here(lands.host) && n.here(lands.x) ? n.markRect(lands.host, lands.x, lands.k, lands.upper) : null;
     if (p) n.dragMark(...p); else if (lands?.field) n.dragMark(lands.field, lands.k); else n.dragMark();
     return landing;
   }
   // It is let go here.
   const at = below, to = lands, does = landing;
   below = null; lands = null; landing = 'none'; n.dragMark();
-  if (!at?.isConnected || does === 'none') return 'none';
+  if (!(at && n.here(at)) || does === 'none') return 'none';
   const all = dragData('read');
   all[OF].drop = does;
   const goes = dragEvent(at, 'drop', x, y, 1, mods, all);
@@ -117,14 +117,14 @@ function dragStep(kind, x, y, mods, first, eff) {
   return does;
 }
 function settleDrop(to, given, moves) {
-  if (to.file) { const l = given.files; if (!to.file.isConnected) return; to.file.files = to.file.multiple ? l : fixed([...l].slice(0, 1), FileList); fire(to.file, 'input', { bubbles: true, composed: true }); fire(to.file, 'change', { bubbles: true }); return; }
+  if (to.file) { const l = given.files; if (!n.here(to.file)) return; to.file.files = to.file.multiple ? l : fixed([...l].slice(0, 1), FileList); fire(to.file, 'input', { bubbles: true, composed: true }); fire(to.file, 'change', { bubbles: true }); return; }
   const all = dragData('read');
   all[OF].drop = 'none';
   if (to.field) {
     const s = (all.getData('text/plain') || all.getData('url')).replace(/\r\n?/g, '\n');
     let k = to.k;
     if (moves) { if (hauled.sort === 'field') { const { at, from, to: end } = hauled; if (at === to.field && k >= from && k <= end) return; type_in(at, '', 'deleteByDrag', false, [from, end]); if (at === to.field && k > end) k -= end - from; } else edits().takeOut(hauled.host, true, 'letter', 'deleteByDrag'); }
-    if (!to.field.isConnected) return;
+    if (!n.here(to.field)) return;
     focusOn(to.field, false); picked(to.field, k, k);
     const was = to.field.value.length;
     type_in(to.field, s, 'insertFromDrop');
@@ -132,14 +132,14 @@ function settleDrop(to, given, moves) {
     return;
   }
   const r = document.createRange();
-  if (!to.x.isConnected) return;
+  if (!n.here(to.x)) return;
   r.setStart(to.x, Math.min(to.k, to.x.nodeType === 1 ? to.x.childNodes.length : to.x.length));
   if (moves) {
     // Let go on itself: nothing happens.
     if (hauled.host) { const s = selection[NOW](); if (s && s.isPointInRange(r.startContainer, r.startOffset)) { selection.collapse(r.startContainer, r.startOffset); return; } }
     if (hauled.sort === 'field') type_in(hauled.at, '', 'deleteByDrag', false, [hauled.from, hauled.to]); else edits().takeOut(hauled.host, true, 'letter', 'deleteByDrag');
   }
-  if (!to.host.isConnected || !to.host.contains(r.startContainer)) return;
+  if (!n.here(to.host) || !to.host.contains(r.startContainer)) return;
   selection.setBaseAndExtent(r.startContainer, r.startOffset, r.startContainer, r.startOffset);
   focusOn(to.host, false);
   if (!all.types.includes('text/plain') && !all.types.includes('text/html')) all[OF].list.push(new DataTransferItem(WAIT, 'string', 'text/plain', all.getData('url')));

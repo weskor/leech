@@ -10,6 +10,7 @@ Fleam is under the Apache License 2.0 (see [LICENSE](LICENSE)). This lists what 
 | Names of languages, regions, currencies and time zones, and how times are said | `dom/77-names.js`, `dom/76-intl.js`, `js/zone_data.blood` | ICU 78.3, with the data of CLDR | Unicode License V3 |
 | Time zones | `js/zone_data.blood` | tzdata 2026f of IANA | public domain |
 | Where English words may be parted | `hyphen_data.blood` | `hyph-en-us.tex` of hyph-utf8 | below |
+| Encodings with one byte a letter, and the names of all | `charset_data.blood` | the tables of web-platform-tests, which follow the Encoding Standard of WHATWG | BSD 3-Clause, below |
 | The dictionary of Brotli | `brotli_data.blood` | RFC 7932, as in Brotli | MIT |
 | Tables of AV1 | `avif/data.blood` | the text of the AV1 specification of the Alliance for Open Media | its Patent License 1.0 goes with that specification |
 | The standard library of Blood and its packages `image`, `svg` and `color` | built in by the compiler | Blood 0.0.23 | MIT; Blood has a list of its own in the `THIRD-PARTY-NOTICES.md` of its toolchain |
@@ -27,6 +28,28 @@ only run beside Fleam to compare answers.
     Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
     Copying and distribution of this file, with or without modification, are permitted in any medium without royalty
     provided the copyright notice and this notice are preserved.
+
+## Tables of web-platform-tests
+
+    Copyright © web-platform-tests contributors
+
+    Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+    following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+    disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the
+    following disclaimer in the documentation and/or other materials provided with the distribution.
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote
+    products derived from this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+    INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+    WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Unicode License V3
 

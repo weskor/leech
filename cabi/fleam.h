@@ -49,7 +49,7 @@ bool fleam_add_font(uint64_t handle, const uint8_t *data, size_t len);
    this, hand one over then, and ask for its answers again. */
 bool fleam_needs_emoji(uint64_t handle);
 
-/* Takes a page, in UTF-8, UTF-16 with its mark or windows-1252 (Latin-1), and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
+/* Takes a page, in UTF-8, UTF-16 with its mark or an encoding with one byte a letter that it names itself, and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
    and its files. */
 bool fleam_load(uint64_t handle, const uint8_t *html, size_t len, double width, double height);
 bool fleam_resize(uint64_t handle, double width, double height);
@@ -131,6 +131,12 @@ bool fleam_live_starts(uint64_t handle, double date);
    the pages that follow. */
 bool fleam_live_zone(uint64_t handle, const uint8_t *name, size_t len);
 
+/* What the page may do with windows of its own (`window.open`, links with a `target`), none without this: `most` says how many may be open
+   at a time, `alone` that those which cannot reach back to the page (`noopener`, as nearly all links with `target=_blank`) are to be
+   opened here as well, and `unasked` that nobody has to have pressed something first. What is not opened here comes as `go` with `open`.
+   Windows share the scripts and the clock of the page: fleam_live_run and FLEAM_ASKS are for all of them at once. */
+bool fleam_live_popups(uint64_t handle, uint32_t most, bool alone, bool unasked);
+
 /* What FLEAM_KEPT gave at the last visit to the same site. Before fleam_live_load. */
 bool fleam_live_keep(uint64_t handle, const uint8_t *kept, size_t len);
 
@@ -143,10 +149,11 @@ bool fleam_live_resize(uint64_t handle, double width, double height);
 double fleam_live_run(uint64_t handle, double now);
 
 enum {
-    /* [{"id":1,"kind":"file","url":"https://...","method":"GET","headers":"","from":"https://...","body":""}]: what the page wants fetched since
+    /* [{"id":1,"kind":"file","url":"https://...","method":"GET","headers":"","from":"https://...","window":0,"body":""}]: what the page wants fetched since
        the last time, `headers` as lines of `name: value` and `body` in base64. `from` is the origin of the window that asks: fleam does not
-       look whether another site allows it to read the answer (CORS), that is up to the host. Kinds are `file` (a sheet, font or picture),
-       `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a fleam_live_answer. A page with a script
+       look whether another site allows it to read the answer (CORS), that is up to the host. `window` is the window it came from, as in
+       FLEAM_WINDOWS. Kinds are `file` (a sheet, font or picture),
+       `script`, `module`, `frame` (the page in an `<iframe>`), `page` (that of a window the page opened) and `fetch`; each wants a fleam_live_answer. A page with a script
        that waits for an answer is loaded anew once it is there, and asks for its files a second time: keep them. `paste` wants an answer too:
        a script wants to read the clipboard: hand over what is on it with fleam_live_hand, then answer with status 200 and
        nothing else, or with status 403 when it may not.
@@ -154,7 +161,9 @@ enum {
        has none answers with status 0. For such a line come `send`, with `method` `text` or `bytes` and what to send in `body`, and `shut`, with a
        code in `method`, or none, and the reason in `body`: both with the `id` of the line, and without an answer of their own.
        `go` does not: the page wants to go to that address, with `method` saying how: `get`, `replace`, `reload`, `back`, `open`,
-       `download` or `post`. With `copy` the page puts text on the clipboard, which stands in `url`, and as HTML,
+       `forward`, `download` or `post`; `back` and `forward` have in `body` by how many pages. With `asks: leave` in `headers` somebody should be asked
+       first whether to leave the page. With `window` a window was opened, its number in `window` and its name in `body`, and with `close` one was
+       closed, or the page itself wants to be (0). With `copy` the page puts text on the clipboard, which stands in `url`, and as HTML,
        when it has that too, in `body`. Nothing when there is none. */
     FLEAM_ASKS = 5,
     /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
@@ -171,7 +180,9 @@ enum {
     FLEAM_HINTS = 10,
     /* What the site keeps for the next visit, `localStorage` and `indexedDB`, as one text to put away and to hand back with
        fleam_live_keep. Nothing when it keeps nothing. */
-    FLEAM_KEPT = 11
+    FLEAM_KEPT = 11,
+    /* [{"id":0,"opener":0,"name":"","url":"https://...","title":"","w":1200,"h":900}]: the page itself, which is 0, and the windows it opened. */
+    FLEAM_WINDOWS = 13
 };
 
 /* As fleam_ask, with FLEAM_REPORT, FLEAM_BOXES and those above. */
@@ -213,6 +224,16 @@ bool fleam_live_paste(uint64_t handle);
    from the page itself goes by fleam_live_pointer, and fleam_live_draw shows it under the pointer. */
 enum { FLEAM_NOTHING = 0, FLEAM_COPY = 1, FLEAM_CARRY = 2, FLEAM_LINK = 3 };
 uint32_t fleam_live_drag(uint64_t handle, uint32_t kind, double x, double y, uint32_t mods);
+
+/* Which window all other calls are about from now on: what is drawn and asked about, and where the pointer and the keys go. False when it is not there.
+   Once that window closes it is the page itself again. */
+bool fleam_live_look(uint64_t handle, uint32_t window);
+/* Closes a window the page opened, as when somebody presses its cross. */
+bool fleam_live_shut(uint64_t handle, uint32_t window);
+/* Whether the page can go without somebody being asked first (`beforeunload`). */
+bool fleam_live_may_leave(uint64_t handle);
+/* The page is about to go, and hears so. After this ask for FLEAM_KEPT, send what FLEAM_ASKS still has, and close the handle. */
+bool fleam_live_leave(uint64_t handle);
 
 /* Runs a script as if it stood on the page. What it comes to is in FLEAM_RESULT; when it goes wrong that is empty and FLEAM_SAID
    has the error. */

@@ -9,16 +9,26 @@ function together(list) {
   for (const x of list) p.appendChild(nodeOf(x));
   return p;
 }
-const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : n.homeOf(x); };
+// A script made a document. Whether there are any is asked where that costs something.
+function strayMade() { if (S.stray) return; S.stray = true; if (S.kinds) n.heedAfar(); }
+// What a document has under a name (`titled_by` in Blood): the window of the one frame, or all there are.
+const titled = (d, name, one) => one ? one.contentWindow : n.list(() => n.tagged(d, '*').filter(x => n.isTitled(x, name)), HTMLCollection.prototype, true);
+// What is in a `<template>` belongs to a document of its own, where nothing runs.
+// A copy for the document `to`. Elements of the page's own in it wake up only once they know where they are, and only on the page.
+function copyFor(x, deep, to) { const c = n.twin(x, deep); if (S.stray && x.nodeType !== 9) n.makeIn(c, to === document ? null : to); if (shaded) seeShades(c); if (customs.size > 0 && to === document) upgradeAll(c); return c; }
+let forTemplates = null;
+const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : r.nodeType === 11 && n.isInert(r) && n.homeOf(x) === document ? forTemplates ??= document.implementation.createHTMLDocument() : (S.stray && n.madeIn(r)) || n.homeOf(x); };
+// Something new belongs to the document that was asked for it.
+const ownedBy = (d, x) => { if (d !== document) n.makeIn(x, d); return x; };
 
 class Node extends EventTarget {
   constructor() { refuse('Illegal constructor'); }
   get childNodes() { const all = this[LISTS] || (this[LISTS] = make(null)); return all.childNodes || (all.childNodes = n.list(() => n.kids(this), NodeList.prototype)); }
   get ownerDocument() { return this.nodeType === 9 ? null : documentOf(this); }
-  get baseURI() { return document.baseURI; }
+  get baseURI() { return (this.ownerDocument ?? document).baseURI; }
   getRootNode(o) { return n.root(this, !!(o && o.composed)); }
   isSameNode(x) { return this === x; }
-  cloneNode(deep) { if (n.isShadow(this)) bad('a shadow cannot be copied', 'NotSupportedError'); const c = n.twin(this, !!deep); if (shaded) seeShades(c); if (customs.size > 0) upgradeAll(c); return c; }
+  cloneNode(deep) { if (n.isShadow(this)) bad('a shadow cannot be copied', 'NotSupportedError'); return copyFor(this, !!deep, customs.size === 0 && !S.stray ? document : S.stray && this.nodeType !== 9 ? documentOf(this) : n.isInert(this) ? null : document); }
   lookupNamespaceURI(before) {
     before = before === undefined || before === '' ? null : before === null ? null : String(before);
     let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
@@ -68,18 +78,18 @@ class DocumentFragment extends Node { constructor() { return n.piece(); } }
 // ── lists ──
 
 class NodeList { item(k) { return this[k >>> 0] ?? null; } }
-class HTMLCollection { item(k) { return this[k >>> 0] ?? null; } namedItem(name) { name = String(name); if (name) for (const x of this) if (x.id === name || x.getAttribute('name') === name) return x; return null; } }
+class HTMLCollection { item(k) { return this[k >>> 0] ?? null; } namedItem(name) { name = String(name); if (name) for (const x of this) if (x.id === name || (x.namespaceURI === SPACES[0] && x.getAttribute('name') === name)) return x; return null; } }
 class HTMLOptionsCollection extends HTMLCollection { get length() { return n.lengthOf(this); } set length(v) { n.lengthOf(this); this.length = v; } }
-class HTMLFormControlsCollection extends HTMLCollection { namedItem(name) { const l = [...this].filter(x => x.id === name || x.getAttribute('name') === name); return l.length < 2 ? l[0] ?? null : Object.assign(n.list(l, RadioNodeList.prototype)); } }
+class HTMLFormControlsCollection extends HTMLCollection { namedItem(name) { const l = [...this].filter(x => x.id === name || x.getAttribute('name') === name); return l.length < 2 ? l[0] ?? null : n.list(() => [...this].filter(x => x.id === name || x.getAttribute('name') === name), RadioNodeList.prototype); } }
 class RadioNodeList extends NodeList { get value() { const x = [...this].find(x => x.type === 'radio' && x.checked); return x ? x.value : ''; } set value(v) { for (const x of this) if (x.type === 'radio' && x.value === String(v)) { x.checked = true; break; } } }
 class NamedNodeMap {
   item(k) { return this[k >>> 0] ?? null; }
   getNamedItem(name) { return this[OF].getAttributeNode(name); }
-  getNamedItemNS(_, name) { return this[OF].getAttributeNode(name); }
+  getNamedItemNS(space, name) { return this[OF].getAttributeNodeNS(space, name); }
   setNamedItem(a) { return this[OF].setAttributeNode(a); }
   setNamedItemNS(a) { return this.setNamedItem(a); }
-  removeNamedItemNS(_, name) { const a = this[OF].getAttributeNodeNS(_, name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
-  removeNamedItem(name) { const a = this[OF].getAttributeNode(name); if (!a) bad('no such attribute', 'NotFoundError'); this[OF].removeAttribute(name); return a; }
+  removeNamedItemNS(space, name) { const a = this[OF].getAttributeNodeNS(space, name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
+  removeNamedItem(name) { const a = this[OF].getAttributeNode(name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
 }
 const AP = Array.prototype;
 for (const C of [NodeList, HTMLCollection, NamedNodeMap]) define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
@@ -90,29 +100,45 @@ const long = C => { n.lend(LONG, C.prototype); return C; };
 for (const C of [NodeList, HTMLCollection, NamedNodeMap]) long(C);
 const fixed = (list, C = NodeList) => n.list(list, C.prototype, C !== NodeList);
 
-// One and the same as long as it stays on its element.
-function attrOf(at, name) {
-  const all = at[LISTS] || (at[LISTS] = make(null)), had = (all.attrs ??= new Map()).get(name);
+// One and the same as long as it stays on its element. `key` is the name it is kept by, which has its namespace in it when that is not plain (`key_parts` in Blood).
+function attrOf(at, key) {
+  const all = at[LISTS] || (at[LISTS] = make(null)), had = (all.attrs ??= new Map()).get(key);
   if (had && had[OF].at === at) return had;
-  const a = new Attr(WAIT, at, name, at.getAttribute(name)); all.attrs.set(name, a); return a;
+  const [name, space, local] = n.attrParts(at, key), a = new Attr(WAIT, name, space || null, local);
+  a[OF].at = at; a[OF].key = key; attrNow(a); all.attrs.set(key, a); return a;
 }
+// What an attribute says now. One that was taken off keeps what it said last.
+function attrNow(a) { const o = a[OF]; if (o.at) { const v = n.attrAt(o.at, o.key); if (v === null) o.at = null; else o.value = v; } return o; }
 class Attr extends Node {
-  constructor(key, at, name, value) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at, value, name }; return a; }
-  get value() { return this[OF].at ? this[OF].at.getAttribute(this.name) ?? this[OF].value : this[OF].value; }
-  set value(v) { this[OF].value = String(v); if (this[OF].at) this[OF].at.setAttribute(this.name, v); }
-  get ownerElement() { return this[OF].at; }
-  get localName() { return this.name.slice(this.name.indexOf(':') + 1); }
-  get prefix() { return this.name.includes(':') ? this.name.slice(0, this.name.indexOf(':')) : null; }
-  get namespaceURI() { return this.name.startsWith('xlink:') ? 'http://www.w3.org/1999/xlink' : this.name.startsWith('xml:') ? 'http://www.w3.org/XML/1998/namespace' : null; }
+  constructor(key, name, space, local) { if (key !== WAIT) refuse('Illegal constructor'); const a = make(Attr.prototype); a[OF] = { at: null, key: '', value: '', name, namespaceURI: space, localName: local }; return a; }
+  get value() { return attrNow(this).value; }
+  set value(v) { const o = attrNow(this); o.value = String(v); if (o.at) n.attrPut(o.at, o.key, o.value); }
+  get ownerElement() { return attrNow(this).at; }
+  get prefix() { const { name, localName } = this[OF]; return name.length > localName.length ? name.slice(0, -localName.length - 1) : null; }
   get specified() { return true; }
   get nodeType() { return 2; }
   get nodeName() { return this.name; }
   get nodeValue() { return this.value; }
-  set nodeValue(v) { this.value = v; }
+  set nodeValue(v) { this.value = v ?? ''; }
   get textContent() { return this.value; }
-  set textContent(v) { this.value = v; }
+  set textContent(v) { this.value = v ?? ''; }
+  get ownerDocument() { return this[OF].at?.ownerDocument ?? document; }
+  get isConnected() { return false; }
+  get parentNode() { return null; }
+  get parentElement() { return null; }
+  get childNodes() { return fixed([]); }
+  get firstChild() { return null; }
+  get lastChild() { return null; }
+  get previousSibling() { return null; }
+  get nextSibling() { return null; }
+  hasChildNodes() { return false; }
+  getRootNode() { return this; }
+  cloneNode() { const { name, namespaceURI, localName } = this[OF], a = new Attr(WAIT, name, namespaceURI, localName); a[OF].value = this.value; return a; }
+  isSameNode(x) { return x === this; }
+  isEqualNode(x) { return x instanceof Attr && x.localName === this.localName && x.namespaceURI === this.namespaceURI && x.value === this.value; }
+  contains(x) { return x === this; }
 }
-n.slots(Attr.prototype, 'name');
+n.slots(Attr.prototype, 'name namespaceURI localName');
 
 // Words in an attribute, as `classList`. One that cannot be one stops all of them.
 const goodWords = list => { for (let i = 0; i < list.length; i++) { const w = list[i] = String(list[i]); if (w === '') bad('an empty word', 'SyntaxError'); if (/[ \t\n\f\r]/.test(w)) bad(`\`${w}\` has a space in it`, 'InvalidCharacterError'); } return list; };
@@ -127,14 +153,14 @@ class DOMTokenList {
   remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
   toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
   replace(a, b) { a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
-  supports(w) { return this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
+  supports(w) { return this[IN] === 'blocking' ? String(w).toLowerCase() === 'render' : this[IN] === 'rel' ? ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate'].includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
   toString() { return this.value; }
   forEach(f, self) { n.words(this[OF], this[IN]).forEach((w, i) => f.call(self, w, i, this)); }
   entries() { return n.words(this[OF], this[IN]).entries(); }
   keys() { return n.words(this[OF], this[IN]).keys(); }
   values() { return n.words(this[OF], this[IN]).values(); }
-  [Symbol.iterator]() { return this.values(); }
 }
+define(DOMTokenList.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
 listed(DOMTokenList);
 const wordsOf = (at, name) => { const all = at[LISTS] || (at[LISTS] = make(null)); return all['=' + name] || (all['=' + name] = new DOMTokenList(WAIT, at, name)); };
 
@@ -146,8 +172,8 @@ class Parents {
   append(...list) { this.appendChild(together(list)); }
   prepend(...list) { const x = together(list); this.insertBefore(x, this.firstChild); }
   replaceChildren(...list) { n.fill(this, list.length ? together(list) : null); }
-  querySelectorAll(s) { return fixed(n.find(this, String(s))); }
-  moveBefore(x, before) { this.insertBefore(x, before); }
+  querySelectorAll(s) { if (!arguments.length) refuse('`querySelectorAll` takes a selector'); return fixed(n.find(this, String(s))); }
+  moveBefore(x, before) { staysOpen = true; try { this.insertBefore(x, before); } finally { staysOpen = false; } }
 }
 class Finders {
   getElementsByTagName(tag) { tag = String(tag); return asKept(this, 'tag ' + tag, () => n.tagged(this, tag)); }
@@ -176,25 +202,37 @@ class Element extends Node {
   // Goes along with the element: React empties one with `while (list.length) at.removeAttributeNode(list[0])`.
   get attributes() {
     const all = this[LISTS] || (this[LISTS] = make(null));
-    if (!all.attributes) { all.attributes = n.list(() => this.getAttributeNames().map(k => attrOf(this, k)), NamedNodeMap.prototype, true); all.attributes[OF] = this; }
+    if (!all.attributes) { all.attributes = n.list(() => n.attrKeys(this).map(k => attrOf(this, k)), NamedNodeMap.prototype, true); all.attributes[OF] = this; }
     return all.attributes;
   }
-  getAttributeNode(name) { return this.hasAttribute(name) ? attrOf(this, n.spaceOf(this) ? String(name) : String(name).toLowerCase()) : null; }
-  setAttributeNode(a) { if (a[OF].at && a[OF].at !== this) bad('the attribute is on another element', 'InUseAttributeError'); const old = this.getAttributeNode(a.name); if (old && old !== a) { old[OF].value = old.value; old[OF].at = null; } this.setAttribute(a.name, a.value); a[OF].at = this; ((this[LISTS] || (this[LISTS] = make(null))).attrs ??= new Map()).set(a.name, a); return old; }
-  removeAttributeNode(a) { a[OF].value = a.value; this.removeAttribute(a.name); a[OF].at = null; return a; }
-  getAttributeNodeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttributeNode(k); }
+  getAttributeNode(name) { const k = n.attrKey(this, String(name)); return k === null ? null : attrOf(this, k); }
+  setAttributeNode(a) {
+    if (!(a instanceof Attr)) refuse('that is no attribute');
+    const on = a.ownerElement, space = a.namespaceURI ?? '';
+    if (on && on !== this) bad('the attribute is on another element', 'InUseAttributeError');
+    const k = n.attrIn(this, space, a.localName), old = k === null ? null : attrOf(this, k);
+    if (old === a) return a;
+    if (old) attrNow(old).at = null;
+    const o = a[OF]; o.key = n.attrSet(this, space, a.name, o.value); o.at = this;
+    ((this[LISTS] || (this[LISTS] = make(null))).attrs ??= new Map()).set(o.key, a);
+    return old;
+  }
+  removeAttributeNode(a) { if (!(a instanceof Attr)) refuse('that is no attribute'); if (a.ownerElement !== this) bad('the attribute is not on this element', 'NotFoundError'); const o = a[OF]; o.at = null; n.attrCut(this, o.key); return a; }
+  getAttributeNodeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); return k === null ? null : attrOf(this, k); }
   setAttributeNodeNS(a) { return this.setAttributeNode(a); }
-  getAttributeNS(_, name) { const k = n.attrBehind(this, String(name)); return k === null ? null : this.getAttribute(k); }
-  hasAttributeNS(_, name) { return n.attrBehind(this, String(name)) !== null; }
-  setAttributeNS(_, name, v) { this.setAttribute(name, v); }
-  removeAttributeNS(_, name) { const k = n.attrBehind(this, String(name)); if (k !== null) this.removeAttribute(k); }
-  set innerHTML(s) { n.fill(innerOf(this), n.read(this, s === null ? '' : String(s), false, false)); }
-  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(n.read(up.nodeType === 1 ? up : document.body, String(s), false, false), this); }
+  getAttributeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); return k === null ? null : n.attrAt(this, k); }
+  hasAttributeNS(space, name) { return n.attrIn(this, String(space ?? ''), String(name)) !== null; }
+  setAttributeNS(space, name, v) { if (arguments.length < 3) refuse('`setAttributeNS` takes a namespace, a name and a value'); space = nameIn(space, name = String(name), true); n.attrSet(this, space ?? '', name, String(v)); }
+  removeAttributeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); if (k !== null) n.attrCut(this, k); }
+  set innerHTML(s) { const to = innerOf(this); n.fill(to, n.read(this, s === null ? '' : String(s), false, false)); if (to === this) wokenIn(this); }
+  // In a document of XML it is written as XML.
+  get outerHTML() { return S.stray && isXml(this.ownerDocument) ? writeXml(this) : n.markup(this); }
+  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(n.read(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); }
   setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
   getHTML(o) { return htmlOf(this, o); }
   insertAdjacentElement(where, x) { return beside(this, where, x) ? x : null; }
   insertAdjacentText(where, s) { beside(this, where, n.text(String(s))); }
-  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, n.read(around.nodeType === 1 ? around : document.body, String(s), false, false)); }
+  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, n.read(around.nodeType === 1 && around.localName !== 'html' ? around : n.element('body', 0), String(s), false, false)); wokenIn(around); }
   attachShadow(o) {
     if (!o || !['open', 'closed'].includes(String(o.mode))) refuse('`attachShadow` takes a mode, `open` or `closed`');
     if (o.slotAssignment !== undefined && !['named', 'manual'].includes(String(o.slotAssignment))) refuse('`slotAssignment` is `named` or `manual`');
@@ -223,7 +261,7 @@ class Element extends Node {
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
   scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
   checkVisibility(o) {
-    if (!this.isConnected || !n.rect(this) || n.isSkipped(this, !!o?.contentVisibilityAuto)) return false;
+    if (!n.here(this) || !n.rect(this) || n.isSkipped(this, !!o?.contentVisibilityAuto)) return false;
     if ((o?.visibilityProperty || o?.checkVisibilityCSS) && n.measure(this, 6) !== 1) return false;
     if (o?.opacityProperty || o?.checkOpacity) for (const x of upFrom(this)) if (x.nodeType === 1 && G.getComputedStyle(x).opacity === '0') return false;
     return true;
@@ -268,9 +306,9 @@ function intoView(at, o) {
   n.bringIn(at);
   const say = typeof o === 'object' && o ? o : {}, near = say.container === 'nearest', block = o === false ? 'end' : say.block ?? 'start', inline = say.inline ?? 'nearest';
   if (o !== NEEDED && (!INTO.includes(block) || !INTO.includes(inline))) refuse('no such place to scroll to');
-  const s = getComputedStyle(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollMargin' + k]) || 0);
+  const s = getComputedStyle(at), z = n.zoomOf(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => z * parseFloat(s['scrollMargin' + k]) || 0);
   const go = (box, pads, move) => { const r = at.getBoundingClientRect(), [pt, pr, pb, pl] = pads, x = tillSeen(r.left - ml, r.right + mr, box[0] + pl, box[2] - pr, inline), y = tillSeen(r.top - mt, r.bottom + mb, box[1] + pt, box[3] - pb, block); if (x || y) move(x, y); };
-  const padsOf = x => { const s = getComputedStyle(x); return ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(s['scrollPadding' + k]) || 0); };
+  const padsOf = x => { const s = getComputedStyle(x), z = n.zoomOf(x); return ['Top', 'Right', 'Bottom', 'Left'].map(k => z * parseFloat(s['scrollPadding' + k]) || 0); };
   for (const up of upFrom(at.parentNode)) {
     if (up.nodeType !== 1 || isScroller(up) || up === document.body) continue;
     const how = getComputedStyle(up);
@@ -300,10 +338,10 @@ class ShadowRoot extends DocumentFragment {
   get clonable() { return n.shade(this, 2); }
   get serializable() { return n.shade(this, 4); }
   get slotAssignment() { return n.isByHand(this) ? 'manual' : 'named'; }
-  set innerHTML(s) { n.fill(this, n.read(this, s === null ? '' : String(s), false, false)); }
+  set innerHTML(s) { n.fill(this, n.read(this, s === null ? '' : String(s), false, false)); wokenIn(this); }
   setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
   getHTML(o) { return htmlOf(this, o); }
-  get activeElement() { const x = focused?.isConnected && seenAs(focused, this); return x && n.root(x, false) === this ? x : null; }
+  get activeElement() { const x = (focused && n.here(focused)) && seenAs(focused, this); return x && n.root(x, false) === this ? x : null; }
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
   get styleSheets() { return sheetsIn(this); }

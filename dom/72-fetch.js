@@ -40,7 +40,7 @@ function fetch(from) { const w = callsOf(this); return w ? w.fetch(...arguments)
 let fetches = null;
 const inFetch = () => fetches ??= makeFetch();
 lazily(inFetch, 'Headers Request Response');
-// later: n G refuse listed tagged also define OF IN WAIT LISTS ask waiting atHand bodyOf mimeOf asLatin bytesOf usv address document isStream inStreams streamOf blobOf utfOf later AbortSignal joinSignals onAbort drop FormData URLSearchParams File URL
+// later: n isUnaltered G refuse listed tagged also define OF IN WAIT LISTS ask waiting atHand bodyOf mimeOf asLatin bytesOf usv plainAddress address document isStream inStreams streamOf blobOf utfOf later AbortSignal joinSignals onAbort drop FormData URLSearchParams File URL
 function makeFetch() {
   const TOKEN = /^[\w!#$%&'*+.^`|~-]+$/;
   const narrow = (v, what) => { v = `${v}`; if (/[^\0-\xff]/.test(v)) refuse(`${what} has a letter that takes more than a byte`); return v; };
@@ -154,7 +154,7 @@ function makeFetch() {
       if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') refuse('what goes with a request is an object');
       o ??= {};
       const old = from instanceof Request ? from : null, was = old?.[OF];
-      const url = old ? was.url : address(usv(from)) ?? refuse(`\`${from}\` is not an address`);
+      const url = old ? was.url : plainAddress(usv(from)) ?? refuse(`\`${from}\` is not an address`);
       if (!old && /^\w+:\/\/[^/?#]*@/.test(url)) refuse('an address with a name and password in it cannot be asked for');
       if (o.window !== undefined && o.window !== null) refuse('`window` can only be null');
       const q = { url, method: 'GET', headers: null, destination: '', referrer: was?.referrer ?? 'about:client', isHistoryNavigation: false, isReloadNavigation: false, from: was ? was.from : [] };
@@ -200,7 +200,7 @@ function makeFetch() {
     clone() { mine(this, Response); const two = split(this), r = Object.create(Response.prototype), q = this[OF]; r[OF] = { ...q, headers: guarded('', q.headers) }; r[OF].headers[OF].guard = q.headers[OF].guard; r[IN] = two; return r; }
     static json(v, o) { const s = JSON.stringify(v); if (s === undefined) refuse('this cannot be written as JSON'); const h = new Headers(o?.headers); if (!h.has('content-type')) h.set('content-type', 'application/json'); return new Response(s, { status: o?.status, statusText: o?.statusText, headers: h }); }
     static error() { return made(null, { type: 'error', status: 0 }); }
-    static redirect(to, status = 302) { const url = address(usv(to)) ?? refuse(`\`${to}\` is not an address`); if (![301, 302, 303, 307, 308].includes(+status)) throw new RangeError(`${status} is no status that leads on`); const r = new Response(null, { headers: { location: url } }); r[OF].status = +status; r[OF].headers[OF].guard = 'fixed'; return r; }
+    static redirect(to, status = 302) { const url = plainAddress(usv(to)) ?? refuse(`\`${to}\` is not an address`); if (![301, 302, 303, 307, 308].includes(+status)) throw new RangeError(`${status} is no status that leads on`); const r = new Response(null, { headers: { location: url } }); r[OF].status = +status; r[OF].headers[OF].guard = 'fixed'; return r; }
   }
   n.slots(Response.prototype, 'type url redirected status statusText headers');
   also([Request, Response], bodied);
@@ -221,6 +221,7 @@ function makeFetch() {
         if (status === 0) return fail();
         const moved = !!at && at !== url.split('#')[0] && at !== url;
         if (moved && q.redirect === 'error') return fail();
+        if (q.integrity && !isUnaltered(q.integrity, body ?? '')) return fail();
         if (moved && q.redirect === 'manual') return ok(made(null, { type: 'opaqueredirect', status: 0, url }));
         ok(made(EMPTY.includes(status) || q.method === 'HEAD' ? null : body, { status, headers: unheaded(headers), url: (at || url).split('#')[0], redirected: moved }));
       };

@@ -445,7 +445,7 @@ function makeMotion() {
     persist() { const s = this[S]; s.stays = true; if (s.gone) { s.gone = false; wake(s); put(s); } }
     commitStyles() {
       const s = fresh(this), e = s.effect && s.effect[S]; if (!e || !e.at) return;
-      if (e.code || !e.at.style) bad('it has no `style`', 'NoModificationAllowedError'); if (!e.at.isConnected) wrongState('the element is not on the page');
+      if (e.code || !e.at.style) bad('it has no `style`', 'NoModificationAllowedError'); if (!n.here(e.at)) wrongState('the element is not on the page');
       for (let x = e.at; x; x = x.parentElement) if (G.getComputedStyle(x).display === 'none') wrongState('the element is not shown');
       // As it is with those below it, and at its end also when it does not stay there.
       const own = computed({ ...timingOf(s), fill: 'both' }, nowOf(s), speed(s) < 0, edgeOf(s)); if (own.p === null) return;
@@ -705,7 +705,7 @@ function makeMotion() {
       const st = stateOf(s), lines = lineOf(s) || (s.css?.at && s.css.word && s.css.word !== 'auto'); if (st === 'idle' || (!lines && ((st === 'finished' && farOf(s).p === null) || (st !== 'finished' && farOf(s).phase === 'after' && farOf(s).p === null)))) continue;
       if (swapped(e.at)) { if (part ? at !== top || swapNode(p) !== e.at : at !== document && !(at === top && inside && code < 0)) continue; out.push(s); continue; }
       if (part) continue;
-      if (at.nodeType === 9 || at.nodeType === 11 ? !(e.at.isConnected && e.at.getRootNode() === at) : inside ? !at.contains(e.at) : e.at !== at || e.code !== Math.max(code, 0)) continue;
+      if (at.nodeType === 9 || at.nodeType === 11 ? !(n.here(e.at) && e.at.getRootNode() === at) : inside ? !at.contains(e.at) : e.at !== at || e.code !== Math.max(code, 0)) continue;
       if (inside && code >= 0 && e.code !== code) continue;
       out.push(s);
     }

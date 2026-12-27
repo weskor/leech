@@ -48,6 +48,8 @@ priv struct Painter {
     priv rows: Vec<u64> = [],
     /// The stacking contexts with something in them that is mixed with what is behind it.
     priv mixed: Option<Map<u32, bool>> = .None,
+    /// The boxes that something in them with a `backdrop-filter` sees no further than.
+    priv walled: Option<Map<u32, bool>> = .None,
     priv level: u8 = 0,
 }
 
@@ -136,16 +138,16 @@ priv fn paint_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     if f.away.len() > 0 && f.away.contains(id) { return }
     // Transforms do nothing on inline elements.
     if f.frames[id.to_u64()].what == .Inline { paint_group(mut p, d, mut f, id, own); return }
-    if p.words != .Picked && stands_deep(f, id) { paint_deep(mut p, d, mut f, id, own); return }
+    if stands_deep(f, id) { paint_deep(mut p, d, mut f, id, own); return }
     if f.look(id).one_sided() && moved(f.look(id)) && turned_away(f, id) { return }
     if is_pressed(f.look(id)) { return }
     let before: svg.Transform = p.tf
     let (goes, one): (bool, Rect) = (moved(f.look(id)), frame_rect(f, id))
     let by: [f64; 2] = [0.0, 0.0]
-    if stands_whole(f.look(id)) || goes && !only_moves(transform_of(f.look(id), one)) { by = [std.f64.round(one.x) - one.x, std.f64.round(one.y) - one.y] }
+    if stands_whole(f.look(id)) || goes && !only_moves(turn_of(f, id)) { by = [std.f64.round(one.x) - one.x, std.f64.round(one.y) - one.y] }
     // It goes to a whole pixel with all that is in it, and back again after that.
     if by != [0.0, 0.0] { push_down(mut f, id, by[0], by[1], id) }
-    if goes { p.tf = svg.tf_mul(p.tf, transform_of(f.look(id), frame_rect(f, id))) }
+    if goes { p.tf = svg.tf_mul(p.tf, turn_of(f, id)) }
     paint_group(mut p, d, mut f, id, own)
     if by != [0.0, 0.0] { push_down(mut f, id, -by[0], -by[1], id) }
     p.tf = before
@@ -266,12 +268,32 @@ priv fn holds_blend(mut p: Painter, d: Dom, f: Flow, id: u32) -> bool {
     match p.mixed { .Some(all) => all.contains(id), .None => false }
 }
 
+/// Whether a `backdrop-filter` in a box sees no further than that box, where the box is not drawn apart for that anyway.
+priv fn walls_backdrop(s: Style) -> bool { s.count_backdrop() > 0 || s.walls() || (s.swaps.len() > 0 && s.swaps[0].name != "none") }
+/// And whether there is one in it.
+@inline(never)
+priv fn is_walled(mut p: Painter, f: Flow, id: u32) -> bool {
+    if p.walled is .None {
+        let all: Map<u32, bool> = Map.new()
+        for i in 0..f.frames.len() {
+            if f.frames[i].what is .Text | .Break || f.look(i.to_u32()).count_backdrop() == 0 { continue }
+            let k: u32 = above(f, i.to_u32())
+            while k != NO_NODE && !walls_backdrop(f.look(k)) { k = above(f, k) }
+            if k != NO_NODE { all.insert(k, true) }
+        }
+        p.walled = .Some(move all)
+    }
+    match p.walled { .Some(all) => all.contains(id), .None => false }
+}
+
 @inline(never)
 priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
     let s: Style = settled_style(f, id)
     let one: Rect = frame_rect(f, id)
     if !p.tf.is_finite() || p.tf.invert() is .None { return .Nothing }
-    if s.count_backdrop() > 0 && s.text.visibility == "visible" && s.opacity > 0.0 {
+    // There is nothing behind the page itself.
+    let whole: bool = f.frames[id.to_u64()].node != NO_NODE && d.nodes[f.frames[id.to_u64()].node.to_u64()].tag == "html"
+    if s.count_backdrop() > 0 && s.text.visibility == "visible" && s.opacity > 0.0 && !whole {
         // What lies behind the box, filtered, and kept to its shape. It fades and is cut and masked along with the box.
         let r: Rect = snapped(one)
         let shape: svg.PathBuf = box_path(r, corners(s, one))
@@ -301,7 +323,7 @@ priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
             hand_back(mut p, move top, Area { x0: std.num.min(a.x0, on.x0), y0: std.num.min(a.y0, on.y0), x1: std.num.max(a.x1, on.x1), y1: std.num.max(a.y1, on.y1) })
         }
     }
-    let group: bool = holds_blend(mut p, d, f, id) || s.opacity < 1.0 || s.count_filters() > 0 || s.count_mask() > 0 || s.count_clip() > 0 || is_cut(s) || s.blend() != "normal"
+    let group: bool = holds_blend(mut p, d, f, id) || s.opacity < 1.0 || s.count_filters() > 0 || s.count_mask() > 0 || s.count_clip() > 0 || is_cut(s) || s.blend() != "normal" || (walls_backdrop(s) && is_walled(mut p, f, id))
     if !group { return .Plain }
     if s.blend() != "normal" && !is_blend(s.blend()) { report(mut f, d, id, "`mix-blend-mode: ${s.blend()}` is drawn as `normal`") }
     let below: Option<Ground> = .None
@@ -587,7 +609,7 @@ priv fn text_reach(f: Flow, id: u32) -> f64 {
 priv fn ink_whole(f: Flow, k: u32, t: svg.Transform, but: u32) -> Rect {
     if stands_deep(f, k) { return ink_deep(f, k, t) }
     let kid: view Style = f.look(k)
-    let inner: svg.Transform = if f.frames[k.to_u64()].what is .Block | .Atom && moved(kid) { svg.tf_mul(t, transform_of(kid, frame_rect(f, k))) } else { t }
+    let inner: svg.Transform = if f.frames[k.to_u64()].what is .Block | .Atom && moved(kid) { svg.tf_mul(t, turn_of(f, k)) } else { t }
     let b: Rect = ink_of(f, k, inner, false, false, but)
     for x in kid.filters() { if x.name == "blur" { b = grown(b, x.amount * 3.0 * inner.max_scale()) } else if x.name == "drop-shadow" { b = grown(b, (x.shadow.blur * 3.0 + std.f64.max(x.shadow.x.abs(), x.shadow.y.abs())) * inner.max_scale()) } }
     b
@@ -1255,7 +1277,7 @@ priv fn inner_shadow(mut p: Painter, x: Shadow, r: Rect, round: Corners) {
 // ── text ────────────────────────────────────────────────────────────────────────────────────
 
 /// Adds a glyph to `path` in canvas pixels. Upright text sits on whole pixels down and quarters across.
-priv fn add_glyph(p: Painter, f: Flow, c: Cell, x: f64, y: f64, whole: f64, slant: bool, extra: f64, mut path: svg.PathBuf) {
+priv fn add_glyph(p: Painter, f: Flow, c: Cell, x: f64, y: f64, whole: f64, slant: f64, extra: f64, mut path: svg.PathBuf) {
     let size: f64 = if c.small { small_size(whole) } else { whole }
     if c.kind != .Glyph || p.words == .Left { return }
     if p.words == .Blocks {
@@ -1274,22 +1296,22 @@ priv fn add_glyph(p: Painter, f: Flow, c: Cell, x: f64, y: f64, whole: f64, slan
     let at: svg.Pt = p.tf.apply(x, std.f64.round(y))
     let from: u64 = path.cmds.len()
     let k: f64 = size / one.own.upem
-    if upright && p.tf.a == p.tf.d && !slant { put_outline(one, c.glyph, std.f64.floor(at.x * 4.0 + 0.5) / 4.0, std.f64.round(at.y), k * p.tf.a, extra * p.tf.a, mut path); return }
+    if upright && p.tf.a == p.tf.d && slant == 0.0 { put_outline(one, c.glyph, std.f64.floor(at.x * 4.0 + 0.5) / 4.0, std.f64.round(at.y), k * p.tf.a, extra * p.tf.a, mut path); return }
     put_outline(one, c.glyph, 0.0, 0.0, k, extra, mut path)
-    let lean: svg.Transform = svg.Transform { a: 1.0, b: 0.0, c: if slant { -0.25 } else { 0.0 }, d: 1.0, e: 0.0, f: 0.0 }
+    let lean: svg.Transform = svg.Transform { a: 1.0, b: 0.0, c: slant, d: 1.0, e: 0.0, f: 0.0 }
     let t: svg.Transform = svg.tf_mul(svg.Transform { e: at.x, f: if upright { std.f64.round(at.y) } else { at.y }, ..p.tf }, lean)
     bend(mut path, from, t)
 }
 
 /// The stamp of a letter in colour, where `add_glyph` would put its outline; nothing for all others.
 @inline(never)
-priv fn stamp_glyph(mut p: Painter, f: Flow, c: Cell, x: f64, y: f64, whole: f64, slant: bool, ink: Color) -> Option<(u64, i64, i64)> {
+priv fn stamp_glyph(mut p: Painter, f: Flow, c: Cell, x: f64, y: f64, whole: f64, slant: f64, ink: Color) -> Option<(u64, i64, i64)> {
     let size: f64 = if c.small { small_size(whole) } else { whole }
     let at: svg.Pt = p.tf.apply(x + c.dx, std.f64.round(y - c.dy))
     let upright: bool = p.tf.b == 0.0 && p.tf.c == 0.0
-    let still: bool = upright && p.tf.a == p.tf.d && !slant
+    let still: bool = upright && p.tf.a == p.tf.d && slant == 0.0
     let there: svg.Transform = svg.Transform { e: if still { std.f64.floor(at.x * 4.0 + 0.5) / 4.0 } else { at.x }, f: if upright { std.f64.round(at.y) } else { at.y }, ..p.tf }
-    let lean: svg.Transform = svg.Transform { a: size, b: 0.0, c: if slant { -0.25 * size } else { 0.0 }, d: size, e: 0.0, f: 0.0 }
+    let lean: svg.Transform = svg.Transform { a: size, b: 0.0, c: slant * size, d: size, e: 0.0, f: 0.0 }
     stamp_for(mut p.art.stamps, f, c, svg.tf_mul(there, lean), ink, p.w, p.h)
 }
 
@@ -1317,7 +1339,14 @@ priv fn bend(mut path: svg.PathBuf, from: u64, t: svg.Transform) {
     }
 }
 
-priv fn leans(f: Flow, c: Cell, s: Style) -> bool { !s.text.no_lean && s.text.slant != "normal" && f.fonts.len() > 0 && !f.fonts[c.font.to_u64()].italic }
+priv fn leans(f: Flow, c: Cell, s: Style) -> f64 {
+    if s.text.no_lean || s.text.slant == "normal" || f.fonts.len() == 0 { return 0.0 }
+    let one: view Font = f.fonts[c.font.to_u64()]
+    let far: f64 = lean_of(s.text.slant)
+    // A font that leans that way itself is not made to lean more.
+    if one.italic || (if far < 0.0 { one.tilt[0] < 0.0 } else { one.tilt[1] > 0.0 }) { return 0.0 }
+    if far == 14.0 { -0.25 } else { -std.f64.tan(far * std.f64.PI / 180.0) }
+}
 
 /// The outline of all text in a frame, back in the page's own coordinates, for `background-clip: text`.
 priv fn text_path(p: Painter, f: Flow, id: u32) -> svg.PathBuf {
@@ -1858,10 +1887,10 @@ priv fn paint_dots(mut p: Painter, f: Flow, id: u32, line: LineBox) {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.look(c.frame)
     if s.text.visibility != "visible" { return }
-    if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, one.x + c.x, settled(f, id, id, line, c.y), s.text.size, false, ink_of_text(s)) is .Some(at) { write_stamp(mut p, at, ink_of_text(s).a, s.text.shadows); return } }
+    if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, one.x + c.x, settled(f, id, id, line, c.y), s.text.size, 0.0, ink_of_text(s)) is .Some(at) { write_stamp(mut p, at, ink_of_text(s).a, s.text.shadows); return } }
     let path: svg.PathBuf = svg.path_buf_new(64)
     let y: f64 = settled(f, id, id, line, c.y)
-    if !c.tied { add_glyph(p, f, c, one.x + c.x, y, s.text.size, false, extra_weight(f, c, s), mut path) }
+    if !c.tied { add_glyph(p, f, c, one.x + c.x, y, s.text.size, 0.0, extra_weight(f, c, s), mut path) }
     else { for x in one.rare[0].ending { if x.kind == .Glyph { let part: Cell = x; part.frame = id; add_glyph(p, f, part, one.x + c.x + x.x + x.dx, y - x.dy, s.text.size, leans(f, part, s), extra_weight(f, part, s), mut path) } } }
     write_text(mut p, path, ink_of_text(s), s.text.shadows, 1.0)
 }
@@ -1939,7 +1968,9 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, from: u32, cel
 /// The same with the lines that style `s` asks for, under the text of `id`.
 priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
     // What the size of the text gives, and the whole pixels that are drawn of it.
-    let asked: Option<f64> = px_of(s.decoration_width(), .Some(s.text.size))
+    // A font made larger or smaller to fit another one does not count for these.
+    let plain_size: f64 = s.text.size / s.text.grown
+    let asked: Option<f64> = px_of(s.decoration_width(), .Some(plain_size))
     let raw: f64 = std.f64.max(1.0, if asked is .Some(w) { std.f64.round(w) } else { s.text.size / 10.0 })
     let thick: f64 = std.f64.floor(raw)
     let color: Color = ink_color(s.decoration_color(), ink_of_text(s))
@@ -1947,11 +1978,12 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
     let y: f64 = if inline { l.base - raised(f, id, home, lifts_of(f, home, l.from)) } else { l.base }
     let (above, below, _) = font_reach(f, f.frames[id.to_u64()].style)
     let up: f64 = std.f64.round(above)
+    let dash: f64 = if s.text.under_font() && f.fonts.len() > 0 { let one: view Font = f.fonts[f.faces[f.frames[id.to_u64()].style.to_u64()].to_u64()]; std.f64.round(one.dash * s.text.size / one.upem) } else { 0.0 }
     for kind in split_top(s.decoration(), ' ') {
         if (kind == "line-through") != through { continue }
         // The one under the text is rounded by itself, the others go along with the letters.
         let base: f64 = if kind == "underline" { std.f64.round(oy + y) } else { settled(f, home, if inline { id } else { home }, l, y) }
-        let .Some(y) = line_top(s, kind, base, raw, up, below) else { continue }
+        let .Some(y) = line_top(s, kind, base, raw, up, below, dash) else { continue }
         if kind == "underline" && s.decoration_style() is "solid" | "double" { y = std.f64.round(y) }
         let gaps: Vec<(f64, f64)> = []
         // The second line of a double one, and the middle of a wave, are this much further out.
@@ -1979,8 +2011,8 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
 }
 
 /// Where a line of `text-decoration` has its top, for text on `base` that reaches `up` above that, when it is `raw` thick.
-priv fn line_top(s: Style, kind: str, base: f64, raw: f64, up: f64, below: f64) -> Option<f64> {
-    match kind { "underline" => .Some(if s.text.under() { base + std.f64.round(below) + (px_of(s.text.underline_offset(), .Some(s.text.size)) ?? 0.0) } else { base + (px_of(s.text.underline_offset(), .Some(s.text.size)) ?? std.f64.ceil(raw / 2.0)) }), "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style() is "dotted" | "dashed" { .Some(std.f64.floor(at)) } else { .Some(std.f64.round(at)) } }, "overline" => .Some(base - up - std.f64.floor(raw)), _ => .None }
+priv fn line_top(s: Style, kind: str, base: f64, raw: f64, up: f64, below: f64, dash: f64 = 0.0) -> Option<f64> {
+    match kind { "underline" => .Some(if s.text.under_font() { base + dash + (px_of(s.text.underline_offset(), .Some(s.text.size / s.text.grown)) ?? 0.0) } else if s.text.under() { base + std.f64.round(below) + (px_of(s.text.underline_offset(), .Some(s.text.size / s.text.grown)) ?? 0.0) } else { base + (px_of(s.text.underline_offset(), .Some(s.text.size / s.text.grown)) ?? std.f64.ceil(raw / 2.0)) }), "line-through" => { let at: f64 = base - up / 3.0 - raw / 2.0; if s.decoration_style() is "dotted" | "dashed" { .Some(std.f64.floor(at)) } else { .Some(std.f64.round(at)) } }, "overline" => .Some(base - up - std.f64.floor(raw)), _ => .None }
 }
 
 /// A dotted, dashed or wavy line from `x0` to `x1`, as Chromium draws them.
@@ -2118,7 +2150,7 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
         if one.mark_box() != NO_NODE { cells = f.frames[one.mark_box().to_u64()].cells.clone(); for c in cells { wide += c.w } }
         let path: svg.PathBuf = svg.path_buf_new(64)
         let left: f64 = (if s.text.rtl { one.x + one.w } else { one.x - wide }) + beside
-        for c in cells { if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, left + c.x, base, s.text.size, false, ink_of_text(s)) is .Some(at) { write_stamp(mut p, at, ink_of_text(s).a, s.text.shadows); continue } }; add_glyph(p, f, c, left + c.x, base, s.text.size, false, extra_weight(f, c, s), mut path) }
+        for c in cells { if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, left + c.x, base, s.text.size, 0.0, ink_of_text(s)) is .Some(at) { write_stamp(mut p, at, ink_of_text(s).a, s.text.shadows); continue } }; add_glyph(p, f, c, left + c.x, base, s.text.size, 0.0, extra_weight(f, c, s), mut path) }
         write_text(mut p, path, ink_of_text(s), s.text.shadows, 1.0)
         return
     }

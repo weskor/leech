@@ -13,19 +13,17 @@ function shutOut(x) {
   for (let at = x; at; at = upFlat(at)) { if (at.hasAttribute('inert')) return true; if (at === modal) inside = true; }
   return !inside;
 }
-// `toggle` comes later, once for all that happened until then.
-const toggles = new Map();
-function soonToggle(x, was, now, source = null) {
-  const had = toggles.get(x);
-  if (had) { had.newState = now; had.source = source; return; }
-  const o = { oldState: was, newState: now, source };
-  toggles.set(x, o);
-  later(() => { toggles.delete(x); fire(x, 'toggle', o, kinds.ToggleEvent); });
+// `toggle` comes later, once for all that happened until then and at the turn of the last of it. A dialog that is a popover too has one for each.
+const toggles = new Map(), togglesOfPopovers = new Map();
+function soonToggle(x, was, now, source = null, all = toggles) {
+  const o = { oldState: all.get(x)?.oldState ?? was, newState: now, source };
+  all.set(x, o);
+  onceReached(x, () => later(() => { if (all.get(x) === o) { all.delete(x); fire(x, 'toggle', o, kinds.ToggleEvent); } }));
 }
 function mayToggle(p, on, strict) {
   if (p.popover === null) { if (strict) bad('the element is not a popover', 'NotSupportedError'); return false; }
   if (n.bit(p, 128) !== on) return false;
-  if (!p.isConnected || (p.localName === 'dialog' && n.bit(p, 64))) { if (strict) bad('the popover cannot be opened or closed here', 'InvalidStateError'); return false; }
+  if (!n.here(p) || (p.localName === 'dialog' && n.bit(p, 64))) { if (strict) bad('the popover cannot be opened or closed here', 'InvalidStateError'); return false; }
   return true;
 }
 // The open popover that one belongs to: it stands in it, or was opened from it.
@@ -53,30 +51,33 @@ function hideFrom(p, refocus, tell) {
 function showPopover(p, strict, source = null) {
   if (!mayToggle(p, false, strict) || p[STOP]) return;
   p[STOP] = true;
-  const kind = p.popover, before = focused;
+  // One in a `hint` is one as well.
+  const kind = p.popover, seen = source && seenAs(source, p), as = kind === 'auto' && popoverAround(p, topmost.filter(x => x[PATH] === 'hint'), source) ? 'hint' : kind, before = focused, home = p.ownerDocument;
+  const mayStill = () => { if (p.ownerDocument === home) return mayToggle(p, false, strict); if (strict) bad('the popover went to another page while it was opened', 'InvalidStateError'); return false; };
   let around = null;
   try {
-    if (!fire(p, 'beforetoggle', { oldState: 'closed', newState: 'open', cancelable: true, source }, kinds.ToggleEvent)) return;
-    if (!mayToggle(p, false, strict)) return;
+    if (!fire(p, 'beforetoggle', { oldState: 'closed', newState: 'open', cancelable: true, source: seen }, kinds.ToggleEvent)) return;
+    if (!mayStill()) return;
     if (kind !== 'manual') {
-      around = popoverAround(p, topmost.filter(x => x[PATH] === 'auto' || (kind === 'hint' && x[PATH] === 'hint')), source);
-      hidePopovers(around, kind === 'hint' && !around ? 'hint' : kind, false, true);
+      around = popoverAround(p, topmost.filter(x => x[PATH] === 'auto' || (as === 'hint' && x[PATH] === 'hint')), source);
+      hidePopovers(around, as === 'hint' && !around ? 'hint' : as, false, true);
       if (p.popover !== kind) { if (strict) bad('the popover became another kind while it was opened', 'InvalidStateError'); return; }
-      if (!mayToggle(p, false, strict)) return;
+      if (!mayStill()) return;
     }
   } finally { p[STOP] = false; }
   const first = !topmost.some(x => x[PATH] === 'auto' || x[PATH] === 'hint');
-  p[PATH] = kind; p[WAIT] = null; p[SPACED] = around;
+  p[PATH] = as; p[WAIT] = null; p[SPACED] = around;
   topmost.push(p);
   n.setBit(p, 128, true);
   if (source) n.openedBy(p, source);
   if (p.localName === 'dialog') focusIn(p);
-  else { const f = p.hasAttribute('autofocus') ? p : firstFocus(p, true); if (f) focusOn(f, false, null, f === p); }
+  else { const f = p.hasAttribute('autofocus') ? p : firstFocus(p, true, true); if (f) focusOn(f, false, null, f === p && !handsFocus(p)); }
   if (first && kind !== 'manual' && p.popover !== null) p[WAIT] = before;
-  soonToggle(p, 'closed', 'open', source);
+  soonToggle(p, 'closed', 'open', seen, togglesOfPopovers);
 }
 function hidePopover(p, refocus, tell, strict, source = null, alone = false) {
   if (!mayToggle(p, true, strict)) return;
+  if (source) source = seenAs(source, p);
   if (!alone && p[PATH] !== 'manual') { hideFrom(p, refocus, tell); if (!mayToggle(p, true, strict)) return; }
   if (tell) {
     fire(p, 'beforetoggle', { oldState: 'open', newState: 'closed', source }, kinds.ToggleEvent);
@@ -85,16 +86,17 @@ function hidePopover(p, refocus, tell, strict, source = null, alone = false) {
   }
   const back = p[WAIT], inside = focused && holdsFlat(p, focused);
   letDown(p);
-  if (tell) soonToggle(p, 'open', 'closed', source);
-  if (back && refocus && inside && back.isConnected) focusOn(back, false);
+  if (tell) soonToggle(p, 'open', 'closed', source, togglesOfPopovers);
+  if (back && refocus && inside && n.here(back)) focusOn(back, false);
 }
 function letDown(p) { n.setBit(p, 128, false); n.setBit(p, 64, false); drop(topmost, p); p[WAIT] = null; p[PATH] = null; p[SPACED] = null; }
 // An element left the page.
 function leftPage(x) { if (!topmost.includes(x)) return; if (n.bit(x, 128) && x[PATH] !== 'manual') hideFrom(x, false, false); letDown(x); }
 
 // The first element in `top` that takes the focus, or the first with `autofocus`.
-function firstFocus(top, asked) {
-  for (const x of n.kidElements(n.shadowOf(top) ?? top)) {
+const handsFocus = x => { const s = n.shadowOf(x); return !!s && n.shade(s, 1); };
+function firstFocus(top, asked, bare) {
+  for (const x of n.kidElements((!bare && n.shadowOf(top)) || top)) {
     if (x.hasAttribute('inert')) continue;
     const s = n.shadowOf(x);
     if (!asked || x.hasAttribute('autofocus')) { if (canFocus(x) && n.measure(x, 6) && (asked || !(parseInt(x.getAttribute('tabindex'), 10) < 0))) return x; if (asked && s && n.shade(s, 1)) return firstFocus(x, true) ?? firstFocus(x, false); }
@@ -107,25 +109,25 @@ function firstFocus(top, asked) {
 let autoDone = false;
 function focusIn(top) {
   autoDone = true;
-  const f = top.hasAttribute('autofocus') ? top : firstFocus(top, true) ?? firstFocus(top, false) ?? top;
-  if (focusOn(f, false, null, f === top) === false && focused && shutOut(focused)) focusOn(null, false);
+  const shut = n.shadowOf(top) && !handsFocus(top), f = top.hasAttribute('autofocus') || shut ? top : firstFocus(top, true) ?? firstFocus(top, false) ?? top;
+  if (focusOn(f, false, null, f === top && !handsFocus(top)) === false && focused && shutOut(focused)) focusOn(null, false);
 }
 
 // ── dialogs ──
 
 function openDialog(d, modal) {
   if (d.open) { if (modal === n.bit(d, 64)) return; bad('the dialog is open already', 'InvalidStateError'); }
-  if (modal && !d.isConnected) bad('the dialog is not on the page', 'InvalidStateError');
+  if (modal && !n.here(d)) bad('the dialog is not on the page', 'InvalidStateError');
   if (modal && n.bit(d, 128)) bad('the dialog is open as a popover', 'InvalidStateError');
   if (!fire(d, 'beforetoggle', { oldState: 'closed', newState: 'open', cancelable: true }, kinds.ToggleEvent)) return;
-  if (d.open || (modal && (!d.isConnected || n.bit(d, 128)))) return;
+  if (d.open || (modal && (!n.here(d) || n.bit(d, 128)))) return;
   soonToggle(d, 'closed', 'open');
   d.open = true;
   const before = focused;
   if (modal) { drop(topmost, d); d[PATH] = 'modal'; n.setBit(d, 64, false); topmost.push(d); n.setBit(d, 64, true); }
   hidePopovers(popoverAround(d, openAs('auto'), null), 'auto', false, true);
   d[WAIT] = before;
-  if (d.isConnected) focusIn(d);
+  if (n.here(d)) focusIn(d);
 }
 function closeDialog(d, v) {
   if (!d.open) return;
@@ -136,7 +138,7 @@ function closeDialog(d, v) {
   d.open = false;
   if (modal) letDown(d); else d[WAIT] = null;
   if (v !== undefined) d[OF] = String(v);
-  if (back && (modal || inside)) { if (back.isConnected) focusOn(back, false); }
+  if (back && (modal || inside)) { if (n.here(back)) focusOn(back, false); }
   later(() => fire(d, 'close'));
 }
 const asksToClose = new Set();
@@ -170,22 +172,28 @@ function pressedOutside(down, up, x, y) {
 }
 
 // Who has the focus and is not shown any more loses it, once per picture.
-function fixFocus() { if (focused && !(n.measure(focused, 6) && (canFocus(focused) || focused.localName === 'dialog' || focused.hasAttribute('popover')) && !shutOut(focused))) { const x = focused; lostFocus(); } }
+function fixFocus() { if (focused && !(isShown(focused) && (canFocus(focused) || focused.localName === 'dialog' || focused.hasAttribute('popover')) && !shutOut(focused))) { const x = focused; lostFocus(); } }
 
 // ── details ──
 
 const seenOpen = new WeakSet();
 function detailsChanged(x, open) {
-  seenOpen.add(x);
+  if (open && n.here(x)) seenOpen.add(x);
   soonToggle(x, open ? 'closed' : 'open', open ? 'open' : 'closed');
   const name = x.getAttribute('name');
   if (open && name) for (const y of n.find(n.root(x, false), 'details[open][name]')) if (y !== x && y.getAttribute('name') === name) y.open = false;
 }
 function detailsCame(x) {
   if (!x.open) return;
-  const name = x.getAttribute('name');
   seenOpen.add(x);
-  if (name && n.find(n.root(x, false), 'details[open][name]').some(y => y !== x && seenOpen.has(y) && y.getAttribute('name') === name)) x.open = false; else soonToggle(x, 'closed', 'open');
+  if (!onlyOne(x)) soonToggle(x, 'closed', 'open');
+}
+// Closes `x` when another one of its name was open before it.
+function onlyOne(x) {
+  const name = x.getAttribute('name');
+  if (!name || !n.find(n.root(x, false), 'details[open][name]').some(y => y !== x && seenOpen.has(y) && y.getAttribute('name') === name)) return false;
+  x.open = false;
+  return true;
 }
 // Opens the `<details>` around what somebody goes to.
 // What hides `x` is opened, all of it found first, as somebody who hears of it may change the page.
@@ -193,11 +201,11 @@ function openAround(x) {
   const all = [];
   for (let at = x; at; at = upFlat(at)) { if (at.nodeType === 1 && isUntilFound(at.getAttribute('hidden'))) all.push([at, true]); const d = at.parentNode; if (d?.localName === 'details' && !d.open && firstSummary(d) !== at) all.push([d, false]); }
   for (const [at, hidden] of all) {
-    if (!at.isConnected || !at.contains(x)) return;
+    if (!n.here(at) || !at.contains(x)) return;
     if (!hidden) { if (at.open) return; at.open = true; continue; }
     if (!isUntilFound(at.getAttribute('hidden'))) return;
     fire(at, 'beforematch', { bubbles: true });
-    if (!at.isConnected || !isUntilFound(at.getAttribute('hidden'))) return;
+    if (!n.here(at) || !isUntilFound(at.getAttribute('hidden'))) return;
     at.removeAttribute('hidden');
   }
 }
@@ -213,11 +221,13 @@ function pressButton(at, t, from, user) {
   const f = n.form(at);
   if (f && t === 'submit') { submitForm(f, at, user); return; }
   if (f && t === 'reset') { resetForm(f); return; }
+  // One that does not say what it is does nothing in a form once it has a command.
+  if (f && !/^button$/i.test(at.getAttribute('type') ?? '')) return;
   const to = at.commandForElement;
   if (to) {
     const how = at.getAttribute('command') ?? '', word = how.toLowerCase(), own = how.startsWith('--');
     if (!own && !(COMMANDS[word] && (word.endsWith('popover') ? to.popover != null : to.localName === 'dialog'))) return;
-    if (!fire(to, 'command', { cancelable: true, source: at, command: own ? how : word }, kinds.CommandEvent) || own || !to.isConnected) return;
+    if (!fire(to, 'command', { cancelable: true, source: seenAs(at, to), command: own ? how : word }, kinds.CommandEvent) || own || !n.here(to)) return;
     COMMANDS[word](to, at);
     return;
   }

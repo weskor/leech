@@ -414,5 +414,5 @@ function makeDatabases() {
     cmp(a, b) { own(this, IDBFactory); need(arguments, 2); return cmp(key(a), key(b)); }
   }
   tagged(listed(IDBFactory));
-  return { it: some(IDBFactory, {}), letGo, IDBFactory, IDBDatabase, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBObjectStore, IDBIndex, IDBKeyRange, IDBCursor, IDBCursorWithValue, IDBVersionChangeEvent, IDBRecord, DOMStringList };
+  return { it: some(IDBFactory, {}), letGo, textsOf: l => { const x = some(DOMStringList, { l }); l.forEach((v, i) => define(x, i, { value: v, enumerable: true, configurable: true })); return x; }, IDBFactory, IDBDatabase, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBObjectStore, IDBIndex, IDBKeyRange, IDBCursor, IDBCursorWithValue, IDBVersionChangeEvent, IDBRecord, DOMStringList };
 }

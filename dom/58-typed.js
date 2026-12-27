@@ -224,7 +224,7 @@ function makeTyped() {
   }
   const held = (C, h) => { const x = new C(KEY); HELD.set(x, h); return x; };
   const written = s => held(StylePropertyMap, { get: k => s.getPropertyValue(k), names: () => [...n.styleNames(s)], set: (k, t) => t ? s.setProperty(k, t) : s.removeProperty(k), clear: () => { s.cssText = ''; } });
-  const computed = at => { const s = G.getComputedStyle(at); return held(StylePropertyMapReadOnly, { get: k => at.isConnected ? n.computedAsSaid(at, k) || (isOwn(k) ? '' : s.getPropertyValue(k)) : '', names: () => at.isConnected ? [...n.styleNames(s)] : [] }); };
+  const computed = at => { const s = G.getComputedStyle(at); return held(StylePropertyMapReadOnly, { get: k => n.here(at) ? n.computedAsSaid(at, k) || (isOwn(k) ? '' : s.getPropertyValue(k)) : '', names: () => n.here(at) ? [...n.styleNames(s)] : [] }); };
   const classes = { CSSKeywordValue, CSSUnparsedValue, CSSVariableReferenceValue, CSSImageValue, CSSTransformValue, CSSTransformComponent, CSSTranslate, CSSRotate, CSSScale, CSSSkew, CSSSkewX, CSSSkewY, CSSPerspective, CSSMatrixComponent, StylePropertyMapReadOnly, StylePropertyMap };
   for (const k of Object.keys(classes)) tagged(listed(classes[k]), k);
   return { classes, written, computed };

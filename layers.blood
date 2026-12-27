@@ -30,10 +30,11 @@ priv const MASK_PARTS: str = "image size position repeat origin clip mode compos
 priv fn set_layer(mut to: Layers, from: Layers, part: str, v: str, c: Around, mask: bool) -> Set1 {
     let up: bool = v == "inherit"
     let low: str = lower(v)
+    if low.ends_with(",") || low.starts_with(",") { return .No }
     let ok: bool = match part {
         "image" => images(mut to.pics, from.pics, v, c),
         "size" => if up { to.sizes = from.sizes.clone(); true } else { back_sizes(mut to.sizes, low, c) },
-        "position" => if up { to.places = from.places.clone(); true } else { back_places(mut to.places, low, c) },
+        "position" => if up { to.places = from.places.clone(); true } else { back_places(mut to.places, low, c, !mask) },
         "position-x" | "position-y" => { let k: u64 = if part == "position-x" { 0 } else { 1 }; if up { let has: Vec<[Size; 2]> = from.places.clone(); half_places(mut to.places, has, k); true } else { side_places(mut to.places, low, k, c) } },
         "repeat" => if up { to.repeats = from.repeats.clone(); true } else { back_repeats(mut to.repeats, low) },
         "origin" => if up { to.origins = from.origins.clone(); true } else { word_list(mut to.origins, low, if mask { "border-box padding-box content-box fill-box stroke-box view-box" } else { "border-box padding-box content-box" }) },
@@ -73,9 +74,11 @@ priv fn set_layers(mut to: Layers, mut base: Color, v: str, c: Around, mask: boo
         let again: Vec<str> = []
         let boxes: Vec<str> = []
         let (mode, join, hold): (str, str, str) = ("", "", "")
+        let (nth, last): (u64, u64) = (0, 0)
         let (sized, seen, tinted, empty): (bool, bool, bool, bool) = (false, false, false, true)
         for t in split_top(all[k].replace("/", " / ").replace(" /  / ", "//"), ' ') {
             empty = false
+            nth += 1
             let low: str = lower(t)
             if t == "/" { if sized { return false }; sized = true; continue }
             if low == "none" { if seen { return false }; seen = true; out.pics.push(Gradient { kind: "none" }); continue }
@@ -91,13 +94,17 @@ priv fn set_layers(mut to: Layers, mut base: Color, v: str, c: Around, mask: boo
                 continue
             }
             if !mask && !tinted && k + 1 == all.len() && parse_color(t.replace(" / ", "/"), c) is .Some(x) { back = x; tinted = true; continue }
-            if sized && size.len() < 2 && (low is "auto" | "cover" | "contain" || length(t, c) is .Some(_)) { size.push(low) } else { at.push(low) }
+            if sized && size.len() < 2 && (low is "auto" | "cover" | "contain" || length(t, c) is .Some(_)) { size.push(low); continue }
+            // The words of a place stand together.
+            if at.len() > 0 && last != nth { return false }
+            at.push(low)
+            last = nth + 1
         }
         if empty || sized && (size.len() == 0 || at.len() == 0) || boxes.len() > 2 { return false }
         if !seen { out.pics.push(Gradient { kind: "none" }) }
         // Each reads one layer here, as the commas are gone.
         let (spot, large, over): (Vec<[Size; 2]>, Vec<BackSize>, Vec<[Again; 2]>) = ([[AT_START, AT_START]], [BackSize {}], [[.Repeat, .Repeat]])
-        if at.len() > 0 && !back_places(mut spot, std.text.join(at, " "), c) { return false }
+        if at.len() > 0 && !back_places(mut spot, std.text.join(at, " "), c, !mask) { return false }
         if size.len() > 0 && !back_sizes(mut large, std.text.join(size, " "), c) { return false }
         if again.len() > 0 && !back_repeats(mut over, std.text.join(again, " ")) { return false }
         out.places.push(spot[0])
@@ -128,6 +135,15 @@ priv fn Layers.drop_usual(mut l: Layers) {
     if l.mixes.len() == 1 && l.mixes[0] == "normal" { l.mixes = [] }
 }
 
+/// Whether a mask without a picture has only what counts anyway.
+fn Layers.says_nothing(l: Layers) -> bool {
+    for w in l.origins { if w != "border-box" { return false } }
+    for w in l.clips { if w != "border-box" { return false } }
+    for w in l.modes { if w != "match-source" { return false } }
+    for w in l.joins { if w != "add" { return false } }
+    l.sizes.len() < 2 && l.places.len() < 2 && l.repeats.len() < 2 && (l.sizes.len() == 0 || l.sizes[0] == (BackSize {})) && (l.places.len() == 0 || l.places[0] == [AT_START, AT_START]) && (l.repeats.len() == 0 || l.repeats[0] == [.Repeat, .Repeat])
+}
+
 priv fn images(mut to: Vec<Gradient>, from: Vec<Gradient>, v: str, c: Around) -> bool {
     if v == "inherit" { to = from.clone(); return true }
     let out: Vec<Gradient> = []
@@ -154,9 +170,10 @@ priv fn back_sizes(mut to: Vec<BackSize>, v: str, c: Around) -> bool {
     true
 }
 
-priv fn back_places(mut to: Vec<[Size; 2]>, v: str, c: Around) -> bool {
+/// Places for every layer; only those of a background can have three words, a side with a distance and one without.
+priv fn back_places(mut to: Vec<[Size; 2]>, v: str, c: Around, three: bool) -> bool {
     let out: Vec<[Size; 2]> = []
-    for part in split_top(v, ',') { let .Some(at) = place(split_top(part, ' '), c) else { return false }; out.push(at) }
+    for part in split_top(v, ',') { let t: Vec<str> = split_top(part, ' '); let .Some(at) = (if t.len() == 3 && three { far_place(t, c) } else { place(t, c) }) else { return false }; out.push(at) }
     if out.len() == 0 { return false }
     to = move out
     true
@@ -202,25 +219,30 @@ priv fn from_end(n: Size) -> Size { match n { .Len { px, pct } => .Len { px: -px
 
 /// A place in a box, across and down: one or two parts, or a side with a distance for one or both.
 priv fn place(t: Vec<str>, c: Around) -> Option<[Size; 2]> {
-    if t.len() == 0 || t.len() > 4 { return .None }
+    if t.len() == 0 || t.len() == 3 || t.len() > 4 { return .None }
+    if t.len() == 4 { for w in t { if w == "center" { return .None } }; return far_place(t, c) }
+    let half: Size = .Len { px: 0.0, pct: 50.0 }
+    let out: [Size; 2] = [half, half]
+    // `top left` is as good as `left top`, but a length that comes first is across.
+    let turned: bool = t[0] is "top" | "bottom" || t.len() == 2 && t[1] is "left" | "right"
+    for k in 0..t.len() {
+        let i: u64 = if turned { 1 - k } else { k }
+        match t[k] {
+            "center" => {},
+            "left" if i == 0 => { out[0] = AT_START }, "right" if i == 0 => { out[0] = .Len { px: 0.0, pct: 100.0 } },
+            "top" if i == 1 => { out[1] = AT_START }, "bottom" if i == 1 => { out[1] = .Len { px: 0.0, pct: 100.0 } },
+            "left" | "right" | "top" | "bottom" => return .None,
+            _ => { if turned { return .None }; let .Some(n) = part_or_length(t[k], c) else { return .None }; out[i] = n },
+        }
+    }
+    .Some(out)
+}
+
+/// A place by sides, each with or without a distance from it.
+priv fn far_place(t: Vec<str>, c: Around) -> Option<[Size; 2]> {
     let half: Size = .Len { px: 0.0, pct: 50.0 }
     let out: [Size; 2] = [half, half]
     let seen: [bool; 2] = [false, false]
-    if t.len() <= 2 {
-        // `top left` is as good as `left top`, but a length that comes first is across.
-        let turned: bool = t[0] is "top" | "bottom" || t.len() == 2 && t[1] is "left" | "right"
-        for k in 0..t.len() {
-            let i: u64 = if turned { 1 - k } else { k }
-            match t[k] {
-                "center" => {},
-                "left" if i == 0 => { out[0] = AT_START }, "right" if i == 0 => { out[0] = .Len { px: 0.0, pct: 100.0 } },
-                "top" if i == 1 => { out[1] = AT_START }, "bottom" if i == 1 => { out[1] = .Len { px: 0.0, pct: 100.0 } },
-                "left" | "right" | "top" | "bottom" => return .None,
-                _ => { if turned { return .None }; let .Some(n) = part_or_length(t[k], c) else { return .None }; out[i] = n },
-            }
-        }
-        return .Some(out)
-    }
     let k: u64 = 0
     let middles: u64 = 0
     while k < t.len() {

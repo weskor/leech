@@ -50,14 +50,23 @@ function tidyPick(s, named = false) {
     let space = null, k = s[i] === '|' ? '' : one();
     if (k === null) return s;
     if (s[i] === '|' && s[i + 1] !== '|') { space = k; i++; k = one(); if (k === null) return s; }
-    const before = space === null || (space === '*' && !named) ? '' : space + '|';
+    const before = space === null || (space === '*' && !named) || space === named ? '' : space + '|';
     if (k !== '*' || before || i >= s.length || /[\s,>+~|)]/.test(s[i])) out += before + k;
    
   }
   return out.trim();
 }
 const quoted = s => '"' + String(s).replace(/["\\]/g, '\\$&') + '"', unquoted = s => /^(["']).*\1$/s.test(s = s.trim()) ? s.slice(1, -1).replace(/\\(.)/g, '$1') : s;
-const readRule = r => { if (r[WAIT]) return r; r[WAIT] = true; const [head, ...items] = n.ruleParts(r[OF]); r[MAKES] = head; r[LISTS] = []; items.forEach((t, k) => { const own = t.slice(1); if (t[0] === 'r') { if (!/^@(import|namespace|charset)\b/i.test(own)) r[LISTS].push(ruleFrom(own, r[SPACED], r)); } else if (k === 0) r[STOP] = own; else { const d = ruleOf(CSSNestedDeclarations, own, r[SPACED], r); d[WAIT] = true; d[MAKES] = ''; d[LISTS] = []; d[STOP] = own; r[LISTS].push(d); } }); return r; };
+const readRule = r => { if (r[WAIT]) return r; if (r[OF] === undefined) refuse('that is no rule of a sheet'); r[WAIT] = true; const [head, ...items] = n.ruleParts(r[OF]); r[MAKES] = head; r[LISTS] = []; const group = r instanceof CSSGroupingRule, bare = group && takesBare(r); items.forEach((t, k) => { const own = t.slice(1); if (t[0] === 'r') { if (!(bare ? BARRED : /^@(import|namespace|charset)\b/i).test(own)) r[LISTS].push(ruleFrom(own, r[SPACED], r)); } else if (k === 0 && (!group || r instanceof CSSStyleRule || r instanceof CSSPageRule)) r[STOP] = own; else if (bare) r[LISTS].push(bareRule(own, r[SPACED], r)); }); return r; };
+// What cannot stand in a rule for elements.
+const BARRED = /^@(?!(media|supports|container|layer|scope|starting-style)\b)/i;
+// Whether declarations may stand in a rule by themselves.
+const takesBare = r => { for (let x = r; x; x = x[QUIET]) if (x instanceof CSSStyleRule || x instanceof CSSScopeRule) return true; return false; };
+function bareRule(own, sheet, up) { const d = ruleOf(CSSNestedDeclarations, own, sheet, up); d[WAIT] = true; d[MAKES] = ''; d[LISTS] = []; d[STOP] = own; return d; }
+// A block such as `@media` holds declarations only where there is an element they are for.
+const isGroup = r => r instanceof CSSGroupingRule && !(r instanceof CSSStyleRule || r instanceof CSSPageRule);
+// Rules with a name nobody knows are none, nor are those for a pseudo-element that is not there.
+const isKnown = r => r.constructor !== CSSRule ? r.constructor !== CSSStyleRule || r[QUIET] || !r[OF].includes('::') || n.picks(readRule(r)[MAKES].replace(/(^|[\s>+~(,])(?:[\w-]+|\*)?\|(?=[\w*])/g, '$1')) : /^(?:\s|\/\*[\s\S]*?\*\/)*@(view-transition|function|color-profile|navigation|layer|-webkit-[\w-]+|custom-media)\b/i.test(r[OF]);
 function ruleOf(C, text, sheet, up) { const r = make(C.prototype); r[OF] = text; r[SPACED] = sheet; r[QUIET] = up; return r; }
 // Something in a rule changed: it and all around it are written anew.
 function touched(r) { for (let x = r; x; x = x[QUIET]) { readRule(x); x[OF] = null; } if (r[SPACED]) write(r[SPACED]); }
@@ -72,7 +81,7 @@ function broughtIn(r) {
   if (l !== null) s = `@layer ${l} {\n${s}\n}`;
   return m ? `@media ${m} {\n${s}\n}` : s;
 }
-const inBlock = list => list.map(x => '\n  ' + x.cssText.replace(/\n(?=.)/g, '\n  ')).join('') + '\n';
+const inBlock = list => list.map(x => x.cssText).filter(s => s).map(s => '\n  ' + s).join('') + '\n';
 const headless = r => readRule(r)[MAKES].replace(/^@[\w-]+\s*/, '');
 
 class CSSRule {
@@ -89,12 +98,18 @@ CSSRuleList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const rulesOf = x => { const all = x[FACE] || (x[FACE] = make(null)); return all.rules ??= n.list(() => x instanceof CSSStyleSheet ? listIn(x) : readRule(x)[LISTS], CSSRuleList.prototype); };
 const ORDER = x => x instanceof CSSImportRule ? 1 : x instanceof CSSNamespaceRule ? 2 : x instanceof CSSLayerStatementRule ? 0 : 3;
 function putRule(x, list, text, at, sheet, up) {
-  text = String(text); at = at >>> 0;
+  text = noNull(text); at = at >>> 0;
   if (at > list.length) bad('there are not that many rules', 'IndexSizeError');
-  const found = n.rules(text);
+  if (up && takesBare(up)) {
+    if (/^\s*@/.test(text) && BARRED.test(text.trim())) bad('that cannot stand in a rule for elements', 'HierarchyRequestError');
+    if (!/[{}@]/.test(text)) { const d = bareRule(text, sheet, up); if (d.cssText) { list.splice(at, 0, d); return at; } }
+  }
+  const found = n.rules(text, !!up);
   if (found.length !== 1 || !/[{;]|^@(import|namespace|layer|charset)/i.test(found[0])) bad(`\`${text}\` is not one rule`, 'SyntaxError');
   const r = ruleFrom(found[0], sheet, up), o = ORDER(r);
   if (r instanceof CSSStyleRule) readRule(r), goodPick(r[MAKES], !!up);
+  // A name before a `|` has to be one that the sheet has made known.
+  if (r instanceof CSSStyleRule && sheet) for (const m of r[MAKES].replace(/\[[^\]]*\]|"[^"]*"|'[^']*'/g, '').matchAll(/([\w-]+)\|(?!\|)/g)) if (!listIn(sheet).some(z => z instanceof CSSNamespaceRule && z.prefix === m[1])) bad(`nothing in the sheet says what \`${m[1]}|\` is`, 'SyntaxError');
   if (r instanceof CSSPositionTryRule && !/^--(\\.|[^\s,\\])+$/.test(r.name)) bad('`@position-try` needs one name', 'SyntaxError');
   if (up && (o === 1 || o === 2)) bad('that cannot stand in another rule', 'HierarchyRequestError');
   if (!up && o === 1 && isMade(sheet)) bad('a sheet that was made here can have no `@import`', 'SyntaxError');
@@ -108,7 +123,9 @@ function dropRule(list, at) { at = at >>> 0; if (at >= list.length) bad('there i
 // Out of its sheet, with all that is in it.
 const loose = r => { r[SPACED] = null; for (const x of r[LISTS] ?? []) loose(x); };
 const hasSpace = s => { if (s) for (const r of listIn(s)) { const kind = ORDER(r); if (kind === 3) break; if (kind === 2 && !r.prefix) return true; } return false; };
-const goodPick = (s, inside) => { s = s.trim().replace(/(^|[\s>+~(,])\*\|(?=[\w*])/g, '$1'); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&(?=[a-z])/gi, '').replace(/&/g, ':is(*)')).join(','); n.find(document, s); };
+// The prefix that stands for the names without one, if it has one: it goes without saying.
+const ownSpace = s => { if (!hasSpace(s)) return false; const l = listIn(s).filter(r => r instanceof CSSNamespaceRule), own = l.findLast(r => !r.prefix); return l.findLast(r => r.prefix && r.namespaceURI === own.namespaceURI)?.prefix ?? true; };
+const goodPick = (s, inside) => { s = s.trim().replace(/(^|[\s>+~(,])(?:\*|[\w-]+)?\|(?=[\w*])/g, '$1'); if (!s) bad('a rule needs a selector', 'SyntaxError'); if (inside || s.includes('&')) s = s.split(',').map(x => x.trim().replace(/^[>~+]/, '* $&').replace(/&(?=[a-z])/gi, '').replace(/&/g, ':is(*)')).join(','); n.find(document, s); };
 
 class CSSGroupingRule extends CSSRule {
   get cssRules() { return rulesOf(this); }
@@ -117,9 +134,15 @@ class CSSGroupingRule extends CSSRule {
   get cssText() { const l = readRule(this)[LISTS]; return `${spacedOut(this[MAKES])} {${inBlock(l)}}`; }
   set cssText(v) {}
 }
+// What is no character in a sheet stands there as one that is missing.
+const noNull = s => String(s).toWellFormed().replace(/\0/g, '\ufffd');
+// The selectors of a tidy list.
+const picksIn = s => { const out = []; let from = 0, deep = 0, text = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') i++; else if (text) { if (c === text) text = ''; } else if (c === '"') text = c; else if (c === '(' || c === '[') deep++; else if (c === ')' || c === ']') deep--; else if (c === ',' && !deep) { out.push(s.slice(from, i)); from = i + 2; } } return [...out, s.slice(from)]; };
+// Whether what a rule stands in first is one for elements, not a scope.
+const inStyle = r => { for (let x = r[QUIET]; x; x = x[QUIET]) { if (x instanceof CSSStyleRule) return true; if (x instanceof CSSScopeRule) return false; } return false; };
 class CSSStyleRule extends CSSGroupingRule {
-  get selectorText() { return tidyPick(readRule(this)[MAKES], hasSpace(this[SPACED])); }
-  set selectorText(v) { try { goodPick(String(v), !!this[QUIET]); } catch (_) { return; } readRule(this)[MAKES] = String(v); touched(this); }
+  get selectorText() { const s = tidyPick(readRule(this)[MAKES], ownSpace(this[SPACED])); return this[QUIET] && inStyle(this) ? picksIn(s).map(x => /&/.test(x) ? x : '& ' + x).join(', ') : s; }
+  set selectorText(v) { v = noNull(v); try { goodPick(v, !!this[QUIET]); } catch (_) { return; } readRule(this)[MAKES] = v; touched(this); }
   get style() { return styleOf(carrier(this)); }
   set style(v) { this.style.cssText = v; }
   get cssText() { const own = inner(readRule(this)), l = this[LISTS]; return l.length ? `${this.selectorText} {${own ? '\n  ' + own : ''}${inBlock(l)}}` : own ? `${this.selectorText} { ${own} }` : `${this.selectorText} { }`; }
@@ -156,10 +179,15 @@ class CSSContainerRule extends CSSConditionRule {
 class CSSLayerBlockRule extends CSSGroupingRule { get name() { return headless(this).trim(); } }
 class CSSLayerStatementRule extends CSSRule { get nameList() { return Object.freeze(headless(this).split(',').map(s => s.trim())); } get cssText() { return `@layer ${this.nameList.join(', ')};`; } set cssText(v) {} }
 class CSSScopeRule extends CSSGroupingRule {
-  get start() { const m = /^\(((?:[^()]|\([^()]*\))*)\)/.exec(headless(this)); return m ? m[1].trim() : null; }
-  get end() { const m = /\bto\s*\(((?:[^()]|\([^()]*\))*)\)\s*$/.exec(headless(this)); return m ? m[1].trim() : null; }
+  get start() { const m = /^\(((?:[^()]|\([^()]*\))*)\)/.exec(headless(this)); return m ? tidyPick(m[1]) : null; }
+  get end() { const m = /\bto\s*\(((?:[^()]|\([^()]*\))*)\)\s*$/i.exec(headless(this)); return m ? tidyPick(m[1]) : null; }
+  get cssText() { const { start, end } = this; return `@scope${start === null ? '' : ` (${start})`}${end === null ? '' : ` to (${end})`} {${inBlock(readRule(this)[LISTS])}}`; }
+  set cssText(v) {}
 }
 class CSSStartingStyleRule extends CSSGroupingRule {}
+// `layer` behind an address, or `layer(a.b)`. With anything else in the brackets it is part of a condition nobody knows.
+const SUPPORTED = /^\s*supports\(((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*)\)/i;
+const LAYERED = /^\s*layer(?:\((\s*-?[a-z_\u0080-\uffff][\w\u0080-\uffff-]*(?:\.-?[a-z_\u0080-\uffff][\w\u0080-\uffff-]*)*\s*)\)|(?![\w(-]))/i;
 class CSSImportRule extends CSSRule {
   get href() { const m = /^(?:url\(\s*)?(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s)]*))/i.exec(headless(this)); return m[1] ?? m[2] ?? m[3]; }
   get styleSheet() {
@@ -174,9 +202,9 @@ class CSSImportRule extends CSSRule {
     s[HEARS] = [this, /^data:/i.test(got[1]) ? from : got[1]]; s[MAKES] = got[0]; s[FACE].media = this.media;
     return this[IN] = s;
   }
-  get layerName() { const m = /^\s*layer(?:\(\s*([^)]*?)\s*\))?(?=\s|;|$)/i.exec(this[HEARS]()); return m ? m[1] ?? '' : null; }
-  get supportsText() { const m = /(?:^|\s)supports\(((?:[^()]|\([^()]*\))*)\)/i.exec(this[HEARS]()); return m ? m[1].trim() : null; }
-  get media() { const all = this[FACE] || (this[FACE] = make(null)); return all.media ??= mediaOf(() => this[HEARS]().replace(/^\s*layer(\([^)]*\))?(?=\s|$)/i, '').replace(/(^|\s)supports\((?:[^()]|\([^()]*\))*\)/i, ''), v => { const l = this.layerName, s = this.supportsText; this[MAKES] = `@import url(${quoted(this.href)})${l === null ? '' : l ? ` layer(${l})` : ' layer'}${s === null ? '' : ` supports(${s})`} ${v}`; touched(this); }); }
+  get layerName() { const m = LAYERED.exec(this[HEARS]()); return m ? (m[1] ?? '').trim() : null; }
+  get supportsText() { const m = SUPPORTED.exec(this[HEARS]().replace(LAYERED, '')); return m ? m[1].trim() : null; }
+  get media() { const all = this[FACE] || (this[FACE] = make(null)); return all.media ??= mediaOf(() => this[HEARS]().replace(LAYERED, '').replace(SUPPORTED, ''), v => { const l = this.layerName, s = this.supportsText; this[MAKES] = `@import url(${quoted(this.href)})${l === null ? '' : l ? ` layer(${l})` : ' layer'}${s === null ? '' : ` supports(${s})`} ${v}`; touched(this); }); }
   set media(v) { this.media.mediaText = v; }
   // What stands behind the address.
   [HEARS]() { return headless(this).replace(/^(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')/i, ''); }
@@ -216,7 +244,7 @@ class CSSKeyframesRule extends CSSRule {
   get cssRules() { return rulesOf(this); }
   get length() { return readRule(this)[LISTS].length; }
   [Symbol.iterator]() { return readRule(this)[LISTS][Symbol.iterator](); }
-  appendRule(text) { const l = n.rules(String(text)); if (l.length !== 1) return; const r = ruleOf(CSSKeyframeRule, l[0], this[SPACED], this); if (keysIn(readRule(r)[MAKES]) === null) return; readRule(this)[LISTS].push(r); touched(this); }
+  appendRule(text) { const l = n.rules(String(text), 2); if (l.length !== 1) return; const r = ruleOf(CSSKeyframeRule, l[0], this[SPACED], this); if (keysIn(readRule(r)[MAKES]) === null) return; readRule(this)[LISTS].push(r); touched(this); }
   findRule(key) { key = keysIn(String(key)); return key === null ? null : readRule(this)[LISTS].findLast(r => r.keyText === key) ?? null; }
   deleteRule(key) { const r = this.findRule(key); if (r) { dropRule(this[LISTS], this[LISTS].indexOf(r)); touched(this); } }
   get cssText() { const l = readRule(this)[LISTS]; return `${spacedOut(this[MAKES])} { ${l.map(r => '\n  ' + r.cssText).join('')}\n}`; }
@@ -225,8 +253,24 @@ class CSSKeyframesRule extends CSSRule {
 for (let i = 0; i < 40; i++) define(CSSKeyframesRule.prototype, i, { get() { return readRule(this)[LISTS][i]; }, configurable: true });
 const said = (r, k) => { const m = new RegExp(`(?:^|;)\\s*${k}\\s*:([^;]*)`, 'i').exec(readRule(r)[STOP] ?? ''); return m ? m[1].trim() : ''; };
 class CSSPropertyRule extends CSSRule { get name() { return headless(this).trim(); } get syntax() { const s = said(this, 'syntax'), t = /^['"]/.test(s) ? unquoted(s) : ''; return n.typed(t, undefined) ? t : '*'; } get inherits() { return said(this, 'inherits') !== 'false'; } get initialValue() { return said(this, 'initial-value') || null; } }
-class CSSCounterStyleRule extends CSSRule { get name() { return headless(this).trim(); } }
-for (const k of ['system', 'symbols', 'additive-symbols', 'negative', 'prefix', 'suffix', 'range', 'pad', 'speak-as', 'fallback']) define(CSSCounterStyleRule.prototype, k.replace(/-(.)/g, (m, c) => c.toUpperCase()), { get() { return said(this, k); }, enumerable: true, configurable: true });
+const COUNTED = ['system', 'symbols', 'additive-symbols', 'negative', 'prefix', 'suffix', 'range', 'pad', 'speak-as', 'fallback'];
+// What the descriptors of a style for numbers say, those that are valid.
+const countedIn = r => { const o = {}; for (const one of n.ruleParts(`x{${readRule(r)[STOP] ?? ''}}`).slice(1).join('').slice(1).split(/;(?=(?:[^'"]|'[^']*'|"[^"]*")*$)/)) { const at = one.indexOf(':'), k = one.slice(0, at).trim().toLowerCase(), v = COUNTED.includes(k) && n.countingSays(k, one.slice(at + 1).trim()); if (v) o[k] = v; } return o; };
+class CSSCounterStyleRule extends CSSRule {
+  get name() { return namedPlainly(headless(this).trim()); }
+  set name(v) { v = String(v); if (!n.countingSays('fallback', v) || /^(decimal|disc|square|circle|disclosure-(open|closed))$/i.test(v)) return; readRule(this)[MAKES] = `@counter-style ${v}`; touched(this); }
+  get cssText() { const o = countedIn(this); return `@counter-style ${headless(this).trim()} { ${COUNTED.map(k => o[k] ? `${k}: ${o[k]}; ` : '').join('')}}`; }
+  set cssText(v) {}
+}
+for (const k of COUNTED) define(CSSCounterStyleRule.prototype, k.replace(/-(.)/g, (m, c) => c.toUpperCase()), {
+  get() { return countedIn(this)[k] ?? ''; },
+  set(v) {
+    const o = countedIn(this), kind = s => (s ?? 'symbolic').split(' ')[0], own = kind(o.system); v = n.countingSays(k, String(v));
+    if (!v) return;
+    // Another way of counting can't be set, and neither can too few symbols, or any for a style that takes over another one.
+    if (k === 'system' && kind(v) !== own || k === 'symbols' && (own === 'extends' || /^(alphabetic|numeric)$/.test(own) && !/\S\s+\S/.test(v)) || k === 'additive-symbols' && own === 'extends') return;
+    o[k] = v; readRule(this)[STOP] = Object.entries(o).map(([k, v]) => `${k}: ${v}`).join('; '); touched(this);
+  }, enumerable: true, configurable: true });
 class CSSFontFeatureValuesRule extends CSSRule { get fontFamily() { return headless(this).trim(); } set fontFamily(v) { readRule(this)[MAKES] = `@font-feature-values ${v}`; touched(this); } }
 // Nothing in it can be set. Its name is one that the page made up, with escapes only in the text.
 const namedPlainly = s => s.replace(/\\(?:([\da-f]{1,6})\s?|(.))/gi, (m, h, c) => c ?? String.fromCodePoint(parseInt(h, 16) || 0xFFFD));
@@ -245,15 +289,15 @@ function ruleFrom(text, sheet, up) {
 }
 
 // Media conditions one by one. `from` gives the text there is and `to` takes a new one.
-const queriesIn = s => { const out = []; let depth = 0, one = ''; for (const c of spacedOut(s)) { if (c === '(') depth++; if (c === ')') depth--; if (c === ',' && !depth) { out.push(one); one = ''; } else one += c; } out.push(one); const l = out.map(x => x.trim().toLowerCase().replace(/\s*:\s*/g, ': ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')')); return l.length === 1 && l[0] === '' ? [] : l.map(x => /^(not |only )?[a-z-]*( and (not )?\(.*\))*$|^(not )?\(.*\)$/s.test(x) && x ? x : 'not all'); };
+const queriesIn = s => n.queries(spacedOut(s));
 class MediaList {
   constructor() { refuse('Illegal constructor'); }
   get mediaText() { return queriesIn(this[OF][0]()).join(', '); }
   set mediaText(v) { this[OF][1](queriesIn(v === null ? '' : String(v)).join(', ')); }
   get length() { return queriesIn(this[OF][0]()).length; }
   item(k) { return queriesIn(this[OF][0]())[k >>> 0] ?? null; }
-  appendMedium(v) { const l = queriesIn(this[OF][0]()), [one] = queriesIn(String(v)); if (one && !l.includes(one)) this[OF][1]([...l, one].join(', ')); }
-  deleteMedium(v) { const l = queriesIn(this[OF][0]()), [one] = queriesIn(String(v)); if (!l.includes(one)) bad(`there is no \`${v}\``, 'NotFoundError'); this[OF][1](l.filter(x => x !== one).join(', ')); }
+  appendMedium(v) { if (!arguments.length) refuse('`appendMedium` takes a condition'); const l = queriesIn(this[OF][0]()), [one] = queriesIn(String(v)); if (one && !l.includes(one)) this[OF][1]([...l, one].join(', ')); }
+  deleteMedium(v) { if (!arguments.length) refuse('`deleteMedium` takes a condition'); const l = queriesIn(this[OF][0]()), [one] = queriesIn(String(v)); if (!l.includes(one)) bad(`there is no \`${v}\``, 'NotFoundError'); this[OF][1](l.filter(x => x !== one).join(', ')); }
   toString() { return this.mediaText; }
   [Symbol.iterator]() { return queriesIn(this[OF][0]()).values(); }
 }
@@ -263,7 +307,7 @@ const mediaOf = (from, to) => { const m = make(MediaList.prototype); m[OF] = [fr
 class StyleSheet {
   constructor() { refuse('Illegal constructor'); }
   get type() { return 'text/css'; }
-  get ownerNode() { const at = this[OF]; return at && at.isConnected && sheets.get(at) === this ? at : null; }
+  get ownerNode() { const at = this[OF]; return at && n.here(at) && sheets.get(at) === this ? at : null; }
   get href() { return this[HEARS] ? address(this[HEARS][1]) ?? this[HEARS][1] : this[OF]?.localName === 'link' ? this[OF].href : null; }
   get title() { return this[OF]?.getAttribute('title') || null; }
   get parentStyleSheet() { return this[HEARS]?.[0][SPACED] ?? null; }
@@ -280,7 +324,7 @@ function inPlace(all, s) {
     const o = ORDER(r);
     if ((o === 1 || o === 2) && (late > o || !(o === 1 ? /^(url\(|["'])/i : /^([\w-]+\s+)?(url\((?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*')\s*$/i).test(headless(r)))) return false;
     late = Math.max(late, o);
-    return true;
+    return isKnown(r);
   });
 }
 // The name of the file a sheet is from, as the page would say it, and those of all that brought it in.
@@ -304,7 +348,7 @@ class CSSStyleSheet extends StyleSheet {
     if (!isMade(this)) bad('only sheets made by a script can be replaced', 'NotAllowedError');
     text = String(text);
     for (const r of this[LISTS] ?? []) loose(r);
-    this[LISTS] = n.rules(text).filter(t => !/^(\s|\/\*[\s\S]*?\*\/)*@import/i.test(t) && /[{;]/.test(t)).map(t => ruleFrom(t, this, null));
+    this[LISTS] = n.rules(text).filter(t => !/^(\s|\/\*[\s\S]*?\*\/)*@import/i.test(t) && /[{;]/.test(t)).map(t => ruleFrom(t, this, null)).filter(isKnown);
     write(this);
   }
   replace(text) { try { this.replaceSync(text); return Promise.resolve(this); } catch (e) { return Promise.reject(e); } }
@@ -332,7 +376,7 @@ function writeSheets() {
   unwritten.clear();
 }
 const adopted = new WeakMap(), adoptedFor = r => adopted.get(r) || (adopted.set(r, watchedList(r, [])), adopted.get(r));
-function mayAdopt(r, s) { if (!(s instanceof CSSStyleSheet)) refuse('`adoptedStyleSheets` takes sheets'); if (!isMade(s)) bad('only sheets made by a script can be adopted', 'NotAllowedError'); if (!s[IN].includes(r)) s[IN].push(r); return s; }
+function mayAdopt(r, s) { if (!(s instanceof CSSStyleSheet)) if (s !== null && typeof s === 'object' && 'replaceSync' in s) bad('a sheet can only be adopted by the page it was made in', 'NotAllowedError'); else refuse('`adoptedStyleSheets` takes sheets'); if (!isMade(s)) bad('only sheets made by a script can be adopted', 'NotAllowedError'); if (!s[IN].includes(r)) s[IN].push(r); return s; }
 const watchedList = (r, list) => new Proxy(list, { set(t, k, v) { if (k !== 'length' && /^\d+$/.test(String(k))) mayAdopt(r, v); t[k] = v; putAdopted(r, t); return true; }, deleteProperty(t, k) { delete t[k]; putAdopted(r, t); return true; } });
 function adopt(r, list) { list = [...list]; for (const s of list) mayAdopt(r, s); const now = adoptedFor(r); now.length = 0; if (list.length) now.push(...list); else putAdopted(r, list); }
 // Properties that scripts gave a type stand as rules behind all sheets, as they go before `@property`.
@@ -353,6 +397,8 @@ const sheets = new WeakMap();
 // Whether something it brings in is still on its way.
 // `@import` stands before all other rules, so most sheets need not be taken apart for this.
 const LACKS_IMPORT = Symbol();
+// Whether the file of something it brings in is lost.
+const lacksImport = s => !s[LACKS_IMPORT] && listIn(s).some(r => ORDER(r) === 1 && n.importedText(baseOf(s)[0], r.href) == null);
 function waitsIn(s, depth = 0) {
   if (depth > 7) return false;
   if (!s[LISTS]) { if (s[LACKS_IMPORT]) return false; const text = s[MAKES] ?? n.sheetText(s[OF]); if (text && !/@import/i.test(text)) { s[LACKS_IMPORT] = true; return false; } }

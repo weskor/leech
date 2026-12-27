@@ -40,11 +40,12 @@ function readXml(src, type) {
         if (src[i] !== '>') wrongAt(`\`<${m[0]}>\` is not written well`);
         i++;
         const names = make(spaces[spaces.length - 1]);
+        for (const [k] of [m, ...list]) if (/^:|:$|:.*:/.test(k) || k === 'xmlns:xmlns') wrongAt(`\`${k}\` is no name`);
         for (const [k, v] of list) if (k === 'xmlns') names[''] = v; else if (k.startsWith('xmlns:')) names[k.slice(6)] = v;
         const cut = m[0].indexOf(':'), before = cut < 0 ? '' : m[0].slice(0, cut);
         if (before && names[before] === undefined) wrongAt(`\`${before}\` stands for nothing`);
         const x = elementIn(names[before] || null, m[0]);
-        for (const [k, v] of list) x.setAttribute(k, v);
+        for (const [k, v] of list) { const c = k.indexOf(':'), p = c < 0 ? '' : k.slice(0, c), s = k === 'xmlns' || p === 'xmlns' ? XMLNS : p ? names[p] ?? wrongAt(`\`${p}\` stands for nothing`) : ''; n.attrSet(x, s, k, v); }
         at.appendChild(x);
         if (!empty) { open.push(x); spaces.push(names); }
       }
@@ -52,6 +53,8 @@ function readXml(src, type) {
     }
     if (open.length > 1) wrongAt(`\`<${open[open.length - 1].nodeName}>\` has no end`);
     if (!doc.documentElement) wrongAt('there is no element');
+    // None of its scripts ever runs, on another page neither.
+    for (const x of n.tagged(doc, 'script')) n.setRan(x, true);
   } catch (e) {
     if (!e.xml) throw e;
     n.fill(doc, null);
@@ -61,6 +64,17 @@ function readXml(src, type) {
   }
   return doc;
 }
+// The namespace of a name, `null` for none, once both are looked at: of an attribute, or else of an element.
+function nameIn(space, name, attr) {
+  space = space === null || space === undefined || space === '' ? null : String(space);
+  const cut = name.indexOf(':'), before = cut < 0 ? null : name.slice(0, cut), local = name.slice(cut + 1);
+  // What an element may be called is looked at where it is made.
+  if ((before !== null && (/^$|[\0\t\n\f\r />]/.test(before) || local === '')) || (attr && /^$|[\0\t\n\f\r />=]/.test(local))) bad(`\`${name}\` cannot be the name of an ${attr ? 'attribute' : 'element'}`, 'InvalidCharacterError');
+  if ((before !== null && space === null) || (before === 'xml' && space !== XML) || ((name === 'xmlns' || before === 'xmlns') !== (space === XMLNS))) bad(`\`${name}\` does not go with \`${space}\``, 'NamespaceError');
+  return space;
+}
+// One of HTML that was made with a prefix, which is all it takes from that.
+function withPrefix(x, prefix) { const name = `${prefix}:${x.localName}`.toUpperCase(); define(x, 'prefix', { value: prefix, configurable: true }); for (const k of ['nodeName', 'tagName']) define(x, k, { value: name, configurable: true }); return x; }
 const elementIn = (space, name) => { const k = SPACES.indexOf(space || null); const x = n.element(name, k < 0 ? 3 : k); if (k < 0) x[SPACED] = space; return x; };
 
 const escaped = (s, more) => s.replace(more ? /[&<>"\n\t\r]/g : /[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\n': '&#xA;', '\t': '&#x9;', '\r': '&#xD;' })[c]);
@@ -80,14 +94,15 @@ function writeXml(x, space = null, known = { xml: XML }) {
   const own = x.namespaceURI, name = x.nodeType === 1 && own === SPACES[0] ? x.localName : x.nodeName, cut = name.indexOf(':'), before = cut < 0 ? '' : name.slice(0, cut);
   let out = '<' + name;
   known = { ...known };
-  const names = x.getAttributeNames();
-  for (const k of names) if (k.startsWith('xmlns:')) known[k.slice(6)] = x.getAttribute(k);
+  const names = n.attrKeys(x).map(k => [...n.attrParts(x, k), n.attrAt(x, k)]);
+  for (const [k, , , v] of names) if (k.startsWith('xmlns:')) known[k.slice(6)] = v;
   if (before) { if (own && known[before] !== own) { out += ` xmlns:${before}="${escaped(own, true)}"`; known[before] = own; } }
   else if (own !== space) { out += ` xmlns="${escaped(own ?? '', true)}"`; space = own; }
-  for (const k of names) {
+  for (const [k, s, local, v] of names) {
     if (k === 'xmlns') continue;
-    if (k.startsWith('xlink:') && !known.xlink) { known.xlink = 'http://www.w3.org/1999/xlink'; out += ` xmlns:xlink="${known.xlink}"`; }
-    out += ` ${k}="${escaped(x.getAttribute(k), true)}"`;
+    let p = s ? k.slice(0, -local.length - 1) : '';
+    if (s && s !== XMLNS && known[p] !== s) { if (!p || known[p]) { p = Object.keys(known).find(q => q && known[q] === s) ?? ''; for (let i = 1; !p; i++) if (!known['ns' + i]) p = 'ns' + i; } if (known[p] !== s) { known[p] = s; out += ` xmlns:${p}="${escaped(s, true)}"`; } }
+    out += ` ${p ? p + ':' + local : k}="${escaped(v, true)}"`;
   }
   const kids = n.kids(x.localName === 'template' && x.content ? x.content : x);
   if (!kids.length) return out + (own !== SPACES[0] ? '/>' : NO_KIDS.test(x.localName) ? ' />' : `></${name}>`);
@@ -98,21 +113,24 @@ class XMLDocument extends Document {}
 class DOMParser {
   parseFromString(s, type) {
     s = String(s); type = String(type);
-    if (type === 'text/html') return n.page(s, false);
+    strayMade();
+    if (type === 'text/html') { const d = n.page(s, false, true); d[IN] = { parsed: true }; return d; }
     if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type)) refuse(`\`${type}\` is nothing this reads`);
     return readXml(s, type);
   }
 }
 class DOMImplementation {
+  constructor(k, d) { if (k !== WAIT) refuse('Illegal constructor'); this[OF] = d; }
   hasFeature() { return true; }
-  createHTMLDocument(title) { const d = n.page('<!doctype html>', false); if (title !== undefined) { const t = n.element('title', 0); t.appendChild(n.text(String(title))); d.head.appendChild(t); } d[IN] = { away: true }; return d; }
+  createHTMLDocument(title) { const d = n.page('<!doctype html>', false); if (title !== undefined) { const t = n.element('title', 0); t.appendChild(n.text(String(title))); d.head.appendChild(t); } d[IN] = { away: true }; strayMade(); return d; }
   createDocument(space, name, type = null) {
     space = space === null || space === undefined ? null : String(space);
     const d = Object.setPrototypeOf(n.page(null, false), XMLDocument.prototype);
     d[IN] = { away: true, type: space === SPACES[0] ? 'application/xhtml+xml' : space === SPACES[1] ? 'image/svg+xml' : 'application/xml' };
+    strayMade();
     if (type) d.appendChild(type);
     if (name !== null && String(name) !== '') d.appendChild(Document.prototype.createElementNS.call(d, space, name));
     return d;
   }
-  createDocumentType(name, open, system) { name = String(name); if (/[\s\0>]/.test(name)) bad(`\`${name}\` cannot be the name of a document`, 'InvalidCharacterError'); return n.docType(name, String(open), String(system)); }
+  createDocumentType(name, open, system) { name = String(name); if (/[\t\n\f\r \0>]/.test(name)) bad(`\`${name}\` cannot be the name of a document`, 'InvalidCharacterError'); return ownedBy(this[OF], n.docType(name, String(open), String(system))); }
 }

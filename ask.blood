@@ -85,7 +85,7 @@ priv fn told(a: Ask, look: str -> Option<str> from { look }) -> Ask {
 
 priv fn compares(one: str, sign: u8, same: bool, two: str, look: str -> Option<str> from { look }) -> bool {
     if sign == ':' {
-        let have: Option<str> = look(one)
+        let have: Option<str> = match look(one) { .Some(v) => .Some(without_mark(v)), .None => .None }
         if two == "" { return have is .Some(_) }
         if lower(two) == "initial" { return have is .None }
         let want: Option<str> = if two.contains("var(") { replace_vars(two, 0, look) } else { .Some(two.clone()) }
@@ -275,15 +275,120 @@ priv fn ratio_in(s: str) -> Option<f64> {
     if two.len() > 2 { return .None }
     let .Some(a) = plain(two[0], Around {}) else { return .None }
     if two.len() == 1 { return .Some(a) }
-    match plain(two[1], Around {}) { .Some(b) if b > 0.0 => .Some(a / b), _ => .None }
+    // Nothing over nothing is wider than all there is, as anything over nothing.
+    match plain(two[1], Around {}) { .Some(b) if b > 0.0 => .Some(a / b), .Some(b) if b == 0.0 && a >= 0.0 => .Some(std.f64.INFINITY), _ => .None }
 }
 
 /// A resolution in pixels of the screen for each of the page.
 priv fn density_of(name: str, value: str) -> Option<f64> {
-    let k: f64 = 1.0
-    let n: u64 = value.len()
-    if name != "resolution" {} else if value.ends_with("dppx") { n -= 4 } else if value.ends_with("dpi") { n -= 3; k = 1.0 / 96.0 } else if value.ends_with("dpcm") { n -= 4; k = 2.54 / 96.0 } else if value.ends_with("x") { n -= 1 } else { return .None }
-    match plain(value[0..n], Around {}) { .Some(v) => .Some(v * k), .None => .None }
+    if name != "resolution" { return plain(value, Around {}) }
+    // As a length: a pixel for each pixel of the screen.
+    let (out, seen): (str, bool) = ("", false)
+    let b: [u8] = value
+    let i: u64 = 0
+    while i < b.len {
+        let from: u64 = i
+        if (b[i] >= '0' && b[i] <= '9') || b[i] == '.' {
+            while i < b.len && ((b[i] >= '0' && b[i] <= '9') || b[i] == '.') { i += 1 }
+            let digits: str = value[from..i].clone()
+            let start: u64 = i
+            while i < b.len && b[i] >= 'a' && b[i] <= 'z' { i += 1 }
+            let k: f64 = match value[start..i] { "x" | "dppx" => 1.0, "dpi" => 1.0 / 96.0, "dpcm" => 2.54 / 96.0, _ => 0.0 }
+            if k == 0.0 { out.push(value[from..i]); continue }
+            let .Some(v) = plain(digits, Around {}) else { return .None }
+            out.push("${v * k}px")
+            seen = true
+            continue
+        }
+        while i < b.len && !((b[i] >= '0' && b[i] <= '9') || b[i] == '.') { i += 1 }
+        out.push(value[from..i])
+    }
+    if seen { pixels(out, Around {}) } else { .None }
+}
+
+/// The words a feature may have.
+priv fn feature_words(name: str) -> view str {
+    match name {
+        "prefers-color-scheme" => "light dark",
+        "prefers-reduced-motion" | "-fleam-motion" | "prefers-reduced-transparency" | "prefers-reduced-data" => "no-preference reduce",
+        "prefers-contrast" => "no-preference more less custom",
+        "forced-colors" => "none active",
+        "inverted-colors" => "none inverted",
+        "scripting" | "-fleam-scripting" => "none initial-only enabled",
+        "update" | "-fleam-update" => "none slow fast",
+        "hover" | "any-hover" => "none hover",
+        "pointer" | "any-pointer" => "none coarse fine",
+        "color-gamut" => "srgb p3 rec2020",
+        "dynamic-range" | "video-dynamic-range" => "standard high",
+        "display-mode" => "browser fullscreen standalone minimal-ui picture-in-picture window-controls-overlay tabbed borderless",
+        "overflow-block" => "none scroll paged",
+        "overflow-inline" => "none scroll",
+        _ => "0 1",
+    }
+}
+
+/// Media queries in the words of browsers, each by itself. One that is not written well is `not all`; what only this does not know stays.
+fn queries_told(query: str) -> Vec<str> {
+    if query.trim() == "" { return [] }
+    [query_told(q.trim()) for q in split_top(brackets_shut(query), ',')]
+}
+
+priv fn query_told(q: str) -> str {
+    let parts: Vec<str> = words_of(q)
+    let wrong: str = "not all"
+    if parts.len() == 0 { return wrong }
+    let out: str = ""
+    let i: u64 = 0
+    let first: str = lower(parts[0])
+    if parts.len() > 1 && first is "not" | "only" && !in_brackets(parts[1]) { out = "$first "; i = 1 }
+    if !in_brackets(parts[i]) && lower(parts[i]) != "not" {
+        let kind: str = lower(parts[i])
+        if !starts_name(kind) || ident_end(kind, 0) != kind.len() || kind is "and" | "or" | "only" | "layer" { return wrong }
+        out.push(kind)
+        i += 1
+        if i == parts.len() { return out }
+        if lower(parts[i]) != "and" || i + 1 == parts.len() { return wrong }
+        out.push(" and ")
+        i += 1
+        for k in i..parts.len() { if lower(parts[k]) == "or" { return wrong } }
+    } else if i > 0 { return wrong }
+    // `all and` says nothing.
+    if out == "all and " { out = "" }
+    match asked_well(parts[i..parts.len()].to_vec(), 0) { .Some(t) => "$out$t", .None => wrong }
+}
+
+priv fn asked_well(parts: Vec<str>, depth: u64) -> Option<str> {
+    if parts.len() == 0 || depth > MAX_DEPTH { return .None }
+    if lower(parts[0]) == "not" { return if parts.len() == 2 && in_brackets(parts[1]) { .Some("not ${bracket_told(parts[1], depth)}") } else { .None } }
+    if parts.len() % 2 == 0 { return .None }
+    let out: str = ""
+    for k in 0..parts.len() {
+        if k % 2 == 1 { let by: str = lower(parts[k]); if !(by is "and" | "or") || by != lower(parts[1]) { return .None }; out.push(" $by "); continue }
+        if !in_brackets(parts[k]) { return .None }
+        out.push(bracket_told(parts[k], depth))
+    }
+    .Some(out)
+}
+
+priv fn bracket_told(t: str, depth: u64) -> str {
+    if !t.starts_with("(") { return t.clone() }
+    let inner: str = t[1..t.len() - 1].trim().clone()
+    let small: str = lower(inner)
+    if inner.starts_with("(") || small.starts_with("not ") || small.starts_with("not(") { return match asked_well(words_of(inner), depth + 1) { .Some(x) => "($x)", .None => t.clone() } }
+    if feature(small, Scene { vw: 1000.0, vh: 1000.0 }) is .None { return t.clone() }
+    let out: str = ""
+    let b: [u8] = small
+    let i: u64 = 0
+    while i < b.len {
+        let from: u64 = i
+        if b[i] == '(' { i = past_close(b, i) } else if b[i] == ':' { out = "${out.trim()}: "; i += 1; continue } else if b[i] is '<' | '>' | '=' {
+            i += if b[i] != '=' && i + 1 < b.len && b[i + 1] == '=' { 2 } else { 1 }
+            out = "${out.trim()} ${small[from..i]} "
+            continue
+        } else if b[i] == '/' { out = "${out.trim()} / "; i += 1; continue } else if b[i] is ' ' | '\n' | '\t' { if !out.ends_with(" ") { out.push(" ") }; i += 1; continue } else { i += 1 }
+        out.push(small[from..std.num.min(i, b.len)])
+    }
+    "(${out.trim()})"
 }
 
 /// A still, light, colour screen with a mouse.
@@ -307,6 +412,7 @@ priv fn word_feature(name: str, value: str, asked: bool) -> Option<Ask> {
         "grid" => "0",
         _ => return .None,
     }
+    if asked && !has_word(feature_words(name), value) { return .None }
     .Some(.Known(if asked { value == have } else { !(have is "none" | "no-preference" | "0") }))
 }
 
@@ -321,6 +427,7 @@ priv fn media_test(query: str, vw: f64, vh: f64, mut odd: Vec<str>) -> bool {
         if parts.len() > 1 && (parts[0] == "not" || parts[0] == "only") && !parts[1].starts_with("(") { flip = parts[0] == "not"; i = 1 }
         // The kind of screen comes first, and `and` after it.
         if i < parts.len() && !parts[i].starts_with("(") && parts[i] != "not" {
+            if parts[i] is "and" | "or" | "only" | "layer" { odd.push(q.clone()); continue }
             kind = parts[i] is "screen" | "all"
             let known: bool = parts[i] is "screen" | "all" | "print" | "speech" | "tty" | "tv" | "projection" | "handheld" | "braille" | "embossed" | "aural"
             i += 1

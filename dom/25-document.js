@@ -3,52 +3,71 @@
 let current = null, state = 'loading';
 const EVENTS = { event: 'Event', events: 'Event', htmlevents: 'Event', svgevents: 'Event', mouseevent: 'MouseEvent', mouseevents: 'MouseEvent', uievent: 'UIEvent', uievents: 'UIEvent' };
 for (const k of ['BeforeUnload', 'Composition', 'Custom', 'DeviceMotion', 'DeviceOrientation', 'Drag', 'Focus', 'HashChange', 'Keyboard', 'Message', 'Storage', 'Text', 'Touch']) EVENTS[(k + 'event').toLowerCase()] = k + 'Event';
+const isHtml = x => x.namespaceURI === SPACES[0];
+// The title of a drawing stands right in it, that of any other page anywhere.
+const titleOf = d => { const top = d.documentElement, drawn = top?.namespaceURI === SPACES[1] && top.localName === 'svg'; return (drawn ? n.kids(top) : n.tagged(d, 'title')).find(x => x.localName === 'title' && x.namespaceURI === SPACES[drawn ? 1 : 0]); };
+// A picture or a text in a frame has a kind of its own, and is a page for all else.
+const isXml = d => /xml$/.test(d.contentType);
+// `location` is a document's own, and nobody can replace it.
+const PLACED = { get location() { return this === document ? location : null; }, set location(v) { if (this === document) goTo(nearBy(String(v), n.firstFrame()), false, by(n.callingFrame())); } };
+const ownPlace = d => define(d, 'location', { ...Object.getOwnPropertyDescriptor(PLACED, 'location'), enumerable: true, configurable: false });
 class Document extends Node {
-  constructor() { const d = Object.setPrototypeOf(n.page(null, false), new.target.prototype); d[IN] = { away: true, type: 'application/xml' }; return d; }
-  get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(); }
+  constructor() { const d = Object.setPrototypeOf(n.page(null, false), new.target.prototype); d[IN] = { away: true, type: 'application/xml' }; ownPlace(d); strayMade(); return d; }
+  get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(WAIT, this); }
   get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
   get documentURI() { return this.URL; }
-  get baseURI() { if (!n.based()) return n.near(); const b = n.find(this, 'base[href]')[0]; return (b && URL.parse(b.getAttribute('href'), n.near())?.href) || n.near(); }
-  get compatMode() { return 'CSS1Compat'; }
-  get characterSet() { return 'UTF-8'; }
-  get charset() { return 'UTF-8'; }
-  get inputEncoding() { return 'UTF-8'; }
-  get contentType() { return this[IN]?.type ?? 'text/html'; }
+  get baseURI() { const near = this[IN]?.away ? 'about:blank' : n.near(); if (!n.based()) return near; const b = n.find(this, 'base[href]')[0], u = b && URL.parse(b.getAttribute('href'), near); return u && !/^(data|javascript):/.test(u.href) ? u.href : near; }
+  // The page itself is always drawn by the rules of today.
+  get compatMode() { return (this[IN]?.away || this[IN]?.parsed) && this.contentType === 'text/html' && !this.doctype ? 'BackCompat' : 'CSS1Compat'; }
+  cloneNode(deep) { const d = Object.setPrototypeOf(super.cloneNode(deep), Object.getPrototypeOf(this)); d[IN] = { away: true, type: this.contentType }; strayMade(); return d; }
+  get characterSet() { return n.charsetShown(this === document ? writtenIn : this[IN]?.charset ?? ''); }
+  get charset() { return n.charsetShown(this === document ? writtenIn : this[IN]?.charset ?? ''); }
+  get inputEncoding() { return n.charsetShown(this === document ? writtenIn : this[IN]?.charset ?? ''); }
+  get contentType() { return this[IN]?.type ?? (this === document && S.tree && me()?.began.doc.type || 'text/html'); }
   get doctype() { return n.kids(this).find(x => x.nodeType === 10) ?? null; }
   get referrer() { return this === document ? n.referrer() : ''; }
-  get domain() { return G.location.hostname; }
-  set domain(v) { v = String(v); const at = G.location.hostname; if (v === at) return; if (v === '' || !at.endsWith('.' + v)) bad(`\`${v}\` is no part of \`${at}\``, 'SecurityError'); n.missing('a `document.domain` that is set, as windows of other hosts stay apart,'); }
-  get lastModified() { return new Date(0).toLocaleString(); }
+  get domain() { return URL.parse(n.origin())?.hostname ?? ''; }
+  set domain(v) { v = String(v); const at = this.domain; if (this !== document || n.isBarred('')) bad('the `document.domain` of this page cannot be set', 'SecurityError'); if (v === at) return; if (v === '' || !at.endsWith('.' + v)) bad(`\`${v}\` is no part of \`${at}\``, 'SecurityError'); n.missing('a `document.domain` that is set, as windows of other hosts stay apart,'); }
+  get lastModified() { const d = new Date(Math.floor(n.clock() / 1000) * 1000 + performance.timeOrigin), two = v => String(v).padStart(2, '0'); return `${two(d.getMonth() + 1)}/${two(d.getDate())}/${d.getFullYear()} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`; }
   get readyState() { return this === document ? state : 'complete'; }
   get defaultView() { return this === document && n.thisFrame() >= 0 ? G : null; }
   get location() { return this === document ? G.location : null; }
-  set location(v) { G.location.href = v; }
+  set location(v) { location.href = v; }
   get head() { return n.part(this, 'head'); }
   get body() { return n.part(this, 'body'); }
   set body(x) { const old = this.body; if (old) old.replaceWith(x); else this.documentElement.appendChild(x); }
-  get title() { const t = this.querySelector('title'); return t ? t.textContent.trim().replace(/\s+/g, ' ') : ''; }
-  set title(s) { let t = this.querySelector('title'); if (!t) { if (!this.head) return; t = this.head.appendChild(n.element('title', 0)); } t.textContent = s; }
+  get title() { const t = titleOf(this); return t ? ownText(t).replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '') : ''; }
+  set title(s) {
+    let t = titleOf(this);
+    const top = this.documentElement;
+    if (top?.namespaceURI === SPACES[1] && top.localName === 'svg') { if (!t) t = top.insertBefore(n.element('title', 1), top.firstChild); }
+    else if (top?.namespaceURI !== SPACES[0]) return;
+    if (!t) { if (!this.head) return; t = this.head.appendChild(n.element('title', 0)); }
+    t.textContent = s;
+  }
   get dir() { return this.documentElement?.dir ?? ''; }
   set dir(v) { if (this.documentElement) this.documentElement.dir = v; }
   get forms() { return asKept(this, 'forms', () => n.tagged(this, 'form')); }
-  get images() { return asKept(this, 'images', () => n.tagged(this, 'img')); }
+  get images() { return asKept(this, 'images', () => n.tagged(this, 'img').filter(isHtml)); }
   get links() { return asKept(this, 'links', () => n.find(this, 'a[href], area[href]')); }
   get scripts() { return asKept(this, 'scripts', () => n.tagged(this, 'script')); }
   get embeds() { return asKept(this, 'embeds', () => n.tagged(this, 'embed')); }
   get plugins() { return this.embeds; }
   get currentScript() { return this === document ? current : null; }
-  get activeElement() { return this !== document ? null : (focused?.isConnected && seenAs(focused, this)) || this.body; }
+  get activeElement() { return this !== document ? this.body : ((focused && n.here(focused)) && seenAs(focused, this)) || this.body; }
+  get rootElement() { const x = this.documentElement; return x instanceof SVGSVGElement ? x : null; }
   get scrollingElement() { return this.documentElement; }
-  get visibilityState() { return 'visible'; }
-  get hidden() { return false; }
+  get visibilityState() { return unseen || (this === document && isGone()) ? 'hidden' : 'visible'; }
+  get hidden() { return this.visibilityState === 'hidden'; }
   get fullscreenElement() { return null; }
   get fullscreenEnabled() { return false; }
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
   get designMode() { return this === document && n.design() ? 'on' : 'off'; }
   set designMode(v) { v = String(v).toLowerCase(); if (this === document && (v === 'on' || v === 'off')) { const was = n.design(); if (was !== (v === 'on')) n.design(!was); if (!was && v === 'on') selection.collapse(this, 0); } }
-  get cookie() { return cookieText(); }
-  set cookie(s) { setCookie(String(s)); }
+  // One without a window has none.
+  get cookie() { return this === document ? cookieText() : ''; }
+  set cookie(s) { if (this === document) setCookie(String(s)); }
   get fonts() { return fontSet; }
   get styleSheets() { return sheetsIn(this); }
   get adoptedStyleSheets() { return adoptedFor(this); }
@@ -57,37 +76,48 @@ class Document extends Node {
   hasFocus() { return this === document && n.isAbove(n.typedIn()); }
   createElement(tag, o) {
     tag = String(tag);
+    const type = this[IN]?.type;
+    if (type && type !== 'text/html') { if (tag.includes(':') && /^:|:$/.test(tag)) bad(`\`${tag}\` cannot be the name of an element`, 'InvalidCharacterError'); return ownedBy(this, type === 'application/xhtml+xml' ? n.element(tag, 0, true) : elementIn(null, tag)); }
     const d = customs.size > 0 && customs.get(tag.toLowerCase());
     if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(tag, String(o.is));
-    return d && !d.tag ? made(d) : n.element(tag, 0);
+    return ownedBy(this, d && !d.tag ? made(d) : n.element(tag, 0));
   }
   createElementNS(space, name, o) {
-    space = space === null || space === undefined || space === '' ? null : String(space); name = String(name);
+    space = nameIn(space, name = String(name));
     const cut = name.indexOf(':'), before = cut < 0 ? null : name.slice(0, cut);
-    if (cut === 0 || cut === name.length - 1) bad(`\`${name}\` cannot be the name of an element`, 'InvalidCharacterError');
-    if ((before !== null && space === null) || (before === 'xml' && space !== XML) || ((name === 'xmlns' || before === 'xmlns') !== (space === XMLNS))) bad(`\`${name}\` does not go with \`${space}\``, 'NamespaceError');
-    if (space === SPACES[0]) { if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(name, String(o.is)); const d = customs.size > 0 && customs.get(name); if (d && !d.tag) return made(d); }
-    return elementIn(space, name);
+    if (space === SPACES[0]) { if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(name, String(o.is)); const d = customs.size > 0 && customs.get(name); if (d && !d.tag) return made(d); if (before) return ownedBy(this, withPrefix(n.element(name.slice(cut + 1), 0, true), before)); if (/[A-Z]/.test(name)) return ownedBy(this, n.element(name, 0, true)); }
+    return ownedBy(this, elementIn(space, name));
   }
-  createTextNode(s) { return n.text(String(s)); }
-  createComment(s) { return n.comment(String(s)); }
-  createCDATASection(s) { s = String(s); if (this.contentType === 'text/html') bad('not on a page of HTML', 'NotSupportedError'); if (s.includes(']]>')) bad('`]]>` ends it', 'InvalidCharacterError'); return n.rawText(s); }
-  createProcessingInstruction(to, s) { to = String(to); s = String(s); if (!/^[\p{L}_:][\p{L}\p{N}_:.\u00B7-]*$/u.test(to) || s.includes('?>')) bad(`\`${to}\` cannot be told anything`, 'InvalidCharacterError'); return n.told(to, s); }
-  createDocumentFragment() { return n.piece(); }
-  createAttribute(name) { return new Attr(WAIT, null, String(name).toLowerCase(), ''); }
-  createAttributeNS(_, name) { return new Attr(WAIT, null, String(name), ''); }
+  createTextNode(s) { return ownedBy(this, n.text(String(s))); }
+  createComment(s) { return ownedBy(this, n.comment(String(s))); }
+  createCDATASection(s) { s = String(s); if (this.contentType === 'text/html') bad('not on a page of HTML', 'NotSupportedError'); if (s.includes(']]>')) bad('`]]>` ends it', 'InvalidCharacterError'); return ownedBy(this, n.rawText(s)); }
+  createProcessingInstruction(to, s) { to = String(to); s = String(s); if (!/^[\p{L}_:][\p{L}\p{N}_:.\u00B7-]*$/u.test(to) || s.includes('?>')) bad(`\`${to}\` cannot be told anything`, 'InvalidCharacterError'); return ownedBy(this, n.told(to, s)); }
+  createDocumentFragment() { return ownedBy(this, n.piece()); }
+  createAttribute(name) { name = String(name); if (/^$|[\0\t\n\f\r />=]/.test(name)) bad(`\`${name}\` cannot be the name of an attribute`, 'InvalidCharacterError'); if (this.contentType === 'text/html') name = lowered(name); return new Attr(WAIT, name, null, name); }
+  createAttributeNS(space, name) { space = nameIn(space, name = String(name), true); return new Attr(WAIT, name, space, space === null ? name : name.slice(name.indexOf(':') + 1)); }
   createEvent(name) { const k = EVENTS[String(name).toLowerCase()]; if (!k) bad(`no event \`${name}\``, 'NotSupportedError'); const ev = new kinds[k](''); ev[OF].ready = false; return ev; }
-  createRange() { return new Range(); }
+  createRange() { const r = new Range(); if (this !== document) { r.setStart(this, 0); r.collapse(true); } return r; }
   createTreeWalker(root, what, filter) { return new TreeWalker(WAIT, root, what, filter); }
   createNodeIterator(root, what, filter) { return new NodeIterator(WAIT, root, what, filter); }
-  static parseHTMLUnsafe(s) { if (!arguments.length) refuse('`parseHTMLUnsafe` takes a text'); const d = n.page(String(s), true); d[IN] = { away: true }; seeShades(d, true); return d; }
-  importNode(x, deep) { if (x.nodeType === 9 || n.isShadow(x)) bad('this cannot be brought into another document', 'NotSupportedError'); return x.cloneNode(typeof deep === 'object' && deep ? !deep.selfOnly : !!deep); }
-  adoptNode(x) { if (x.nodeType === 9) bad('a document stays where it is', 'NotSupportedError'); if (n.isShadow(x)) bad('a shadow stays with its host', 'HierarchyRequestError'); if (x.parentNode) x.remove(); return x; }
-  getElementsByName(name) { name = String(name); return n.list(() => n.find(this, '[name]').filter(x => x.getAttribute('name') === name), NodeList.prototype); }
+  static parseHTMLUnsafe(s) { if (!arguments.length) refuse('`parseHTMLUnsafe` takes a text'); const d = n.page(String(s), true, true); d[IN] = { away: true }; strayMade(); seeShades(d, true); return d; }
+  importNode(x, deep) { if (x.nodeType === 9 || n.isShadow(x)) bad('this cannot be brought into another document', 'NotSupportedError'); return x.nodeType === 2 ? x.cloneNode() : copyFor(x, typeof deep === 'object' && deep ? !deep.selfOnly : !!deep, this); }
+  adoptNode(x) {
+    if (x.nodeType === 9) bad('a document stays where it is', 'NotSupportedError');
+    if (n.isShadow(x)) bad('a shadow stays with its host', 'HierarchyRequestError');
+    if (x instanceof Attr) { if (x.ownerElement) x.ownerElement.removeAttributeNode(x); return x; }
+    const from = S.stray && isNode(x) ? n.root(x, true) : null;
+    if (x.parentNode) x.remove();
+    if (S.stray) n.makeIn(x, this === document ? null : this);
+    if (x.nodeType !== 1) return x;
+    if (from?.nodeType === 9 && from !== this) for (const y of [x, ...n.tagged(x, 'img')]) if (y.localName === 'img' && !y[WAIT]) watchFile(y);
+    if (S.adopts) { for (const y of [x, ...n.tagged(x, '*')]) if (y[MAKES]?.on.adoptedCallback) movedHome(y, this); tellOwn(); }
+    return x;
+  }
+  getElementsByName(name) { name = String(name); return n.list(() => n.find(this, '[name]').filter(x => isHtml(x) && x.getAttribute('name') === name), NodeList.prototype); }
   elementFromPoint(x, y) { return pointed(this, x, y); }
   elementsFromPoint(x, y) { return allPointed(this, x, y); }
-  caretRangeFromPoint(x, y) { const p = placeFrom(x, y); if (!p) return null; const r = new Range(); r.setStart(p[0], p[1]); r.collapse(true); return r; }
-  caretPositionFromPoint(x, y) { const p = placeFrom(x, y); return p && new CaretPosition(WAIT, p); }
+  caretRangeFromPoint(x, y) { const p = placeFrom(this, x ?? 0, y ?? 0); if (!p) return null; const r = new Range(); r.setStart(p[0], p[1]); r.collapse(true); return r; }
+  caretPositionFromPoint(x, y) { const p = placeFrom(this, x, y); return p && new CaretPosition(WAIT, p); }
   getSelection() { return selection; }
   getAnimations() { return motionsOf(this); }
   execCommand(name, ui, value) { if (this !== document) return false; const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); return edits().command(typing(), name, value); }
@@ -100,15 +130,25 @@ class Document extends Node {
   startViewTransition(f) { return inSwaps().start(f); }
   get activeViewTransition() { return swaps && this === document ? swaps.now : null; }
   write(...list) {
+    list = list.map(String);
+    if (this === document && isXml(this)) bad('a page of XML is not written to', 'InvalidStateError');
     if (this === document && (opened !== null || state !== 'loading')) { writePage(list.join('')); return; }
-    if (this === document && current && state === 'loading') { writeBehind(list.join('')); return; }
-    n.missing('`document.write` into a document without a window');
+    if (this === document && (current || spot) && state === 'loading') { writeBehind(list.join('')); return; }
+    writeAway(this, list.join(''));
   }
   writeln(...list) { this.write(...list, '\n'); }
-  open() { if (this === document) openPage(); else n.missing('`document.open` of a document without a window'); return this; }
-  close() { if (this === document) closePage(); }
+  open() { if (this === document && isXml(this)) bad('a page of XML is not written to', 'InvalidStateError'); if (this === document) openPage(); else { awayText.delete(this); writeAway(this, ''); } return this; }
+  close() { if (isXml(this)) bad('a page of XML is not written to', 'InvalidStateError'); if (this === document) closePage(); else awayText.delete(this); }
 }
 listed(Document);
+// What was written into a document that nobody sees, until it is closed: all of it is read again for every piece.
+const awayText = new WeakMap();
+function writeAway(d, s) {
+  if (d.defaultView) { n.missing('`document.write` into a page of another window'); return; }
+  const text = (awayText.get(d) ?? '') + s;
+  awayText.set(d, text);
+  d.replaceChildren(...n.page(text, false, true).childNodes);
+}
 // What is at a point of the window, as it is seen from a document or a shadow.
 function pointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); const k = from !== document && from.nodeType === 9 ? null : n.at(x, y); return k && seenAs(k, from); }
 function allPointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); return from !== document && from.nodeType === 9 ? [] : [...new Set(n.allAt(x, y).map(k => seenAs(k, from)))]; }

@@ -1,7 +1,7 @@
 // ── walks over the tree ──
 
 const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048 };
-function walkFrom(x, key, root, what, filter) { if (key !== WAIT) refuse('Illegal constructor'); if (!isNode(root)) refuse('a walk starts at a node'); x[OF] = { root, whatToShow: what === undefined || what === null ? 0xFFFFFFFF : what >>> 0, filter: filter ?? null, busy: false }; }
+function walkFrom(x, key, root, what, filter) { if (key !== WAIT) refuse('Illegal constructor'); if (!isNode(root)) refuse('a walk starts at a node'); x[OF] = { root, whatToShow: what === undefined ? 0xFFFFFFFF : what >>> 0, filter: filter ?? null, busy: false }; }
 // What the filter of a walk says of a node.
 function sifted(x) {
   const o = this[OF], f = o.filter;
@@ -253,18 +253,28 @@ function cutOut(o, take) {
 // The boxes of what is in a range: of elements that are in it whole, and of the letters; with `words` of the letters only.
 function rectsIn(o, words) {
   const l = [], put = r => { for (let i = 0; i < r.length; i += 4) l.push(new DOMRect(r[i], r[i + 1], r[i + 2], r[i + 3])); };
+  // Where someone types has a place too, though it is nothing wide.
+  if (o.a === o.b && o.i === o.j) { const r = isText(o.a) && !words && caretIn(o.a, o.i); if (r) l.push(r); return l; }
   if (isText(o.a) && o.a === o.b) { put(n.letterRects(o.a, o.i, o.j)); return l; }
   let top = o.a; while (!top.contains(o.b)) top = top.parentNode;
   const look = x => { if (isText(x)) { const from = x === o.a ? o.i : 0, to = x === o.b ? o.j : x.length; if (from < to && compare(x, to, o.a, o.i) > 0 && compare(x, from, o.b, o.j) < 0) put(n.letterRects(x, from, to)); } else if (!words && x.nodeType === 1 && x !== top && inWhole(x, o)) put(n.rects(x)); else for (const k of n.kids(x)) look(k); };
   look(top);
   return l;
 }
+const caretIn = (x, i) => { const a = n.letterRects(x, i, i + 1), b = i ? n.letterRects(x, i - 1, i) : a; return a.length ? new DOMRect(a[0], a[1], 0, a[3]) : b.length ? new DOMRect(b[0] + b[2], b[1], 0, b[3]) : null; };
 // The letter at a point of the window, or none outside of it.
-const placeFrom = (x, y) => (x = +x, y = +y, x >= 0 && y >= 0 && x <= G.innerWidth && y <= G.innerHeight) ? n.placeAt(x, y) : null;
+const placeFrom = (d, x, y) => {
+  if (!Number.isFinite(x = +x) || !Number.isFinite(y = +y)) refuse('a place is two numbers');
+  if (d !== document || x < 0 || y < 0 || x > G.innerWidth || y > G.innerHeight) return null;
+  const at = pointed(d, x, y);
+  // In a field it is a place in its text, and in a drawing without text the shape itself.
+  if (at && (at.localName === 'textarea' || (at.localName === 'input' && TEXTS[n.type(at)]))) return [at, n.letterAt(at, x, y)];
+  return n.placeAt(x, y) ?? (at ? [at, 0] : null);
+};
 class CaretPosition {
   constructor(key, p) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = p; }
   get offsetNode() { return this[OF][0]; } get offset() { return this[OF][1]; }
-  getClientRect() { const [x, i] = this[OF], a = n.letterRects(x, i, i + 1), b = i ? n.letterRects(x, i - 1, i) : a; return a.length ? new DOMRect(a[0], a[1], 0, a[3]) : b.length ? new DOMRect(b[0] + b[2], b[1], 0, b[3]) : null; }
+  getClientRect() { const [x, i] = this[OF]; if (x.nodeType !== 3) return x.getBoundingClientRect(); return caretIn(x, i); }
 }
 listed(CaretPosition);
 class Selection {
@@ -278,7 +288,7 @@ class Selection {
   get focusNode() { const r = this[NOW](); return r ? this[IN] ? r.startContainer : r.endContainer : null; }
   get focusOffset() { const r = this[NOW](); return r ? this[IN] ? r.startOffset : r.endOffset : 0; }
   // A range that is not on the page selects nothing.
-  [NOW]() { return this[OF] && this[OF].startContainer.isConnected ? this[OF] : null; }
+  [NOW]() { return this[OF] && n.here(this[OF].startContainer) ? this[OF] : null; }
   [STOP](r, back = false) { this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
   getRangeAt(k) { if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
   addRange(r) { if (!(r instanceof Range)) refuse('`addRange` takes a range'); if (!this[NOW]() && n.root(r.startContainer, true) === document) this[STOP](r); }

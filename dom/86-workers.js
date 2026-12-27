@@ -107,7 +107,7 @@ function workFor(h) {
     workerReady();
   });
 }
-function isScript(src) { try { new Function(src); return true; } catch (_) { return false; } }
+function isScript(src) { try { madeFrom('', src); return true; } catch (_) { return false; } }
 function workerReady() { const l = held; held = null; if (!l) return; for (const x of l) hired.said(...x); hired.isReady(); if (leaving) hired.isOver(); }
 function heard(v, _, moved) { const [data, ports] = copied(v, moved); later(() => { deliver(G, data, { ports }); }); }
 function joined(moved) { const ports = copied(null, moved)[1]; later(() => { fire(G, 'connect', { data: '', ports, source: ports[0] }, kinds.MessageEvent); }); }

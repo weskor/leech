@@ -1,7 +1,7 @@
 // `Intl`, small: English in full; of Dutch, German, French, Spanish, Italian and Portuguese the numbers, money, dates, lists and plurals, and the commonest names of time zones. Whatever else is asked
 // for is said, and comes out as in English. Right is what ICU makes of it. All but the first lines is read when a page first asks for it (`later`), so it costs other pages nothing.
 
-const Later = Function;
+function Later(names, text) { return madeFrom(names, text); }
 let speech;
 const inWords = () => speech ??= makeSpeech();
 define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { define(G, 'Intl', { value, writable: true, configurable: true, enumerable: false }); }, configurable: true });
