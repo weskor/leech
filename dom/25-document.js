@@ -73,11 +73,13 @@ class Document extends Node {
   get adoptedStyleSheets() { return adoptedFor(this); }
   set adoptedStyleSheets(list) { adopt(this, list); }
   get timeline() { return inMotion().clock; }
+  get customElementRegistry() { return regOf(this); }
   hasFocus() { return this === document && n.isAbove(n.typedIn()); }
   createElement(tag, o) {
     tag = String(tag);
     const type = this[IN]?.type;
-    if (type && type !== 'text/html') { if (tag.includes(':') && /^:|:$/.test(tag)) bad(`\`${tag}\` cannot be the name of an element`, 'InvalidCharacterError'); return ownedBy(this, type === 'application/xhtml+xml' ? n.element(tag, 0, true) : elementIn(null, tag)); }
+    if (type && type !== 'text/html') { if (tag.includes(':') && /^:|:$/.test(tag)) bad(`\`${tag}\` cannot be the name of an element`, 'InvalidCharacterError'); if (!S.scoped && this === document) return ownedBy(this, type === 'application/xhtml+xml' ? n.element(tag, 0, true) : elementIn(null, tag)); }
+    if (S.scoped || this !== document || o?.customElementRegistry !== undefined) { const low = !type || type === 'text/html' ? lowered(tag) : tag; return madeScoped(this, !type || type === 'text/html' || type === 'application/xhtml+xml' ? low : null, o, () => !type || type === 'text/html' ? n.element(tag, 0) : type === 'application/xhtml+xml' ? n.element(tag, 0, true) : elementIn(null, tag)); }
     const d = customs.size > 0 && customs.get(tag.toLowerCase());
     if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(tag, String(o.is));
     return ownedBy(this, d && !d.tag ? made(d) : n.element(tag, 0));
@@ -85,7 +87,8 @@ class Document extends Node {
   createElementNS(space, name, o) {
     space = nameIn(space, name = String(name));
     const cut = name.indexOf(':'), before = cut < 0 ? null : name.slice(0, cut);
-    if (space === SPACES[0]) { if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(name, String(o.is)); const d = customs.size > 0 && customs.get(name); if (d && !d.tag) return made(d); if (before) return ownedBy(this, withPrefix(n.element(name.slice(cut + 1), 0, true), before)); if (/[A-Z]/.test(name)) return ownedBy(this, n.element(name, 0, true)); }
+    if (S.scoped || o?.customElementRegistry !== undefined) { const el = madeScoped(this, space === SPACES[0] ? name.slice(cut + 1) : null, o, () => space === SPACES[0] && (before || /[A-Z]/.test(name)) ? n.element(name.slice(cut + 1), 0, true) : elementIn(space, name)); return space === SPACES[0] && before ? withPrefix(el, before) : el; }
+    if (space === SPACES[0]) { if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(name, String(o.is)); const d = customs.size > 0 && customs.get(name.slice(cut + 1)); if (d && !d.tag) return before ? withPrefix(made(d), before) : made(d); if (before) return ownedBy(this, withPrefix(n.element(name.slice(cut + 1), 0, true), before)); if (/[A-Z]/.test(name)) return ownedBy(this, n.element(name, 0, true)); }
     return ownedBy(this, elementIn(space, name));
   }
   createTextNode(s) { return ownedBy(this, n.text(String(s))); }
@@ -100,7 +103,7 @@ class Document extends Node {
   createTreeWalker(root, what, filter) { return new TreeWalker(WAIT, root, what, filter); }
   createNodeIterator(root, what, filter) { return new NodeIterator(WAIT, root, what, filter); }
   static parseHTMLUnsafe(s) { if (!arguments.length) refuse('`parseHTMLUnsafe` takes a text'); const d = n.page(String(s), true, true); d[IN] = { away: true }; strayMade(); seeShades(d, true); return d; }
-  importNode(x, deep) { if (x.nodeType === 9 || n.isShadow(x)) bad('this cannot be brought into another document', 'NotSupportedError'); return x.nodeType === 2 ? x.cloneNode() : copyFor(x, typeof deep === 'object' && deep ? !deep.selfOnly : !!deep, this); }
+  importNode(x, deep) { if (x.nodeType === 9 || n.isShadow(x)) bad('this cannot be brought into another document', 'NotSupportedError'); if (x.nodeType === 2) return x.cloneNode(); const o = typeof deep === 'object' && deep ? deep : null, other = S.scoped || o?.customElementRegistry !== undefined ? askedReg(this, o) : undefined; if (o?.customElementRegistry === null) refuse('`importNode` takes a registry that is there'); return copyFor(x, o ? !o.selfOnly : !!deep, this, true, other); }
   adoptNode(x) {
     if (x.nodeType === 9) bad('a document stays where it is', 'NotSupportedError');
     if (n.isShadow(x)) bad('a shadow stays with its host', 'HierarchyRequestError');
@@ -109,6 +112,7 @@ class Document extends Node {
     if (x.parentNode) x.remove();
     if (S.stray) n.makeIn(x, this === document ? null : this);
     if (x.nodeType !== 1) return x;
+    if (S.nulls) adoptRegs(x, true);
     if (from?.nodeType === 9 && from !== this) for (const y of [x, ...n.tagged(x, 'img')]) if (y.localName === 'img' && !y[WAIT]) watchFile(y);
     if (S.adopts) { for (const y of [x, ...n.tagged(x, '*')]) if (y[MAKES]?.on.adoptedCallback) movedHome(y, this); tellOwn(); }
     return x;

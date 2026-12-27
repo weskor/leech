@@ -3,7 +3,8 @@
 // What an element of the page's own is made by, by its tag, and the same by the class.
 const customs = new Map(), madeBy = new Map();
 // The same for an element, which can be one that is there already with something of its own (`is`). `S.others`: whether there are any of those.
-const ownKind = x => { const d = customs.get(x.localName); if (d && !d.tag) return d; if (!S.others) return undefined; const as = n.madeFor(x), o = as === null ? undefined : customs.get(as); return o && o.tag === x.localName ? o : undefined; };
+const kindAmong = (all, x) => { const d = all.get(x.localName); if (d && !d.tag) return d; if (!S.others) return undefined; const as = n.madeFor(x), o = as === null ? undefined : all.get(as); return o && o.tag === x.localName ? o : undefined; };
+const ownKind = x => { if (!S.scoped) return kindAmong(customs, x); const r = regOf(x); return r ? kindAmong(r[REC].kinds, x) : undefined; };
 // Whether a class stands on the one of its element, and not on another.
 function standsOn(C, d) {
   if (d.stands === C) return true;
@@ -18,12 +19,12 @@ const clicking = new Set();
 function brokenText(s) { const p = n.piece(); (s === null ? '' : String(s)).split(/\r\n?|\n/).forEach((t, i) => { if (i) p.appendChild(n.element('br', 0)); if (t) p.appendChild(n.text(t)); }); return p; }
 class HTMLElement extends Element {
   constructor() {
-    const d = new.target === HTMLElement ? null : madeBy.get(new.target);
+    const d = new.target === HTMLElement ? null : S.building?.get(new.target) ?? madeBy.get(new.target);
     if (!d || !standsOn(new.target, d)) refuse('Illegal constructor');
     let el = d.stack.at(-1);
     if (el === TAKEN) refuse('this element was made already');
     if (el) d.stack[d.stack.length - 1] = TAKEN;
-    else { el = n.element(d.tag || d.name, 0); if (d.tag) n.makeFor(el, d.name); n.setBit(el, 256, true); el[MAKES] = d; if (d.on.adoptedCallback) S.adopts = true, homes.set(el, document); if (d.own) { Object.setPrototypeOf(el, new.target.prototype); joinForms(el); } }
+    else { el = n.element(d.tag || d.name, 0); if (d.tag) n.makeFor(el, d.name); n.setBit(el, 256, true); el[MAKES] = d; if (d.reg) setReg(el, d.reg, document); if (d.on.adoptedCallback) S.adopts = true, homes.set(el, document); if (d.own) { Object.setPrototypeOf(el, new.target.prototype); joinForms(el); } }
     Object.setPrototypeOf(el, new.target.prototype);
     return el;
   }
@@ -264,7 +265,7 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
 });
 element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy fetchPriority=auto,high,low imageSrcset imageSizes disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } get sizes() { return wordsOf(this, 'sizes'); } set sizes(v) { this.sizes.value = v; } get sheet() { return (this[WAIT] === 'load' || this[WAIT] === 'error') && n.here(this) && !this.hasAttribute('disabled') && /(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')) ? sheetOf(this) : null; } });
 element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 && isSheet(this) ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
-element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootSlotAssignment=named,manual');
+element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootCustomElementRegistry shadowRootSlotAssignment=named,manual');
 element('Slot', 'slot', 'name', class extends HTMLElement {
   assignedNodes(o) { return o && o.flatten ? (n.isShadow(n.root(this, false)) ? slottedDeep(this) : []) : slotted(this); }
   assignedElements(o) { return this.assignedNodes(o).filter(x => x.nodeType === 1); }

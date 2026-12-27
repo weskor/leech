@@ -65,7 +65,8 @@ function asField(k, was, v) {
   if (typeof was === 'number') return REALS.has(k) ? +v : k === 'button' ? toInt(v, 16) : k === 'code' ? (+v & 0xFFFF) : toInt(v, 32);
   if (typeof was === 'string') return String(v);
   if (typeof was === 'boolean') return !!v;
-  if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' || k === 'source' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' || k === 'ports' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
+  if (k === 'ports') { if (v === null || typeof v !== 'object') refuse('`ports` is a list'); const all = [...v]; for (const p of all) if (!(p instanceof MessagePort)) refuse('`ports` holds something other than a port'); return Object.freeze(all); }
+  if (v !== null && (k === 'view' ? !isWindow(v) : k === 'relatedTarget' || k === 'source' ? !(v instanceof EventTarget) && !isNode(v) && !isWindow(v) : k === 'targetTouches' ? typeof v !== 'object' : false)) refuse(`\`${k}\` cannot be that`);
   return v;
 }
 function kind(name, up, rest, keyed, more, needs) {
@@ -134,7 +135,7 @@ kind('TextEvent', 'UIEvent', { data: '' });
 kind('TouchEvent', 'UIEvent', { touches: [], targetTouches: [], changedTouches: [], ...MODS });
 kind('ErrorEvent', 'Event', { message: '', filename: '', lineno: 0, colno: 0, error: undefined });
 kind('PromiseRejectionEvent', 'Event', { promise: null, reason: undefined }, false, 'promise');
-kind('MessageEvent', 'Event', { data: null, origin: '', lastEventId: '', source: null, ports: [] });
+kind('MessageEvent', 'Event', { data: null, origin: '', lastEventId: '', source: null, ports: Object.freeze([]) });
 kind('PopStateEvent', 'Event', { state: null, hasUAVisualTransition: false });
 kind('HashChangeEvent', 'Event', { oldURL: '', newURL: '' });
 kind('PageTransitionEvent', 'Event', { persisted: false });
@@ -160,7 +161,7 @@ kind('DeviceMotionEvent', 'Event', { acceleration: null, accelerationIncludingGr
 kind('DeviceOrientationEvent', 'Event', { alpha: null, beta: null, gamma: null, absolute: false });
 for (const [name, rest] of [['CustomEvent', { detail: null }], ['UIEvent', { view: null, detail: 0 }], ['CompositionEvent', { view: null, data: '' }], ['TextEvent', { view: null, data: 'undefined' }],
   ['MouseEvent', { view: null, detail: 0, screenX: 0, screenY: 0, clientX: 0, clientY: 0, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, button: 0, relatedTarget: null }],
-  ['KeyboardEvent', { view: null, key: '', location: 0, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }], ['MessageEvent', { data: null, origin: '', lastEventId: '', source: null, ports: [] }],
+  ['KeyboardEvent', { view: null, key: '', location: 0, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }], ['MessageEvent', { data: null, origin: '', lastEventId: '', source: null, ports: Object.freeze([]) }],
   ['StorageEvent', { key: null, oldValue: null, newValue: null, url: '', storageArea: null }]]) { kinds[name][NOW] = rest; starts(name, 'init' + name, ...Object.keys(rest)); }
 const { ErrorEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, CustomEvent } = kinds;
 
@@ -168,7 +169,7 @@ const { ErrorEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEv
 const EAGER = new Set(['touchstart', 'touchmove', 'wheel', 'mousewheel']);
 const isPassive = (me, type, asked) => asked !== undefined ? !!asked : EAGER.has(type) && (me === G || me === document || (isNode(me) && (me === document.documentElement || me === document.body)));
 const hears = make(null);
-function toHear(type) { if (!hears[type]) { hears[type] = true; n.hear(type); } }
+function toHear(type) { if (!hears[type]) { hears[type] = true; n.hear(type); if (type === 'rejectionhandled') n.hearLate(); } }
 class EventTarget {
   addEventListener(type, f, o) {
     if (arguments.length < 2) refuse('`addEventListener` takes a type and a function');
@@ -181,7 +182,7 @@ class EventTarget {
     toHear(type);
     const list = all[type] || (all[type] = []);
     for (const x of list) if (x.f === f && x.capture === capture && !x.on) return;
-    list.push({ f, capture, once, passive: isPassive(me, type, asked), on: false, gone: false });
+    list.push({ f, capture, once, passive: isPassive(me, type, asked), on: false, gone: false, early: writtenText(me, type) === null });
     if (signal) onAbort(signal, () => EventTarget.prototype.removeEventListener.call(me, type, f, capture));
   }
   removeEventListener(type, f, o) {
@@ -270,6 +271,7 @@ let hearing;
 define(G, 'event', { get() { return hearing; }, set(v) { define(G, 'event', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 function hearAt(at, target, related, ev, capture, phase) {
   const s = ev[OF], all = at[HEARS], list = all && all[s.type];
+  if (list) settleWritten(at, s.type, list);
   const written = !capture && (at[OF] === undefined || isNode(at)) ? writtenHandler(at, s.type) : null;
   if (!list && !written) { if (s.trusted && all && OLDER[s.type] && all[OLDER[s.type]]) { const was = s.type; s.type = OLDER[was]; hearAt(at, target, related, ev, capture, phase); s.type = was; } return; }
   s.target = target;
@@ -278,8 +280,12 @@ function hearAt(at, target, related, ev, capture, phase) {
   s.eventPhase = phase;
   const before = hearing;
   hearing = isNode(at) && n.isShadow(n.root(at, false)) ? undefined : ev;
-  if (written) callHandler(written, at, ev);
+  // What is written has its turn where it was when it was written, among those that scripts added.
+  let due = written !== null;
+  const placed = due && list && list.some(x => x.written);
   if (list) for (const x of list.slice()) {
+    if (due && (placed ? x.written : !x.early)) { due = false; ev[QUIET] = false; callHandler(written, at, ev); if (ev[NOW]) break; }
+    if (x.written) continue;
     if (x.gone || x.capture !== capture) continue;
     if (x.once) { x.gone = true; all[s.type] = all[s.type].filter(y => y !== x); }
     ev[QUIET] = x.passive;
@@ -289,6 +295,7 @@ function hearAt(at, target, related, ev, capture, phase) {
     ev[QUIET] = false;
     if (ev[NOW]) break;
   }
+  if (due && !ev[NOW]) callHandler(written, at, ev);
   hearing = before;
 }
 function hearWith(ev) { const f = this.handleEvent; if (typeof f !== 'function') refuse('`handleEvent` is no function'); f.call(this, ev); }
@@ -308,15 +315,31 @@ const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange m
 const ofWindow = new Set([...WINDOWS.split(' '), ...BOTH.split(' ')]);
 // What a `<body>` has of these belongs to the window.
 const hearer = (me, type) => me === undefined || me === null || (ofWindow.has(type) && me !== G && me.localName === 'body') ? G : me;
-const heardBy = (at, type) => { const me = hearer(at, type), list = me[HEARS] && me[HEARS][type]; if (list) for (const x of list) if (x.on) return x.f; return writtenHandler(me, type, me === G && at ? at : G) || null; };
+const heardBy = (at, type) => { const me = hearer(at, type), list = me[HEARS] && me[HEARS][type]; if (list) { settleWritten(me, type, list); for (const x of list) if (x.on && !x.written) return x.f; } return writtenHandler(me, type, me === G && at ? at : G) || null; };
 function hearBy(at, type, f) {
   const me = hearer(at, type), all = me[HEARS] || (me[HEARS] = make(null)), list = all[type] || (all[type] = []);
   if (typeof f !== 'function' && (typeof f !== 'object' || !f)) f = null; else toHear(type);
   // One that was set stands where the first stood, and covers what is written.
   const i = list.findIndex(x => x.on);
-  if (i >= 0) { if (f) list[i].f = f; else { list[i].gone = true; all[type] = list.toSpliced(i, 1); } }
-  else if (f) list.push({ f, capture: false, once: false, passive: isPassive(me, type), on: true, gone: false });
-  (me[LISTS] || (me[LISTS] = make(null)))['on' + type] = true;
+  if (i >= 0) { if (f) { list[i].f = f; list[i].written = false; } else { list[i].gone = true; all[type] = list.toSpliced(i, 1); } }
+  else if (f) {
+    const text = writtenText(me, type), k = text === null || me[LISTS]?.['on' + type] ? -1 : list.findIndex(x => !x.early);
+    list.splice(k < 0 ? list.length : k, 0, { f, capture: false, once: false, passive: isPassive(me, type), on: true, gone: false, early: text === null });
+  }
+  (me[LISTS] || (me[LISTS] = make(null)))['on' + type] = { text: writtenText(me, type) };
+}
+// What an attribute has for an event, or `null`.
+function writtenText(at, type) {
+  if (!n.heard(type)) return null;
+  const from = at === G ? hired || !ofWindow.has(type) ? null : document.body : isNode(at) && at.nodeType === 1 ? at : null;
+  return from ? from.getAttribute(SAID_AS[type] ?? 'on' + type) : null;
+}
+// What a script set holds until the attribute becomes another one, which then has the same place.
+function settleWritten(at, type, list) {
+  const own = at[LISTS] && at[LISTS]['on' + type];
+  if (!own || own.text === writtenText(at, type)) return;
+  delete at[LISTS]['on' + type];
+  for (const x of list) if (x.on) { x.f = null; x.written = true; }
 }
 const handlers = (proto, names) => n.handlers(proto, names, heardBy, hearBy);
 // All kinds of elements and the page have the same ones, made once.
@@ -348,8 +371,8 @@ function writtenHandler(at, type, by = G) {
   let from = at;
   if (at === G) { if (!ofWindow.has(type)) return null; from = by === G ? document.body : by; if (!from) return null; }
   else if (type === 'readystatechange' || type === 'visibilitychange' || !isNode(at) || at.nodeType !== 1 || documentOf(at) !== document || (ofWindow.has(type) && at === document.body)) return null;
-  const text = from.getAttribute(SAID_AS[type] ?? 'on' + type);
-  if (text === null || (at[LISTS] && at[LISTS]['on' + type])) return null;
+  const text = from.getAttribute(SAID_AS[type] ?? 'on' + type), set = at[LISTS] && at[LISTS]['on' + type];
+  if (text === null || (set && set.text === text)) return null;
   const key = type === 'error' && at === G ? '!' + text : text;
   const around = at === G ? null : aroundOf(at, text);
   if (around) {

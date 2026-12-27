@@ -4,15 +4,13 @@
     python3 bench/breaks.py > break_data.blood
 
 A character belongs to the group of LINE_BREAKS in layout.blood that parts from the 34 samples as it does, or else to the nearest.
-Letters are not asked for: all of them are alike but for those of Hebrew, Chinese, Japanese and Korean. Nor are the signs of scripts that
-fleam draws letter by letter.
+Letters are not asked for: all of them are alike but for those of Hebrew, Chinese, Japanese and Korean.
 """
 import html, json, os, re, subprocess, sys, tempfile, unicodedata
 from pathlib import Path
 
 SAMPLES = ["!", '"', "#", "$", "%", "'", "(", ")", "+", "-", "/", "0", "<", "?", "a", "|", "\u00a0", "\u201c", "\u00e9", "\u00b0", "\u2013", "\u2014", "\u3001", "\u00a3", "\u4e2d", "\u05d0", "\u05be", "\u060c", "\u061f", "\u0660", "\uff08", "\u3000", "\u2003", "\u00a1"]
-RARE = [*range(0x700, 0x7C0), *range(0x800, 0xE00), *range(0xF00, 0x2000), *range(0xA000, 0xAC00)]
-CHARS = [c for c in sorted({*range(0xA0, 0x1FC00)} - {*RARE}) if unicodedata.category(chr(c))[0] in "PSZN" or c in {0x3005, 0x303B, 0x309D, 0x309E, 0x30FC, 0x30FD, 0x30FE, 0xFF70, 0xFF9E, 0xFF9F}]
+CHARS = [c for c in range(0xA0, 0x1FC00) if unicodedata.category(chr(c))[0] in "PSZN" or c in {0x3005, 0x303B, 0x309D, 0x309E, 0x30FC, 0x30FD, 0x30FE, 0x0F7F, 0xFF70, 0xFF9E, 0xFF9F}]
 SCRIPT = """const chars = %s, samples = %s;
 addEventListener('load', () => {
   const box = document.createElement('div'), out = []; document.body.append(box);
@@ -35,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
 found = json.loads(html.unescape(re.search(r'<pre id="out">(.*?)</pre>', got.stdout, re.S)[1]))
 ranges, found = [], dict(zip(CHARS, found))
 for c in range(0xA0, 0x1FC00):
-    if unicodedata.category(chr(c)) in ("Cn", "Co", "Cs") and c not in RARE: continue
+    if unicodedata.category(chr(c)) in ("Cn", "Co", "Cs"): continue
     k = found.get(c)
     # Between the halves of a flag `after_letter` decides.
     g = 18 if k is None else 24 if 0x1F1E6 <= c <= 0x1F1FF else min(range(34), key=lambda g: (sum(x != y for x, y in zip(k, groups[g])), g))

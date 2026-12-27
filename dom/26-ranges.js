@@ -216,7 +216,7 @@ class Range extends AbstractRange {
     n.fill(x, null);
     this.insertNode(x); x.appendChild(p); this.selectNode(x);
   }
-  createContextualFragment(s) { if (!arguments.length) refuse('`createContextualFragment` takes a text'); const a = this[OF].a, at = a.nodeType === 1 ? a : a.parentElement; return n.read(at && at.localName !== 'html' ? at : document.body, String(s), true, false); }
+  createContextualFragment(s) { if (!arguments.length) refuse('`createContextualFragment` takes a text'); const a = this[OF].a, at = a.nodeType === 1 ? a : a.parentElement; const piece = readFor(at && at.localName !== 'html' ? at : document.body, String(s), true, false); if ((S.scoped || customs.size) && documentOf(at ?? document) === document) upgradeAll(piece); return piece; }
   getClientRects() { return fixed(rectsIn(this[OF]), DOMRectList); }
   getBoundingClientRect() { const all = rectsIn(this[OF]); if (!all.length) return new DOMRect(); const l = all.filter(r => r.width || r.height); if (!l.length) return all[0]; const x = Math.min(...l.map(r => r.left)), y = Math.min(...l.map(r => r.top)); return new DOMRect(x, y, Math.max(...l.map(r => r.right)) - x, Math.max(...l.map(r => r.bottom)) - y); }
   toString() {
@@ -312,4 +312,5 @@ const selection = new Selection(WAIT);
 // Whoever picks something in what can be edited goes on typing there.
 function hostTakes(r) { const x = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentNode; if (!x || x.nodeType !== 1 || !n.edited(x)) return; const h = edits().hostOf(x); if (h && h !== focused && h.contains(r.endContainer) && !(focused && h.contains(focused))) focusOn(h, false); }
 let selectedSoon = false;
-function selected() { n.redraw(); n.bringIn(null, selection.anchorNode, selection.focusNode); if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
+let toldPick = [null, 0, null, 0];
+function selected() { n.redraw(); n.bringIn(null, selection.anchorNode, selection.focusNode); const now = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset], same = now.every((x, i) => x === toldPick[i]); toldPick = now; if (!same && !selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }

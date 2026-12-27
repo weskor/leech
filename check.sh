@@ -48,6 +48,8 @@ seeds "that takes over" 0 200 4
 seeds "a new style that only paints" 0 300 2
 seeds "damaged layouts" 0 2000 4
 seeds "damaged pages" 0 2000 2
+# Texts for scripts and pages with letters that are longer than a byte where nobody expects them.
+seeds "letters of more than a byte" 0 400 2 --release
 # Styles that are shared, and pages that scripts change, beside the same worked out from nothing.
 seeds "styles that are shared" 0 1000 2
 seeds "a page changed by scripts" 0 200 2

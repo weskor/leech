@@ -89,6 +89,8 @@ n.proto('svg:', SVGElement.prototype); n.proto('svg:svg', SVGSVGElement.prototyp
 for (const [Up, names] of [[SVGGeometryElement, 'Path Rect Circle Ellipse Line Polyline Polygon'], [SVGGraphicsElement, 'G Use Image A Defs ForeignObject Switch'], [SVGTextPositioningElement, 'Text TSpan'], [SVGTextContentElement, 'TextPath'], [SVGGradientElement, 'LinearGradient RadialGradient'], [SVGAnimationElement, 'Animate AnimateMotion AnimateTransform Set'], [SVGComponentTransferFunctionElement, 'FEFuncA FEFuncB FEFuncG FEFuncR'],
   [SVGElement, 'Stop ClipPath Mask Pattern Marker Symbol Title Desc Metadata Style Script View Filter MPath FEBlend FEColorMatrix FEComponentTransfer FEComposite FEConvolveMatrix FEDiffuseLighting FEDisplacementMap FEDistantLight FEDropShadow FEFlood FEGaussianBlur FEImage FEMerge FEMergeNode FEMorphology FEOffset FEPointLight FESpecularLighting FESpotLight FETile FETurbulence']])
   for (const k of names.split(' ')) { const name = `SVG${k}Element`; classes[name] = { [name]: class extends Up {} }[name]; n.proto('svg:' + k.toLowerCase(), classes[name].prototype); }
+reflect(classes.SVGScriptElement, 'type crossOrigin');
+reflect(classes.SVGStyleElement, 'type media title');
 
 // What an attribute says is an object that goes along with it, both ways: `x: 'L'` is a length. The objects and their classes are made when somebody asks.
 let drawingParts = null;

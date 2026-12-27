@@ -23,6 +23,9 @@ fn app_lonely(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fa
     e.array(move out)
 }
 fn pane_of_realm(e: fleam.js.Engine<Live>, r: u16) -> fleam.js.Val { .Num(if r == e.realm() || r.to_u64() >= e.host.panes.len() { -1.0 } else { e.host.panes[r.to_u64()].id.to_f64() }) }
+/// From now on the page is told when somebody hears a promise after all, those it was told of before too.
+/// app: .hearLate
+fn app_hear_late(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let _ = c.n; e.wants_late = true; .Undef }
 /// The window a function was made in, -1 for the one at work.
 /// app: .realmOf
 fn app_realm_of(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } { let v: fleam.js.Val = e.arg(c, 0); if v is .Obj(id) { pane_of_realm(e, e.heap.things[id.to_u64()].realm) } else { .Num(-1.0) } }
@@ -1430,8 +1433,10 @@ priv fn measure_upright(mut l: Live, k: u32, which: u32, plain: bool) -> f64 {
         2 => if flat { 0.0 } else { std.f64.round((one.w - s.border[1] - s.border[3]) / by) },
         3 => if flat { 0.0 } else { std.f64.round((one.h - s.border[0] - s.border[2]) / by) },
         // What is inside has been moved, so that has to be added again.
-        4 => if flat { 0.0 } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[0] / by), std.f64.round((one.w - s.border[1] - s.border[3]) / by)) },
-        5 => if flat { 0.0 } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[1] / by), std.f64.round((one.h - s.border[0] - s.border[2]) / by)) },
+        // What stands in a field that is empty says nothing of how far there is to scroll.
+        4 => if flat { 0.0 } else if one.control() == "text" && (l.page.dom.nodes[one.node.to_u64()].attr("value") ?? "") == "" { std.f64.round((one.w - s.border[1] - s.border[3]) / by) } else { std.f64.max(std.f64.round(reach_from(f, id, kept)[0] / by), std.f64.round((one.w - s.border[1] - s.border[3]) / by)) },
+        // An empty one of several lines still has a line.
+        5 => if flat { 0.0 } else { std.f64.max(if one.control() == "area" { let (up, down) = line_reach(f, one.style); let e: Edges = pads(f, id); std.f64.round((up + down + e.t + e.b - s.border[0] - s.border[2]) / by) } else { 0.0 }, std.f64.max(std.f64.round(reach_from(f, id, kept)[1] / by), std.f64.round((one.h - s.border[0] - s.border[2]) / by))) },
         6 => if s.text.visibility == "visible" { 1.0 } else { 0.0 },
         7 => if !flat && (s.overflow[0] is "auto" | "scroll" || s.overflow[1] is "auto" | "scroll") { 1.0 } else { 0.0 },
         8 => std.f64.round(one.w / by),
@@ -1663,6 +1668,13 @@ fn app_shown_text(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Va
     e.heap.text(s)
 }
 
+/// Whether an element is a text in a drawing, or a part of one.
+priv fn in_words(d: Dom, k: u32) -> bool {
+    let at: u32 = k
+    while at != NO_NODE { let n: view Node = d.nodes[at.to_u64()]; if n.tag == "text" { return true }; if !(n.tag is "tspan" | "textpath" | "a") { return false }; at = n.parent }
+    false
+}
+
 fn shown_text(l: Live, top: u32, only: Option<Map<u32, (u64, u64)>>) -> str {
     let out: str = ""
     let .Some(f) = l.page.flow else { return out }
@@ -1681,12 +1693,18 @@ fn shown_text(l: Live, top: u32, only: Option<Map<u32, (u64, u64)>>) -> str {
         let x: view Node = l.page.dom.nodes[n.to_u64()]
         if x.tag == "" {
             let own: u32 = words[n.to_u64()]
+            if own == NO_NODE && only is .None && in_words(l.page.dom, x.parent) {
+                // What stands in a drawing has no frame.
+                let words_said: str = std.text.join(words_of(x.text), " ")
+                if words_said != "" { if due > 0 && out != "" { for _ in 0..due { out.push("\n") } } else if (space || is_space(x.text.byte(0))) && out != "" && !out.ends_with("\n") { out.push(" ") }; out.push(words_said); due = 0; space = is_space(x.text.byte(x.text.len() - 1)) }
+                continue
+            }
             if own == NO_NODE { if l.frame_of[x.parent.to_u64()] != NO_NODE && x.text.trim() == "" && (only is .None || out != "") { space = true }; continue }
             let t: view TextStyle = f.look(own).text
             if t.visibility != "visible" || (l.skips && n.to_u64() < l.from.len() && in_skipped(l, l.from[n.to_u64()], true)) { continue }
             // What stands in a shadow below is not the text of this element.
             if n.to_u64() < l.from.len() && root_of(l, l.from[n.to_u64()]) != home { continue }
-            let (from, to): (u64, u64) = match only { .Some(m) => if t.unpicked || n.to_u64() >= l.from.len() { (0, 0) } else { m.get(l.from[n.to_u64()]) ?? (0, 0) }, .None => (0, NOT_ASKED) }
+            let (from, to): (u64, u64) = match only { .Some(m) => if t.unpicked || t.shut || is_behind(l.page.dom, n) || n.to_u64() >= l.from.len() { (0, 0) } else { m.get(l.from[n.to_u64()]) ?? (0, 0) }, .None => (0, NOT_ASKED) }
             let at: u64 = 0
             let all: Vec<u32> = if t.transform == "none" { [] } else { [ch + 0 for ch in x.text.chars()] }
             let nth: u64 = 0
@@ -1808,6 +1826,16 @@ priv fn far_pictures(l: Live) -> Vec<u32> {
         if n.tag == "img" && lower(n.attr("loading") ?? "") == "lazy" && k < l.from.len() && l.doc.knots[l.from[k].to_u64()].bits & NEAR == 0 { out.push(k.to_u32()) }
     }
     out
+}
+
+/// Whether a modal dialog is open and this is not in it, so that nobody can pick it.
+fn is_behind(d: Dom, n: u32) -> bool {
+    let over: u32 = NO_NODE
+    for k in d.tops { if d.nodes[k.to_u64()].bits & MODAL != 0 { over = k } }
+    if over == NO_NODE { return false }
+    let at: u32 = n
+    while at != NO_NODE { if at == over { return false }; at = d.nodes[at.to_u64()].parent }
+    true
 }
 
 /// Finds the pictures with `loading="lazy"` that are far from the window or have no box. Their files wait.

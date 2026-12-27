@@ -12,10 +12,10 @@ function together(list) {
 // A script made a document. Whether there are any is asked where that costs something.
 function strayMade() { if (S.stray) return; S.stray = true; if (S.kinds) n.heedAfar(); }
 // What a document has under a name (`titled_by` in Blood): the window of the one frame, or all there are.
-const titled = (d, name, one) => one ? one.contentWindow : n.list(() => n.tagged(d, '*').filter(x => n.isTitled(x, name)), HTMLCollection.prototype, true);
+const titled = (d, name, one) => one ? one.contentWindow : asKept(d, 'by ' + name, () => n.tagged(d, '*').filter(x => n.isTitled(x, name)));
 // What is in a `<template>` belongs to a document of its own, where nothing runs.
 // A copy for the document `to`. Elements of the page's own in it wake up only once they know where they are, and only on the page.
-function copyFor(x, deep, to) { const c = n.twin(x, deep); if (S.stray && x.nodeType !== 9) n.makeIn(c, to === document ? null : to); if (shaded) seeShades(c); if (customs.size > 0 && to === document) upgradeAll(c); return c; }
+function copyFor(x, deep, to, imported, other) { const c = n.twin(x, deep); if (S.stray && x.nodeType !== 9) n.makeIn(c, to === document ? null : to); if (S.scoped) copyRegs(x, c, to, imported, other); if (shaded) seeShades(c); if (to === document) { if (customs.size > 0 || S.scoped) upgradeAll(c); } else { const w = S.winRegs.get(to); if (w) { if (!S.stray && x.nodeType !== 9) { strayMade(); n.makeIn(c, to); } w.upgrade(c); } } return c; }
 let forTemplates = null;
 const documentOf = x => { const r = n.root(x, true); return r.nodeType === 9 ? r : r.nodeType === 11 && n.isInert(r) && n.homeOf(x) === document ? forTemplates ??= document.implementation.createHTMLDocument() : (S.stray && n.madeIn(r)) || n.homeOf(x); };
 // Something new belongs to the document that was asked for it.
@@ -28,7 +28,7 @@ class Node extends EventTarget {
   get baseURI() { return (this.ownerDocument ?? document).baseURI; }
   getRootNode(o) { return n.root(this, !!(o && o.composed)); }
   isSameNode(x) { return this === x; }
-  cloneNode(deep) { if (n.isShadow(this)) bad('a shadow cannot be copied', 'NotSupportedError'); return copyFor(this, !!deep, customs.size === 0 && !S.stray ? document : S.stray && this.nodeType !== 9 ? documentOf(this) : n.isInert(this) ? null : document); }
+  cloneNode(deep) { if (n.isShadow(this)) bad('a shadow cannot be copied', 'NotSupportedError'); return copyFor(this, !!deep, customs.size === 0 && !S.stray && !S.scoped ? document : S.stray && this.nodeType !== 9 ? documentOf(this) : n.isInert(this) ? null : document); }
   lookupNamespaceURI(before) {
     before = before === undefined || before === '' ? null : before === null ? null : String(before);
     let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
@@ -188,6 +188,7 @@ class Siblings {
 const bare = C => listed(C).prototype;
 
 class Element extends Node {
+  get customElementRegistry() { return regOf(this); }
   get namespaceURI() { return this[SPACED] ?? SPACES[n.spaceOf(this)]; }
   get prefix() { const s = n.spaceOf(this) ? this.nodeName : '', k = s.indexOf(':'); return k > 0 ? s.slice(0, k) : null; }
   get currentCSSZoom() { return n.zoomOf(this); }
@@ -224,20 +225,22 @@ class Element extends Node {
   hasAttributeNS(space, name) { return n.attrIn(this, String(space ?? ''), String(name)) !== null; }
   setAttributeNS(space, name, v) { if (arguments.length < 3) refuse('`setAttributeNS` takes a namespace, a name and a value'); space = nameIn(space, name = String(name), true); n.attrSet(this, space ?? '', name, String(v)); }
   removeAttributeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); if (k !== null) n.attrCut(this, k); }
-  set innerHTML(s) { const to = innerOf(this); n.fill(to, n.read(this, s === null ? '' : String(s), false, false)); if (to === this) wokenIn(this); }
+  set innerHTML(s) { const to = innerOf(this); n.fill(to, readFor(this, s === null ? '' : String(s), false, false)); if (to === this) wokenIn(this); }
   // In a document of XML it is written as XML.
   get outerHTML() { return S.stray && isXml(this.ownerDocument) ? writeXml(this) : n.markup(this); }
-  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(n.read(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); }
+  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(readFor(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); }
   setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
   getHTML(o) { return htmlOf(this, o); }
   insertAdjacentElement(where, x) { return beside(this, where, x) ? x : null; }
   insertAdjacentText(where, s) { beside(this, where, n.text(String(s))); }
-  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, n.read(around.nodeType === 1 && around.localName !== 'html' ? around : n.element('body', 0), String(s), false, false)); wokenIn(around); }
+  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, readFor(around, String(s), false, false, around.nodeType === 1 && around.localName !== 'html' ? around : n.element('body', 0))); wokenIn(around); }
   attachShadow(o) {
     if (!o || !['open', 'closed'].includes(String(o.mode))) refuse('`attachShadow` takes a mode, `open` or `closed`');
     if (o.slotAssignment !== undefined && !['named', 'manual'].includes(String(o.slotAssignment))) refuse('`slotAssignment` is `named` or `manual`');
     if (ownKind(this)?.noShadow) bad('the class of this element wants no shadow', 'NotSupportedError');
+    const reg = S.scoped || o.customElementRegistry !== undefined ? askedReg(documentOf(this), o) : undefined;
     const s = n.attachShadow(this, String(o.mode) === 'closed', (o.delegatesFocus ? 1 : 0) | (o.clonable ? 2 : 0) | (o.serializable ? 4 : 0) | (this[MAKES] ? 16 : 0), String(o.slotAssignment) === 'manual');
+    if (reg !== undefined) setReg(s, reg, documentOf(this));
     seeShades();
     return s;
   }
@@ -279,7 +282,7 @@ const innerOf = x => x.localName === 'template' && x.content ? x.content : x;
 // With the shadows that may be written out when `serializableShadowRoots` asks for them, and those in `shadowRoots` in any case.
 function htmlOf(at, o) { const l = [...(o?.shadowRoots ?? [])]; for (const s of l) if (!(s instanceof ShadowRoot)) refuse('`shadowRoots` takes shadows'); return n.html(at, !!o?.serializableShadowRoots, l); }
 // Markup in which a template can be a shadow.
-function putShady(at, s) { const to = at.nodeType === 1 ? innerOf(at) : at; n.fill(to, n.read(at, s, false, true)); seeShades(to); }
+function putShady(at, s) { const to = at.nodeType === 1 ? innerOf(at) : at; n.fill(to, readFor(at, s, false, true)); seeShades(to); }
 // Scrolling is done at once, and answers with a promise as if it might take its time.
 function moved(f) { try { f(); } catch (e) { return Promise.reject(e); } return Promise.resolve({ interrupted: false }); }
 // Where to: two numbers, or an object with one or both; what is not said is `x` and `y`.
@@ -333,12 +336,13 @@ function beside(at, where, x) {
 
 class ShadowRoot extends DocumentFragment {
   constructor() { refuse('Illegal constructor'); }
+  get customElementRegistry() { return regOf(this); }
   get mode() { return n.isClosed(this) ? 'closed' : 'open'; }
   get delegatesFocus() { return n.shade(this, 1); }
   get clonable() { return n.shade(this, 2); }
   get serializable() { return n.shade(this, 4); }
   get slotAssignment() { return n.isByHand(this) ? 'manual' : 'named'; }
-  set innerHTML(s) { n.fill(this, n.read(this, s === null ? '' : String(s), false, false)); wokenIn(this); }
+  set innerHTML(s) { n.fill(this, readFor(this, s === null ? '' : String(s), false, false)); wokenIn(this); }
   setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
   getHTML(o) { return htmlOf(this, o); }
   get activeElement() { const x = (focused && n.here(focused)) && seenAs(focused, this); return x && n.root(x, false) === this ? x : null; }
@@ -387,7 +391,7 @@ function slotsAround(at, named) {
   if (n.isShadow(r)) lookAtSlots(r);
 }
 // Since there are shadows, changes are looked at for the sake of slots; `top` is new, and with `quiet` it was there before anyone could hear.
-function seeShades(top, quiet) { if (!shaded && n.shades()) { shaded = true; lookOn(); } if (shaded && top) for (const s of n.shadesIn(top)) lookAtSlots(s, quiet); }
+function seeShades(top, quiet) { if (!shaded && n.shades()) { shaded = true; lookOn(); } if (shaded && top) for (const s of n.shadesIn(top)) { if (n.shade(s, 128)) keptNull(s); lookAtSlots(s, quiet); } }
 // A slot that is taken out of a shadow has nothing in it any more.
 function slotGone(k) { const was = slotsHeard.get(k); if (!was || n.isShadow(n.root(k, false))) return; slotsHeard.delete(k); if (!was.own) { slotsWait.add(k); soonTold(); } }
 function lookAtSlots(s, quiet) {

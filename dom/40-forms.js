@@ -315,7 +315,7 @@ element('Legend', 'legend', '', class extends HTMLElement { get form() { const f
 element('DataList', 'datalist', '', class extends HTMLElement { get options() { return asKept(this, 'options', () => n.tagged(this, 'option')); } });
 element('OptGroup', 'optgroup', 'disabled? label');
 element('Label', 'label', 'htmlFor', class extends HTMLElement {
-  get control() { const id = this.getAttribute('for'); const ok = x => x && /^(button|input|meter|output|progress|select|textarea)$|-/.test(x.localName) && !(x.localName === 'input' && n.type(x) === 'hidden') ? x : null; return id !== null ? ok(n.root(this, false).getElementById?.(id)) : n.find(this, 'button, input, meter, output, progress, select, textarea').find(ok) ?? null; }
+  get control() { const id = this.getAttribute('for'); const ok = x => x && (/^(button|input|meter|output|progress|select|textarea)$/.test(x.localName) || x[MAKES]?.own) && !(x.localName === 'input' && n.type(x) === 'hidden') ? x : null; return id !== null ? ok(n.root(this, false).getElementById?.(id)) : n.find(this, '*').find(ok) ?? null; }
   get form() { return this.control ? n.form(this.control) : null; }
 });
 element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElement {
@@ -327,6 +327,7 @@ element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElem
   get index() { const s = this.closest('select'); return s ? n.options(s).indexOf(this) : 0; }
   get form() { const s = n.listOf(this); return s ? n.form(s) : null; }
 });
+let resetByPress = false;
 element('Select', 'select', 'disabled? multiple? name required? size#+0', class extends HTMLElement {
   get type() { return this.multiple ? 'select-multiple' : 'select-one'; }
   get options() { const all = this[LISTS] || (this[LISTS] = make(null)); if (!all.options) { all.options = n.list(() => n.options(this), HTMLOptionsCollection.prototype, 2); all.options[OF] = this; } return all.options; }
@@ -363,7 +364,7 @@ for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototy
 for (const k of ['Input', 'Button']) define(classes[`HTML${k}Element`].prototype, 'formAction', { get() { return this.getAttribute('formaction') ? address(this.getAttribute('formaction')) ?? this.getAttribute('formaction') : n.address(); }, set(v) { this.setAttribute('formaction', v); }, enumerable: true, configurable: true });
 const fieldList = f => { const all = f[LISTS] || (f[LISTS] = make(null)); return all.elements ??= n.list(() => n.controls(f).filter(x => !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype, 3); };
 // A field may have any name, that of a method too, so nothing here asks a form by a name.
-const fieldsCalled = (f, name) => (f instanceof HTMLFormControlsCollection ? f : fieldList(f)).namedItem(name), resetForm = f => HTMLFormElement.prototype.reset.call(f);
+const fieldsCalled = (f, name) => (f instanceof HTMLFormControlsCollection ? f : fieldList(f)).namedItem(name), resetForm = f => { resetByPress = true; try { HTMLFormElement.prototype.reset.call(f); } finally { resetByPress = false; } };
 // What `autocomplete` says once it is read: nothing when a word in it is wrong or does not go with the others.
 const FILLS = new Set('name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password one-time-code organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 address-level2 address-level1 country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency transaction-amount language bday bday-day bday-month bday-year sex url photo'.split(' '));
 const REACHES = new Set('tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension email impp'.split(' ')), PLACES = ['home', 'work', 'mobile', 'fax', 'pager'];
@@ -396,7 +397,8 @@ const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocompl
         x[IN] = undefined;
       }
       for (const x of faces) react(x, 'formResetCallback');
-      tellOwn();
+      // A press on a button is told once the script that made it is done.
+      if (resetByPress) queueMicrotask(tellOwn); else tellOwn();
     } finally { this[QUIET] = false; }
   }
   checkValidity() { let ok = true; for (const x of n.controls(this)) if (checks(x) && !(x[FACE] ?? x).checkValidity()) ok = false; return ok; }
@@ -426,8 +428,8 @@ function sendForm(form, by, user) {
   if (form[LISTS]?.busy) return;
   const data = new FormData(form, by && by.nodeType ? by : null, FORM_SENDS), to = URL.parse(address(own('action', '') || n.address()));
   if (!to) return;
-  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), alone = rel.includes('noopener') || rel.includes('noreferrer') || (/^_blank$/i.test(name ?? '') && !rel.includes('opener'));
-  const send = (at, how, body, kind) => { const o = { post: how === 'post', by: from, user, data: how === 'post' ? data : undefined }; if (w === n.thisFrame()) travel(at, how, body, kind, { ...o, instead: plan.instead }); else if (w >= 0) sendWindow(w, at, false, how, body, kind ?? null, o); else openAt(at, name ?? '', { alone, user, how, body, kind }); };
+  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), ref = rel.includes('noreferrer') ? '' : undefined, alone = rel.includes('noopener') || ref === '' || (/^_blank$/i.test(name ?? '') && !rel.includes('opener'));
+  const send = (at, how, body, kind) => { const o = { post: how === 'post', by: from, user, ref, data: how === 'post' ? data : undefined }; if (w === n.thisFrame()) travel(at, how, body, kind, { ...o, instead: plan.instead }); else if (w >= 0) sendWindow(w, at, false, how, body, kind ?? null, o); else openAt(at, name ?? '', { alone, user, ref, how, body, kind }); };
   // It is sent as the page is written, unless the form says otherwise.
   const set = formCharset(form), written = list => set === '' ? new URLSearchParams(list).toString() : list.map(l => l.map(v => v.split(/([^\x00-\x7f]+)/).map((s, i) => i % 2 ? n.queryIn(s, set) : new URLSearchParams([['', s]]).toString().slice(1)).join('')).join('=')).join('&');
   const line = s => s.replace(/\r\n?|\n/g, '\r\n'), pairs = [...data].map(([k, v]) => [line(k), typeof v === 'string' ? line(v) : v.name]), kind = own('enctype', '').toLowerCase();

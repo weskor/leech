@@ -223,7 +223,9 @@ function makeTyped() {
     clear() { heldIn(this).clear(); }
   }
   const held = (C, h) => { const x = new C(KEY); HELD.set(x, h); return x; };
-  const written = s => held(StylePropertyMap, { get: k => s.getPropertyValue(k), names: () => [...n.styleNames(s)], set: (k, t) => t ? s.setProperty(k, t) : s.removeProperty(k), clear: () => { s.cssText = ''; } });
+  // A size with one side says so: the `auto` for the other one is only how a style writes it.
+  const oneSide = (k, t) => k === 'background-size' || k === 'mask-size' ? t.replace(/(?<!auto) auto(?=,|$)/g, '') : t;
+  const written = s => held(StylePropertyMap, { get: k => oneSide(k, s.getPropertyValue(k)), names: () => [...n.styleNames(s)], set: (k, t) => t ? s.setProperty(k, t) : s.removeProperty(k), clear: () => { s.cssText = ''; } });
   const computed = at => { const s = G.getComputedStyle(at); return held(StylePropertyMapReadOnly, { get: k => n.here(at) ? n.computedAsSaid(at, k) || (isOwn(k) ? '' : s.getPropertyValue(k)) : '', names: () => n.here(at) ? [...n.styleNames(s)] : [] }); };
   const classes = { CSSKeywordValue, CSSUnparsedValue, CSSVariableReferenceValue, CSSImageValue, CSSTransformValue, CSSTransformComponent, CSSTranslate, CSSRotate, CSSScale, CSSSkew, CSSSkewX, CSSSkewY, CSSPerspective, CSSMatrixComponent, StylePropertyMapReadOnly, StylePropertyMap };
   for (const k of Object.keys(classes)) tagged(listed(classes[k]), k);

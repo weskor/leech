@@ -82,6 +82,8 @@ function storage(name) { const kept = S[name] ??= new Map(), who = shelfOf(name)
 // ── time ──
 
 // What is due, by time and then by number.
+// Frames are counted by themselves, so that calling off a timer never takes one of those.
+let frameSerial = 0, idleSerial = 0;
 let timers = [], first = 0, serial = 0, soon = [], frames = [], idle = [], deep = 0;
 function timer(f, ms, again, args) {
   if (typeof f !== 'function') { const s = String(f); f = () => n.runScript(document.URL, s); }
@@ -105,7 +107,7 @@ function clearInterval(id) { const w = callsOf(this); if (w) w.untimed(id); else
 function untimed(id) { const k = timers.findIndex(t => t?.id === id); if (k >= first) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
 let now = null;
 const later = f => { soon.push(f); };
-function requestAnimationFrame(f) { const w = callsOf(this); if (w) return w.requestAnimationFrame(f); if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++serial, f }); return serial; }
+function requestAnimationFrame(f) { const w = callsOf(this); if (w) return w.requestAnimationFrame(f); if (typeof f !== 'function') refuse('`requestAnimationFrame` takes a function'); frames.push({ id: ++frameSerial, f }); return frameSerial; }
 // Those of the frame that is being made: one of them may still call off another.
 let inFrame = [];
 function cancelAnimationFrame(id) { const w = callsOf(this); if (w) return w.cancelAnimationFrame(id); frames = frames.filter(x => x.id !== id); for (const x of inFrame) if (x.id === id) x.f = null; }
@@ -114,7 +116,7 @@ class IdleDeadline {
   get didTimeout() { return this[OF].late; }
   timeRemaining() { return this[OF].late ? 0 : Math.max(0, Math.min(this[OF].end, timers.length > first ? timers[first].at : Infinity, frames.length ? n.clock() + 16 : Infinity) - n.clock()); }
 }
-function requestIdleCallback(f, o) { const w = callsOf(this); if (w) return w.requestIdleCallback(f, o); if (typeof f !== 'function') refuse('`requestIdleCallback` takes a function'); const x = { id: ++serial, f, late: false }; idle.push(x); if (o?.timeout > 0) setTimeout(() => { if (!idle.includes(x)) return; cancelIdleCallback(x.id); x.late = true; out(f, G, new IdleDeadline(WAIT, true)); }, o.timeout); return x.id; }
+function requestIdleCallback(f, o) { const w = callsOf(this); if (w) return w.requestIdleCallback(f, o); if (typeof f !== 'function') refuse('`requestIdleCallback` takes a function'); const x = { id: ++idleSerial, f, late: false }; idle.push(x); if (o?.timeout > 0) setTimeout(() => { if (!idle.includes(x)) return; cancelIdleCallback(x.id); x.late = true; out(f, G, new IdleDeadline(WAIT, true)); }, o.timeout); return x.id; }
 let idling = [];
 function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); for (const x of idling) if (x.id === id) x.gone = true; }
 let looks = false;
@@ -257,6 +259,11 @@ function isUnaltered(said, body) {
   console.error(`a file is not the one that \`integrity\` asks for: its digest is sha${kind}-${got}`);
   return false;
 }
+// Where the file of a script is. One that the page has before its `<base>` was read without that.
+const scriptUrl = (x, src) => {
+  const b = n.based() && standing?.has(x) ? n.find(document, 'base[href]')[0] : null;
+  return b && x.compareDocumentPosition(b) & 4 ? URL.parse(writtenIn ? n.addressBy(src, writtenIn) : src, n.address())?.href ?? null : address(src);
+};
 // Runs a script, or has it fetched first. `next` goes on after it, when that has to wait. One with a file that a script put there (`apart`) never runs right away, also when the file is there.
 function start(x, next, apart) {
   const read = asRead.get(x), kind = read ? read[0] : kindOf(x), src = read ? read[1] : scriptAt(x), own = read ? read[2] : ownText(x), text = trusts && kind !== null && src === null ? trusts.scriptText(x, own) : own;
@@ -269,9 +276,9 @@ function start(x, next, apart) {
   if (kind === 'classic' && (x.hasAttribute('nomodule') || !isForNow(x))) return next && next();
   if (kind === 'importmap') { try { imports = JSON.parse(text); const o = [], add = (scope, m) => { for (const k of Object.keys(m ?? {})) if (k !== '') o.push(scope, k, typeof m[k] === 'string' ? m[k] : ''); }; add('', imports.imports); for (const k of Object.keys(imports.scopes ?? {})) if (k !== '') add(k, imports.scopes[k]); n.importMap(o); for (const k of Object.keys(imports.integrity ?? {})) { const a = address(k); if (a && typeof imports.integrity[k] === 'string') digests.set(a, digests.get(a) ?? imports.integrity[k]); } } catch (e) { complain(e); } return next && next(); }
   const gone = () => { fireBehind(x, 'error'); if (next) next(); };
-  if (src === '' || (src !== null && address(src) === null)) { later(() => fire(x, 'error')); return next && next(); }
+  if (src === '' || (src !== null && scriptUrl(x, src) === null)) { later(() => fire(x, 'error')); return next && next(); }
   if (kind === 'module') {
-    const name = src !== null ? address(src) : `${n.address()}#module${++inline}`;
+    const name = src !== null ? scriptUrl(x, src) : `${n.address()}#module${++inline}`;
     if (src === null) try { n.addModule(name, '\n'.repeat(Math.max(0, n.line(x) - 1)) + text); } catch (e) { complain(e); return gone(); }
     holds++;
     if (src !== null && x.getAttribute('integrity')) digests.set(name, x.getAttribute('integrity'));
@@ -284,7 +291,7 @@ function start(x, next, apart) {
   const spoken = src !== null && x.getAttribute('charset'), said = spoken && !/^utf-?8$/i.test(spoken) ? n.charsetOf(spoken) : '';
   // As many lines before it as on the page, so that mistakes are said to be where they are.
   if (src === null) { runText(x, document.URL, '\n'.repeat(Math.max(0, n.line(x) - 1)) + text); return next && next(); }
-  const url = address(src);
+  const url = scriptUrl(x, src);
   holds++;
   const done = (status, _, body, from) => whenRead(x, () => { holds--; if (status === 0 || status >= 400 || (x.hasAttribute('integrity') && !isUnaltered(x.getAttribute('integrity'), body))) return gone(); runText(x, url, said && typeof body !== 'string' && said !== 'utf-8' ? new TextDecoder(said).decode(body) : body, from !== undefined); fireBehind(x, 'load'); if (next) next(); });
   if (!apart) return askFile('script', url, done);
@@ -476,7 +483,9 @@ const comesBack = () => { if (isOuter() || !mine) return false; const p = mine.b
 function scrollBack() { if (comesBack() && n.scrollX() === 0 && n.scrollY() === 0) G.scrollTo(...mine.began.scroll); }
 // Those in shadows that are written in the page have their turn as well, where the shadow stands.
 function writtenScripts() {
-  const list = n.tagged(document, 'script').filter(x => !n.ran(x));
+  let list = n.tagged(document, 'script').filter(x => !n.ran(x));
+  // One in another one, as a drawing can have them, ends before it.
+  if (list.some(x => x.parentNode.localName === 'script')) { const out = [], add = x => { for (const y of list) if (y.parentNode === x) add(y); out.push(x); }; for (const x of list) if (x.parentNode.localName !== 'script') add(x); list = out; }
   if (!n.shades()) return list;
   const ways = x => { const out = [x]; for (let r = n.root(x, false); n.isShadow(r); r = n.root(r.host, false)) out.unshift(r.host); return out; };
   const behind = (a, b) => { let k = 0; while (a[k] === b[k] && k + 1 < a.length && k + 1 < b.length) k++; return a[k] === b[k] ? b.length > a.length : !!(a[k].compareDocumentPosition(b[k]) & 4); };
@@ -491,7 +500,7 @@ function writtenScripts() {
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 // Another page came in this window, which began with an empty one.
 function beginAgain() {
-  (document[IN] ||= {}).away = true; document = n.documentNode(); ownPlace(document); loaded = full = revealed = false; state = 'loading'; focused = aimed = null; opened = null; waits = []; cameEarly = []; refreshing = null; holdsUp.clear(); heldBack.clear();
+  (document[IN] ||= {}).away = true; document = n.documentNode(); ownPlace(document); S.winRegs.set(document, ownRegistry); loaded = full = revealed = false; state = 'loading'; focused = aimed = null; opened = null; waits = []; cameEarly = []; refreshing = null; holdsUp.clear(); heldBack.clear();
   files.clear(); coming.clear(); unread.clear(); selection.removeAllRanges();
 }
 function begin(still) {
@@ -504,6 +513,7 @@ function begin(still) {
   if (n.address().includes(':~:')) n.setAddress(withoutWords(n.address()));
   if (!still) for (const x of n.tagged(document, 'iframe')) unread.add(x);
   seeShades(document, true);
+  if (n.isUnregistered()) unregisteredPage();
   // A page in a frame that had nothing to run was there before anyone looked into it.
   if (still) { loaded = full = true; state = 'complete'; standing = new Set(); for (const x of parts) if (x.localName === 'img') watchFile(x); else if (x.localName === 'meta') metaCame(x); else if (x.localName === 'iframe') frameCame(x); return; }
   const list = writtenScripts(), first = [], after = atLast = [], quick = [];
@@ -518,9 +528,9 @@ function begin(still) {
   for (const x of first) holdsUp.add(x);
   for (const x of parts) if (x.localName === 'iframe') { if (!unread.has(x)) frameCame(x); } else if (x.localName === 'img') onceReached(x, () => watchFile(x)); else if (x.localName === 'details') detailsCame(x); else if (x.localName === 'meta') metaCame(x); else if (x.localName === 'style') styleCame(x); else if (x.localName === 'link') watchFile(x); else if (x instanceof HTMLMediaElement || x.localName === 'track') filmCame(x);
   // Where a module leads can only be said once the page has told its map.
-  const ways = () => { for (const x of after) if (kindOf(x) === 'module' && x.hasAttribute('src')) { const url = address(x.getAttribute('src')), s = x.getAttribute('integrity'); if (url && s) digests.set(url, s); if (url) loadModule(url); } }, mapped = first.some(x => kindOf(x) === 'importmap');
+  const ways = () => { for (const x of after) if (kindOf(x) === 'module' && x.hasAttribute('src')) { const url = scriptUrl(x, x.getAttribute('src')), s = x.getAttribute('integrity'); if (url && s) digests.set(url, s); if (url) loadModule(url); } }, mapped = first.some(x => kindOf(x) === 'importmap');
   if (!n.isBarred('allow-scripts')) {
-    for (const x of n.find(document, 'script[src], link[rel~=modulepreload i][href], link[rel~=preload i][as=script i][href]')) { const link = x.localName === 'link', k = link ? /\bmodulepreload\b/i.test(x.getAttribute('rel')) ? 'module' : 'classic' : n.ran(x) || x.hasAttribute('nomodule') ? null : kindOf(x); if (k === 'module' || k === 'classic') askEarly(k === 'module' ? k : 'script', address(x.getAttribute(link ? 'href' : 'src'))); }
+    for (const x of n.find(document, 'script[src], link[rel~=modulepreload i][href], link[rel~=preload i][as=script i][href]')) { const link = x.localName === 'link', k = link ? /\bmodulepreload\b/i.test(x.getAttribute('rel')) ? 'module' : 'classic' : n.ran(x) || x.hasAttribute('nomodule') ? null : kindOf(x); if (k === 'module' || k === 'classic') askEarly(k === 'module' ? k : 'script', link ? address(x.getAttribute('href')) : scriptUrl(x, x.getAttribute('src'))); }
     if (!mapped) ways();
   }
   if (!hired) for (const k of ['window', 'document', 'location', 'top']) define(G, k, { ...Object.getOwnPropertyDescriptor(G, k), configurable: false });
@@ -593,6 +603,7 @@ n.install(classes);
 const keepOwn = (...all) => { for (const C of [Node, Element, Document, DocumentFragment, Range, HTMLCanvasElement]) for (const [name, key] of all) if (Object.hasOwn(C.prototype, name)) define(C.prototype, key, { value: C.prototype[name] }); };
 OWN_NAMES(keepOwn);
 let document = n.documentNode();
+S.winRegs.set(document, ownRegistry);
 const history = new History(WAIT);
 // Every class a page can reach says its own name.
 const shown = {
@@ -611,7 +622,7 @@ function goWindow(x, y, by = false) {
   if (lookers.size) soonFrame();
 }
 n.hang({
-  clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: new CustomElementRegistry(), status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  clientInformation: navigator, window: G, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: ownRegistry, status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
   getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
