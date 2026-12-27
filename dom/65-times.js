@@ -4,13 +4,13 @@
 const stamps = make(null);
 class Performance extends EventTarget {
   constructor() { refuse('Illegal constructor'); }
-  // Scripts take 0 for a time that is not there.
-  now() { return Math.max(n.clock(), .1); }
   get timeOrigin() { return n.born(); }
   get timing() { return inTimes().timing; }
   get navigation() { return inTimes().navigation; }
   toJSON() { return { timeOrigin: this.timeOrigin, timing: this.timing.toJSON(), navigation: this.navigation.toJSON() }; }
 }
+// Some libraries ask this thousands of times a frame, so nothing stands in between.
+define(Performance.prototype, 'now', { value: n.now, writable: true, configurable: true, enumerable: true });
 for (const k of ['mark', 'measure', 'clearMarks', 'clearMeasures', 'clearResourceTimings', 'setResourceTimingBufferSize', 'getEntries', 'getEntriesByType', 'getEntriesByName']) Performance.prototype[k] = { [k](...l) { return inTimes()[k](...l); } }[k];
 listed(Performance); handlers(Performance.prototype, 'resourcetimingbufferfull');
 const performance = make(Performance.prototype);

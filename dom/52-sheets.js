@@ -295,7 +295,7 @@ const unwritten = new Set();
 function write(sheet) { n.owe(); if (sheet[HEARS]) { const up = sheet[HEARS][0][SPACED]; sheet[NOW] ??= false; if (up) { up[NOW] = true; write(up); } return; } unwritten.add(sheet); }
 const sourceOf = s => { const all = s[LISTS] ? s[LISTS].map(written).join('\n') : s[MAKES] ?? '', m = isMade(s) ? s.media.mediaText : ''; return s[WAIT] ? '' : m ? `@media ${m} {\n${all}\n}` : all; };
 // `:invalid` goes by a mark, as only scripts can tell for a pattern.
-const judge = top => { for (const r of [top, ...n.shadesIn(top)]) for (const x of n.fieldsIn(r)) { const f = checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } };
+const judge = top => { for (const r of top === document ? [top] : [top, ...n.shadesIn(top)]) for (const x of n.fieldsIn(r)) { const f = checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } };
 function markFaults() { if (n.wantsFaults()) judge(document); }
 // Names of files in a sheet of its own are seen from there, and not from the page.
 const seenFrom = (text, base) => text.replace(/url\(\s*(["']?)([^"')]*)\1\s*\)|(@import\s+)(["'])([^"']*)\4/gi, (m, q, a, imp, r, b) => { const at = (a ?? b).trim(); if (!at || at[0] === '#' || /^data:/i.test(at)) return m; const to = n.url(at, base); return to ? `${imp ?? ''}url("${to[8]}")` : m; });
@@ -320,7 +320,7 @@ function registerOwn(o) {
   ownRules += `\n@property ${CSS.escape(name)}{syntax:"${syntax.replace(/["\\\n]/g, c => '\\' + c.charCodeAt(0).toString(16) + ' ')}";inherits:${down}${first === null ? '' : `;initial-value:${first}`}}`;
   putAdopted(document);
 }
-function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, [...list].filter(Boolean).map(sourceOf).join('\n') + (r === document ? madeFaces() + ownRules : '')); }
+function putAdopted(r, list = adoptedFor(r)) { n.adopt(r, ...[...list].filter(Boolean).map(sourceOf), r === document ? madeFaces() + ownRules : ''); }
 const sheets = new WeakMap();
 // The sheet of a `<style>` or `<link>`: a new one when its text is another.
 // Whether something it brings in is still on its way.

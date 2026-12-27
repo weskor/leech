@@ -141,7 +141,8 @@ enum {
     /* [{"id":1,"kind":"file","url":"https://...","method":"GET","headers":"","from":"https://...","body":""}]: what the page wants fetched since
        the last time, `headers` as lines of `name: value` and `body` in base64. `from` is the origin of the window that asks: fleam does not
        look whether another site allows it to read the answer (CORS), that is up to the host. Kinds are `file` (a sheet, font or picture),
-       `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a fleam_live_answer. So does `paste`:
+       `script`, `module`, `frame` (the page in an `<iframe>`) and `fetch`; each wants a fleam_live_answer. A page with a script
+       that waits for an answer is loaded anew once it is there, and asks for its files a second time: keep them. `paste` wants an answer too:
        a script wants to read the clipboard: hand over what is on it with fleam_live_hand, then answer with status 200 and
        nothing else, or with status 403 when it may not.
        `socket` (a `WebSocket`) and `stream` (an `EventSource`) want a line that stays open, and hear of it by fleam_live_feed; a host that

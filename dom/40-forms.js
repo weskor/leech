@@ -349,7 +349,7 @@ also([classes.HTMLInputElement, classes.HTMLTextAreaElement], typedIn);
 for (const k of ['Progress', 'Meter']) define(classes[`HTML${k}Element`].prototype, 'labels', { get() { return labelList(this); }, enumerable: true, configurable: true });
 
 for (const k of ['Input', 'Button']) define(classes[`HTML${k}Element`].prototype, 'formAction', { get() { return this.getAttribute('formaction') ? address(this.getAttribute('formaction')) ?? this.getAttribute('formaction') : n.address(); }, set(v) { this.setAttribute('formaction', v); }, enumerable: true, configurable: true });
-const fieldList = f => { const all = f[LISTS] || (f[LISTS] = make(null)); return all.elements ??= n.list(() => n.controls(f).filter(x => !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype, true); };
+const fieldList = f => { const all = f[LISTS] || (f[LISTS] = make(null)); return all.elements ??= n.list(() => n.controls(f).filter(x => !(x.localName === 'input' && n.type(x) === 'image')), HTMLFormControlsCollection.prototype, 3); };
 // A field may have any name, that of a method too, so nothing here asks a form by a name.
 const fieldsCalled = (f, name) => fieldList(f).namedItem(name), resetForm = f => HTMLFormElement.prototype.reset.call(f);
 // What `autocomplete` says once it is read: nothing when a word in it is wrong or does not go with the others.

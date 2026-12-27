@@ -162,7 +162,17 @@ let imports = null, holds = 0, deferred = [], loaded = false;
 const JS = /^(|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/x-javascript|text\/jscript|module)$/;
 function kindOf(x) { const t = x.getAttribute('type'); const k = (t ?? (x.getAttribute('language') ? 'text/' + x.getAttribute('language') : '')).trim().toLowerCase(); return k === 'importmap' ? 'importmap' : !JS.test(k) ? null : k === 'module' ? 'module' : 'classic'; }
 // What came for a request belongs to whoever asked, and has an address; what `atHand` gives has none, and may be asked for again.
-function runText(x, name, src, mine) { if (n.isBarred('allow-scripts')) return; const was = current; current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src, mine); } catch (e) { complain(e); } finally { S.busy--; const w = penned.get(x); if (w && w.text !== '') { try { readWritten(x, w, true); } catch (e) { complain(e); } } checkpoint(); current = was; } }
+function runText(x, name, src, mine) { if (n.isBarred('allow-scripts')) return; const was = current, had = customs.size, held = holdsUp.has(x) && x.isConnected ? n.holdBack(x) : -1; if (held >= 0) tellRead(x); current = n.isShadow(n.root(x, false)) ? null : x; S.busy++; try { n.runScript(name, src, mine); } catch (e) { complain(e); } finally { S.busy--; const w = penned.get(x); if (w && w.text !== '') { try { readWritten(x, w, true); } catch (e) { complain(e); } } checkpoint(); current = was; if (held >= 0) readOn(held, had); } }
+// Its end: the page is there as a whole again, with elements of kinds that the script defined.
+function readOn(held, had) { nextRead = n.giveBack(held); if (customs.size > had) { let k = 0; for (const d of customs.values()) if (k++ >= had) wakeAll(d); checkpoint(); } }
+// Who waits for changes hears of what is read, up to the next script that holds up the page, or to its end.
+let nextRead = null;
+function tellRead(x) {
+  const from = nextRead; nextRead = null;
+  if (!from || !watchers.some(w => w[IN].some(y => y.o.childList))) return;
+  for (const y of n.readUpTo(from, x)) record(0, y.parentNode, [y], [], y.previousSibling, null, null, null);
+  checkpoint();
+}
 let inline = 0;
 // Where the reading of the page would be: the scripts that hold it up, and those with `async` behind one of them. Their files are fetched right away, but they run only once
 // the page was read that far.
@@ -249,7 +259,7 @@ let atLast = null;
 const isLast = x => { const k = kindOf(x); return !x.hasAttribute('async') && (k === 'module' || k === 'classic' && x.hasAttribute('src') && x.hasAttribute('defer')); };
 function runLast(x) { const k = atLast.findIndex(y => x.compareDocumentPosition(y) & 4); atLast.splice(k < 0 ? atLast.length : k, 0, x); }
 const isLate = x => x.hasAttribute('src') && !x.hasAttribute('async') && !x.hasAttribute('defer') && kindOf(x) === 'classic';
-function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; whenStyled(x, () => start(x, () => { ahead = [...ahead, ...rest]; runAhead(next); })); }
+function runAhead(next) { const x = ahead.shift(); if (!x) return next(); const rest = ahead; ahead = []; holdsUp.add(x); whenStyled(x, () => start(x, () => { readPast(x); ahead = [...ahead, ...rest]; runAhead(next); })); }
 function runWritten(x) { if (writes && opened === null && atLast && isLast(x)) { if (!n.ran(x)) runLast(x); return; } if (writes && opened === null && state === 'loading' && (ahead.length || isLate(x))) { if (!n.ran(x)) ahead.push(x); return; } if (opened !== null) { waits.push(x); if (waits.length > 1) waits.sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1); runWaiting(); return; } if (state === 'loading' && !loaded && current === null && (standing === null || standing.has(x)) && !n.ran(x)) return; start(x, loaded ? null : () => later(atEnd), true); }
 
 const files = new Map();
@@ -308,7 +318,21 @@ function atEnd() {
   loaded = true;
   early.clear();
   // Whoever looks at the page saw it before this.
-  later(() => { n.settleMoves(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
+  later(() => { n.settleMoves(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; n.isWhole(); fire(G, 'pageshow', { persisted: false }, kinds.PageTransitionEvent); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); });
+}
+// Those in shadows that are written in the page have their turn as well, where the shadow stands.
+function writtenScripts() {
+  const list = n.tagged(document, 'script').filter(x => !n.ran(x));
+  if (!n.shades()) return list;
+  const ways = x => { const out = [x]; for (let r = n.root(x, false); n.isShadow(r); r = n.root(r.host, false)) out.unshift(r.host); return out; };
+  const behind = (a, b) => { let k = 0; while (a[k] === b[k] && k + 1 < a.length && k + 1 < b.length) k++; return a[k] === b[k] ? b.length > a.length : !!(a[k].compareDocumentPosition(b[k]) & 4); };
+  for (const s of n.shadesIn(document)) {
+    const own = n.tagged(s, 'script').filter(x => !n.ran(x));
+    if (!own.length) continue;
+    const from = ways(s.host), k = list.findIndex(y => behind(from, ways(y)));
+    list.splice(k < 0 ? list.length : k, 0, ...own);
+  }
+  return list;
 }
 // The page was read: its scripts run in the order they stand, those with `defer` and the modules after all others.
 function begin(still) {
@@ -317,7 +341,7 @@ function begin(still) {
   seeShades(document, true);
   // A page in a frame that had nothing to run was there before anyone looked into it.
   if (still) { loaded = true; state = 'complete'; return; }
-  const list = n.tagged(document, 'script').filter(x => !n.ran(x)), first = [], after = atLast = [], quick = [];
+  const list = writtenScripts(), first = [], after = atLast = [], quick = [];
   standing = new Set(list);
   if (n.find(document, 'img[loading=lazy i]').length) n.lookAhead();
   // Fonts a page asks for ahead of its sheets are there when its scripts measure text, as in browsers.
@@ -347,7 +371,7 @@ function begin(still) {
       here = false;
     }
   };
-  run(first, () => { atLast = null; setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
+  run(first, () => { atLast = null; tellRead(null); setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); toPlace(false); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──

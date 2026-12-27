@@ -117,7 +117,7 @@ n.slots(Attr.prototype, 'name');
 // Words in an attribute, as `classList`. One that cannot be one stops all of them.
 const goodWords = list => { for (let i = 0; i < list.length; i++) { const w = list[i] = String(list[i]); if (w === '') bad('an empty word', 'SyntaxError'); if (/[ \t\n\f\r]/.test(w)) bad(`\`${w}\` has a space in it`, 'InvalidCharacterError'); } return list; };
 class DOMTokenList {
-  constructor(key, at, name) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = at; this[IN] = name; }
+  constructor(key, at, name) { if (key !== WAIT) refuse('Illegal constructor'); const a = n.wordList(at, name, DOMTokenList.prototype); a[OF] = at; a[IN] = name; return a; }
   get length() { return n.words(this[OF], this[IN]).length; }
   get value() { return this[OF].getAttribute(this[IN]) ?? ''; }
   set value(v) { this[OF].setAttribute(this[IN], v); }
@@ -136,7 +136,6 @@ class DOMTokenList {
   [Symbol.iterator]() { return this.values(); }
 }
 listed(DOMTokenList);
-for (let i = 0; i < 16; i++) define(DOMTokenList.prototype, i, { get() { return this.item(i) ?? undefined; }, configurable: true });
 const wordsOf = (at, name) => { const all = at[LISTS] || (at[LISTS] = make(null)); return all['=' + name] || (all['=' + name] = new DOMTokenList(WAIT, at, name)); };
 
 // ── what elements, documents and pieces share ──

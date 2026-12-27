@@ -39,6 +39,8 @@ const CALLBACKS = ['connectedCallback', 'disconnectedCallback', 'adoptedCallback
 const canMake = C => { if (typeof C !== 'function') return false; try { new (new Proxy(C, { construct: () => ({}) }))(); return true; } catch (_) { return false; } };
 const isOwnName = s => /^[a-z][^\0\t\n\f\r />A-Z]*$/.test(s) && s.includes('-') && !['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].includes(s);
 let defining = false;
+// All of a kind that are on the page already.
+function wakeAll(d) { for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, d.tag || d.name)) if (!d.tag || n.madeFor(x) === d.name) upgrade(x, d); }
 class CustomElementRegistry {
   define(name, C, o) {
     if (arguments.length < 2) refuse('`define` takes a name and a class');
@@ -63,7 +65,7 @@ class CustomElementRegistry {
       d = { name, tag, C, on, watches: new Set(watches), stack: [], own, noInternals: without.includes('internals'), noShadow: without.includes('shadow') };
     } finally { defining = false; }
     customs.set(name, d); madeBy.set(C, d); if (tag) S.others = true;
-    for (const r of [document, ...n.shadesIn(document)]) for (const x of n.tagged(r, tag || name)) if (!tag || n.madeFor(x) === name) upgrade(x, d);
+    wakeAll(d);
     this[WAIT]?.get(name)?.ok(C);
   }
   get(name) { return customs.get(String(name))?.C; }

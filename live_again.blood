@@ -1,0 +1,95 @@
+/// Requests a page waits for (`XMLHttpRequest` with `async` off). The host is asked and answers later, and a script can't stop half way for that. So while a page
+/// is still young it starts anew once the answers are there: the same page with the same clock and the same random numbers comes to the same place, and then
+/// finds them. What more such requests a script makes in the same go are asked for together. A page that is older, or that someone has been at work on, goes on without waiting, with a report.
+namespace fleam
+
+/// An answer that is kept: `asked` is what for, with the method.
+struct Answered { asked: str, sent: Vec<u8>, status: u32, headers: str, body: Vec<u8>, url: str }
+
+/// What it takes to start a page anew. `owed` are the requests the host has still to answer; nothing runs while there are any.
+struct Anew { html: Option<str>, at: Url, kept: str, turns: u64, from: f64, whole: f64 = -1.0, rounds: u32 = 0, known: Vec<Answered> = [], owed: Vec<(u32, str, Vec<u8>)> = [] }
+
+priv const MOST_STARTS: u32 = 4
+/// So long, in milliseconds, a page can start anew: from its start, and from the end of its `load`.
+priv const YOUNG: f64 = 20000.0
+priv const JUST_LOADED: f64 = 1000.0
+
+/// What was asked for, without the long numbers scripts put behind an address to have a fresh answer.
+priv fn named_request(method: str, url: str) -> str {
+    let (out, digits): (str, str) = ("$method ", "")
+    for c in url.chars() {
+        if c >= 48 && c <= 57 { digits.push_char(std.text.Char(c)); continue }
+        out.push(if digits.len() > 9 { "#" } else { digits })
+        digits = ""
+        out.push_char(std.text.Char(c))
+    }
+    out.push(if digits.len() > 9 { "#" } else { digits })
+    out
+}
+
+/// The answer to a request the page waits for, as `[status, headers, bytes, address]`. `undefined` when the page starts anew for it, and `null` when it can't.
+/// app: .heldAnswer
+fn app_held_answer(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let (method, url, headers): (str, str, str) = (text_arg(mut e, e.arg(c, 0))?, text_arg(mut e, e.arg(c, 1))?, text_arg(mut e, e.arg(c, 2))?)
+    let sent: Vec<u8> = fleam.js.bytes_in(e, e.arg(c, 3)) ?? []
+    let asked: str = named_request(method, url)
+    let found: Option<(u32, str, Vec<u8>, str)> = .None
+    if e.host.anew is .Some(a) { for x in a.known { if x.asked == asked && x.sent == sent { found = .Some((x.status, x.headers.clone(), x.body.clone(), x.url.clone())); break } } }
+    if move found is .Some((status, said, body, from)) {
+        e.host.doc.work += 100 + body.len() / 4
+        let data: fleam.js.Val = fleam.js.bytes_view(mut e, move body)
+        e.stack.push(data)
+        let (h, u): (fleam.js.Val, fleam.js.Val) = (e.heap.text(said), e.heap.text(from))
+        let _ = try e.stack.pop()
+        return e.array([.Num(status.to_f64()), h, data, u])
+    }
+    if e.host.pane != 0 { return .Null }
+    let ready: bool = match e.host.anew { .Some(a) => a.html is .Some(_) && a.rounds < MOST_STARTS && !is_past(a, e.host.now), .None => false }
+    if !ready { return .Null }
+    if e.host.anew is .Some(a) { for x in a.owed { if x.1 == asked && x.2 == sent { return .Undef } } }
+    let id: u32 = errand(mut e.host, "fetch", url, method, headers, sent.clone())
+    let kept: Option<Anew> = std.mem.replace(mut e.host.anew, .None)
+    if move kept is .Some(a) { let own: Anew = move a; own.owed.push((id, asked, move sent)); e.host.anew = .Some(move own) }
+    .Undef
+}
+
+priv fn is_past(a: Anew, now: f64) -> bool { now >= a.from + YOUNG || (a.whole >= 0.0 && now >= a.whole + JUST_LOADED) }
+
+/// The `load` of the page is over.
+/// app: .isWhole
+fn app_is_whole(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let _ = c.n
+    if e.host.pane != 0 { return .Undef }
+    let kept: Option<Anew> = std.mem.replace(mut e.host.anew, .None)
+    if move kept is .Some(a) { let own: Anew = move a; own.whole = e.host.now; e.host.anew = .Some(move own) }
+    .Undef
+}
+
+/// Lets go of what is only there for a page that is still young.
+fn grow_up(mut l: Live) { let past: bool = match l.anew { .Some(a) => a.html is .Some(_) && is_past(a, l.now), .None => false }; if past { grown_up(mut l) } }
+
+/// Whether a page stands still until the host has answered.
+fn stands_still(l: Live) -> bool { match l.anew { .Some(a) => a.owed.len() > 0, .None => false } }
+
+/// Someone is at work on the page, or it has been there for long: it does not start anew any more.
+fn grown_up(mut l: Live) {
+    if stands_still(l) { return }
+    let kept: Option<Anew> = std.mem.replace(mut l.anew, .None)
+    if move kept is .Some(a) { let own: Anew = move a; own.html = .None; if own.known.len() > 0 { l.anew = .Some(move own) } }
+}
+
+/// Keeps an answer the page waits for. Whether that was the last one.
+fn keep_answer(mut l: Live, id: u32, status: u32, headers: str, move body: Vec<u8>, url: str) -> bool {
+    let kept: Option<Anew> = std.mem.replace(mut l.anew, .None)
+    let .Some(got) = move kept else { return false }
+    let own: Anew = move got
+    let left: Vec<(u32, str, Vec<u8>)> = []
+    let data: Vec<u8> = move body
+    for x in std.mem.take(mut own.owed) {
+        if x.0 == id { own.known.push(Answered { asked: x.1.clone(), sent: x.2.clone(), status, headers: headers.clone(), body: std.mem.take(mut data), url: url.clone() }) } else { left.push((x.0, x.1.clone(), x.2.clone())) }
+    }
+    own.owed = move left
+    let done: bool = own.owed.len() == 0
+    l.anew = .Some(move own)
+    done
+}

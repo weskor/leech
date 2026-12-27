@@ -58,6 +58,8 @@ priv struct Num {
     priv v: f64,
     priv pct: f64,
     priv kind: Kind,
+    /// How often its unit is in it besides the first time: 1 for a length times a length, -2 for a number over a length. Only within a calculation.
+    priv more: i32 = 0,
     /// Set by `min()` and the like when percentages keep it open which side counts: then this is held between `lo` and `hi`.
     priv cut: bool = false,
     priv lo: [f64; 2] = [-1e30, 0.0],
@@ -65,6 +67,9 @@ priv struct Num {
     /// With pieces in it, this is what counts instead.
     priv bent: Bends = Bends {},
 }
+
+/// Whether two values can be added or held against each other.
+priv fn Num.is_like(a: Num, b: Num) -> bool { a.kind == b.kind && a.more == b.more }
 
 /// Pixels that stand for no limit at all.
 priv const NO_END: f64 = 1e30
@@ -79,7 +84,7 @@ priv const MAX_NUMBER: f64 = 2_147_483_647.0
 priv fn num(s: str, c: Around) -> Option<Num> {
     let i: u64 = 0
     let .Some(n) = term(s, mut i, c, 0) else { return .None }
-    if i != s.len() { return .None }
+    if i != s.len() || n.more != 0 { return .None }
     // What no number comes of counts as 0.
     if std.f64.is_nan(n.v) { n.v = 0.0 }
     if std.f64.is_nan(n.pct) { n.pct = 0.0 }
@@ -125,7 +130,7 @@ priv fn sum(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
         let k: f64 = if s.byte(i) == '+' { 1.0 } else { -1.0 }
         i += 1
         let .Some(n) = product(s, mut i, c, depth) else { return .None }
-        if n.kind != out.kind { return .None }
+        if !n.is_like(out) { return .None }
         let .Some(both) = added(out, scaled_num(n, k)) else { return .None }
         out = both
     }
@@ -133,7 +138,7 @@ priv fn sum(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
 
 /// `k` times a value. Below zero the limits change places.
 priv fn scaled_num(n: Num, k: f64) -> Num {
-    let out: Num = Num { v: if n.v == 0.0 { 0.0 } else { n.v * k }, pct: if n.pct == 0.0 { 0.0 } else { n.pct * k }, kind: n.kind }
+    let out: Num = Num { v: if n.v == 0.0 { 0.0 } else { n.v * k }, pct: if n.pct == 0.0 { 0.0 } else { n.pct * k }, kind: n.kind, more: n.more }
     if !n.cut || k == 0.0 { return out }
     if n.bent.n > 0 { return Num { cut: true, bent: scaled_bends(n.bent, k), ..out } }
     let (a, b): ([f64; 2], [f64; 2]) = (times(n.lo, k), times(n.hi, k))
@@ -149,7 +154,7 @@ const NO_PART: f64 = 1e-200
 
 priv fn added(a: Num, b: Num) -> Option<Num> {
     if (a.cut && b.cut) || a.bent.n > 0 || b.bent.n > 0 { return meet_nums(a, b, .Both) }
-    let out: Num = Num { v: a.v + b.v, pct: a.pct + b.pct, kind: a.kind }
+    let out: Num = Num { v: a.v + b.v, pct: a.pct + b.pct, kind: a.kind, more: a.more }
     // Percentages that come to nothing are still there: without anything to refer to, the sum has no value.
     if out.pct == 0.0 && (a.pct != 0.0 || b.pct != 0.0) { out.pct = NO_PART }
     if !a.cut && !b.cut { return .Some(out) }
@@ -187,10 +192,15 @@ priv fn product(s: str, mut i: u64, c: Around, depth: u64) -> Option<Num> {
         let over: bool = s.byte(i) == '/'
         i += 1
         let .Some(n) = term(s, mut i, c, depth) else { return .None }
-        // One length over another is a number.
-        if over && n.kind != .Number { if n.kind != out.kind || out.cut || n.cut || out.pct != 0.0 || n.pct != 0.0 { return .None }; out = Num { v: out.v / n.v, pct: 0.0, kind: .Number }; continue }
+        // One length over another is a number, and what is left of the units in between has to go by the end.
+        if n.kind != .Number && (over || out.kind != .Number) {
+            if (out.kind != .Number && n.kind != out.kind) || out.cut || n.cut || out.pct != 0.0 || n.pct != 0.0 { return .None }
+            let left: i32 = (if out.kind == .Number { 0 } else { out.more + 1 }) + (if over { -n.more - 1 } else { n.more + 1 })
+            if left.abs() > 100 { return .None }
+            out = Num { v: if over { out.v / n.v } else { out.v * n.v }, pct: 0.0, kind: if left == 0 { .Number } else { n.kind }, more: if left == 0 { 0 } else { left - 1 } }
+            continue
+        }
         if over { out = if out.cut { scaled_num(out, 1.0 / n.v) } else { Num { v: out.v / n.v, pct: if out.pct == 0.0 { 0.0 } else { out.pct / n.v }, ..out } }; continue }
-        if n.kind != .Number && out.kind != .Number { return .None }
         let (k, of) = if out.kind == .Number { (out.v, n) } else { (n.v, out) }
         out = scaled_num(of, k)
     }
@@ -296,7 +306,7 @@ priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Nu
     let out: Num = args[0]
     if name.ends_with("calc") { return if args.len() == 1 { .Some(out) } else { .None } }
     if name is "min" | "max" | "clamp" {
-        for a in args { if a.kind != out.kind { return .None } }
+        for a in args { if !a.is_like(out) { return .None } }
         if name == "clamp" {
             if args.len() != 3 { return .None }
             let .Some(top) = lesser(args[1], args[2], false) else { return .None }
@@ -307,11 +317,11 @@ priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Nu
     }
     for a in args { if a.cut || a.pct.abs() > NO_PART { return .None } }
     let two: bool = args.len() == 2
-    if name == "hypot" { let v: f64 = 0.0; for a in args { if a.kind != out.kind { return .None }; v += a.v * a.v }; return .Some(Num { v: std.f64.sqrt(v), ..out }) }
+    if name == "hypot" { let v: f64 = 0.0; for a in args { if !a.is_like(out) { return .None }; v += a.v * a.v }; return .Some(Num { v: std.f64.sqrt(v), ..out }) }
     if name is "round" | "mod" | "rem" {
         if !two && !(name == "round" && args.len() == 1 && out.kind == .Number) { return .None }
         let step: f64 = if two { args[1].v } else { 1.0 }
-        if (two && args[1].kind != out.kind) || step == 0.0 { return .None }
+        if (two && !args[1].is_like(out)) || step == 0.0 { return .None }
         let q: f64 = out.v / step
         let v: f64 = match name {
             "mod" => out.v - std.f64.floor(q) * step,
@@ -322,7 +332,7 @@ priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Nu
     }
     if name == "pow" { return if two && out.kind == .Number && args[1].kind == .Number { .Some(Num { v: std.f64.pow(out.v, args[1].v), ..out }) } else { .None } }
     let turn: f64 = 180.0 / std.f64.PI
-    if name == "atan2" { return if two && args[1].kind == out.kind { .Some(Num { v: std.f64.atan2(out.v, args[1].v) * turn, pct: 0.0, kind: .Angle }) } else { .None } }
+    if name == "atan2" { return if two && args[1].is_like(out) { .Some(Num { v: std.f64.atan2(out.v, args[1].v) * turn, pct: 0.0, kind: .Angle }) } else { .None } }
     if name == "log" && (args.len() > 2 || out.kind != .Number || (two && args[1].kind != .Number)) { return .None }
     if name == "log" { return .Some(Num { v: std.f64.ln(out.v) / (if two { std.f64.ln(args[1].v) } else { 1.0 }), ..out }) }
     if args.len() != 1 { return .None }
@@ -335,7 +345,7 @@ priv fn group(s: str, mut i: u64, c: Around, depth: u64, name: str) -> Option<Nu
     if name == "sign" && out.pct != 0.0 { return .None }
     if name == "sign" { return .Some(Num { v: if out.v > 0.0 { 1.0 } else if out.v < 0.0 { -1.0 } else { 0.0 }, pct: 0.0, kind: .Number }) }
     if name == "sqrt" { return if out.kind == .Number { .Some(Num { v: std.f64.sqrt(out.v), ..out }) } else { .None } }
-    if out.kind is .Length | .Time { return .None }
+    if out.kind is .Length | .Time || out.more != 0 { return .None }
     let r: f64 = if out.kind == .Angle { out.v / 180.0 * std.f64.PI } else { out.v }
     .Some(Num { v: match name { "sin" => std.f64.sin(r), "cos" => std.f64.cos(r), _ => std.f64.tan(r) }, pct: 0.0, kind: .Number })
 }

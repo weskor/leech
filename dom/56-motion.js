@@ -302,7 +302,8 @@ function makeMotion() {
     return { rangeName: named ? m[1] : 'none', offset: u ? inUnits().made(+u[1], u[2] === '%' ? 'percent' : u[2]) : inUnits().classes.CSSNumericValue.parse(far) };
   }
   // While nothing moves there are no frames, and the time is that of the page.
-  function calm() { if (live.size === 0 && queue.length === 0) time = n.clock(); }
+  // So too when all there is stands still or is over and holds its end: what starts now would else begin at the last frame, however long ago that was.
+  function calm() { if (queue.length) return; if (live.size) { const next = due(); if (next === 0 || next > 0 && next <= n.clock()) return; } time = n.clock(); }
 
   // ── animations ──
 

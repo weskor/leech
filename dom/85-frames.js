@@ -169,6 +169,7 @@ function readWritten(x, w, all) {
   if (!list.length) return;
   // The first thing that is seen ends the `<head>`.
   const seen = up.localName === 'head' && up === document.head ? list.findIndex(k => k.nodeType === 1 ? !HEADED.has(k.localName) : k.nodeType === 3 && k.data.trim() !== '') : -1;
+  if (seen >= 0 && !document.body) n.giveBack(0);
   const was = writes, last = w.end; writes = true;
   try {
     if (seen < 0) w.end.after(...list);

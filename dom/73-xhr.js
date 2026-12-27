@@ -49,9 +49,8 @@ function makeXhr() {
       now = arguments.length < 3 || !!now;
       if (user !== null && user !== undefined && `${user}` !== '' || word !== null && word !== undefined && `${word}` !== '') n.missing('a name and a password in `open` of an `XMLHttpRequest`');
       if (!now && !hired && (s.timeout || s.responseType)) bad(`${waits} takes no \`timeout\` and no \`responseType\``, 'InvalidAccessError');
-      if (!now && !hired) n.missing(`${waits}: it goes on without waiting`);
       quit(s); empty(s); s.turn++;
-      s.q = { now: !now && hired !== null, method, url: to, headers: new (inFetch().Headers)(), id: 0, sent: false, body: null, up: false, at: 0, timer: 0 };
+      s.q = { now: !now && hired !== null, waits: !now && !hired, method, url: to, headers: new (inFetch().Headers)(), id: 0, sent: false, body: null, up: false, at: 0, timer: 0 };
       if (s.readyState !== 1) step(this, 1);
     }
     setRequestHeader(k, v) {
@@ -83,7 +82,15 @@ function makeXhr() {
       };
       const near = atHand(q.url);
       if (near && q.url.startsWith('blob:') && q.method !== 'GET') near[0] = 0;
-      if (q.now) { const x = near ? { status: near[0], headers: near[1], body: near[2], url: q.url } : atOnce(q.url, q.method, headed(q.headers), q.body); if (!x || x.status === 0) { s.q = null; empty(s); s.readyState = 4; bad(`\`${q.url}\` did not come`, 'NetworkError'); } done(x.status, x.headers, x.body, x.url); return; }
+      let had = null;
+      if (q.waits) {
+        if (near) q.now = true;
+        else {
+          had = n.heldAnswer(q.method, q.url, headed(q.headers), q.body);
+          if (had) q.now = true; else if (had === null) n.missing(`${waits}: it goes on without waiting`); else { s.q = null; empty(s); s.readyState = 4; return; }
+        }
+      }
+      if (q.now) { const x = had ? { status: had[0], headers: had[1], body: had[2], url: had[3] } : near ? { status: near[0], headers: near[1], body: near[2], url: q.url } : atOnce(q.url, q.method, headed(q.headers), q.body); if (!x || x.status === 0) { s.q = null; empty(s); s.readyState = 4; bad(`\`${q.url}\` did not come`, 'NetworkError'); } done(x.status, x.headers, x.body, x.url); return; }
       tell(this, 'loadstart'); if (s.q === q && q.body !== null) tell(s.upload, 'loadstart', 0, q.body.length);
       if (s.q !== q) return;
       if (near) { q.id = -1; later(() => done(...near)); } else q.id = ask('fetch', q.url, q.method, headed(q.headers), q.body, done, 'xmlhttprequest');
