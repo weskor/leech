@@ -15,7 +15,7 @@ define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { defi
   put(String, { localeCompare(that, l, o) { return l === undefined && o === undefined ? same.call(this, that) : inWords().compare(String(this), String(that), l, o); } });
 }
 
-// later: n define make refuse hidden tagged namesInEnglish
+// later: n define make refuse hidden tagged namesInEnglish namesElsewhere timesElsewhere
 function makeSpeech() {
   const wrong = text => { throw new RangeError(text); }, words = s => s.split(' '), DASH = '\u2009–\u2009';
   // In the tables `~` stands for a space where no line ends and `^` for a narrow one.
@@ -394,7 +394,7 @@ function makeSpeech() {
       if (k === 'format' && free || k === 'compare') define(C.prototype, k, { get: define(function () { const s = mine(this); return s.own ??= define(define((...a) => f(s, ...a), 'length', length), 'name', { value: '' }); }, 'name', { value: 'get ' + k }), configurable: true });
       else hang(C.prototype, k, define({ [k](...a) { return f(mine(this), ...a); } }[k], 'length', length));
     }
-    hang(C, 'supportedLocalesOf', { supportedLocalesOf(l, o = undefined) { l = listOf(l); matcher(asked(o)); return l.filter(t => name === 'RelativeTimeFormat' ? /^en\b/.test(t) : nearest(t)); } }.supportedLocalesOf);
+    hang(C, 'supportedLocalesOf', { supportedLocalesOf(l, o = undefined) { l = listOf(l); matcher(asked(o)); return l.filter(t => nearest(t)); } }.supportedLocalesOf);
     tagged(C, `Intl.${name}`);
     hang(Intl, name, C);
   }
@@ -424,10 +424,17 @@ function makeSpeech() {
     resolvedOptions: s => ({ ...show(s, 'locale type notation ' + ROUND), pluralCategories: words('one two few many other').filter(k => k === 'other' || [1, 2, 3, 8, 1e6].some(i => plural(s.L, { i, f: '' }, s.type === 'ordinal') === k)), ...show(s, LAST) }),
   });
   const UNITS = words('year quarter month week day hour minute second'), SHORT = words('yr. qtr. mo. wk. day hr. min. sec.');
+  let spans;
   function relative(s, v, unit) {
     v = Number(v); unit = `${unit}`.replace(/s$/, '');
     const k = UNITS.indexOf(unit), { L, style } = s, minus = v < 0 || Object.is(v, -0), short = k === 1 || L === US ? SHORT[k] : SHORT[k]?.replace('.', '');
     if (k < 0 || !Number.isFinite(v)) wrong(`\`${v}\` of \`${unit}\` is no time`);
+    if (!english(L)) {
+      const t = (spans ??= timesElsewhere())[s.locale.slice(0, 2)], forms = (t[style] ?? t.short).split('|')[k].split('~'), near = s.numeric === 'auto' && Number.isInteger(v) && v > -3 && v < 3 && forms[v + 6];
+      if (near) return [['literal', near]];
+      const x = laidOut(s.number, digitsOf(Math.abs(v))), [a, b] = forms[(minus ? 2 : 0) + x.one].split('#');
+      return [['literal', a], ...x.core.map(p => [...p, unit]), ['literal', b]];
+    }
     const near = s.numeric === 'auto' && [-1, 0, 1].includes(v) && (k === 4 ? ['yesterday', 'today', 'tomorrow'][v + 1] : k === 7 ? v ? '' : 'now' : !v || k < 4 ? `${['last', 'this', 'next'][v + 1]} ${style === 'long' || k > 4 ? unit : short}` : '');
     if (near) return [['literal', near]];
     const x = laidOut(s.number, digitsOf(Math.abs(v))), few = !x.one;
@@ -436,7 +443,7 @@ function makeSpeech() {
   }
   klass('RelativeTimeFormat', false, (l, o) => {
     o = asked(o);
-    const { L, tag, ext } = settle(l, o, '.RelativeTimeFormat'); usualOnly(pick(o, 'numberingSystem') ?? ext('nu'), 'latn', 'digits of');
+    const { L, tag, ext } = settle(l, o); usualOnly(pick(o, 'numberingSystem') ?? ext('nu'), 'latn', 'digits of');
     return { L, locale: tag, style: pick(o, 'style', TEXT, 'long'), numeric: pick(o, 'numeric', 'always auto', 'always'), numberingSystem: 'latn', number: newNumbers(tag) };
   }, { format: (s, v, unit) => textOf(relative(s, v, unit)), formatToParts: (s, v, unit) => relative(s, v, unit).filter(p => p[1]).map(([type, value, unit]) => unit ? { type, value, unit } : { type, value }), resolvedOptions: s => show(s, 'locale style numeric numberingSystem') });
   function listed({ L, type, style }, list) {
@@ -532,6 +539,14 @@ function makeSpeech() {
   // What languages call themselves, as menus to choose one show it.
   const CALLED = 'af:Afrikaans|am:አማርኛ|ar:العربية|az:azərbaycan|be:беларуская|bg:български|bn:বাংলা|bs:bosanski|ca:català|cs:čeština|cy:Cymraeg|da:dansk|de:Deutsch|el:Ελληνικά|es:español|et:eesti|eu:euskara|fa:فارسی|fi:suomi|fil:Filipino|fr:français|ga:Gaeilge|gl:galego|gu:ગુજરાતી|he:עברית|hi:हिन्दी|hr:hrvatski|hu:magyar|hy:հայերեն|id:Indonesia|is:íslenska|it:italiano|ja:日本語|ka:ქართული|kk:қазақ тілі|km:ខ្មែរ|kn:ಕನ್ನಡ|ko:한국어|ky:кыргызча|lo:ລາວ|lt:lietuvių|lv:latviešu|mk:македонски|ml:മലയാളം|mn:монгол|mr:मराठी|ms:Melayu|mt:Malti|my:မြန်မာ|nb:norsk bokmål|ne:नेपाली|nl:Nederlands|nn:norsk nynorsk|no:norsk|pa:ਪੰਜਾਬੀ|pl:polski|ps:پښتو|pt:português|ro:română|ru:русский|si:සිංහල|sk:slovenčina|sl:slovenščina|sq:shqip|sr:српски|sv:svenska|sw:Kiswahili|ta:தமிழ்|te:తెలుగు|th:ไทย|tr:Türkçe|uk:українська|ur:اردو|uz:o‘zbek|vi:Tiếng Việt|zh:中文|zu:isiZulu';
   const callsItself = k => new RegExp(`(?:^|\\|)${k}:([^|]*)`).exec(CALLED)?.[1];
+  // Names of places and languages in the other languages that are here; what is the same in English is not in the list.
+  const NAMED_ALIKE = /^(?:nl|de|fr|es|it|pt)(?:-(?:nl|be|de|fr|es|it|br))?$/;
+  let elsewhere;
+  function nameElsewhere(l, type, code) {
+    if (!/^(?:nl|de|fr|es|it|pt)$/.test(l) || code.length !== 2) return;
+    const all = (elsewhere ??= namesElsewhere())[l][type], key = type === 'region' ? code.toUpperCase() : code.toLowerCase(), at = all.indexOf('|' + key);
+    return at < 0 ? namesOf(type).get(key) : all.slice(at + 3, all.indexOf('|', at + 1));
+  }
   klass('DisplayNames', false, (l, o) => {
     l = listOf(l);
     if (o === undefined) refuse('`Intl.DisplayNames` has to be told the `type` of names');
@@ -552,6 +567,10 @@ function makeSpeech() {
       if (!CODES[type].test(code)) wrong(`\`${code}\` is no ${type}`);
       const at = s.asks.split('-')[0], script = /-[a-z]{4}\b/.test(s.asks);
       if (type === 'language' && at !== 'en' && !script && code.toLowerCase() === at && callsItself(at)) return callsItself(at);
+      if (!brief && !script && (type === 'region' || type === 'language') && (name = nameElsewhere(at, type, code))) {
+        if (!NAMED_ALIKE.test(s.asks)) n.missing(`\`Intl.DisplayNames\` in \`${s.asks}\`, other than in \`${at}\`,`);
+        return name;
+      }
       if (!s.english || at !== 'en') n.missing(`\`Intl.DisplayNames\` in \`${at}\` (the names are the English ones)`);
       if (type === 'language') name = languageName(code = tidy(code), brief, s.languageDisplay === 'dialect', s.fallback === 'none');
       else if (type === 'region') name = regionName(code = code.toUpperCase(), brief);
