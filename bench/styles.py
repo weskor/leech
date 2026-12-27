@@ -2,7 +2,7 @@
 
     python3 bench/styles.py [--only 08] [--all]
 
-Runs `./leech style` and headless Chromium and prints the values that differ, grouped; `--all` lists
+Runs `./fleam style` and headless Chromium and prints the values that differ, grouped; `--all` lists
 every element. Needs `chromium` on the PATH, or its path in $CHROMIUM. Left out: used values that need
 layout (width, height, margins of `auto`, grid tracks), and elements waiting on a container's size.
 """
@@ -85,7 +85,7 @@ def tidy(name, v):
 
 def page(job):
     name, (w, h) = job
-    got = subprocess.run([str(HERE.parent / "leech"), "style", str(HERE / f"pages/{name}.html"), str(w), str(h)], capture_output=True, text=True)
+    got = subprocess.run([str(HERE.parent / "fleam"), "style", str(HERE / f"pages/{name}.html"), str(w), str(h)], capture_output=True, text=True)
     ours = json.loads(got.stdout)
     skip = {"head", "title", "style", "script", "meta", "link"}
     mine = [e for e in ours["elements"] if e["tag"] not in skip]

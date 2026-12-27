@@ -28,7 +28,7 @@ function bodyOf(b) {
   if (b instanceof URLSearchParams) return [n.encode(b.toString()), 'application/x-www-form-urlencoded;charset=UTF-8'];
   if (b instanceof Blob) return [b[IN], b[OF].type || null];
   if (b instanceof FormData) {
-    const edge = '----leech' + crypto.randomUUID().replace(/-/g, ''), parts = [], quoted = s => s.replace(/\r\n?|\n/g, '%0D%0A').replace(/"/g, '%22');
+    const edge = '----fleam' + crypto.randomUUID().replace(/-/g, ''), parts = [], quoted = s => s.replace(/\r\n?|\n/g, '%0D%0A').replace(/"/g, '%22');
     for (const [k, v] of b[OF]) { const name = quoted(k.replace(/\r\n?|\n/g, '\r\n')); if (typeof v === 'string') parts.push(`--${edge}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${v.replace(/\r\n?|\n/g, '\r\n')}\r\n`); else parts.push(`--${edge}\r\nContent-Disposition: form-data; name="${name}"; filename="${quoted(v.name)}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n`, v, '\r\n'); }
     parts.push(`--${edge}--\r\n`);
     return [new Blob(parts)[IN], 'multipart/form-data; boundary=' + edge];

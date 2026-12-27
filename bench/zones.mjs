@@ -169,7 +169,7 @@ function table(name, about, words, cut = ' ') {
   console.log(`\n/// ${about}\nconst ${name}: [str; ${out.length}] = [\n${out.map(l => `    "${l}",`).join('\n')}\n]`);
 }
 console.log(`/// Time zones from 1970 on, written by bench/zones.mjs from tzdata ${version} and the English names of ICU ${process.versions.icu}; do not edit. Numbers are in base 64 where nothing else is said.
-namespace leech.js`);
+namespace fleam.js`);
 table('ZONES', 'Every zone: a word that ends in `/` is what stands before the names after it. Behind the colon its row of `ZONE_SHIFTS` (2), then its name of `ZONE_CALLED` (2), and for every other name later on the minute from which it holds (5) and the name (2). Behind a second colon where it is, when that is not its name, and what stands behind the name of a larger zone, when that is another place.', zoneWords);
 table('ZONE_OTHERS', 'Other names for them, with the number of the zone (2).', otherWords);
 table('ZONE_SHIFTS', 'Seconds ahead of Greenwich in 1970, `*` when that was summer time; the rule for the years to come; and the changes before it. `(`: changes that stood before, from which on (3) and how many more than one (1). A letter: a step of `ZONE_STEPS`, small with half hours since the last change (3), large with seconds and a `;`.', stream);

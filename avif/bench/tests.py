@@ -16,7 +16,7 @@ def sum_of(d):
 
 
 print("/// Tiny pictures for the tests, written by bench/tests.py: name, file, sums over the planes, those of alpha and the bytes of RGBA as shown.")
-print("namespace leech.avif\n")
+print("namespace fleam.avif\n")
 print("const SAMPLES: [(str, str, u64, u64, u64); %d] = [" % len(sys.argv[3:]))
 for f in sys.argv[3:]:
     subprocess.run(["avifdec", "-j", "1", f, f"{work}/t.y4m"], check=True, capture_output=True)

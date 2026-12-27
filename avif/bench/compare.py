@@ -2,7 +2,7 @@
 
     python3 -I bench/compare.py PROGRAM WORK FILE|FOLDER ..
 
-PROGRAM is `leech.avif.run` as it was built, WORK a folder for what is written; answers of avifdec are kept there from run to run."""
+PROGRAM is `fleam.avif.run` as it was built, WORK a folder for what is written; answers of avifdec are kept there from run to run."""
 import hashlib, os, subprocess, sys, concurrent.futures as cf
 import numpy as np
 

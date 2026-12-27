@@ -6,7 +6,7 @@ use Unicode::UCD qw(prop_invmap prop_invlist prop_value_aliases prop_aliases);
 
 sub list { my ($name, $doc, $type, @v) = @_; my $s = "/// $doc\nconst $name: [$type; " . scalar(@v) . "] = [\n"; while (@v) { $s .= '    ' . join(', ', splice(@v, 0, 16)) . ",\n" } "$s]\n\n" }
 
-print "/// Unicode " . Unicode::UCD::UnicodeVersion() . ", written by bench/letters.pl; do not edit.\nnamespace leech.js\n\n";
+print "/// Unicode " . Unicode::UCD::UnicodeVersion() . ", written by bench/letters.pl; do not edit.\nnamespace fleam.js\n\n";
 
 my @cats = qw(Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc Pd Ps Pe Pi Pf Po Sm Sc Sk So Zs Zl Zp Cc Cf Cs Co Cn);
 my %cat = map { $cats[$_] => $_ } 0..$#cats;

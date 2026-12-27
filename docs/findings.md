@@ -73,7 +73,7 @@ between the other two corners, so its direction is `(h, -w)` normalised, not `(w
 ## What Blood gives us
 
 - Reuse `svg` (anti-aliased path filling, linear gradients, layer compositing) and `image` (PNG).
-  leech has its own tables for bidi and joining letters, as `ui` brings too much along.
+  fleam has its own tables for bidi and joining letters, as `ui` brings too much along.
 - Its packages have no font file parser and no HTML or CSS parser that we found, so this repo has its own.
 - Embedding is cheap: `@export("name") pub fn f(data: [u8], mut out: [u8]) -> u64` takes plain byte
   slices, and `blood build --emit cdylib|staticlib --emit-header PATH` makes the library and its C
@@ -98,7 +98,7 @@ cryptography is unaudited. Until that changes, don't point this at hostile pages
 
 ## Not known yet
 
-- Whether layout and paint in Blood are faster than Blitz. AGENTS.md has times for leech, but from another
+- Whether layout and paint in Blood are faster than Blitz. AGENTS.md has times for fleam, but from another
   machine than Blitz's 32 ms and 21 MB, so they can't be compared.
 - How the outlines of damaged fonts behave beyond a small sweep: mostly the tables for choosing and placing glyphs were tried.
 - Text shaping for the scripts of India and South-East Asia, whose letters change places. Arabic and the like work; AGENTS.md

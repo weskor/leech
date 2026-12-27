@@ -9,7 +9,7 @@ out=$PWD/bench/out; mkdir -p "$out"
 # Blood holds one lock per store for as long as a test runs, so tests that share a store wait for each other, whatever is
 # started side by side. So all is built in one store, and every lane gets a copy of that.
 # Blood wants stores outside the project; this one belongs to this folder and this version of Blood.
-stores="${XDG_CACHE_HOME:-$HOME/.cache}/leech-check/$( (pwd; blood --version) | cksum | tr -d ' ')"; mkdir -p "$stores"
+stores="${XDG_CACHE_HOME:-$HOME/.cache}/fleam-check/$( (pwd; blood --version) | cksum | tr -d ' ')"; mkdir -p "$stores"
 export BLOOD_DB="$stores/0"
 began=$(date +%s)
 say() { echo "$(($(date +%s) - began)) s: $*"; }

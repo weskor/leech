@@ -19,7 +19,7 @@ my $deep = sub { () = $_[0]{path} =~ /\./g; my $n = () = $_[0]{path} =~ /\./g; $
 @rows = sort { $deep->($a) <=> $deep->($b) } @rows;
 my %seen; my $k = 0;
 for (@rows) { my $name = "$_->{how} $_->{path}"; die "twice: $name" if $seen{$name}++; $_->{id} = $k++ }
-print "// Made by bench/natives.pl from the comments in js/*.blood. Don't edit.\nnamespace leech.js\n\n";
+print "// Made by bench/natives.pl from the comments in js/*.blood. Don't edit.\nnamespace fleam.js\n\n";
 for my $c (sort keys %used) {
   my @is = grep { (my $n = 'N_' . uc $_->{path}) =~ s/[^A-Z0-9]+/_/g; $n =~ s/__+/_/g; $n eq $c } @rows;
   die "no function for $c" unless @is == 1;

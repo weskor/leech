@@ -8,4 +8,4 @@ dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
 cp --parents $(git ls-files '*.blood' '*.lock' | grep -v '^cabi/live\.blood$\|_tests\.blood$') "$dir"
 cd "$dir"
 case " $* " in *" --emit "*) ;; *) set -- --emit cdylib "$@" ;; esac
-blood build cabi --rt-prefix leech -o "$out" "$@"
+blood build cabi --rt-prefix fleam -o "$out" "$@"

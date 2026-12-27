@@ -3,7 +3,7 @@
     python3 bench/boxes.py [--only 08] [--all]
     python3 bench/boxes.py --page FILE.html 1200 900 [--all]
 
-Runs `./leech inspect` and headless Chromium, both with the fonts in bench/fonts, and prints the boxes
+Runs `./fleam inspect` and headless Chromium, both with the fonts in bench/fonts, and prints the boxes
 that are more than half a pixel off; `--all` lists every one. Needs `chromium` on the PATH, or its path
 in $CHROMIUM. Elements inside an SVG are left out.
 """
@@ -46,12 +46,12 @@ def chromium(name, src, w, h):
 def page(job):
     name, src, w, h = job
     theirs = chromium(name, src, w, h)
-    got = subprocess.run([str(HERE.parent / "leech"), "inspect", str(src), str(w), str(h), str(HERE / "fonts")], capture_output=True, text=True)
-    if got.returncode: return name, [], 0, f"leech failed: {got.stderr[-300:]}"
+    got = subprocess.run([str(HERE.parent / "fleam"), "inspect", str(src), str(w), str(h), str(HERE / "fonts")], capture_output=True, text=True)
+    if got.returncode: return name, [], 0, f"fleam failed: {got.stderr[-300:]}"
     ours = json.loads(got.stdout)
     mine = {b["node"]: b for b in ours["boxes"]}
-    # `leech style` lists every element, so it lines the two trees up.
-    listed = json.loads(subprocess.run([str(HERE.parent / "leech"), "style", str(src), str(w), str(h)], capture_output=True, text=True).stdout)["elements"]
+    # `fleam style` lists every element, so it lines the two trees up.
+    listed = json.loads(subprocess.run([str(HERE.parent / "fleam"), "style", str(src), str(w), str(h)], capture_output=True, text=True).stdout)["elements"]
     skip, order, inside = {"head", "title", "style", "script", "meta", "link"}, [], {"rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop", "use", "symbol", "text", "tspan", "textpath", "switch", "foreignobject", "marker", "clippath", "mask", "pattern", "image", "filter", "desc", "metadata"}
     for e in listed:
         if e["tag"] not in skip | inside: order.append(e)

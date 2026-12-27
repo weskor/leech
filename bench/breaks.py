@@ -5,7 +5,7 @@
 
 A character belongs to the group of LINE_BREAKS in layout.blood that parts from the 34 samples as it does, or else to the nearest.
 Letters are not asked for: all of them are alike but for those of Hebrew, Chinese, Japanese and Korean. Nor are the signs of scripts that
-leech draws letter by letter.
+fleam draws letter by letter.
 """
 import html, json, os, re, subprocess, sys, tempfile, unicodedata
 from pathlib import Path
@@ -40,7 +40,7 @@ for c in range(0xA0, 0x1FC00):
     # Between the halves of a flag `after_letter` decides.
     g = 18 if k is None else 24 if 0x1F1E6 <= c <= 0x1F1FF else min(range(34), key=lambda g: (sum(x != y for x, y in zip(k, groups[g])), g))
     if not ranges or ranges[-1][1] != g: ranges.append((c, g))
-print("/// Where a new group of characters at the end of a line starts, with its number in the last eight bits. Written by bench/breaks.py.\nnamespace leech\n")
+print("/// Where a new group of characters at the end of a line starts, with its number in the last eight bits. Written by bench/breaks.py.\nnamespace fleam\n")
 print(f"priv const LINE_KINDS: [u32; {len(ranges)}] = [")
 words = [f"0x{c << 8 | g:X}," for c, g in ranges]
 for i in range(0, len(words), 14): print("    " + " ".join(words[i:i + 14]))

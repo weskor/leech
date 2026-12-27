@@ -9,7 +9,7 @@ extern char **environ;
 
 /* Runs `curl` with the settings in ROOM/ask and what it says in ROOM/said, and waits for it. Its exit status, or -1 when it could not be started. The
    library of Blood can start programs too, but brings all its threads along for that: 200 KB. */
-int leech_tune_curl(const unsigned char *room, size_t len) {
+int fleam_tune_curl(const unsigned char *room, size_t len) {
     char ask[4200], said[4200];
     if (len == 0 || len > 4000) return -1;
     snprintf(ask, sizeof ask, "%.*s/ask", (int)len, (const char *)room);

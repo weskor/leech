@@ -17,7 +17,7 @@ fb.setupCharacterMap({32:'space',65:'A',0xC1:'Aacute',0xB4:'acute',111:'o'})
 gl={'.notdef':box(400,700),'space':TTGlyphPen(None).glyph(),'A':box(500,700),'acute':box(100,100,0),'o':rnd()}
 p=TTGlyphPen(gl); p.addComponent('A',(1,0,0,1,0,0)); p.addComponent('acute',(1,0,0,1,250,750)); gl['Aacute']=p.glyph()
 fb.setupGlyf(gl); fb.setupHorizontalMetrics({'.notdef':(500,50),'space':(250,0),'A':(600,50),'acute':(100,0),'Aacute':(600,50),'o':(500,50)})
-fb.setupHorizontalHeader(ascent=800,descent=-200); fb.setupNameTable({'familyName':'Leech Test','styleName':'Regular'}); fb.setupOS2(sTypoAscender=800,sTypoDescender=-200,sTypoLineGap=0,usWinAscent=800,usWinDescent=200,sxHeight=500,sCapHeight=700,usWeightClass=400,fsSelection=0xC0); fb.setupPost(keepGlyphNames=False)
+fb.setupHorizontalHeader(ascent=800,descent=-200); fb.setupNameTable({'familyName':'Fleam Test','styleName':'Regular'}); fb.setupOS2(sTypoAscender=800,sTypoDescender=-200,sTypoLineGap=0,usWinAscent=800,usWinDescent=200,sxHeight=500,sCapHeight=700,usWeightClass=400,fsSelection=0xC0); fb.setupPost(keepGlyphNames=False)
 fb.setupFvar([('wght',100,400,900,'Weight')],[])
 P={'wght':(0,1,1)}; N={'wght':(-1,-1,0)}
 fb.setupGvar({'A':[TupleVariation(P,[(0,0),None,(200,0),None,(0,0),(200,0),(0,0),(0,0)]),TupleVariation(N,[(0,0),(0,0),(-300,0),(-300,0),(0,0),(-300,0),(0,0),(0,0)])],'Aacute':[TupleVariation(P,[(0,0),(100,20),(0,0),(200,0),(0,0),(0,0)])],'o':[TupleVariation(P,[None,(-40,0),None,None,None,(40,0),None,None,(0,0),(0,0),(0,0),(0,0)] if len(gl['o'].coordinates)==8 else [None]*(len(gl['o'].coordinates))+[(0,0)]*4)]})
@@ -38,7 +38,7 @@ from fontTools.misc.psCharStrings import T2CharString
 from fontTools.varLib import builder
 from fontTools.cffLib import FDSelect, SubrsIndex
 fb = FontBuilder(1000, isTTF=False); fb.setupGlyphOrder([".notdef", "space", "A", "o"]); fb.setupCharacterMap({32: "space", 65: "A", 111: "o"})
-fb.setupNameTable({"familyName": "Leech Test Two", "styleName": "Regular"}); fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+fb.setupNameTable({"familyName": "Fleam Test Two", "styleName": "Regular"}); fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
 draw = lambda *ops: T2CharString(program=list(ops))
 fb.setupCFF2({".notdef": draw(), "space": draw(), "A": draw(-107, "callsubr"), "o": draw(-107, "callsubr")}, [{}, {}], [{"wght": (0, 1, 1)}, {"wght": (-1, -1, 0)}])
 top = fb.font["CFF2"].cff.topDictIndex[0]

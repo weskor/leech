@@ -1,6 +1,6 @@
 """How far a renderer is from Chromium on the ten pages.
 
-    python3 bench/compare.py -- ./leech render {html} {png} {w} {h} bench/fonts
+    python3 bench/compare.py -- ./fleam render {html} {png} {w} {h} bench/fonts
     python3 bench/compare.py --time --only 08 -- COMMAND ...
 
 `off` is the share of pixels where any channel differs by more than 25 of 255. `--time` adds the

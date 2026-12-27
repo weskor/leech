@@ -60,7 +60,7 @@ my %full = map { $_ => 1 } do { my ($l, $m) = prop_invmap('Full_Composition_Excl
 for (my $i = 0; $i < @dec; $i += 3) { push @com, [$dec[$i+1], $dec[$i+2], $i / 3] if $dec[$i+2] && !$full{$dec[$i]} }
 @com = map { $_->[2] } sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @com;
 
-print "/// Unicode ", Unicode::UCD::UnicodeVersion(), ", written by bench/unicode.pl; do not edit.\nnamespace leech\n\n";
+print "/// Unicode ", Unicode::UCD::UnicodeVersion(), ", written by bench/unicode.pl; do not edit.\nnamespace fleam\n\n";
 print list('CHARS', "Where a range of characters starts, and above bit 32 cut off: bidi class (5 bits), joining type (3), order of marks (8), script (8), then mark, non-spacing mark, not drawn, of no script.", 'u64', @out);
 print list('SCRIPTS', 'The tag of each script in a font.', 'u32', map { sprintf '0x%08X', unpack 'N', $_ } @tags);
 print list('MIRRORS', 'Characters and what they turn into from right to left.', 'u64', @mirror);

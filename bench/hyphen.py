@@ -35,6 +35,6 @@ print("""/// Where English words may be parted, written by bench/hyphen.py; do n
 ///   Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
 ///   Copying and distribution of this file, with or without modification, are permitted in any medium without royalty
 ///   provided the copyright notice and this notice are preserved.
-namespace leech""")
+namespace fleam""")
 rows("PATTERNS", "Letters with numbers between them: an odd one lets the word be parted there, and the highest one counts. A dot is the end of the word.", patterns)
 rows("WHOLE_WORDS", "Words that go by themselves: those of TeX, then our own.", whole + [w for w in MORE if w not in whole])

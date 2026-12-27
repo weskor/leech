@@ -7,7 +7,7 @@ const inPacker = () => packer ??= makePacker(), keepAll = () => inPacker().all()
 function savedOf(part) { if (!n.hasKept() && !S.saved) return undefined; S.saved ??= readSaved(); const mine = S.saved.get(n.origin()), v = mine?.[part]; if (mine) delete mine[part]; return v; }
 function readSaved() {
   const s = n.kept();
-  if (s !== '') try { const o = JSON.parse(s); if (o.leech === 1) return new Map(Object.entries(o.sites)); throw 0; } catch (_) { n.say('error', 'what the host kept for this site cannot be read'); }
+  if (s !== '') try { const o = JSON.parse(s); if (o.fleam === 1) return new Map(Object.entries(o.sites)); throw 0; } catch (_) { n.say('error', 'what the host kept for this site cannot be read'); }
   return new Map();
 }
 // later: n S bad cloned kindIn readSaved VIEWS Blob File ImageData
@@ -79,7 +79,7 @@ function makePacker() {
     for (const [k, m] of S.local ?? []) if (m.size) of(k).local = [...m];
     for (const [k, site] of S.bases ?? []) { const l = packBases(site); if (l.length) of(k).bases = l; }
     for (const [k, m] of S.caches ?? []) if (m.size) of(k).caches = [...m].map(([name, l]) => [name, l.map(e => wrap(e))]);
-    return Object.keys(sites).length ? JSON.stringify({ leech: 1, sites }) : '';
+    return Object.keys(sites).length ? JSON.stringify({ fleam: 1, sites }) : '';
   }
   return { wrap, unwrap, all };
 }

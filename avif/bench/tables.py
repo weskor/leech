@@ -154,7 +154,7 @@ head = bytes(b for n, k in shapes for b in (n, k & 255, k >> 8)) + b"\0"
 
 print("""/// The tables of AV1 that are too long to write out, packed (deflate, then base64).
 /// Not written by hand: `python3 -I bench/tables.py FOLDER > data.blood` writes this from the text of the specification.
-namespace leech.avif
+namespace fleam.avif
 """)
 print("/// Where the chances of each kind of symbol start in the list that `chances` makes. Those of the numbers of a transform come")
 print("/// after the others, from `CODED` on.")
