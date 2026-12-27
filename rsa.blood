@@ -1,0 +1,216 @@
+/// RSA for `crypto.subtle`: the two powers, and new keys. `dom/78-crypto.js` pads. A key goes here and there as its numbers in
+/// a row, each behind two bytes that say its length: `n` and `e`, and of a secret one `d p q dp dq qi` too.
+namespace fleam
+
+@inline(never)
+fn rsa_parts(b: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i + 2 <= b.len {
+        let long: u64 = b[i].to_u64() << 8 | b[i + 1].to_u64()
+        if i + 2 + long > b.len { break }
+        out.push(b[i + 2..i + 2 + long].to_vec())
+        i += 2 + long
+    }
+    out
+}
+@inline(never)
+priv fn put_part(mut out: Vec<u8>, x: [u8]) {
+    let from: u64 = 0
+    while from + 1 < x.len && x[from] == 0 { from += 1 }
+    out.push(((x.len - from) >> 8).to_u8())
+    out.push(((x.len - from) & 255).to_u8())
+    for i in from..x.len { out.push(x[i]) }
+}
+
+/// The longest number that is taken, in bytes: 16,384 bits.
+priv const MOST_BYTES: u64 = 2048
+
+/// As many words as it takes, at least one.
+@inline(never)
+priv fn big_words(b: [u8]) -> Vec<u64> {
+    let from: u64 = 0
+    while from < b.len && b[from] == 0 { from += 1 }
+    big_of(b[from..b.len], std.num.max(1u64, (b.len - from + 7) / 8)) ?? []
+}
+priv fn odd_and_more(x: Vec<u64>) -> bool { x[0] & 1 == 1 && (x.len() > 1 || x[0] > 1) }
+
+/// The work one multiplication of this many words is, counted in steps of a script.
+fn mul_cost(k: u64) -> u64 { k * k / 8 + 8 }
+
+/// Whether the numbers of a secret key are those of one key, and the steps a use of it takes.
+@inline(never)
+fn rsa_fits(key: [u8]) -> bool {
+    let parts: Vec<Vec<u8>> = rsa_parts(key)
+    if parts.len() < 2 { return false }
+    for p in parts { if p.len() > MOST_BYTES { return false } }
+    let (n, e): (Vec<u64>, Vec<u64>) = (big_words(parts[0]), big_words(parts[1]))
+    if !odd_and_more(n) || !odd_and_more(e) || e.len() > 1 { return false }
+    if parts.len() == 2 { return true }
+    if parts.len() != 8 { return false }
+    let (p, q): (Vec<u64>, Vec<u64>) = (big_words(parts[3]), big_words(parts[4]))
+    if !odd_and_more(p) || !odd_and_more(q) || p.len() + q.len() > n.len() + 1 { return false }
+    let back: Vec<u64> = times_whole(p, q)
+    for i in 0..std.num.max(back.len(), n.len()) { if (if i < back.len() { back[i] } else { 0 }) != (if i < n.len() { n[i] } else { 0 }) { return false } }
+    true
+}
+
+/// `x` to the power of the public number, `x` below `n`. As long as `n`.
+@inline(never)
+fn rsa_open(key: [u8], x: [u8]) -> Option<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = rsa_parts(key)
+    let n: Vec<u64> = big_words(parts[0])
+    let .Some(xw) = big_of(x, n.len()) else { return .None }
+    if !below(xw, n) { return .None }
+    let f: Field = field(move n)
+    let got: Vec<u64> = f.leave(f.pow_open(f.enter(xw), big_words(parts[1])))
+    .Some(bytes_of_num(got, length_of_num(parts[0])))
+}
+priv fn length_of_num(n: [u8]) -> u64 { let from: u64 = 0; while from < n.len && n[from] == 0 { from += 1 }; n.len - from }
+
+/// `x` to the power of the secret number. By the two primes, and what comes of it is checked with the public number, so
+/// that a fault gives nothing away.
+fn rsa_shut(key: [u8], x: [u8]) -> Option<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = rsa_parts(key)
+    if parts.len() != 8 || !rsa_fits(key) { return .None }
+    let n: Vec<u64> = big_words(parts[0])
+    let .Some(xw) = big_of(x, n.len()) else { return .None }
+    if !below(xw, n) { return .None }
+    let (p, q): (Vec<u64>, Vec<u64>) = (big_words(parts[3]), big_words(parts[4]))
+    let k: u64 = std.num.max(p.len(), q.len())
+    while p.len() < k { p.push(0) }
+    while q.len() < k { q.push(0) }
+    let (fp, fq): (Field, Field) = (field(move p), field(move q))
+    let mq: Vec<u64> = fq.leave(fq.pow(fq.enter(fq.reduce(xw)), big_words(parts[6])))
+    let mp: Vec<u64> = fp.pow(fp.enter(fp.reduce(xw)), big_words(parts[5]))
+    let apart: Vec<u64> = fp.sub(mp, fp.enter(fp.reduce(mq)))
+    let h: Vec<u64> = fp.mul(apart, fp.reduce(big_words(parts[7])))
+    let all: Vec<u64> = times_whole(h, fq.n)
+    while mq.len() < all.len() { mq.push(0) }
+    let _ = add_to(mut all, mq)
+    let out: Vec<u8> = bytes_of_num(all, length_of_num(parts[0]))
+    let back: Option<Vec<u8>> = rsa_open(key, out)
+    let .Some(b) = move back else { return .None }
+    let want: Vec<u64> = big_words(x)
+    let got: Vec<u64> = big_words(b)
+    if want.len() != got.len() || !same_num(want, got) { return .None }
+    .Some(move out)
+}
+
+// ── new keys ───────────────────────────────────────────────────────────────────────────────
+
+/// Small primes to strike candidates with.
+@inline(never)
+priv fn small_primes() -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 3
+    while out.len() < 300 {
+        let prime: bool = true
+        for p in out { if p * p > n { break }; if n % p == 0 { prime = false; break } }
+        if prime { out.push(n) }
+        n += 2
+    }
+    out
+}
+priv fn rest_of(x: Vec<u64>, d: u64) -> u64 { let y: Vec<u64> = x.clone(); divide_small(mut y, d) }
+
+/// One over `a` modulo `m`, both small, when there is one.
+@inline(never)
+priv fn inverse_small(a: u64, m: u64) -> Option<u64> {
+    let (r0, r1, t0, t1): (i64, i64, i64, i64) = (m.to_i64(), (a % m).to_i64(), 0, 1)
+    while r1 != 0 {
+        let q: i64 = r0 / r1
+        let (r, t): (i64, i64) = (r0 - q * r1, t0 - q * t1)
+        r0 = r1
+        r1 = r
+        t0 = t1
+        t1 = t
+    }
+    if r0 != 1 { return .None }
+    .Some((if t0 < 0 { t0 + m.to_i64() } else { t0 }).to_u64())
+}
+
+/// One over `e` modulo `m`: `(1 + k m) / e`, with the `k` that makes that whole.
+priv fn inverse_of_small(e: u64, m: Vec<u64>) -> Option<Vec<u64>> {
+    let .Some(one_over) = inverse_small(rest_of(m, e), e) else { return .None }
+    let x: Vec<u64> = times_whole(m, [e - one_over])
+    let one: Vec<u64> = small_num(1, x.len())
+    let _ = add_to(mut x, one)
+    let _ = divide_small(mut x, e)
+    x.truncate(m.len())
+    .Some(move x)
+}
+
+/// Whether a candidate passes the test of Miller and Rabin with this base.
+@inline(never)
+priv fn passes_base(f: Field, base: u64, odd: Vec<u64>, halvings: u64) -> bool {
+    let k: u64 = f.n.len()
+    let x: Vec<u64> = f.pow(f.enter(small_num(base, k)), odd)
+    let minus: Vec<u64> = f.sub(Vec.filled<u64>(k, 0), f.one)
+    if same_num(x, f.one) || same_num(x, minus) { return true }
+    for _ in 1..halvings { x = f.mul(x, x); if same_num(x, minus) { return true } }
+    false
+}
+
+/// A new prime of so many bits, its top two set, with `p - 1` not divided by `e`. Takes time by what it finds.
+priv fn new_prime<H>(mut e: fleam.js.Engine<H>, mut from: Chance, bits: u64, open: u64, primes: Vec<u64>) -> Vec<u64> fails { fleam.js.Halt } {
+    let k: u64 = (bits + 63) / 64
+    loop {
+        let x: Vec<u64> = big_of(random_bytes(mut from, k * 8), k) ?? []
+        if bits % 64 != 0 { x[k - 1] = x[k - 1] & ((1u64 << (bits % 64).to_u32()) - 1) }
+        for b in [bits - 1, bits - 2] { x[b / 64] = x[b / 64] | 1u64 << (b % 64).to_u32() }
+        x[0] = x[0] | 1
+        let rests: Vec<u64> = [rest_of(x, p) for p in primes]
+        fleam.js.spend(mut e, k * 300)?
+        let step: u64 = 0
+        while step < 4096 {
+            let struck: bool = false
+            for i in 0..primes.len() { if (rests[i] + step) % primes[i] == 0 { struck = true; break } }
+            step += 2
+            if struck { continue }
+            let c: Vec<u64> = x.clone()
+            if add_to(mut c, small_num(step - 2, k)) || (bits % 64 != 0 && c[k - 1] >> (bits % 64).to_u32() != 0) { break }
+            let less: Vec<u64> = c.clone()
+            less[0] -= 1
+            if inverse_small(rest_of(less, open), open) is .None { continue }
+            let halvings: u64 = 0
+            while less[0] & 1 == 0 { let _ = divide_small(mut less, 2); halvings += 1 }
+            let f: Field = field(c.clone())
+            // Few turns are enough for a number drawn at random that is this long (FIPS 186-4, C.3).
+            let turns_left: u64 = if bits >= 500 { 5 } else { 40 }
+            let good: bool = true
+            for t in 0..turns_left {
+                fleam.js.spend(mut e, mul_cost(k) * (bits * 5 / 4))?
+                let base: u64 = if t == 0 { 2 } else { 3 + rest_of(big_of(random_bytes(mut from, 8), 1) ?? [], 0xFFFF_0000) }
+                if !passes_base(f, base, less, halvings) { good = false; break }
+            }
+            if good { return c }
+        }
+    }
+}
+
+/// A new secret key of `bits` bits with the public number `open`, which is odd, over 1 and below 2^32.
+fn rsa_new<H>(mut e: fleam.js.Engine<H>, mut from: Chance, bits: u64, open: u64) -> Vec<u8> fails { fleam.js.Halt } {
+    let primes: Vec<u64> = small_primes()
+    let half: u64 = (bits + 1) / 2
+    loop {
+        let p: Vec<u64> = new_prime(mut e, mut from, half, open, primes)?
+        let q: Vec<u64> = new_prime(mut e, mut from, bits - half, open, primes)?
+        while q.len() < p.len() { q.push(0) }
+        if same_num(p, q) { continue }
+        let n: Vec<u64> = times_whole(p, q)
+        let (p1, q1): (Vec<u64>, Vec<u64>) = (p.clone(), q.clone())
+        p1[0] -= 1
+        q1[0] -= 1
+        let (.Some(dp), .Some(dq), .Some(d)) = (inverse_of_small(open, p1), inverse_of_small(open, q1), inverse_of_small(open, times_whole(p1, q1))) else { continue }
+        let fp: Field = field(p.clone())
+        fleam.js.spend(mut e, mul_cost(p.len()) * p.len() * 80)?
+        let qi: Vec<u64> = fp.leave(fp.invert(fp.enter(fp.reduce(q))))
+        let out: Vec<u8> = []
+        let size: u64 = (bits + 7) / 8
+        put_part(mut out, bytes_of_num(n, size))
+        put_part(mut out, bytes_of_num(small_num(open, 1), 8))
+        for x in [d, p, q, dp, dq, qi] { put_part(mut out, bytes_of_num(x, size)) }
+        return out
+    }
+}

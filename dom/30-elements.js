@@ -48,7 +48,7 @@ class HTMLElement extends Element {
   get offsetLeft() { return n.measure(this, 10); }
   get offsetTop() { return n.measure(this, 11); }
   get offsetParent() { return n.offsetParent(this); }
-  get tabIndex() { const v = wholeIn(this.getAttribute('tabindex')); return Number.isNaN(v) ? (canFocus(this) ? 0 : -1) : v; }
+  get tabIndex() { const v = wholeIn(this.getAttribute('tabindex')); return Number.isNaN(v) ? (TABBED[this.localName] || isSummary(this) ? 0 : -1) : v; }
   set tabIndex(v) { this.setAttribute('tabindex', toInt(v, 32)); }
   get nonce() { return this[LISTS]?.nonce ?? this.getAttribute('nonce') ?? ''; }
   set nonce(v) { (this[LISTS] || (this[LISTS] = make(null))).nonce = String(v); }

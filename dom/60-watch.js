@@ -354,22 +354,52 @@ const lookers = new Set();
 class ResizeObserverEntry {} class IntersectionObserverEntry {}
 rows(ResizeObserverEntry, 'target contentRect contentBoxSize borderBoxSize devicePixelContentBoxSize'); rows(IntersectionObserverEntry, 'target isIntersecting isVisible intersectionRatio boundingClientRect intersectionRect rootBounds time');
 class ResizeObserver {
-  constructor(f) { this[OF] = f; this[IN] = new Map(); }
-  observe(at, o) { this[IN].set(at, { was: null, box: o?.box }); lookers.add(this); soonFrame(); }
+  constructor(f) { if (typeof f !== 'function') refuse('a `ResizeObserver` takes a function'); this[OF] = f; this[IN] = new Map(); }
+  observe(at, o) {
+    if (!isNode(at) || at.nodeType !== 1) refuse('this takes an element');
+    const box = o?.box === undefined ? 'content-box' : String(o.box);
+    if (box !== 'content-box' && box !== 'border-box' && box !== 'device-pixel-content-box') refuse(`\`${box}\` is no box to observe`);
+    this[IN].set(at, { was: null, box }); lookers.add(this); soonFrame();
+  }
   unobserve(at) { this[IN].delete(at); if (!this[IN].size) lookers.delete(this); }
   disconnect() { this[IN].clear(); lookers.delete(this); }
-  [NOW]() {
+  // An `IntersectionObserver` has its turn after all of these.
+  [NOW]() {}
+  // Tells of the elements deeper than `under` whose size is another one. Answers how deep the highest of them stands, and keeps in `left` whether others have to wait.
+  [SIZED](under, left) {
     const list = [];
+    let high = Infinity;
     for (const [at, o] of this[IN]) {
       if (n.isSkipped(at, true)) continue;
       const [w, h, bw, bh, pl, pt] = n.contentSize(at), now = o.box === 'border-box' ? `${bw} ${bh}` : `${w} ${h}`;
-      if (now === (o.was ?? '0 0')) continue;
+      if (now === o.was) continue;
+      let deep = 0;
+      for (let y = at; y; y = y.parentNode ?? y.host) deep++;
+      if (deep <= under) { left.some = true; continue; }
+      high = Math.min(high, deep);
       o.was = now;
-      const size = (a, b) => [{ inlineSize: a, blockSize: b }];
+      const up = at.isConnected && getComputedStyle(at).writingMode.startsWith('v');
+      const size = (a, b) => [up ? { inlineSize: b, blockSize: a } : { inlineSize: a, blockSize: b }];
       list.push(row(ResizeObserverEntry, { target: at, contentRect: new DOMRect(pl, pt, w, h), contentBoxSize: size(w, h), borderBoxSize: size(bw, bh), devicePixelContentBoxSize: size(w, h) }));
     }
     if (list.length) out(this[OF], this, list, this);
+    return high;
   }
+}
+// What a callback makes larger or smaller is told in the same frame, as long as it stands deeper than what was told before.
+function tellSizes() {
+  const left = { some: false };
+  for (let under = 0;;) {
+    let high = Infinity;
+    left.some = false;
+    for (const x of [...lookers]) if (x[SIZED]) high = Math.min(high, x[SIZED](under, left));
+    if (high === Infinity) break;
+    under = high;
+    checkpoint();
+  }
+  if (!left.some) return;
+  looks = true;
+  fire(G, 'error', { message: 'ResizeObserver loop completed with undelivered notifications.', cancelable: true }, ErrorEvent);
 }
 // Margins as they are written, with four of them: numbers, and whether each is a percentage.
 const INCH = { px: 1, in: 96, cm: 96 / 2.54, mm: 9.6 / 2.54, q: 2.4 / 2.54, pc: 16, pt: 4 / 3 };

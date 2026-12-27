@@ -115,9 +115,14 @@ bool fleam_live_close(uint64_t handle);
 bool fleam_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
 bool fleam_live_needs_emoji(uint64_t handle);
 
-/* What random numbers start from, `crypto.getRandomValues` too. Without it they are the same every time. Before
-   fleam_live_load. They are not fit for keys and secrets. */
+/* What random numbers start from. Without it they are the same every time. Before fleam_live_load. They are not fit for
+   keys and secrets: see fleam_live_chance. */
 bool fleam_live_seed(uint64_t handle, uint64_t seed);
+
+/* What `crypto` makes keys and random values from: at least 32 bytes that nobody can guess, as `getrandom` gives them.
+   Before fleam_live_load. Any host that opens pages from the web has to call this: without it the keys and tokens such a
+   page makes can be guessed, and a page that makes a key is told of in FLEAM_SAID. False when these are too few. */
+bool fleam_live_chance(uint64_t handle, const uint8_t *bytes, size_t len);
 
 /* Whether transitions and animations move with the time, as they do unless this says otherwise; then fleam_live_run asks to
    be called again every 16 ms while something moves. Without motion the page is told so (`prefers-reduced-motion: reduce`),

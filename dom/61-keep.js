@@ -31,6 +31,7 @@ function makePacker() {
         case 'Map': return ['M', [...x].map(e => e.map(go))]; case 'Set': return ['S', [...x].map(go)];
         case 'ArrayBuffer': return ['B', bytes(new Uint8Array(x)), ...(x.resizable ? [x.maxByteLength] : [])]; case 'View': return ['V', x[Symbol.toStringTag] ?? 'DataView', go(x.buffer), x.byteOffset, ...(n.follows(x) ? [] : [x.length ?? x.byteLength])];
         case 'Error': return ['E', x.name, x.message]; case 'Boxed': return ['X', go(x.valueOf())];
+        case 'CryptoKey': n.missing('keeping a `CryptoKey` for the next load'); break;
         case 'File': case 'Blob': return ['F', x.type, bytes(bytesIn(x)), ...(k === 'File' ? [x.name, x.lastModified] : [])];
         case 'ImageData': return ['I', go(x.data), x.width, x.height];
       }

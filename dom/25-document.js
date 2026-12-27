@@ -14,9 +14,9 @@ const ownPlace = d => define(d, 'location', { ...Object.getOwnPropertyDescriptor
 class Document extends Node {
   constructor() { const d = Object.setPrototypeOf(n.page(null, false), new.target.prototype); d[IN] = { away: true, type: 'application/xml' }; ownPlace(d); strayMade(); return d; }
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(WAIT, this); }
-  get URL() { return this[IN]?.away ? 'about:blank' : n.address(); }
+  get URL() { return this[IN]?.away ? 'about:blank' : this[IN]?.url ?? n.address(); }
   get documentURI() { return this.URL; }
-  get baseURI() { const near = this[IN]?.away ? 'about:blank' : n.near(); if (!n.based()) return near; const b = n.find(this, 'base[href]')[0], u = b && URL.parse(b.getAttribute('href'), near); return u && !/^(data|javascript):/.test(u.href) ? u.href : near; }
+  get baseURI() { const near = this[IN]?.away ? 'about:blank' : this[IN]?.url ?? n.near(); if (!n.based()) return near; const b = n.find(this, 'base[href]')[0], u = b && URL.parse(b.getAttribute('href'), near); return u && !/^(data|javascript):/.test(u.href) ? u.href : near; }
   // The page itself is always drawn by the rules of today.
   get compatMode() { return (this[IN]?.away || this[IN]?.parsed) && this.contentType === 'text/html' && !this.doctype ? 'BackCompat' : 'CSS1Compat'; }
   cloneNode(deep) { const d = Object.setPrototypeOf(super.cloneNode(deep), Object.getPrototypeOf(this)); d[IN] = { away: true, type: this.contentType }; strayMade(); return d; }
@@ -122,7 +122,7 @@ class Document extends Node {
   elementsFromPoint(x, y) { return allPointed(this, x, y); }
   caretRangeFromPoint(x, y) { const p = placeFrom(this, x ?? 0, y ?? 0); if (!p) return null; const r = new Range(); r.setStart(p[0], p[1]); r.collapse(true); return r; }
   caretPositionFromPoint(x, y) { const p = placeFrom(this, x, y); return p && new CaretPosition(WAIT, p); }
-  getSelection() { return selection; }
+  getSelection() { return this === document ? selection : this.defaultView?.getSelection() ?? null; }
   getAnimations() { return motionsOf(this); }
   execCommand(name, ui, value) { if (this !== document) return false; const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); return edits().command(typing(), name, value); }
   queryCommandSupported(name) { return edits().query.supported(name); }

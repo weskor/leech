@@ -136,7 +136,7 @@ static void check_live(Bytes font) {
     const char *page = "<!doctype html><style>body{margin:0}button{display:block;width:40px;height:20px}</style><button id=b>0</button><input id=i>"
         "<script>let n=0;b.onclick=()=>{b.textContent=++n;fetch('d.txt',{method:'POST',body:'hi'}).then(r=>r.text()).then(t=>console.log(t+Math.random()))};"
         "setTimeout(()=>{document.body.style.background='#f00'},50)</script>";
-    MUST(l && fleam_live_add_font(l, font.at, font.len) && fleam_live_seed(l, 7) && fleam_live_starts(l, 1.7e12) && fleam_live_load(l, TEXT(page), TEXT("https://a.test/x/"), 80, 60));
+    MUST(l && fleam_live_add_font(l, font.at, font.len) && fleam_live_seed(l, 7) && !fleam_live_chance(l, (const uint8_t *)"short", 5) && fleam_live_chance(l, (const uint8_t *)"thirty-two bytes, for a test only", 33) && fleam_live_starts(l, 1.7e12) && fleam_live_load(l, TEXT(page), TEXT("https://a.test/x/"), 80, 60));
     uint8_t px[80 * 60 * 4];
     double next = fleam_live_run(l, 0);
     uint64_t turn = fleam_live_turn(l);

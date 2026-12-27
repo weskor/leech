@@ -9,13 +9,17 @@ let focused = null, backwards = false, byKeys = true;
 const topmost = [];
 const drop = (l, x) => { const k = l.indexOf(x); if (k >= 0) l.splice(k, 1); };
 const FIELDS = { input: 1, select: 1, textarea: 1, button: 1 };
+// Those whose `tabIndex` is 0 when nothing says another number.
+const TABBED = { __proto__: null, a: 1, area: 1, button: 1, frame: 1, iframe: 1, input: 1, object: 1, select: 1, textarea: 1 };
+// The first summary of a details, which is the one that opens it.
+function isSummary(x) { if (x.localName !== 'summary' || x.parentNode?.localName !== 'details') return false; for (let y = x.previousElementSibling; y; y = y.previousElementSibling) if (y.localName === 'summary') return false; return true; }
 function canFocus(x) {
   if (!x || x.nodeType !== 1 || !n.here(x) || n.off(x)) return false;
   const tag = x.localName;
   if (tag === 'input' && n.type(x) === 'hidden') return false;
   if (x[MAKES]?.own && n.off(x)) return false;
   if (n.isSkipped(x, false)) return false;
-  return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'summary' && x.parentNode?.localName === 'details') || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
+  return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'summary' && isSummary(x)) || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
 }
 let litAround = [], litHosts = [];
 // Whether there is something of it to see. What is in a canvas stands for what is drawn on it.
@@ -35,8 +39,9 @@ function lit(x, on, seen) {
 // `always` is for a dialog, which takes the focus when nothing in it does. False when the element cannot have it.
 function focusOn(x, keys, o, always) {
   if (x) {
-    const s = !canFocus(x) && !always && n.shadowOf(x);
-    if (s && n.shade(s, 1)) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); }
+    // A host that hands the focus on never has it itself, and nothing changes when nothing in it takes it.
+    const s = !always && n.shadowOf(x);
+    if (s && n.shade(s, 1)) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); if (!x) return false; }
     if (!(always || canFocus(x)) || !isShown(x) || shutOut(x)) return false;
   }
   const old = focused;
@@ -109,7 +114,7 @@ function follow(a, ev) {
   const w = aimAt(a.getAttribute('target') || undefined), file = a.hasAttribute('download'), user = ev.isTrusted;
   const rel = (a.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), mute = rel.includes('noreferrer'), ref = toldBy(a);
   // Whoever follows a link by hand gets a page of the host's, unless that wants all windows here.
-  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { const name = a.getAttribute('target') ?? '', alone = mute || rel.includes('noopener') || (/^_blank$/i.test(name) && !rel.includes('opener')); if (file || to === '' || ev.ctrlKey || ev.metaKey || ev.shiftKey || !n.popups()[1]) { const who = ref ?? refersTo(); n.go(to, file ? 'download' : 'open', '', undefined, undefined, undefined, who[0], who[1]); } else openAt(to, name, { alone, user, ref }); return; }
+  if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { const name = a.getAttribute('target') ?? document.querySelector('base[target]')?.getAttribute('target') ?? '', alone = mute || rel.includes('noopener') || (/^_blank$/i.test(name) && !rel.includes('opener')); if (file || to === '' || ev.ctrlKey || ev.metaKey || ev.shiftKey || !n.popups()[1]) { const who = ref ?? refersTo(); n.go(to, file ? 'download' : 'open', '', undefined, undefined, undefined, who[0], who[1]); } else openAt(to, name, { alone, user, ref }); return; }
   if (file) { setOut({ how: 'push', url: to, by: a, user, file: a.getAttribute('download'), go: () => n.go(to, 'download', '') }); return; }
   if (w === n.thisFrame()) goTo(to, false, { by: a, user, ref }); else sendWindow(w, to, false, 'get', '', null, { by: a, user, ref });
 }
@@ -320,10 +325,10 @@ function wheel(x, y, dx, dy, mods, quiet, fixed) {
   const at = n.at(x, y) ?? document.documentElement;
   if (!at) return true;
   if (!quiet && !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
+  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true, 'instant'); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
   if (fixed) return false;
   const was = [G.scrollX, G.scrollY];
-  G.scrollBy(dx, dy);
+  G.scrollBy({ left: dx, top: dy, behavior: 'instant' });
   // At its end the page around a frame goes on.
   return G.scrollX !== was[0] || G.scrollY !== was[1];
 }

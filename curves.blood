@@ -1,0 +1,441 @@
+/// Points on curves for `crypto.subtle`: P-256, P-384 and P-521 (ECDSA and ECDH), Ed25519 and X25519. A secret number goes
+/// through a fixed window with a look at every entry (`Curve.times`) or a fixed ladder (`ladder`). The sums on each curve are
+/// ones that have no special cases, so no step depends on where a point is.
+namespace fleam
+
+/// The curves by number: 1 to 3 the three of NIST, 4 Ed25519, 5 X25519.
+const ED25519: u64 = 4
+const X25519: u64 = 5
+
+/// Of a NIST curve `y^2 = x^3 - 3x + b`: the prime, `b`, the number of points and the base point.
+priv fn nist_words(which: u64) -> [str; 5] {
+    match which {
+        1 => ["ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"],
+        2 => ["fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7", "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"],
+        _ => ["01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00", "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409", "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66", "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650"],
+    }
+}
+
+/// A point is its parts in one list, numbers of the field: X, Y and Z, and for Ed25519 T too.
+struct Curve { which: u64, f: Field, order: Field, b: Vec<u64>, base: Vec<u64>, bytes: u64 }
+
+priv fn hex_num(s: str, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled<u64>(k, 0)
+    for i in 0..s.len() {
+        let c: u8 = s.byte(s.len() - 1 - i)
+        let v: u64 = if c >= 'a' { (c - 'a').to_u64() + 10 } else { (c - '0').to_u64() }
+        out[i / 16] = out[i / 16] | v << (4 * (i % 16)).to_u32()
+    }
+    out
+}
+
+@inline(never)
+priv fn parts_in_row(parts: Vec<Vec<u64>>) -> Vec<u64> { let out: Vec<u64> = []; for p in parts { for w in p { out.push(w) } }; out }
+@inline(never)
+priv fn coord(p: Vec<u64>, at: u64, k: u64) -> Vec<u64> { let out: Vec<u64> = []; for i in at * k..at * k + k { out.push(p[i]) }; out }
+
+@inline(never)
+fn curve_of(which: u64) -> Curve {
+    if which == ED25519 || which == X25519 { return curve_25519() }
+    let words: [str; 5] = nist_words(which)
+    let bytes: u64 = words[0].len() / 2
+    let k: u64 = (bytes + 7) / 8
+    let f: Field = field(hex_num(words[0], k))
+    let base: Vec<u64> = parts_in_row([f.enter(hex_num(words[3], k)), f.enter(hex_num(words[4], k)), f.one.clone()])
+    Curve { which, order: field(hex_num(words[2], k)), b: f.enter(hex_num(words[1], k)), base: move base, bytes, f: move f }
+}
+
+/// Ed25519: `-x^2 + y^2 = 1 + d x^2 y^2`. `b` holds `2 d`.
+priv fn curve_25519() -> Curve {
+    let p: Vec<u64> = Vec.filled<u64>(4, 0xFFFF_FFFF_FFFF_FFFF)
+    p[0] = 0xFFFF_FFFF_FFFF_FFED
+    p[3] = 0x7FFF_FFFF_FFFF_FFFF
+    let f: Field = field(move p)
+    let order: Field = field(hex_num("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed", 4))
+    let d: Vec<u64> = f.mul(f.sub(Vec.filled<u64>(4, 0), f.enter(small_num(121665, 4))), f.invert(f.enter(small_num(121666, 4))))
+    let c: Curve = Curve { which: ED25519, b: f.add(d, d), base: [], bytes: 32, order: move order, f: move f }
+    // The base point is the one with y = 4/5 and an even x.
+    let y: Vec<u8> = Vec.filled<u8>(32, 0x66)
+    y[0] = 0x58
+    c.base = c.unpacked(y) ?? []
+    c
+}
+
+@inline(never)
+fn Curve.nothing(c: Curve) -> Vec<u64> {
+    let zero: Vec<u64> = Vec.filled<u64>(c.f.n.len(), 0)
+    if c.which == ED25519 { parts_in_row([zero.clone(), c.f.one.clone(), c.f.one.clone(), zero]) } else { parts_in_row([zero.clone(), c.f.one.clone(), zero]) }
+}
+
+fn Curve.add(c: Curve, p: Vec<u64>, q: Vec<u64>) -> Vec<u64> {
+    let f: view Field = c.f
+    let k: u64 = f.n.len()
+    let (x1, y1, z1, x2, y2, z2): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = (coord(p, 0, k), coord(p, 1, k), coord(p, 2, k), coord(q, 0, k), coord(q, 1, k), coord(q, 2, k))
+    if c.which == ED25519 {
+        let (t1, t2): (Vec<u64>, Vec<u64>) = (coord(p, 3, k), coord(q, 3, k))
+        let a: Vec<u64> = f.mul(f.sub(y1, x1), f.sub(y2, x2))
+        let b: Vec<u64> = f.mul(f.add(y1, x1), f.add(y2, x2))
+        let cc: Vec<u64> = f.mul(f.mul(t1, c.b), t2)
+        let zz: Vec<u64> = f.mul(z1, z2)
+        let d: Vec<u64> = f.add(zz, zz)
+        let (e, g): (Vec<u64>, Vec<u64>) = (f.sub(b, a), f.add(d, cc))
+        let (ff, h): (Vec<u64>, Vec<u64>) = (f.sub(d, cc), f.add(b, a))
+        return parts_in_row([f.mul(e, ff), f.mul(g, h), f.mul(ff, g), f.mul(e, h)])
+    }
+    // Renes, Costello and Batina, 2015, algorithm 4.
+    let t0: Vec<u64> = f.mul(x1, x2)
+    let t1: Vec<u64> = f.mul(y1, y2)
+    let t2: Vec<u64> = f.mul(z1, z2)
+    let t3: Vec<u64> = f.sub(f.mul(f.add(x1, y1), f.add(x2, y2)), f.add(t0, t1))
+    let t4: Vec<u64> = f.sub(f.mul(f.add(y1, z1), f.add(y2, z2)), f.add(t1, t2))
+    let y3: Vec<u64> = f.sub(f.mul(f.add(x1, z1), f.add(x2, z2)), f.add(t0, t2))
+    let x3: Vec<u64> = f.sub(y3, f.mul(c.b, t2))
+    x3 = f.add(x3, f.add(x3, x3))
+    let z3: Vec<u64> = f.sub(t1, x3)
+    x3 = f.add(t1, x3)
+    y3 = f.mul(c.b, y3)
+    let three: Vec<u64> = f.add(t2, f.add(t2, t2))
+    y3 = f.sub(f.sub(y3, three), t0)
+    y3 = f.add(y3, f.add(y3, y3))
+    t0 = f.sub(f.add(t0, f.add(t0, t0)), three)
+    let out_y: Vec<u64> = f.add(f.mul(x3, z3), f.mul(t0, y3))
+    let out_x: Vec<u64> = f.sub(f.mul(t3, x3), f.mul(t4, y3))
+    let out_z: Vec<u64> = f.add(f.mul(t4, z3), f.mul(t3, t0))
+    parts_in_row([move out_x, move out_y, move out_z])
+}
+
+/// `s` times the point `p`. `s` may be secret.
+@inline(never)
+fn Curve.times(c: Curve, p: Vec<u64>, s: Vec<u64>) -> Vec<u64> {
+    let table: Vec<Vec<u64>> = [c.nothing()]
+    for i in 1..16u64 { table.push(c.add(table[i - 1], p)) }
+    let out: Vec<u64> = c.nothing()
+    let at: u64 = s.len() * 16
+    while at > 0 {
+        at -= 1
+        for _ in 0..4 { out = c.add(out, out) }
+        let want: u64 = (s[at / 16] >> (4 * (at % 16)).to_u32()) & 15
+        let pick: Vec<u64> = Vec.filled<u64>(out.len(), 0)
+        for i in 0..16u64 { let m: u64 = 0u64.wrapping_sub(one_if(i == want)); for j in 0..pick.len() { pick[j] = pick[j] | (table[i][j] & m) } }
+        out = c.add(out, pick)
+    }
+    out
+}
+
+/// `x` and `y` as they are written, and nothing when the point is that of nothing.
+@inline(never)
+fn Curve.spot(c: Curve, p: Vec<u64>) -> Option<(Vec<u64>, Vec<u64>)> {
+    let k: u64 = c.f.n.len()
+    let z: Vec<u64> = coord(p, 2, k)
+    if is_zero(z) { return .None }
+    let over: Vec<u64> = c.f.invert(z)
+    .Some((c.f.leave(c.f.mul(coord(p, 0, k), over)), c.f.leave(c.f.mul(coord(p, 1, k), over))))
+}
+
+/// A point as keys hold it: `04 x y` for a NIST curve, 32 bytes for Ed25519.
+@inline(never)
+fn Curve.packed(c: Curve, p: Vec<u64>) -> Vec<u8> {
+    let .Some((x, y)) = c.spot(p) else { return [0] }
+    if c.which == ED25519 {
+        let out: Vec<u8> = backwards(bytes_of_num(y, 32))
+        out[31] = out[31] | ((x[0] & 1) << 7).to_u8()
+        return out
+    }
+    let out: Vec<u8> = [4]
+    for b in bytes_of_num(x, c.bytes) { out.push(b) }
+    for b in bytes_of_num(y, c.bytes) { out.push(b) }
+    out
+}
+
+/// `x^3 - 3x + b`, of the field.
+priv fn Curve.right_side(c: Curve, x: Vec<u64>) -> Vec<u64> {
+    let f: view Field = c.f
+    f.add(f.sub(f.mul(f.mul(x, x), x), f.add(x, f.add(x, x))), c.b)
+}
+
+/// The point some bytes are of, when they are one. A NIST point may be short, `02 x` or `03 x`.
+@inline(never)
+fn Curve.unpacked(c: Curve, b: [u8]) -> Option<Vec<u64>> {
+    let f: view Field = c.f
+    let k: u64 = f.n.len()
+    if c.which == ED25519 { return c.unpacked_25519(b) }
+    let n: u64 = c.bytes
+    let full: bool = b.len == 1 + 2 * n && b[0] == 4
+    if !full && !(b.len == 1 + n && (b[0] == 2 || b[0] == 3)) { return .None }
+    let .Some(xw) = big_of(b[1..1 + n], k) else { return .None }
+    if !below(xw, f.n) { return .None }
+    let x: Vec<u64> = f.enter(xw)
+    let square: Vec<u64> = c.right_side(x)
+    let y: Vec<u64> = []
+    if full {
+        let .Some(yw) = big_of(b[1 + n..1 + 2 * n], k) else { return .None }
+        if !below(yw, f.n) { return .None }
+        y = f.enter(yw)
+    } else {
+        // All three primes are 3 more than a multiple of 4, so a root is one power away.
+        let e: Vec<u64> = f.n.clone()
+        let _ = add_to(mut e, small_num(1, k))
+        for i in 0..k { e[i] = e[i] >> 2 | (if i + 1 < k { e[i + 1] << 62 } else { 0 }) }
+        y = f.pow_open(square, e)
+        if (f.leave(y)[0] & 1).to_u8() != b[0] & 1 { y = f.sub(Vec.filled<u64>(k, 0), y) }
+    }
+    if !same_num(f.mul(y, y), square) { return .None }
+    .Some(parts_in_row([move x, move y, f.one.clone()]))
+}
+
+/// RFC 8032, 5.1.3.
+priv fn Curve.unpacked_25519(c: Curve, b: [u8]) -> Option<Vec<u64>> {
+    let f: view Field = c.f
+    if b.len != 32 { return .None }
+    let le: Vec<u8> = backwards(b)
+    let sign: u64 = (le[0] >> 7).to_u64()
+    le[0] = le[0] & 127
+    let .Some(yw) = big_of(le, 4) else { return .None }
+    if !below(yw, f.n) { return .None }
+    let y: Vec<u64> = f.enter(yw)
+    let yy: Vec<u64> = f.mul(y, y)
+    let u: Vec<u64> = f.sub(yy, f.one)
+    let v: Vec<u64> = f.add(f.mul(f.mul(c.b, f.enter(half_25519(f))), yy), f.one)
+    let v3: Vec<u64> = f.mul(f.mul(v, v), v)
+    let uv7: Vec<u64> = f.mul(f.mul(u, v3), f.mul(v3, v))
+    // (p - 5) / 8 = 2^252 - 3.
+    let e: Vec<u64> = [0xFFFF_FFFF_FFFF_FFFD, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF, 0x0FFF_FFFF_FFFF_FFFF]
+    let x: Vec<u64> = f.mul(f.mul(u, v3), f.pow_open(uv7, e))
+    let check: Vec<u64> = f.mul(v, f.mul(x, x))
+    if !same_num(check, u) {
+        if !same_num(check, f.sub(Vec.filled<u64>(4, 0), u)) { return .None }
+        // A root of -1: 2^((p - 1) / 4).
+        let quarter: Vec<u64> = [0xFFFF_FFFF_FFFF_FFFB, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF, 0x1FFF_FFFF_FFFF_FFFF]
+        x = f.mul(x, f.pow_open(f.enter(small_num(2, 4)), quarter))
+    }
+    let odd: u64 = f.leave(x)[0] & 1
+    if is_zero(x) && sign == 1 { return .None }
+    if odd != sign { x = f.sub(Vec.filled<u64>(4, 0), x) }
+    .Some(parts_in_row([x.clone(), y.clone(), f.one.clone(), f.mul(x, y)]))
+}
+/// One half, not of the field: `(p + 1) / 2`.
+priv fn half_25519(f: Field) -> Vec<u64> { [0xFFFF_FFFF_FFFF_FFF7, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF, 0x3FFF_FFFF_FFFF_FFFF] }
+
+/// X25519 (RFC 7748) of a secret of 32 bytes and a point of 32.
+fn ladder(secret: [u8], point: [u8]) -> Vec<u8> {
+    let c: Curve = curve_25519()
+    let f: view Field = c.f
+    let k: Vec<u8> = secret.to_vec()
+    k[0] = k[0] & 248
+    k[31] = (k[31] & 127) | 64
+    let u: Vec<u8> = backwards(point)
+    u[0] = u[0] & 127
+    let x1: Vec<u64> = f.enter(big_of(u, 4) ?? [])
+    let zero: Vec<u64> = Vec.filled<u64>(4, 0)
+    let (x2, z2, x3, z3): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = (f.one.clone(), zero.clone(), x1.clone(), f.one.clone())
+    let small: Vec<u64> = f.enter(small_num(121665, 4))
+    let swapped: u64 = 0
+    let t: u64 = 255
+    while t > 0 {
+        t -= 1
+        let bit: u64 = (k[t / 8].to_u64() >> (t % 8).to_u32()) & 1
+        swapped = swapped ^ bit
+        swap_when(swapped, mut x2, mut x3)
+        swap_when(swapped, mut z2, mut z3)
+        swapped = bit
+        let (a, b): (Vec<u64>, Vec<u64>) = (f.add(x2, z2), f.sub(x2, z2))
+        let (aa, bb): (Vec<u64>, Vec<u64>) = (f.mul(a, a), f.mul(b, b))
+        let e: Vec<u64> = f.sub(aa, bb)
+        let da: Vec<u64> = f.mul(f.sub(x3, z3), a)
+        let cb: Vec<u64> = f.mul(f.add(x3, z3), b)
+        let sum: Vec<u64> = f.add(da, cb)
+        let less: Vec<u64> = f.sub(da, cb)
+        x3 = f.mul(sum, sum)
+        z3 = f.mul(x1, f.mul(less, less))
+        x2 = f.mul(aa, bb)
+        z2 = f.mul(e, f.add(aa, f.mul(small, e)))
+    }
+    swap_when(swapped, mut x2, mut x3)
+    swap_when(swapped, mut z2, mut z3)
+    backwards(bytes_of_num(f.leave(f.mul(x2, f.invert(z2))), 32))
+}
+@inline(never)
+priv fn swap_when(yes: u64, mut a: Vec<u64>, mut b: Vec<u64>) {
+    let m: u64 = 0u64.wrapping_sub(yes)
+    for i in 0..a.len() { let t: u64 = m & (a[i] ^ b[i]); a[i] = a[i] ^ t; b[i] = b[i] ^ t }
+}
+
+// ── keys and signatures ────────────────────────────────────────────────────────────────────
+
+/// Whether bytes are a secret number of a NIST curve: below the number of points and not nothing.
+@inline(never)
+fn Curve.secret_of(c: Curve, d: [u8]) -> Option<Vec<u64>> {
+    if d.len != c.bytes { return .None }
+    let .Some(x) = big_of(d, c.order.n.len()) else { return .None }
+    if is_zero(x) || !below(x, c.order.n) { return .None }
+    .Some(move x)
+}
+
+/// The two halves of the digest of an Ed25519 secret: the number, as the standard cuts it, and what goes in every nonce.
+priv fn ed_parts(seed: [u8]) -> (Vec<u64>, Vec<u8>) {
+    let h: Vec<u8> = digest(512, seed.to_vec())
+    let low: Vec<u8> = h.slice(0, 32)
+    low[0] = low[0] & 248
+    low[31] = (low[31] & 127) | 64
+    (big_of(backwards(low), 4) ?? [], h.slice(32, 64))
+}
+
+/// The public key of a secret one.
+@inline(never)
+fn public_of(which: u64, secret: [u8]) -> Option<Vec<u8>> {
+    if which == X25519 { if secret.len != 32 { return .None }; let nine: Vec<u8> = Vec.filled<u8>(32, 0); nine[0] = 9; return .Some(ladder(secret, nine)) }
+    let c: Curve = curve_of(which)
+    let s: Vec<u64> = []
+    if which == ED25519 {
+        if secret.len != 32 { return .None }
+        let (n, _): (Vec<u64>, Vec<u8>) = ed_parts(secret)
+        s = move n
+    } else {
+        let .Some(n) = c.secret_of(secret) else { return .None }
+        s = move n
+    }
+    .Some(c.packed(c.times(c.base, s)))
+}
+
+/// A new secret from `noise`, which is a good deal longer than the secret.
+fn secret_from(which: u64, noise: [u8]) -> Vec<u8> {
+    if which >= ED25519 { return noise[0..32].to_vec() }
+    let c: Curve = curve_of(which)
+    let less: Vec<u64> = c.order.n.clone()
+    let _ = take_away(mut less, small_num(1, less.len()))
+    let x: Vec<u64> = field_reduced(less, noise)
+    let _ = add_to(mut x, small_num(1, x.len()))
+    bytes_of_num(x, c.bytes)
+}
+/// Bytes modulo a number that need not be odd: one bit at a time, each step the same.
+priv fn field_reduced(n: Vec<u64>, b: [u8]) -> Vec<u64> {
+    let x: Vec<u64> = Vec.filled<u64>(n.len(), 0)
+    for i in 0..b.len * 8 {
+        let out: bool = add_to(mut x, x.clone())
+        x[0] = x[0] | ((b[i / 8].to_u64() >> (7 - i % 8).to_u32()) & 1)
+        let less: Vec<u64> = x.clone()
+        let under: bool = take_away(mut less, n)
+        let keep: u64 = 0u64.wrapping_sub(one_if(under && !out))
+        for j in 0..x.len() { x[j] = (x[j] & keep) | (less[j] & ~keep) }
+    }
+    x
+}
+
+/// The number of a digest, as ECDSA takes it: as many of its first bytes as the number of points has.
+@inline(never)
+priv fn Curve.hashed(c: Curve, hash: [u8]) -> Vec<u64> {
+    let x: Vec<u64> = big_of(hash[0..std.num.min(hash.len, c.bytes)], c.order.n.len()) ?? []
+    c.order.reduce(x)
+}
+
+/// An ECDSA signature of a digest, or an Ed25519 one of a message. `noise` is 32 bytes of chance, which ECDSA mixes with the
+/// secret and the digest, so that a source of chance that repeats itself gives nothing away.
+fn signed(which: u64, secret: [u8], message: [u8], noise: [u8]) -> Option<Vec<u8>> {
+    if which == ED25519 { return ed_signed(secret, message) }
+    let c: Curve = curve_of(which)
+    let n: view Field = c.order
+    let .Some(d) = c.secret_of(secret) else { return .None }
+    let z: Vec<u64> = c.hashed(message)
+    let seed: Vec<u8> = noise.to_vec()
+    for b in secret { seed.push(b) }
+    for b in message { seed.push(b) }
+    for turn in 0u8..100 {
+        seed.push(turn)
+        let wide: Vec<u8> = digest(512, seed)
+        seed.push(255)
+        for b in digest(512, seed) { wide.push(b) }
+        seed.truncate(seed.len() - 2)
+        let bytes: Vec<u8> = secret_from(which, wide)
+        let .Some(k) = c.secret_of(bytes) else { continue }
+        let .Some((x, _)) = c.spot(c.times(c.base, k)) else { continue }
+        let r: Vec<u64> = n.reduce(x)
+        // (z + r d) / k
+        let sum: Vec<u64> = n.add(z, n.mul(n.enter(r), d))
+        let s: Vec<u64> = n.mul(n.invert(n.enter(k)), sum)
+        if is_zero(r) || is_zero(s) { continue }
+        let out: Vec<u8> = bytes_of_num(r, c.bytes)
+        for b in bytes_of_num(s, c.bytes) { out.push(b) }
+        return .Some(move out)
+    }
+    .None
+}
+
+/// Whether a signature is that of the public key over the digest or message. Nothing here is secret.
+fn verified(which: u64, public: [u8], message: [u8], signature: [u8]) -> bool {
+    if which == ED25519 { return ed_verified(public, message, signature) }
+    let c: Curve = curve_of(which)
+    let n: view Field = c.order
+    let k: u64 = n.n.len()
+    if signature.len != 2 * c.bytes { return false }
+    let .Some(q) = c.unpacked(public) else { return false }
+    let (.Some(r), .Some(s)) = (big_of(signature[0..c.bytes], k), big_of(signature[c.bytes..2 * c.bytes], k)) else { return false }
+    if is_zero(r) || is_zero(s) || !below(r, n.n) || !below(s, n.n) { return false }
+    let over: Vec<u64> = n.invert(n.enter(s))
+    let u: Vec<u64> = n.mul(over, c.hashed(message))
+    let v: Vec<u64> = n.mul(over, r)
+    let .Some((x, _)) = c.spot(c.add(c.times(c.base, u), c.times(q, v))) else { return false }
+    same_num(n.reduce(x), r)
+}
+
+/// A digest of 64 bytes, as Ed25519 reads it: the smallest first, modulo the number of points.
+priv fn ed_number(c: Curve, parts: Vec<u8>) -> Vec<u64> { c.order.reduce(big_of(backwards(digest(512, parts)), 8) ?? []) }
+
+priv fn ed_signed(secret: [u8], message: [u8]) -> Option<Vec<u8>> {
+    if secret.len != 32 { return .None }
+    let c: Curve = curve_25519()
+    let n: view Field = c.order
+    let (s, prefix): (Vec<u64>, Vec<u8>) = ed_parts(secret)
+    let a: Vec<u8> = c.packed(c.times(c.base, s))
+    for b in message { prefix.push(b) }
+    let r: Vec<u64> = ed_number(c, prefix)
+    let out: Vec<u8> = c.packed(c.times(c.base, r))
+    let all: Vec<u8> = out.clone()
+    for b in a { all.push(b) }
+    for b in message { all.push(b) }
+    let h: Vec<u64> = ed_number(c, all)
+    let sum: Vec<u64> = n.add(r, n.mul(n.enter(h), n.reduce(s)))
+    for b in backwards(bytes_of_num(sum, 32)) { out.push(b) }
+    .Some(move out)
+}
+
+/// Whether a point is one of the eight that eight times over give nothing.
+priv fn Curve.is_slight(c: Curve, p: Vec<u64>) -> bool {
+    let q: Vec<u64> = c.add(p, p)
+    q = c.add(q, q)
+    q = c.add(q, q)
+    is_zero(coord(q, 0, 4)) && same_num(coord(q, 1, 4), coord(q, 2, 4))
+}
+
+/// `[s]B = R + [h]A`, and neither `A` nor `R` a point of small order, as the standard of the web asks.
+priv fn ed_verified(public: [u8], message: [u8], signature: [u8]) -> bool {
+    if signature.len != 64 { return false }
+    let c: Curve = curve_25519()
+    let .Some(a) = c.unpacked(public) else { return false }
+    let .Some(r) = c.unpacked(signature[0..32]) else { return false }
+    let .Some(s) = big_of(backwards(signature[32..64]), 4) else { return false }
+    if !below(s, c.order.n) || c.is_slight(a) || c.is_slight(r) { return false }
+    let all: Vec<u8> = signature[0..32].to_vec()
+    for b in public { all.push(b) }
+    for b in message { all.push(b) }
+    let h: Vec<u64> = ed_number(c, all)
+    let left: Vec<u64> = c.times(c.base, s)
+    let right: Vec<u64> = c.add(r, c.times(a, h))
+    let (.Some((x, y)), .Some((u, v))) = (c.spot(left), c.spot(right)) else { return false }
+    same_num(x, u) && same_num(y, v)
+}
+
+/// The secret two hold: the `x` of the product on a NIST curve. `.None` when the point is none, or nothing comes of it.
+fn agreed(which: u64, secret: [u8], public: [u8]) -> Option<Vec<u8>> {
+    if which == X25519 {
+        if secret.len != 32 || public.len != 32 { return .None }
+        let out: Vec<u8> = ladder(secret, public)
+        let any: u8 = 0
+        for b in out { any = any | b }
+        return if any == 0 { .None } else { .Some(move out) }
+    }
+    let c: Curve = curve_of(which)
+    let .Some(d) = c.secret_of(secret) else { return .None }
+    let .Some(q) = c.unpacked(public) else { return .None }
+    let .Some((x, _)) = c.spot(c.times(q, d)) else { return .None }
+    .Some(bytes_of_num(x, c.bytes))
+}

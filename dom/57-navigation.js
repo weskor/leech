@@ -30,7 +30,7 @@ function landOn(p, held) {
   const pop = () => fire(G, 'popstate', { state: stateOf(p) }, kinds.PopStateEvent), hash = from !== p.url && bareOf(from) === bareOf(p.url);
   if (held) later(pop); else pop();
   if (hash) toPlace(false, true);
-  if (!held && p.rest === 'auto') { if (p.scroll) G.scrollTo(...p.scroll); else if (hash) toPlace(true); }
+  if (!held && p.rest === 'auto') { if (p.scroll) goWindow(...p.scroll, 'instant'); else if (hash) toPlace(true); }
   if (hash) otherHash(from, p.url);
 }
 const otherHash = (oldURL, newURL) => later(() => fire(G, 'hashchange', { oldURL, newURL }, kinds.HashChangeEvent));
@@ -45,7 +45,7 @@ function pushed(how, s, to) {
 }
 function goBy(k, user) { if (k === 0) reload(); else tree().by(me(), k, user, boundBy()); }
 function reload(o) { if (isGone() || leavings) return; setOut({ how: 'reload', url: n.address(), same: false, go: () => travel(n.address(), 'reload', '', null, { mark: nav?.kept }), ...o }); }
-// later: n G refuse bad define listed tagged make performance kinds handlers fire send trust later address out trail settle canSay me tree S URL boundBy reload goTo bareOf toPlace focusOn canFocus document structuredClone AbortController DOMException EventTarget Event Element FormData OF WAIT
+// later: goWindow n G refuse bad define listed tagged make performance kinds handlers fire send trust later address out trail settle canSay me tree S URL boundBy reload goTo bareOf toPlace focusOn canFocus document structuredClone AbortController DOMException EventTarget Event Element FormData OF WAIT
 function makeNavigation() {
   const O = Symbol(), it = { focused: false };
   const secret = v => { if (v !== WAIT) refuse('Illegal constructor'); };
@@ -158,7 +158,7 @@ function makeNavigation() {
     if (s.navigationType !== 'traverse') { if (!toPlace(true)) G.scrollTo(0, 0); return; }
     const to = trail.at.scroll;
     if (n.scrollX() !== s.was[0] || n.scrollY() !== s.was[1]) return;
-    if (to) G.scrollTo(...to); else toPlace(true);
+    if (to) goWindow(...to, 'instant'); else toPlace(true);
   }
   // False when the page called it off.
   function run(o) {

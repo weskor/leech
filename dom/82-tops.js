@@ -107,6 +107,20 @@ function firstFocus(top, asked, bare) {
   return null;
 }
 let autoDone = false;
+// The elements with `autofocus` that had their chance.
+const autoPassed = new WeakSet();
+// The first that was said to have `autofocus` and can take the focus gets it, once. Nothing does when a script or the address was before it.
+function flushAutofocus() {
+  const asked = n.focusAsked();
+  if (!asked.length) return;
+  if (focused || document.querySelector(':target')) { autoDone = true; return; }
+  for (const x of asked) {
+    if (autoPassed.has(x) || !n.here(x) || x.ownerDocument !== document || !x.hasAttribute('autofocus')) continue;
+    autoPassed.add(x);
+    focusSeen(x);
+    if (focused) { autoDone = true; return; }
+  }
+}
 function focusIn(top) {
   autoDone = true;
   const shut = n.shadowOf(top) && !handsFocus(top), f = top.hasAttribute('autofocus') || shut ? top : firstFocus(top, true) ?? firstFocus(top, false) ?? top;
@@ -226,11 +240,13 @@ function pressButton(at, t, from, user) {
   const to = at.commandForElement;
   if (to) {
     const how = at.getAttribute('command') ?? '', word = how.toLowerCase(), own = how.startsWith('--');
-    if (!own && !(COMMANDS[word] && (word.endsWith('popover') ? to.popover != null : to.localName === 'dialog'))) return;
+    // Popover commands are said to any element, those of a dialog to a dialog only.
+    if (!own && !(COMMANDS[word] && (word.endsWith('popover') || to.localName === 'dialog'))) return;
     if (!fire(to, 'command', { cancelable: true, source: seenAs(at, to), command: own ? how : word }, kinds.CommandEvent) || own || !n.here(to)) return;
+    if (word.endsWith('popover') && to.popover == null) return;
     COMMANDS[word](to, at);
     return;
   }
   const p = at.popoverTargetElement, want = lowered(at.getAttribute('popovertargetaction') ?? '');
-  if (p && p.popover != null && !(from && holdsFlat(at, p) && holdsFlat(p, from))) COMMANDS[want === 'show' || want === 'hide' ? want + '-popover' : 'toggle-popover'](p, at);
+  if (p && p.popover != null && !(from && at !== p && holdsFlat(at, p) && holdsFlat(p, from))) COMMANDS[want === 'show' || want === 'hide' ? want + '-popover' : 'toggle-popover'](p, at);
 }

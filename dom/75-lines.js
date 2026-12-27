@@ -7,11 +7,13 @@ lazily(inLines, 'FileReader WebSocket EventSource');
 function feed(id, what, data) { const f = openLines.get(id); if (!f) return; if (what === 'close') openLines.delete(id); f(what, data); }
 // later: n G refuse bad listed tagged handlers steady OF IN ask waiting openLines mimeOf bytesOf usv document asLatin blobOf fire deliver later copied headerIn kinds EventTarget Blob TextDecoder URL setTimeout clearTimeout
 function makeLines() {
+  // A mark at the start says what a text is in, whatever was asked for.
+  const markedAs = x => x[0] === 0xfe && x[1] === 0xff ? 'utf-16be' : x[0] === 0xff && x[1] === 0xfe ? 'utf-16le' : x[0] === 0xef && x[1] === 0xbb && x[2] === 0xbf ? 'utf-8' : '';
   class FileReader extends EventTarget {
     constructor() { super(); this[OF] = { readyState: 0, result: null, error: null, turn: 0 }; }
     readAsArrayBuffer(b) { read(this, b, x => x.slice().buffer); }
     readAsBinaryString(b) { read(this, b, asLatin); }
-    readAsText(b, set) { read(this, b, x => { for (const k of [set, mimeOf(b.type)?.with_.get('charset')]) if (k !== undefined) try { return new TextDecoder(k).decode(x); } catch (_) {} return new TextDecoder().decode(x); }); }
+    readAsText(b, set) { read(this, b, x => { const mark = markedAs(x); if (mark) return new TextDecoder(mark).decode(x); for (const k of [set, mimeOf(b.type)?.with_.get('charset')]) if (k !== undefined) try { return new TextDecoder(k).decode(x); } catch (_) {} return new TextDecoder().decode(x); }); }
     readAsDataURL(b) { read(this, b, x => `data:${b.type || 'application/octet-stream'};base64,${n.toBase64(x)}`); }
     abort() { const s = this[OF]; if (s.readyState !== 1) { s.result = null; return; } s.readyState = 2; s.result = null; const turn = ++s.turn; tell(this, 'abort', 0); if (s.turn === turn) tell(this, 'loadend', 0); }
   }
@@ -26,7 +28,7 @@ function makeLines() {
     }); });
   }
   // For workers, which may wait.
-  class FileReaderSync { readAsArrayBuffer(b) { return at(b).slice().buffer; } readAsBinaryString(b) { return asLatin(at(b)); } readAsText(b, set) { return new TextDecoder(set ?? mimeOf(b.type)?.with_.get('charset')).decode(at(b)); } readAsDataURL(b) { return `data:${b.type || 'application/octet-stream'};base64,${n.toBase64(at(b))}`; } }
+  class FileReaderSync { readAsArrayBuffer(b) { return at(b).slice().buffer; } readAsBinaryString(b) { return asLatin(at(b)); } readAsText(b, set) { const x = at(b); return new TextDecoder(markedAs(x) || (set ?? mimeOf(b.type)?.with_.get('charset'))).decode(x); } readAsDataURL(b) { return `data:${b.type || 'application/octet-stream'};base64,${n.toBase64(at(b))}`; } }
   const at = b => b instanceof Blob ? b[IN] : refuse('a `FileReaderSync` reads a `Blob`');
   n.slots(FileReader.prototype, 'readyState result error'); steady(FileReader, 'EMPTY LOADING DONE'); handlers(FileReader.prototype, 'loadstart progress load abort error loadend');
 

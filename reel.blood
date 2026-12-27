@@ -1,4 +1,4 @@
-/// Moving pictures: GIF and WebP. Which frame shows goes by the clock of the page, and only what is asked for is
+/// Moving pictures: GIF, WebP and APNG. Which frame shows goes by the clock of the page, and only what is asked for is
 /// unpacked, on top of what stood there before. A still page shows such a picture as it stands when it has ended, and
 /// the first frame of one that never does.
 namespace fleam
@@ -16,14 +16,16 @@ struct Reel {
     /// How many frames were laid on the canvas so far.
     laid: u64 = 0,
     gif: Option<image.GifReader> = .None,
-    /// Of a WebP: its frames, and the canvas they are laid on.
+    /// Of a WebP or PNG: its frames, the canvas they are laid on, and what the frame on top of it takes away when it goes.
     leaves: Vec<Leaf2> = [],
     canvas: Vec<u8> = [],
+    under: Vec<u8> = [],
 }
 
-/// A frame of a WebP: where its bytes stand, and the part of the picture it takes.
+/// A frame of a WebP or PNG: where its bytes stand, and the part of the picture it takes. After its time that part is
+/// cleared (`goes`), or becomes what it was before (`back`).
 @derive(Copy)
-struct Leaf2 { from: u64, to: u64, x: u64, y: u64, w: u64, h: u64, over: bool, goes: bool }
+struct Leaf2 { from: u64, to: u64, x: u64, y: u64, w: u64, h: u64, over: bool, goes: bool, back: bool = false }
 
 /// What a picture may take, all its frames together, in pixels.
 priv const MOST_REEL: u64 = 1_000_000_000
@@ -109,6 +111,112 @@ priv fn webp_reel(b: [u8], w: u64, h: u64) -> Option<Reel> {
     .Some(Reel { ends: move ends, rounds, leaves: move leaves })
 }
 
+/// The same for a PNG with an `acTL` before its data. As in Chromium the frames end at the first thing that is not
+/// written well, and there are no more than `acTL` says. `odd` hears of it. What the picture shows without its frames
+/// is its own `IDAT`, which is a frame too when an `fcTL` stands before it.
+priv fn png_reel(b: [u8], w: u64, h: u64, mut odd: Vec<str>) -> Option<Reel> {
+    let ends: Vec<u32> = []
+    let leaves: Vec<Leaf2> = []
+    let (says, rounds, seq, sum): (u64, u64, u64, u32) = (0, 0, 0, 0)
+    // The `fcTL` whose data is still to come, and how long it shows.
+    let next: Option<(Leaf2, u32)> = .None
+    let (idat, taking, wrong): (bool, bool, bool) = (false, false, false)
+    let i: u64 = 8
+    while i + 12 <= b.len && !wrong {
+        let long: u64 = long_at(b, i)
+        let (at, end): (u64, u64) = (i + 8, i + 12 + long)
+        if end > b.len { wrong = says > 0; break }
+        if name_at(b, i + 4, "acTL") {
+            if says == 0 && !idat && long == 8 {
+                says = long_at(b, at)
+                rounds = long_at(b, at + 4)
+                if says == 0 { odd.push("says that it moves in no frames, so only its still picture is drawn") }
+            }
+        } else if name_at(b, i + 4, "fcTL") && says > 0 {
+            if ends.len() == says { wrong = true; break }
+            if long != 26 || long_at(b, at) != seq { wrong = true; break }
+            seq += 1
+            taking = false
+            let (dis, mix): (u8, u8) = (b[at + 24], b[at + 25])
+            // There is nothing to go back to under the first frame.
+            let first: bool = ends.len() == 0
+            let one: Leaf2 = Leaf2 { from: 0, to: 0, x: long_at(b, at + 12), y: long_at(b, at + 16), w: long_at(b, at + 4), h: long_at(b, at + 8), over: mix == 1, goes: dis == 1 || (dis == 2 && first), back: dis == 2 && !first }
+            let part: u64 = std.bytes.load_u16_be(b, at + 20).to_u64()
+            let whole: u64 = std.bytes.load_u16_be(b, at + 22).to_u64()
+            if one.w == 0 || one.h == 0 || one.x + one.w > w || one.y + one.h > h || dis > 2 || mix > 1 || (!idat && (one.w != w || one.h != h)) { wrong = true; break }
+            next = .Some((one, shown_for((part * 1000 / if whole == 0 { 100 } else { whole }).to_u32())))
+        } else if name_at(b, i + 4, "IDAT") || (name_at(b, i + 4, "fdAT") && says > 0) {
+            let own: bool = name_at(b, i + 4, "IDAT")
+            if own { idat = true } else if !idat || long < 4 || long_at(b, at) != seq { wrong = true; break } else { seq += 1 }
+            if next is .Some((one, wait)) {
+                if (ends.len() + 1) * w * h > MOST_REEL || sum > 2_000_000_000 { odd.push("moves over too many pixels, so only its still picture is drawn"); return .None }
+                sum += wait
+                ends.push(sum)
+                let new: Leaf2 = one
+                new.from = i
+                new.to = end
+                leaves.push(new)
+                next = .None
+                taking = true
+            } else if taking { leaves[leaves.len() - 1].to = end }
+        } else if name_at(b, i + 4, "IEND") { break }
+        i = end
+    }
+    if says == 0 { return .None }
+    if wrong || ends.len() != says {
+        odd.push(if ends.len() == 0 { "has frames that are not written well, so only its still picture is drawn" } else { "has frames that are not written well or not as many as it says, so ${ends.len()} of them are drawn" })
+    }
+    // One frame that is the picture itself does not move.
+    if ends.len() == 0 || (ends.len() == 1 && name_at(b, leaves[0].from + 4, "IDAT")) { return .None }
+    .Some(Reel { ends: move ends, rounds: if leaves.len() == 1 { 1 } else { rounds }, leaves: move leaves })
+}
+
+/// One frame of a PNG by itself: a file of its size is made of it, with the colours of the whole.
+priv fn png_frame(b: [u8], one: Leaf2) -> Option<image.Image> {
+    let out: Vec<u8> = []
+    out.push_bytes(b[0..8])
+    let head: Vec<u8> = []
+    head.push_bytes(b"IHDR")
+    push_long(mut head, one.w)
+    push_long(mut head, one.h)
+    if b.len < 33 { return .None }
+    head.push_bytes(b[24..29])
+    png_chunk(mut out, head)
+    let i: u64 = 33
+    while i + 12 <= b.len {
+        let end: u64 = i + 12 + long_at(b, i)
+        if end > b.len || name_at(b, i + 4, "IDAT") { break }
+        if name_at(b, i + 4, "PLTE") || name_at(b, i + 4, "tRNS") { out.push_bytes(b[i..end]) }
+        i = end
+    }
+    let data: Vec<u8> = []
+    data.push_bytes(b"IDAT")
+    i = one.from
+    while i < one.to {
+        let long: u64 = long_at(b, i)
+        let skip: u64 = if name_at(b, i + 4, "fdAT") { 4 } else { 0 }
+        if (skip > 0 || name_at(b, i + 4, "IDAT")) && long >= skip { data.push_bytes(b[i + 8 + skip..i + 8 + long]) }
+        i += 12 + long
+    }
+    png_chunk(mut out, data)
+    let tail: Vec<u8> = []
+    tail.push_bytes(b"IEND")
+    png_chunk(mut out, tail)
+    let got: Option<image.Image> = try image.decode(out, image.Caps.default())
+    let .Some(img) = move got else { return .None }
+    if img.w.to_u64() != one.w || img.h.to_u64() != one.h { return .None }
+    .Some(move img)
+}
+
+/// Writes a chunk of a PNG, its name and data given as one.
+priv fn png_chunk(mut out: Vec<u8>, all: Vec<u8>) {
+    push_long(mut out, all.len() - 4)
+    out.push_bytes(all)
+    push_long(mut out, std.hash.crc32(all).to_u64())
+}
+
+priv fn push_long(mut out: Vec<u8>, n: u64) { for k in 0..4u64 { out.push(((n >> (24 - k * 8)) & 255).to_u8()) } }
+
 /// The pixels of a moving picture at a time. `.None` when its data is damaged before the first frame; later on the last good one stays.
 priv fn reel_pixels(mut one: Picture, now: f64) -> Option<image.Image> {
     let (want, _): (u64, f64) = one.reel[0].at(now)
@@ -118,9 +226,14 @@ priv fn reel_pixels(mut one: Picture, now: f64) -> Option<image.Image> {
         let laid: u64 = one.reel[0].laid
         if laid > want + 1 || canvas.len() != w * h * 4 { laid = 0; canvas = Vec.filled(w * h * 4, 0) }
         while laid <= want {
-            if laid == 0 { for k in 0..canvas.len() { canvas[k] = 0 } } else { let was: Leaf2 = one.reel[0].leaves[laid - 1]; if was.goes { clear_leaf(mut canvas, w, was) } }
+            if laid == 0 { for k in 0..canvas.len() { canvas[k] = 0 } } else {
+                let was: Leaf2 = one.reel[0].leaves[laid - 1]
+                if was.goes { clear_leaf(mut canvas, w, was) }
+                if was.back { lay_back(mut canvas, w, was, one.reel[0].under) }
+            }
             let leaf: Leaf2 = one.reel[0].leaves[laid]
-            let got: Option<image.Image> = leaf_pixels(one.data[leaf.from..leaf.to], leaf.w, leaf.h)
+            if leaf.back { one.reel[0].under = under_leaf(canvas, w, leaf) }
+            let got: Option<image.Image> = if one.data[0] == 0x89 { png_frame(one.data, leaf) } else { leaf_pixels(one.data[leaf.from..leaf.to], leaf.w, leaf.h) }
             if move got is .Some(img) { lay_leaf(mut canvas, w, leaf, img) } else if laid == 0 { return .None }
             laid += 1
         }
@@ -176,6 +289,17 @@ priv fn leaf_pixels(b: [u8], w: u64, h: u64) -> Option<image.Image> {
 }
 
 priv fn clear_leaf(mut to: Vec<u8>, w: u64, one: Leaf2) { for y in one.y..one.y + one.h { let at: u64 = (y * w + one.x) * 4; for k in at..at + one.w * 4 { to[k] = 0 } } }
+
+priv fn under_leaf(from: Vec<u8>, w: u64, one: Leaf2) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(one.w * one.h * 4)
+    for y in one.y..one.y + one.h { let at: u64 = (y * w + one.x) * 4; out.push_bytes(from[at..at + one.w * 4]) }
+    out
+}
+
+priv fn lay_back(mut to: Vec<u8>, w: u64, one: Leaf2, was: Vec<u8>) {
+    if was.len() != one.w * one.h * 4 { return }
+    for y in 0..one.h { let at: u64 = ((one.y + y) * w + one.x) * 4; for k in 0..one.w * 4 { to[at + k] = was[y * one.w * 4 + k] } }
+}
 
 priv fn lay_leaf(mut to: Vec<u8>, w: u64, one: Leaf2, img: image.Image) {
     for y in 0..one.h { for x in 0..one.w {

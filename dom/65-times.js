@@ -116,6 +116,7 @@ function makeTimes() {
       o = named(o); const { entryTypes, type, buffered } = o, me = this[OF];
       if (entryTypes === undefined && type === undefined) refuse('`observe` has to be told what for');
       if (entryTypes !== undefined && type !== undefined) refuse('`observe` takes `type` or `entryTypes`');
+      if (entryTypes !== undefined && (entryTypes === null || typeof entryTypes !== 'object')) refuse('`entryTypes` has to be a list');
       const how = type === undefined ? 'many' : 'one';
       if (me.how && me.how !== how) bad('this one was told the other way what to look for', 'InvalidModificationError');
       me.how = how;

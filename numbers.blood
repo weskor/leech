@@ -1,0 +1,218 @@
+/// Numbers of many words of 64 bits, the least first, for keys with two halves (`curves.blood`, `rsa.blood`). Counting modulo an
+/// odd number goes by Montgomery. Steps and places in memory do not depend on what a number holds, but where it says so.
+namespace fleam
+
+/// An odd number to count modulo. A number "of the field" is below it, in as many words, and times 2^(64 words).
+struct Field { n: Vec<u64>, inv: u64, one: Vec<u64>, square: Vec<u64> }
+
+@inline(never)
+fn field(move n: Vec<u64>) -> Field {
+    let k: u64 = n.len()
+    // Newton doubles the bits that are right.
+    let inv: u64 = 1
+    for _ in 0..6 { inv = inv.wrapping_mul(2u64.wrapping_sub(n[0].wrapping_mul(inv))) }
+    let f: Field = Field { n: move n, inv: 0u64.wrapping_sub(inv), one: [], square: [] }
+    // `R` mod `n` comes from doubling the largest power of two below `n`, and its square from `2R` to the power of 64k.
+    let bits: u64 = 64 * k - f.n[k - 1].leading_zeros()
+    let x: Vec<u64> = Vec.filled<u64>(k, 0)
+    if bits > 1 { x[(bits - 1) / 64] = 1u64 << ((bits - 1) % 64).to_u32() }
+    for _ in 0..(64 * k + 1).saturating_sub(bits) { x = f.add(x, x) }
+    f.one = x.clone()
+    f.square = f.pow_open(f.add(x, x), small_num(64 * k, 1))
+    f
+}
+
+/// 1 or 0: what a choice between two numbers goes by, with no branch.
+fn one_if(yes: bool) -> u64 { if yes { 1 } else { 0 } }
+
+fn small_num(v: u64, k: u64) -> Vec<u64> { let out: Vec<u64> = Vec.filled<u64>(k, 0); out[0] = v; out }
+
+/// Bytes, the largest first, as `k` words. `.None` when they do not fit.
+@inline(never)
+fn big_of(b: [u8], k: u64) -> Option<Vec<u64>> {
+    let out: Vec<u64> = Vec.filled<u64>(k, 0)
+    for i in 0..b.len {
+        let v: u8 = b[b.len - 1 - i]
+        if i / 8 < k { out[i / 8] = out[i / 8] | v.to_u64() << (8 * (i % 8)).to_u32() } else if v != 0 { return .None }
+    }
+    .Some(move out)
+}
+/// The `len` lowest bytes, the largest first.
+@inline(never)
+fn bytes_of_num(x: Vec<u64>, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(len, 0)
+    for i in 0..len { if i / 8 < x.len() { out[len - 1 - i] = ((x[i / 8] >> (8 * (i % 8)).to_u32()) & 255).to_u8() } }
+    out
+}
+@inline(never)
+fn backwards(b: [u8]) -> Vec<u8> { let out: Vec<u8> = []; for i in 0..b.len { out.push(b[b.len - 1 - i]) }; out }
+
+@inline(never)
+fn is_zero(x: Vec<u64>) -> bool { let any: u64 = 0; for w in x { any = any | w }; any == 0 }
+@inline(never)
+fn same_num(a: Vec<u64>, b: Vec<u64>) -> bool { let odd: u64 = 0; for i in 0..a.len() { odd = odd | (a[i] ^ b[i]) }; odd == 0 }
+@inline(never)
+fn below(a: Vec<u64>, b: Vec<u64>) -> bool { let x: Vec<u64> = a.clone(); take_away(mut x, b) }
+/// `a - b`, and whether it went below nothing.
+@inline(never)
+fn take_away(mut a: Vec<u64>, b: Vec<u64>) -> bool {
+    let borrow: bool = false
+    for i in 0..a.len() { let (d, out): (u64, bool) = a[i].borrowing_sub(b[i], borrow); a[i] = d; borrow = out }
+    borrow
+}
+@inline(never)
+fn add_to(mut a: Vec<u64>, b: Vec<u64>) -> bool {
+    let carry: bool = false
+    for i in 0..a.len() { let (d, out): (u64, bool) = a[i].carrying_add(b[i], carry); a[i] = d; carry = out }
+    carry
+}
+/// All of `b` or none of it.
+@inline(never)
+fn all_or_none(yes: bool, b: Vec<u64>) -> Vec<u64> { let m: u64 = 0u64.wrapping_sub(one_if(yes)); [w & m for w in b] }
+
+@inline(never)
+fn Field.add(f: Field, a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let x: Vec<u64> = a.clone()
+    let over: bool = add_to(mut x, b)
+    let less: Vec<u64> = x.clone()
+    let under: bool = take_away(mut less, f.n)
+    let keep: u64 = 0u64.wrapping_sub(one_if(under && !over))
+    for i in 0..x.len() { x[i] = (x[i] & keep) | (less[i] & ~keep) }
+    x
+}
+@inline(never)
+fn Field.sub(f: Field, a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let x: Vec<u64> = a.clone()
+    let under: bool = take_away(mut x, b)
+    let _ = add_to(mut x, all_or_none(under, f.n))
+    x
+}
+
+/// `a * b / 2^(64 words)` modulo the number. One of the two has to be below it.
+@overflow(wrap)
+@inline(never)
+fn Field.mul(f: Field, a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let k: u64 = f.n.len()
+    let t: Vec<u64> = Vec.filled<u64>(k + 2, 0)
+    for i in 0..k {
+        let by: u64 = b[i]
+        let carry: u64 = 0
+        for j in 0..k {
+            let (lo, hi): (u64, u64) = (a[j].wrapping_mul(by), a[j].mul_hi(by))
+            let (x, p): (u64, bool) = lo.carrying_add(t[j], false)
+            let (y, q): (u64, bool) = x.carrying_add(carry, false)
+            t[j] = y
+            carry = hi + one_if(p) + one_if(q)
+        }
+        let (top, over): (u64, bool) = t[k].carrying_add(carry, false)
+        t[k] = top
+        t[k + 1] = one_if(over)
+        let m: u64 = t[0].wrapping_mul(f.inv)
+        let (_, first): (u64, bool) = m.wrapping_mul(f.n[0]).carrying_add(t[0], false)
+        carry = m.mul_hi(f.n[0]) + one_if(first)
+        for j in 1..k {
+            let (lo, hi): (u64, u64) = (m.wrapping_mul(f.n[j]), m.mul_hi(f.n[j]))
+            let (x, p): (u64, bool) = lo.carrying_add(t[j], false)
+            let (y, q): (u64, bool) = x.carrying_add(carry, false)
+            t[j - 1] = y
+            carry = hi + one_if(p) + one_if(q)
+        }
+        let (last, more): (u64, bool) = t[k].carrying_add(carry, false)
+        t[k - 1] = last
+        t[k] = t[k + 1] + one_if(more)
+    }
+    let high: bool = t[k] != 0
+    t.truncate(k)
+    let less: Vec<u64> = t.clone()
+    let under: bool = take_away(mut less, f.n)
+    let keep: u64 = 0u64.wrapping_sub(one_if(under && !high))
+    for i in 0..k { t[i] = (t[i] & keep) | (less[i] & ~keep) }
+    t
+}
+
+/// A number below 2^(64 words) as one of the field, and back.
+@inline(never)
+fn Field.enter(f: Field, a: Vec<u64>) -> Vec<u64> { f.mul(a, f.square) }
+@inline(never)
+fn Field.leave(f: Field, a: Vec<u64>) -> Vec<u64> { f.mul(a, small_num(1, f.n.len())) }
+/// A number of any length modulo the number, not of the field.
+@inline(never)
+fn Field.reduce(f: Field, x: Vec<u64>) -> Vec<u64> {
+    let k: u64 = f.n.len()
+    let out: Vec<u64> = Vec.filled<u64>(k, 0)
+    let at: u64 = (x.len() + k - 1) / k
+    while at > 0 {
+        at -= 1
+        let part: Vec<u64> = Vec.filled<u64>(k, 0)
+        for i in 0..k { if at * k + i < x.len() { part[i] = x[at * k + i] } }
+        out = f.add(f.mul(out, f.square), f.leave(f.enter(part)))
+    }
+    out
+}
+
+/// `base`, of the field, to the power `e`. Four bits at a time, and every entry of the table is read for each, so `e` may be secret.
+@inline(never)
+fn Field.pow(f: Field, base: Vec<u64>, e: Vec<u64>) -> Vec<u64> {
+    let table: Vec<Vec<u64>> = [f.one.clone()]
+    for i in 1..16u64 { table.push(f.mul(table[i - 1], base)) }
+    let out: Vec<u64> = f.one.clone()
+    let at: u64 = e.len() * 16
+    while at > 0 {
+        at -= 1
+        for _ in 0..4 { out = f.mul(out, out) }
+        let want: u64 = (e[at / 16] >> (4 * (at % 16)).to_u32()) & 15
+        let pick: Vec<u64> = Vec.filled<u64>(out.len(), 0)
+        for i in 0..16u64 { let m: u64 = 0u64.wrapping_sub(one_if(i == want)); for j in 0..pick.len() { pick[j] = pick[j] | (table[i][j] & m) } }
+        out = f.mul(out, pick)
+    }
+    out
+}
+/// The same for a power that anyone may know: it takes time by the bits that are set.
+@inline(never)
+fn Field.pow_open(f: Field, base: Vec<u64>, e: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = f.one.clone()
+    let at: u64 = e.len() * 64
+    let any: bool = false
+    while at > 0 {
+        at -= 1
+        if any { out = f.mul(out, out) }
+        if (e[at / 64] >> (at % 64).to_u32()) & 1 == 1 { out = f.mul(out, base); any = true }
+    }
+    out
+}
+/// One over `a`, both of the field, when the number is a prime.
+@inline(never)
+fn Field.invert(f: Field, a: Vec<u64>) -> Vec<u64> { let e: Vec<u64> = f.n.clone(); let _ = take_away(mut e, small_num(2, e.len())); f.pow(a, e) }
+
+/// The whole product.
+@overflow(wrap)
+@inline(never)
+fn times_whole(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled<u64>(a.len() + b.len(), 0)
+    for i in 0..b.len() {
+        let carry: u64 = 0
+        for j in 0..a.len() {
+            let (x, p): (u64, bool) = a[j].wrapping_mul(b[i]).carrying_add(out[i + j], false)
+            let (y, q): (u64, bool) = x.carrying_add(carry, false)
+            out[i + j] = y
+            carry = a[j].mul_hi(b[i]) + one_if(p) + one_if(q)
+        }
+        out[i + a.len()] = carry
+    }
+    out
+}
+
+/// What is left of `x` after dividing by `d`, which is below 2^32, and the quotient goes in `x`.
+@inline(never)
+fn divide_small(mut x: Vec<u64>, d: u64) -> u64 {
+    let rest: u64 = 0
+    let i: u64 = x.len()
+    while i > 0 {
+        i -= 1
+        let high: u64 = rest << 32 | x[i] >> 32
+        let low: u64 = (high % d) << 32 | (x[i] & 0xFFFF_FFFF)
+        x[i] = (high / d) << 32 | (low / d)
+        rest = low % d
+    }
+    rest
+}

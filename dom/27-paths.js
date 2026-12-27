@@ -117,7 +117,7 @@ class XPathResult {
   get numberValue() { return numberOf(this[OF].v); } get stringValue() { return textOf(this[OF].v); } get booleanValue() { return isYes(this[OF].v); }
   get singleNodeValue() { return this[OF].v[0] ?? null; } get snapshotLength() { return this[OF].v.length; } get invalidIteratorState() { return false; }
   snapshotItem(k) { return this[OF].v[k] ?? null; }
-  iterateNext() { return this[OF].v[this[OF].at++] ?? null; }
+  iterateNext() { if (this[OF].type !== 4 && this[OF].type !== 5) refuse('this result is not gone over one by one'); return this[OF].v[this[OF].at++] ?? null; }
 }
 ['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE', 'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE', 'UNORDERED_NODE_SNAPSHOT_TYPE', 'ORDERED_NODE_SNAPSHOT_TYPE', 'ANY_UNORDERED_NODE_TYPE', 'FIRST_ORDERED_NODE_TYPE'].forEach((k, v) => { for (const o of [XPathResult, XPathResult.prototype]) define(o, k, { value: v, enumerable: true }); });
 class XPathExpression {

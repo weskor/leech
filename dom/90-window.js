@@ -63,10 +63,10 @@ function toPlace(scroll, still) {
 class Storage {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); }
   get length() { return stores.get(this).size; }
-  key(k) { return [...stores.get(this).keys()][k] ?? null; }
-  getItem(k) { return stores.get(this).get(String(k)) ?? null; }
-  setItem(k, v) { keepAt(stores.get(this), String(k), String(v)); }
-  removeItem(k) { keepAt(stores.get(this), String(k), null); }
+  key(k) { if (!arguments.length) refuse('`key` takes a number'); return [...stores.get(this).keys()][k >>> 0] ?? null; }
+  getItem(k) { if (!arguments.length) refuse('`getItem` takes a name'); return stores.get(this).get(`${k}`) ?? null; }
+  setItem(k, v) { if (arguments.length < 2) refuse('`setItem` takes a name and a value'); keepAt(stores.get(this), `${k}`, `${v}`); }
+  removeItem(k) { if (!arguments.length) refuse('`removeItem` takes a name'); keepAt(stores.get(this), `${k}`, null); }
   clear() { const all = stores.get(this); if (all.size) { all.clear(); tellKept(all, null, null, null); } }
 }
 const stores = new Map();
@@ -77,7 +77,15 @@ function keptElse(all, url, key, oldValue, newValue) { for (const name of ['loca
 // What is kept for as long as a window is open belongs to that window, with all frames in it.
 const shelfOf = name => name === 'local' ? n.origin() : `${n.origin()} ${n.topFrame()}`;
 // The windows of one origin have the same.
-function storage(name) { const kept = S[name] ??= new Map(), who = shelfOf(name); if (!kept.has(who)) kept.set(who, new Map((name === 'local' && savedOf('local')) || [])); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, { get: (t, k) => typeof k === 'symbol' || k in t ? t[k] : all.get(k), set(t, k, v) { keepAt(all, String(k), String(v)); return true; }, has: (t, k) => k in t || all.has(k), deleteProperty(t, k) { keepAt(all, String(k), null); return true; }, ownKeys: () => [...all.keys()], getOwnPropertyDescriptor: (t, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined }); stores.set(p, all); return p; }
+function storage(name) { const kept = S[name] ??= new Map(), who = shelfOf(name); if (!kept.has(who)) kept.set(who, new Map((name === 'local' && savedOf('local')) || [])); const all = kept.get(who), t = new Storage(WAIT); stores.set(t, all); const p = new Proxy(t, {
+    get: (t, k) => typeof k === 'symbol' || k in t ? t[k] : all.get(k),
+    set(t, k, v) { if (typeof k === 'symbol') return Reflect.set(t, k, v); keepAt(all, k, `${v}`); return true; },
+    defineProperty(t, k, d) { if (typeof k === 'symbol') return Reflect.defineProperty(t, k, d); if ('get' in d || 'set' in d) return false; keepAt(all, k, `${d.value}`); return true; },
+    has: (t, k) => k in t || all.has(k),
+    deleteProperty(t, k) { if (typeof k === 'symbol') return Reflect.deleteProperty(t, k); keepAt(all, k, null); return true; },
+    ownKeys: t => [...all.keys(), ...Object.getOwnPropertySymbols(t)],
+    getOwnPropertyDescriptor: (t, k) => typeof k === 'symbol' ? Reflect.getOwnPropertyDescriptor(t, k) : all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined,
+  }); stores.set(p, all); return p; }
 
 // ── time ──
 
@@ -120,6 +128,34 @@ function requestIdleCallback(f, o) { const w = callsOf(this); if (w) return w.re
 let idling = [];
 function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); for (const x of idling) if (x.id === id) x.gone = true; }
 let looks = false;
+// What `<link rel=expect blocking=render>` waits for. No frame comes before all of it was read, and one comes right then.
+let framesAwait = null;
+// What it waits for, which is a place in this very page.
+function expectedName(link) {
+  const at = link.getAttribute('href') ?? '', k = at.indexOf('#');
+  return k < 0 || (k > 0 && address(at).split('#')[0] !== location.href.split('#')[0]) ? null : at.slice(k + 1);
+}
+function seekExpected() {
+  const l = n.find(document.head ?? document, 'link[rel~=expect i][blocking~=render i][href*="#"]').filter(x => (!x.media || matchMedia(x.media).matches) && expectedName(x) !== null);
+  if (l.length) framesAwait = l;
+}
+function meetExpected(next) {
+  for (const link of framesAwait) {
+    if (!link.isConnected || !/(^|\s)expect(\s|$)/i.test(link.rel)) continue;
+    let name = expectedName(link) ?? '';
+    try { name = decodeURIComponent(name); } catch {}
+    const to = document.getElementById(name) ?? document.getElementsByName(name)[0];
+    if (name && (!to || (next && (to.compareDocumentPosition(next) & 20) !== 4))) return;
+  }
+  framesAwait = null;
+  if (!next) return;
+  // What the frame sees is what was read.
+  const held = n.holdBack(next), l = inFrame = frames; frames = [];
+  for (const x of l) if (x.f) out(x.f, G, n.clock());
+  inFrame = [];
+  checkpoint();
+  n.giveBack(held);
+}
 function soonFrame() { looks = true; }
 let lastFrame = -100, lastSeen = -1, revealed = false;
 
@@ -155,9 +191,10 @@ function turn() {
   // While a view transition has the page changed there are no frames.
   const held = !!swaps && swaps.held, near = n.neared(state === 'complete', selection.anchorNode, selection.focusNode, n.heard('contentvisibilityautostatechange')) ?? [];
   for (let k = 0; k < near.length; k += 2) if (n.heard('contentvisibilityautostatechange')) { const [x, skipped] = [near[k], near[k + 1]]; later(() => { if (x.isConnected) fire(x, 'contentvisibilityautostatechange', { bubbles: true, skipped }, kinds.ContentVisibilityAutoStateChangeEvent); }); }
+  if (!autoDone && state !== 'loading' && n.focusAsks()) flushAutofocus();
   for (const x of n.shifted() ?? []) later(() => fire(x, 'scroll', { bubbles: x === document }));
   meetActs();
-  const seen = n.seen(), swings = swingsAt(), reveals = !revealed && state !== 'loading' && n.heard('pagereveal'), wants = !held && (frames.length > 0 || reveals || stirs(t0) || (swings >= 0 && swings <= t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
+  const seen = n.seen(), swings = swingsAt(), reveals = !revealed && state !== 'loading' && n.heard('pagereveal'), wants = !held && !framesAwait && (frames.length > 0 || reveals || stirs(t0) || (swings >= 0 && swings <= t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
   // The same sum as below, or by its rounding the frame is due and never comes.
   if (wants && t0 >= lastFrame + 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
@@ -169,7 +206,7 @@ function turn() {
     inFrame = [];
     if (motion) motion.again();
     if (focused) fixFocus();
-    for (const x of [...lookers]) x[NOW]();
+    if (lookers.size) { n.remember(); tellSizes(); for (const x of [...lookers]) x[NOW](); }
     if (swaps) { swaps.frame(); checkpoint(); }
   }
   // One that asks for the next waits a little, or no time would ever go by.
@@ -180,7 +217,7 @@ function turn() {
   if (soon.length) return t0;
   let next = timers.length > first ? timers[first].at : -1;
   if (idle.length) next = next < 0 ? restful : Math.min(next, restful);
-  if (!(swaps && swaps.held) && (frames.length || (!revealed && state !== 'loading' && n.heard('pagereveal')) || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
+  if (!(swaps && swaps.held) && !framesAwait && (frames.length || (!revealed && state !== 'loading' && n.heard('pagereveal')) || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
   const move = motion && !(swaps && swaps.held) ? motion.due() : -1;
   if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
   const swing = held ? -1 : swingsAt();
@@ -486,7 +523,7 @@ function atEnd() {
 }
 // Somebody came back to this page, or had it read again: it stands where it was, unless it has moved by itself.
 const comesBack = () => { if (isOuter() || !mine) return false; const p = mine.began; return (mine.came?.how === 'traverse' || mine.came?.how === 'reload') && p.rest === 'auto' && p.scroll !== null; };
-function scrollBack() { if (comesBack() && n.scrollX() === 0 && n.scrollY() === 0) G.scrollTo(...mine.began.scroll); }
+function scrollBack() { if (comesBack() && n.scrollX() === 0 && n.scrollY() === 0) goWindow(...mine.began.scroll, 'instant'); }
 // Those in shadows that are written in the page have their turn as well, where the shadow stands.
 function writtenScripts() {
   let list = n.tagged(document, 'script').filter(x => !n.ran(x));
@@ -552,14 +589,15 @@ function begin(still) {
       more = false;
       let here = true;
       const x = l.shift();
-      if (l === first) { framed(x); n.readsTo(x ?? null); }
+      if (l === first) { framed(x); n.readsTo(x ?? null); if (framesAwait) meetExpected(x ?? null); }
       if (!x) return end();
       if (dropped.has(x)) { readPast(x); more = true; continue; }
       whenStyled(l === after ? null : x, () => { if (l === first) readTo(x); start(x, () => { readPast(x); runAhead(() => { if (here) more = true; else run(l, end); }); }); });
       here = false;
     }
   };
-  run(first, () => { atLast = null; tellRead(null); setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); const f = document.querySelector('[autofocus]'); if (f && !focused && !autoDone) focusOn(f, false); later(() => lookAtFonts(true)); later(atEnd); }); });
+  seekExpected();
+  run(first, () => { framesAwait = null; atLast = null; tellRead(null); setState('interactive'); if (mapped) ways(); run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); }); });
 }
 
 // ── what hangs on the window ──
@@ -596,7 +634,7 @@ const screen = make(Screen.prototype);
 const counts = new Map(), clocks = new Map(); let indent = '';
 const say = (kind, list) => n.say(kind, indent + (list.length && typeof list[0] === 'string' && list[0].includes('%') ? filled(list) : list.map(v => n.show(v)).join(' ')));
 function filled([s, ...rest]) { const t = s.replace(/%([sdifoOc%])/g, (all, k) => { if (k === '%') return '%'; if (!rest.length) return all; const v = rest.shift(); return k === 'c' ? '' : k === 's' ? (typeof v === 'object' ? n.show(v) : String(v)) : k === 'd' || k === 'i' ? String(Math.trunc(+v)) : k === 'f' ? String(+v) : n.show(v); }); return [t, ...rest.map(v => n.show(v))].join(' '); }
-const console = { log: (...l) => say('log', l), info: (...l) => say('info', l), debug: (...l) => say('debug', l), warn: (...l) => say('warn', l), error: (...l) => say('error', l), dir: v => say('log', [v]), dirxml: (...l) => say('log', l), table: v => say('log', [v]), trace: (...l) => say('log', ['Trace:', ...l]), assert: (ok, ...l) => { if (!ok) say('error', ['Assertion failed:', ...l]); }, group: (...l) => { if (l.length) say('log', l); indent += '  '; }, groupCollapsed: (...l) => console.group(...l), groupEnd: () => { indent = indent.slice(2); }, count: (k = 'default') => { counts.set(k, (counts.get(k) ?? 0) + 1); say('log', [`${k}: ${counts.get(k)}`]); }, countReset: (k = 'default') => counts.delete(k), time: (k = 'default') => clocks.set(k, n.clock()), timeLog: (k = 'default') => say('log', [`${k}: ${n.clock() - (clocks.get(k) ?? 0)} ms`]), timeEnd: (k = 'default') => { console.timeLog(k); clocks.delete(k); }, clear() {} };
+const console = { log: (...l) => say('log', l), info: (...l) => say('info', l), debug: (...l) => say('debug', l), warn: (...l) => say('warn', l), error: (...l) => say('error', l), dir: v => say('log', [v]), dirxml: (...l) => say('log', l), table: v => say('log', [v]), trace: (...l) => say('log', ['Trace:', ...l]), assert: (ok, ...l) => { if (!ok) say('error', ['Assertion failed:', ...l]); }, group: (...l) => { if (l.length) say('log', l); indent += '  '; }, groupCollapsed: (...l) => console.group(...l), groupEnd: () => { indent = indent.slice(2); }, count: (k = 'default') => { k = `${k}`; counts.set(k, (counts.get(k) ?? 0) + 1); say('log', [`${k}: ${counts.get(k)}`]); }, countReset: (k = 'default') => counts.delete(`${k}`), time: (k = 'default') => clocks.set(`${k}`, n.clock()), timeLog: (k = 'default') => { k = `${k}`; say('log', [`${k}: ${n.clock() - (clocks.get(k) ?? 0)} ms`]); }, timeEnd: (k = 'default') => { k = `${k}`; console.timeLog(k); clocks.delete(k); }, clear() {} };
 
 function Image(w, h) { if (!new.target) refuse('`Image` is made with `new`'); const x = n.element('img', 0); if (w !== undefined) x.width = w; if (h !== undefined) x.height = h; return x; }
 function Option(text = '', value, chosen, now) { if (!new.target) refuse('`Option` is made with `new`'); const x = n.element('option', 0); if (text !== '') x.textContent = text; if (value !== undefined) x.setAttribute('value', value); if (chosen) x.setAttribute('selected', ''); n.leaveTicked(x, !!now); return x; }
@@ -625,8 +663,8 @@ n.openly(shown);
 n.hang(shown);
 for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get() { const C = inSecret()[k]; n.openly({ C }); return C; }, set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
 // Scrolls the window, to a place or by so much.
-function goWindow(x, y, by = false) {
-  if (n.scrollTo(x, y, by)) later(() => { fire(document, 'scroll', { bubbles: true }); fire(document, 'scrollend', { bubbles: true }); });
+function goWindow(x, y, how, by = false) {
+  scrollWay(null, x, y, by, how);
   if (lookers.size) soonFrame();
 }
 n.hang({
@@ -637,14 +675,29 @@ n.hang({
   alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '_blank', wishes = '') { return openWindow(String(to), String(name), String(wishes), n.firstFrame()); }, close() { if (!isGone()) closeWindow(n.thisFrame()); }, stop() { stopAll(); }, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => goWindow(...scrollGoal(to, n.scrollX(), n.scrollY()))); },
   moveBy() {}, resizeBy() {},
-  scrollBy(...by) { return moved(() => { const [x, y] = scrollGoal(by, 0, 0); goWindow(n.scrollX() + x, n.scrollY() + y, true); }); },
+  scrollBy(...by) { return moved(() => { const [x, y, how] = scrollGoal(by, 0, 0); goWindow(n.scrollX() + x, n.scrollY() + y, how, true); }); },
   reportError(e) { if (!arguments.length) refuse('`reportError` takes what went wrong'); const w = callsOf(this); if (w) w.complain(e); else complain(e); }, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(n.thisFrame(), list, n.callingFrame()); },
 }, true);
 G.scroll = G.scrollTo;
 S.calls.set(G, { timer, untimed, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, fetch, matchMedia, structuredClone, complain });
 hangFrames();
 for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => n.scrollX()], ['scrollY', () => n.scrollY()], ['pageXOffset', () => n.scrollX()], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
-G.visualViewport = Object.assign(new EventTarget(), { get width() { return G.innerWidth; }, get height() { return G.innerHeight; }, scale: 1, offsetLeft: 0, offsetTop: 0, get pageLeft() { return G.scrollX; }, get pageTop() { return G.scrollY; } });
+// Nothing is zoomed, so it is the window.
+class VisualViewport extends EventTarget {
+  constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); }
+  get width() { return G.innerWidth; }
+  get height() { return G.innerHeight; }
+  get scale() { return 1; }
+  get offsetLeft() { return 0; }
+  get offsetTop() { return 0; }
+  get pageLeft() { return G.scrollX; }
+  get pageTop() { return G.scrollY; }
+}
+handlers(VisualViewport.prototype, 'resize scroll scrollend');
+G.VisualViewport = VisualViewport; define(G, 'VisualViewport', { enumerable: false }); tagged(VisualViewport);
+const ownViewport = G.visualViewport = new VisualViewport(WAIT);
+define(G, 'console', { enumerable: false }); Object.setPrototypeOf(console, {});
+define(console, Symbol.toStringTag, { value: 'console', configurable: true });
 define(G, 'document', { get: () => document, set: undefined, enumerable: true, configurable: true });
 define(G, 'location', { get: () => location, set(v) { goTo(nearBy(String(v), n.firstFrame()), false, by(n.callingFrame())); }, enumerable: true, configurable: true });
 for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) define(Window.prototype, k, { value: EventTarget.prototype[k], writable: true, configurable: true, enumerable: true });

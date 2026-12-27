@@ -1,4 +1,5 @@
-/// `crypto.subtle` as far as it is here: digests, HMAC, AES-GCM and PBKDF2 (`secret.blood`). `dom/78-crypto.js` has the rest.
+/// What `crypto.subtle` does in Blood: digests, HMAC, AES and PBKDF2 (`secret.blood`), curves (`curves.blood`) and RSA
+/// (`rsa.blood`). `dom/78-crypto.js` has the rest: keys, their forms, padding and errors.
 namespace fleam
 
 /// A copy of the bytes in an `ArrayBuffer`.
@@ -56,4 +57,92 @@ fn app_sealed(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fa
     let out: Option<Vec<u8>> = if opens { gcm_show(key, nonce, aad, data, size) } else { .Some(gcm_hide(key, nonce, aad, data, size)) }
     e.host.doc.work += 4 * (aad.len() + data.len())
     if move out is .Some(b) { given_back(mut e, move b) } else { .Null }
+}
+
+/// Where the bytes of `crypto` come from. It has nothing to do with `Math.random`, from which a script can work out what comes next. `key` is another one
+/// after every use, so that nobody finds out what was given before. `real`: the host gave something nobody can guess (`App.chance`).
+struct Chance { key: Vec<u8> = [], real: bool = false }
+
+/// The next `many` bytes.
+fn random_bytes(mut from: Chance, many: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let part: Vec<u8> = from.key.clone()
+    let size: u64 = part.len()
+    for k in 0..(many + 63) / 64 + 1 {
+        part.truncate(size)
+        for shift in [0u32, 8, 16, 24] { part.push((k >> shift).to_u8()) }
+        let got: Vec<u8> = digest(512, part)
+        // The first piece is for the next time.
+        if k == 0 { from.key = move got } else { for b in got { if out.len() < many { out.push(b) } } }
+    }
+    out
+}
+
+/// Bytes for `getRandomValues`, and for keys when the second is true: then it is said that they can be guessed, if they can.
+/// app: .chance
+fn app_chance(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let many: u64 = std.num.min(num_at(mut e, c, 0)?.to_u64(), 65536)
+    fleam.js.spend(mut e, many / 2 + 8)?
+    if e.arg(c, 1) == .Bool(true) { tell_guessed(mut e.host) }
+    given_back(mut e, random_bytes(mut e.host.chance, many))
+}
+priv fn tell_guessed(mut l: Live) { if !l.chance.real && l.missed.insert("chance") { l.lines.push(Said { kind: "warn", text: "a key was made that can be guessed, as the host gave nothing to make it from (`App.chance`)" }) } }
+
+priv fn maybe_bytes(mut e: fleam.js.Engine<Live>, move got: Option<Vec<u8>>) -> fleam.js.Val { if move got is .Some(b) { given_back(mut e, move b) } else { .Null } }
+
+/// AES-CBC (1), CTR (2) or key wrap (3).
+/// app: .aes
+fn app_aes(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let (mode, opens): (u64, bool) = (num_at(mut e, c, 0)?.to_u64(), e.arg(c, 1) == .Bool(true))
+    let (key, iv, data): (Vec<u8>, Vec<u8>, Vec<u8>) = (buffer_arg(mut e, c, 2)?, buffer_arg(mut e, c, 3)?, buffer_arg(mut e, c, 4)?)
+    let bits: u64 = num_at(mut e, c, 5)?.to_u64()
+    fleam.js.spend(mut e, data.len() * if mode == 3 { 8 } else { 1 })?
+    let got: Option<Vec<u8>> = match mode { 1 => cbc(key, iv, data, opens), 2 => ctr(key, iv, data, bits), _ => key_wrap(key, data, opens) }
+    maybe_bytes(mut e, move got)
+}
+
+/// On a curve: (0) the public key of a secret, (1) a public key as it is kept, (2) a signature, (3) whether one is right,
+/// (4) the secret two hold, (5) a new secret. Null when what is given is not one.
+/// app: .curve
+fn app_curve(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let (op, which): (u64, u64) = (num_at(mut e, c, 0)?.to_u64(), num_at(mut e, c, 1)?.to_u64())
+    let a: Vec<u8> = buffer_arg(mut e, c, 2)?
+    let b: Vec<u8> = buffer_arg(mut e, c, 3)?
+    let sig: Vec<u8> = buffer_arg(mut e, c, 4)?
+    // Some thousands of multiplications, and three digests for a signature.
+    let k: u64 = if which == 3 { 9 } else if which == 2 { 6 } else { 4 }
+    fleam.js.spend(mut e, (if op == 3 { 7000 } else { 4000 }) * (k * k / 2 + 8) + (a.len() + b.len()) / 8)?
+    let got: Option<Vec<u8>> = match op {
+        0 => public_of(which, a),
+        1 => if which >= ED25519 { if b.len() == 0 && a.len() == 32 { .Some(a.clone()) } else { .None } } else { let cv: Curve = curve_of(which); match cv.unpacked(a) { .Some(p) => .Some(cv.packed(p)), .None => .None } },
+        2 => signed(which, a, b, random_bytes(mut e.host.chance, 32)),
+        3 => return .Bool(verified(which, a, b, sig)),
+        4 => agreed(which, a, b),
+        _ => { tell_guessed(mut e.host); .Some(secret_from(which, random_bytes(mut e.host.chance, 160))) }
+    }
+    maybe_bytes(mut e, move got)
+}
+
+/// RSA: (0) the public power, (1) the secret one, (2) whether numbers make a key, (3) a new key.
+/// app: .rsa
+fn app_rsa(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let op: u64 = num_at(mut e, c, 0)?.to_u64()
+    if op == 3 {
+        let (bits, open): (u64, u64) = (num_at(mut e, c, 1)?.to_u64(), num_at(mut e, c, 2)?.to_u64())
+        if bits < 256 || bits > 8192 || open < 3 || open % 2 == 0 || open >= 0x1_0000_0000 { return .Null }
+        let from: Chance = e.host.chance.clone()
+        let made: Vec<u8> = rsa_new(mut e, mut from, bits, open)?
+        e.host.chance = move from
+        tell_guessed(mut e.host)
+        return given_back(mut e, move made)
+    }
+    let key: Vec<u8> = buffer_arg(mut e, c, 1)?
+    let x: Vec<u8> = buffer_arg(mut e, c, 2)?
+    let parts: Vec<Vec<u8>> = rsa_parts(key)
+    if parts.len() < 2 || parts[0].len() > 2048 { return if op == 2 { .Bool(false) } else { .Null } }
+    let k: u64 = parts[0].len() / 8 + 1
+    // The public power is some twenty multiplications, the secret one two of half the length, a bit and a quarter each.
+    fleam.js.spend(mut e, if op == 1 { mul_cost(k / 2 + 1) * k * 90 } else { mul_cost(k) * 40 })?
+    if op == 2 { return .Bool(rsa_fits(key)) }
+    maybe_bytes(mut e, if op == 1 { rsa_shut(key, x) } else { rsa_open(key, x) })
 }

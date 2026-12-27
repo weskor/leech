@@ -111,13 +111,19 @@ function writeXml(x, space = null, known = { xml: XML }) {
 }
 class XMLSerializer { serializeToString(x) { if (!isNode(x)) refuse('only nodes can be written'); return writeXml(x); } }
 class XMLDocument extends Document {}
+// The document each parser was made in: what it reads has the address of that one. One for all windows.
+S.parsers ??= new WeakMap();
 class DOMParser {
+  constructor() { S.parsers.set(this, document); }
   parseFromString(s, type) {
     s = String(s); type = String(type);
     strayMade();
-    if (type === 'text/html') { const d = n.page(s, false, true); d[IN] = { parsed: true }; return d; }
+    const url = S.parsers.get(this)?.URL;
+    if (type === 'text/html') { const d = n.page(s, false, true); d[IN] = { parsed: true, url }; return d; }
     if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type)) refuse(`\`${type}\` is nothing this reads`);
-    return readXml(s, type);
+    const d = readXml(s, type);
+    (d[IN] ??= {}).url = url;
+    return d;
   }
 }
 class DOMImplementation {

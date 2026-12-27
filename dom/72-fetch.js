@@ -15,8 +15,30 @@ function headerIn(headers, name) { for (const l of headers.split('\n')) { const 
 // `data:` and `blob:` need nobody.
 function atHand(url) {
   if (url.startsWith('blob:')) { const b = S.blobs.get(url.split('#')[0]); return b ? [200, `content-type: ${b[OF].type}\ncontent-length: ${b[IN].length}`, b[IN]] : [0, '', new Uint8Array(0)]; }
-  if (url.startsWith('data:')) { const k = url.indexOf(','), type = url.slice(5, k), rest = url.slice(k + 1).replace(/\+/g, '%2B'); if (k < 0) return [0, '', new Uint8Array(0)]; const said = type.replace(/;\s*base64\s*$/i, ''); return [200, `content-type: ${said.startsWith(';') ? 'text/plain' + said : said || 'text/plain;charset=US-ASCII'}`, said !== type ? n.fromBase64(plus(rest)) ?? new Uint8Array(0) : n.encode(plus(rest))]; }
+  if (url.startsWith('data:')) return dataAtHand(url);
   return null;
+}
+// What a `data:` address holds, by the steps of the fetch standard: a part behind `#` is no part of it, `%XX` stands for a byte.
+function dataAtHand(url) {
+  const whole = url.split('#', 1)[0], k = whole.indexOf(',');
+  if (k < 0) return [0, '', new Uint8Array(0)];
+  const type = whole.slice(5, k).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''), said = type.replace(/; *base64$/i, ''), coded = said !== type, rest = whole.slice(k + 1);
+  let body;
+  if (rest.includes('%')) {
+    const from = n.encode(rest);
+    let to = 0;
+    for (let i = 0; i < from.length; i++) {
+      let c = from[i];
+      if (c === 37) { const two = String.fromCharCode(from[i + 1] ?? 0, from[i + 2] ?? 0); if (/^[0-9a-f]{2}$/i.test(two)) { c = parseInt(two, 16); i += 2; } }
+      from[to++] = c;
+    }
+    body = from.subarray(0, to);
+  }
+  if (coded) body = n.fromBase64((body ? asLatin(body) : rest).replace(/[\t\n\f\r ]+/g, ''));
+  else body = body ? body.slice() : n.encode(rest);
+  if (body === null) return [0, '', new Uint8Array(0)];
+  const kind = mimeOf(said.startsWith(';') ? 'text/plain' + said : said);
+  return [200, `content-type: ${kind ? kind.text : 'text/plain;charset=US-ASCII'}`, body];
 }
 // The kind of a file as it is told: `type/kind; name=value`.
 function mimeOf(s) {

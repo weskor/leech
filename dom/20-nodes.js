@@ -255,9 +255,9 @@ class Element extends Node {
   set scrollTop(v) { if (isScroller(this)) G.scrollTo(G.scrollX, v); else scrollOwn(this, null, +v || 0); }
   get scrollLeft() { return isScroller(this) ? G.scrollX : scrolledOwn(this, 0); }
   set scrollLeft(v) { if (isScroller(this)) G.scrollTo(v, G.scrollY); else scrollOwn(this, +v || 0, null); }
-  scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollOwn(this, x, y); }); }
+  scrollTo(...to) { return isScroller(this) ? G.scrollTo(...to) : moved(() => { const [x, y, how] = scrollGoal(to, this.scrollLeft, this.scrollTop); scrollOwn(this, x, y, false, how); }); }
   scroll(...to) { return this.scrollTo(...to); }
-  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y] = scrollGoal(by, 0, 0); scrollOwn(this, this.scrollLeft + x, this.scrollTop + y, true); }); }
+  scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y, how] = scrollGoal(by, 0, 0); scrollOwn(this, this.scrollLeft + x, this.scrollTop + y, true, how); }); }
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
   scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
   checkVisibility(o) {
@@ -280,27 +280,66 @@ const innerOf = x => x.localName === 'template' && x.content ? x.content : x;
 function htmlOf(at, o) { const l = [...(o?.shadowRoots ?? [])]; for (const s of l) if (!(s instanceof ShadowRoot)) refuse('`shadowRoots` takes shadows'); return n.html(at, !!o?.serializableShadowRoots, l); }
 // Markup in which a template can be a shadow.
 function putShady(at, s) { const to = at.nodeType === 1 ? innerOf(at) : at; n.fill(to, readFor(at, s, false, true)); seeShades(to); }
-// Scrolling is done at once, and answers with a promise as if it might take its time.
+// Scrolling answers with a promise; one that goes smoothly is not waited for.
 function moved(f) { try { f(); } catch (e) { return Promise.reject(e); } return Promise.resolve({ interrupted: false }); }
 // Where to: two numbers, or an object with one or both; what is not said is `x` and `y`.
 function scrollGoal(to, x, y) {
   const num = (v, now) => v === undefined ? now : Number.isFinite(v = +v) ? v : 0;
-  if (to.length > 1) return [num(to[0], 0), num(to[1], 0)];
+  if (to.length > 1) return [num(to[0], 0), num(to[1], 0), undefined];
   const o = to[0] ?? {};
   if (typeof o !== 'object' && typeof o !== 'function') refuse('scrolling takes two numbers or an object');
   if (o.behavior !== undefined && !['auto', 'instant', 'smooth'].includes(String(o.behavior))) refuse(`no way \`${o.behavior}\` to scroll`);
-  return [num(o.left, x), num(o.top, y)];
+  return [num(o.left, x), num(o.top, y), o.behavior];
 }
 const isScroller = x => x === document.documentElement;
 // For scripts, in pixels without the `zoom` of the box.
 const scrolledOwn = (at, k) => { const v = n.scrolled(at, k); return v && v / n.zoomOf(at); };
-const scrollOwn = (at, x, y, by) => { const z = n.zoomOf(at); scrollBox(at, x === null ? null : x * z, y === null ? null : y * z, by); };
-function scrollBox(at, x, y, by) { if (n.scrollBox(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1), !!by)) { later(() => { fire(at, 'scroll'); fire(at, 'scrollend'); }); soonFrame(); } }
+const scrollOwn = (at, x, y, by, how) => { const z = n.zoomOf(at); scrollBox(at, x === null ? null : x * z, y === null ? null : y * z, by, how); };
+function scrollBox(at, x, y, by, how) { scrollWay(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1), !!by, how); }
+// Where a box, or the window for `null`, is scrolled to, and how it is moved without anyone hearing of it.
+const scrollPlace = at => at ? [n.scrolled(at, 0), n.scrolled(at, 1)] : [n.scrollX(), n.scrollY()];
+// `way` says that it is on its way there, so that nothing snaps yet.
+const putAt = (at, x, y, by, way) => at ? n.scrollBox(at, x, y, by, way) : n.scrollTo(x, y, by, way);
+function scrollHeard(at, ended) {
+  later(() => { for (const type of ended ? ['scroll', 'scrollend'] : ['scroll']) if (at) fire(at, type); else fire(document, type, { bubbles: true }); });
+  if (!at && !lookers.size) return;
+  soonFrame();
+}
+// The smooth ways that are under way: a newer scroll of the same box ends the one before it.
+const glides = new Map();
+const GLIDE = 250;
+function scrollWay(at, x, y, by, how) {
+  // Asked again for where it is heading, it goes on as it was.
+  const on = glides.get(at);
+  if (on && how !== 'instant' && on.x === x && on.y === y) return;
+  const from = scrollPlace(at);
+  // Any other way ends the one before it, also one to where the box is now.
+  glides.delete(at);
+  if (!putAt(at, x, y, by)) return;
+  if (how === 'instant' || !n.motion() || (how !== 'smooth' && getComputedStyle(at ?? document.documentElement).scrollBehavior !== 'smooth')) return scrollHeard(at, true);
+  const to = scrollPlace(at), run = { began: null, last: null, x, y };
+  putAt(at, from[0], from[1], false, true);
+  run.last = scrollPlace(at);
+  glides.set(at, run);
+  const step = t => {
+    const now = scrollPlace(at);
+    if (glides.get(at) !== run) return;
+    // A layout moved it meanwhile, to keep in view what was there: the rest of the way goes along.
+    for (const k of [0, 1]) { const by = now[k] - run.last[k]; from[k] += by; to[k] += by; }
+    run.began ??= t - 16;
+    const p = Math.min(1, (t - run.began) / GLIDE), q = p * p * (3 - 2 * p), done = p === 1;
+    const moved = putAt(at, from[0] + (to[0] - from[0]) * q, from[1] + (to[1] - from[1]) * q, false, !done);
+    run.last = scrollPlace(at);
+    if (done) glides.delete(at); else requestAnimationFrame(step);
+    if (moved || done) scrollHeard(at, done);
+  };
+  requestAnimationFrame(step);
+}
 // How far something from `a` to `b` has to move to stand as asked for in what goes from `from` to `to`.
 const tillSeen = (a, b, from, to, how) => how === 'start' ? a - from : how === 'end' ? b - to : how === 'center' || (how === 'needed' && (b <= from || a >= to)) ? (a + b - from - to) / 2 : (a >= from && b <= to) || (a < from && b > to) ? 0 : (a < from) === (b - a <= to - from) ? a - from : b - to;
 const INTO = ['start', 'center', 'end', 'nearest'];
 // What gets the focus is brought to the middle when nothing of it can be seen, and as little as it takes when a part can.
-const NEEDED = { block: 'needed', inline: 'needed' };
+const NEEDED = { block: 'needed', inline: 'needed', behavior: 'instant' };
 function intoView(at, o) {
   if ((!n.measure(at, 6) && !n.rect(at)) || n.isSkipped(at, false)) return;
   n.bringIn(at);
@@ -309,16 +348,20 @@ function intoView(at, o) {
   const s = getComputedStyle(at), z = n.zoomOf(at), [mt, mr, mb, ml] = ['Top', 'Right', 'Bottom', 'Left'].map(k => z * parseFloat(s['scrollMargin' + k]) || 0);
   const go = (box, pads, move) => { const r = at.getBoundingClientRect(), [pt, pr, pb, pl] = pads, x = tillSeen(r.left - ml, r.right + mr, box[0] + pl, box[2] - pr, inline), y = tillSeen(r.top - mt, r.bottom + mb, box[1] + pt, box[3] - pb, block); if (x || y) move(x, y); };
   const padsOf = x => { const s = getComputedStyle(x), z = n.zoomOf(x); return ['Top', 'Right', 'Bottom', 'Left'].map(k => z * parseFloat(s['scrollPadding' + k]) || 0); };
+  // All are moved at once first, so that each box sees where the ones in it end up; then each takes its own way there.
+  const moves = [], moveTo = (up, x, y) => { const from = scrollPlace(up); if (putAt(up, from[0] + x, from[1] + y, false)) moves.push([up, from, scrollPlace(up)]); };
+  const take = () => { for (const [up, from, to] of moves) { putAt(up, from[0], from[1], false); scrollWay(up, to[0], to[1], false, say.behavior); } };
   for (const up of upFrom(at.parentNode)) {
     if (up.nodeType !== 1 || isScroller(up) || up === document.body) continue;
     const how = getComputedStyle(up);
     if (![how.overflowX, how.overflowY].some(v => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
     const b = up.getBoundingClientRect(), [l, t, w, h] = [0, 1, 2, 3].map(k => n.measure(up, k, true)), left = b.left + l, top = b.top + t;
-    go([left, top, left + w, top + h], padsOf(up), (x, y) => scrollBox(up, n.scrolled(up, 0) + x, n.scrolled(up, 1) + y));
-    if (near) return;
+    go([left, top, left + w, top + h], padsOf(up), (x, y) => moveTo(up, x, y));
+    if (near) return take();
   }
-  for (const x of upFrom(at)) if (x.nodeType === 1 && getComputedStyle(x).position === 'fixed') return;
-  go([0, 0, G.innerWidth, G.innerHeight], padsOf(document.documentElement), (x, y) => G.scrollTo(G.scrollX + x, G.scrollY + y));
+  for (const x of upFrom(at)) if (x.nodeType === 1 && getComputedStyle(x).position === 'fixed') return take();
+  go([0, 0, G.innerWidth, G.innerHeight], padsOf(document.documentElement), (x, y) => moveTo(null, x, y));
+  take();
 }
 function beside(at, where, x) {
   const up = at.parentNode;

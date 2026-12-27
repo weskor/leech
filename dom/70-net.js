@@ -109,6 +109,8 @@ const utfOf = b => { const s = n.decode(b, false); return s[0] === '\ufeff' ? s.
 const asLatin = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return s; };
 // What a blob or a file knows is in `[OF]`, and its bytes, which never change, in `[IN]`.
 const typed = v => { v = String(v ?? ''); return /[^\x20-\x7e]/.test(v) ? '' : v.toLowerCase(); };
+// A place in a `Blob` is the nearest whole number, the even one from half way.
+const wholeAt = v => { if (v === undefined) return v; const x = +v, r = Math.round(x); return r !== r ? 0 : r - x === 0.5 && r % 2 ? r - 1 : r; };
 const blobOf = (bytes, type) => { const b = make(Blob.prototype); b[IN] = bytes; b[OF] = { type }; return b; };
 const fileOf = f => { const x = make(File.prototype); x[IN] = f[IN]; x[OF] = f[OF]; return x; };
 class Blob {
@@ -126,7 +128,7 @@ class Blob {
   async arrayBuffer() { return this[IN].slice().buffer; }
   async bytes() { return this[IN].slice(); }
   async text() { return utfOf(this[IN]); }
-  slice(a, b, type) { return blobOf(this[IN].subarray(a, b), typed(type)); }
+  slice(a, b, type) { return blobOf(this[IN].subarray(wholeAt(a), wholeAt(b)), type === undefined ? '' : typed(`${type}`)); }
   stream() { return streamOf(this[IN]); }
 }
 class File extends Blob {
@@ -157,7 +159,7 @@ n.slots(MessageChannel.prototype, 'port1 port2');
 S.channels ??= [];
 class BroadcastChannel extends EventTarget {
   constructor(name) { if (!arguments.length) refuse('a channel needs a name'); super(); this[OF] = { name: String(name), origin: n.origin() }; this[IN] = n.thisFrame(); S.channels.push(this); }
-  postMessage(v) { if (this[STOP]) bad('the channel is closed', 'InvalidStateError'); cloned(v); for (const c of [...S.channels]) if (c !== this && c[OF].name === this[OF].name && c[OF].origin === this[OF].origin && n.isOpen(c[IN])) c[NOW](v, this[OF].origin); }
+  postMessage(v) { if (!arguments.length) refuse('`postMessage` takes a message'); if (this[STOP]) bad('the channel is closed', 'InvalidStateError'); cloned(v); for (const c of [...S.channels]) if (c !== this && c[OF].name === this[OF].name && c[OF].origin === this[OF].origin && n.isOpen(c[IN])) c[NOW](v, this[OF].origin); }
   close() { this[STOP] = true; drop(S.channels, this); }
   [NOW](v, from) { const data = cloned(v); later(() => { if (!this[STOP]) deliver(this, data, { origin: seenOrigin(from) }); }); }
 }
@@ -191,6 +193,7 @@ function cloned(v, moved) {
       case 'Blob': return keep(blobOf(x[IN], x[OF].type));
       case 'DOMPoint': case 'DOMPointReadOnly': case 'DOMRect': case 'DOMRectReadOnly': case 'DOMMatrix': case 'DOMMatrixReadOnly': case 'DOMQuad': { const k = kindIn(x), C = G[k]; return keep(/Point|Rect/.test(k) ? new C(...x[OF]) : C[/Quad/.test(k) ? 'fromQuad' : 'fromMatrix'](x)); }
       case 'ImageData': return keep(new ImageData(go(x.data), x.width, x.height));
+      case 'CryptoKey': return keep(inSecret()[3](x));
       case 'MessagePort': if (moved?.has(x)) { y = keep(movedPort(x)); moved.set(x, y); return y; } break;
       case 'FileList': return keep(fixed([...x].map(go), FileList));
       case 'OffscreenCanvas': if (moved?.has(x)) { y = keep(movedCanvas(x)); moved.set(x, y); return y; } break;

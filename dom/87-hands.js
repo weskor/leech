@@ -48,11 +48,11 @@ function scrollKey(from, k, shift) {
   for (const z of upFrom(from)) {
     if (isScroller(z) || z === document.body || !n.measure(z, 7)) continue;
     const [dx, dy] = by(n.measure(z, 3, true)), a = n.scrolled(z, 1), b = n.scrolled(z, 0);
-    scrollBox(z, b + dx, a + dy, true);
+    scrollBox(z, b + dx, a + dy, true, 'instant');
     if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true;
   }
   const [dx, dy] = by(G.innerHeight), was = [G.scrollX, G.scrollY];
-  G.scrollBy(dx, dy);
+  G.scrollBy({ left: dx, top: dy, behavior: 'instant' });
   if (G.scrollX !== was[0] || G.scrollY !== was[1]) return true;
   if (isInner()) { n.tellHolder(n.thisFrame(), 'scrollKey', k, shift); return true; }
   return false;
@@ -81,9 +81,9 @@ function mayPan(at, across) {
   return true;
 }
 function panBy(at, dx, dy) {
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return; }
+  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true, 'instant'); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return; }
   const was = [G.scrollX, G.scrollY];
-  G.scrollBy(dx, dy);
+  G.scrollBy({ left: dx, top: dy, behavior: 'instant' });
   if (isInner() && G.scrollX === was[0] && G.scrollY === was[1]) n.tellHolder(n.thisFrame(), 'panBy', dx, dy);
 }
 // The finger is taken from the page: what it goes on to do is scrolling.

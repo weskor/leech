@@ -37,5 +37,5 @@ class MediaQueryList extends EventTarget {
 n.slots(MediaQueryList.prototype, 'media'); handlers(MediaQueryList.prototype, 'change');
 let medias = [];
 function matchMedia(q) { const w = callsOf(this); if (w) return w.matchMedia(q); const m = new MediaQueryList(WAIT, String(q)); medias.push(new WeakRef(m)); return m; }
-function resized() { fire(G, 'resize'); medias = medias.filter(r => r.deref()); for (const r of medias) { const m = r.deref(), now = m.matches; if (now !== m[OF].was) { m[OF].was = now; fire(m, 'change', { media: m.media, matches: now }, kinds.MediaQueryListEvent); } } }
+function resized() { fire(G, 'resize'); fire(ownViewport, 'resize'); medias = medias.filter(r => r.deref()); for (const r of medias) { const m = r.deref(), now = m.matches; if (now !== m[OF].was) { m[OF].was = now; fire(m, 'change', { media: m.media, matches: now }, kinds.MediaQueryListEvent); } } }
 

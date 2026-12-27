@@ -10,7 +10,7 @@ const makesCode = Function;
 function unasked(f) { const t = trusts; if (t) t.loose = true; try { return f(); } finally { if (t) t.loose = false; } }
 function madeFrom(takes, text) { return unasked(() => new makesCode(takes, text)); }
 // What belongs to an object and nobody gets to see.
-const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes');
+const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes'), SIZED = hidden('sized');
 OWN_KEYS;
 const make = Object.create, define = Object.defineProperty;
 

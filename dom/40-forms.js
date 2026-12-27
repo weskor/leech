@@ -190,13 +190,13 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
     const t = n.type(this);
     if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'image') return this.getAttribute('value') ?? '';
     if (t === 'checkbox' || t === 'radio') return this.getAttribute('value') ?? 'on';
-    if (t === 'file') return '';
+    if (t === 'file') { const f = this[OF]?.[0]; return f ? 'C:\\fakepath\\' + f.name : ''; }
     return clean(this, t, n.value(this));
   }
   set value(v) {
     v = v === null ? '' : String(v);
     const t = n.type(this);
-    if (t === 'file') { if (v !== '') bad('a file is chosen by the user', 'InvalidStateError'); return; }
+    if (t === 'file') { if (v !== '') bad('a file is chosen by the user', 'InvalidStateError'); this[OF] = undefined; return; }
     if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'image' || t === 'checkbox' || t === 'radio') { this.setAttribute('value', v); return; }
     v = clean(this, t, v);
     const old = this.value;
@@ -428,7 +428,7 @@ function sendForm(form, by, user) {
   if (form[LISTS]?.busy) return;
   const data = new FormData(form, by && by.nodeType ? by : null, FORM_SENDS), to = URL.parse(address(own('action', '') || n.address()));
   if (!to) return;
-  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), ref = rel.includes('noreferrer') ? ['', 'no-referrer'] : undefined, alone = rel.includes('noopener') || !!ref || (/^_blank$/i.test(name ?? '') && !rel.includes('opener'));
+  const rel = (form.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), name = own('target', undefined), w = aimAt(name), ref = rel.includes('noreferrer') ? ['', 'no-referrer'] : undefined, alone = rel.includes('noopener') || !!ref || (/^_blank$/i.test(name ?? document.querySelector('base[target]')?.getAttribute('target') ?? '') && !rel.includes('opener'));
   const send = (at, how, body, kind) => { const o = { post: how === 'post', by: from, user, ref, data: how === 'post' ? data : undefined }; if (w === n.thisFrame()) travel(at, how, body, kind, { ...o, instead: plan.instead }); else if (w >= 0) sendWindow(w, at, false, how, body, kind ?? null, o); else openAt(at, name ?? '', { alone, user, ref, how, body, kind }); };
   // It is sent as the page is written, unless the form says otherwise.
   const set = formCharset(form), written = list => set === '' ? new URLSearchParams(list).toString() : list.map(l => l.map(v => n.formIn(v, set)).join('=')).join('&');

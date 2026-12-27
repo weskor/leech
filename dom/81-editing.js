@@ -139,10 +139,10 @@ function makeEditor() {
       const b = up.getBoundingClientRect(), [left, high, w, h1] = [0, 1, 2, 3].map(k => n.measure(up, k, true)), t = b.top + high, l = b.left + left, by = y < t ? y - t : Math.max(0, y + h - t - h1), over = x < l ? x - l : Math.max(0, x + 1 - l - w);
       if (!by && !over) continue;
       const was = [n.scrolled(up, 0), n.scrolled(up, 1)];
-      scrollBox(up, was[0] + over, was[1] + by); x -= n.scrolled(up, 0) - was[0]; y -= n.scrolled(up, 1) - was[1];
+      scrollBox(up, was[0] + over, was[1] + by, false, 'instant'); x -= n.scrolled(up, 0) - was[0]; y -= n.scrolled(up, 1) - was[1];
     }
     const by = y < 0 ? y : Math.max(0, y + h - G.innerHeight);
-    if (by) G.scrollBy(0, by);
+    if (by) G.scrollBy({ top: by, behavior: 'instant' });
   }
 
   // ── taking out ──
