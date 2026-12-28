@@ -145,6 +145,12 @@ bool fleam_live_popups(uint64_t handle, uint32_t most, bool alone, bool unasked)
 /* What FLEAM_KEPT gave at the last visit to the same site. Before fleam_live_load. */
 bool fleam_live_keep(uint64_t handle, const uint8_t *kept, size_t len);
 
+/* For a host with a jar of cookies of its own: those that scripts may see, in place of all there were. A line for each, its parts with tabs
+   between them: the host it is for, 1 when those under that get it too, the path, 1 when it is for safe connections only, when it ends in ms
+   (empty: with the session), `lax`, `strict` or `none`, the name, the value. Leave out what is `HttpOnly`. Before fleam_live_load, and again
+   when some changed. What scripts do to them comes in FLEAM_COOKIES. */
+bool fleam_live_cookies(uint64_t handle, const uint8_t *cookies, size_t len);
+
 /* Takes a page, the address it came from, and a window. Its scripts start right away. Fonts stay. */
 bool fleam_live_load(uint64_t handle, const uint8_t *html, size_t len, const uint8_t *url, size_t url_len, double width, double height);
 bool fleam_live_resize(uint64_t handle, double width, double height);
@@ -187,7 +193,10 @@ enum {
        fleam_live_keep. Nothing when it keeps nothing. */
     FLEAM_KEPT = 11,
     /* [{"id":0,"opener":0,"name":"","url":"https://...","title":"","w":1200,"h":900}]: the page itself, which is 0, and the windows it opened. */
-    FLEAM_WINDOWS = 13
+    FLEAM_WINDOWS = 13,
+    /* [{"url":"https://...","cookie":"a=1; path=/; samesite=lax"}]: what scripts did to cookies since the last time, after fleam_live_cookies was
+       called once: the address of the page, and the cookie as `Set-Cookie` has it. Whether it is taken is up to the host. */
+    FLEAM_COOKIES = 15
 };
 
 /* As fleam_ask, with FLEAM_REPORT, FLEAM_BOXES and those above. */

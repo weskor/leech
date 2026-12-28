@@ -13,21 +13,38 @@ const onCookiePath = (path, p) => path === p || (path.startsWith(p) && (p.endsWi
 const seesCookie = (w, c) => (c.below ? hostUnder(w.host, c.host) : w.host === c.host) && onCookiePath(w.path, c.path) && (!c.secure || w.safe);
 // Those a window sees, with the longest path first and then the oldest.
 function cookiesOf(w) {
+  takeCookies();
   const now = Date.now(); S.jar.all = S.jar.all.filter(c => c.expires === null || c.expires > now);
   return S.jar.all.filter(c => seesCookie(w, c)).sort((a, b) => b.path.length - a.path.length || a.made - b.made);
 }
 const cookieSize = s => new TextEncoder().encode(s).length, ODD_COOKIE = /[\0-\x08\x0a-\x1f\x7f]/;
 // Whether the start of its name asks for something it does not have.
 const wrongPrefix = c => { const s = (c.name || c.value).toLowerCase(); return s.startsWith('__http-') || s.startsWith('__host-http-') || (s.startsWith('__secure-') && !(c.name && c.secure)) || (s.startsWith('__host-') && !(c.name && c.secure && c.path === '/' && !c.below)); };
+const tellJar = (c, gone) => { for (const x of S.jar.hear) if (n.isOpen(x.frame)) x.told(c, gone); };
+// All that the host has in a jar of its own takes the place of what is here (`App.cookies`): a line for each, its parts with tabs between them.
+function takeCookies() {
+  const s = n.broughtCookies(); if (s === null) return;
+  const J = S.jar, was = J.all, same = (a, b) => a.name === b.name && a.host === b.host && a.below === b.below && a.path === b.path; J.all = [];
+  for (const l of s.split('\n')) {
+    const p = l.split('\t'); if (p.length !== 8) continue;
+    const c = { name: p[6], value: p[7], host: p[0], below: p[1] === '1', path: p[2], expires: p[4] === '' ? null : +p[4], secure: p[3] === '1', sameSite: p[5] || 'lax', partitioned: false, made: 0 }, old = was.find(x => same(x, c));
+    c.made = old?.made ?? ++J.made; J.all.push(c); if (old?.value !== c.value) tellJar(c, false);
+  }
+  for (const c of was) if (!J.all.some(x => same(x, c))) tellJar(c, true);
+}
+// For the host, in the words a server would use.
+const cookieLine = c => `${c.name}=${c.value}; path=${c.path}${c.below ? `; domain=${c.host}` : ''}${c.expires === null ? '' : `; expires=${new Date(c.expires).toUTCString()}`}${c.secure ? '; secure' : ''}; samesite=${c.sameSite}${c.partitioned ? '; partitioned' : ''}`;
 function putCookie(c, w) {
-  const J = S.jar, at = J.all.findIndex(x => x.name === c.name && x.host === c.host && x.below === c.below && x.path === c.path && x.partitioned === c.partitioned), old = J.all[at], now = Date.now(), tell = (c, gone) => { for (const x of J.hear) if (n.isOpen(x.frame)) x.told(c, gone); };
+  takeCookies();
+  const J = S.jar, at = J.all.findIndex(x => x.name === c.name && x.host === c.host && x.below === c.below && x.path === c.path && x.partitioned === c.partitioned), old = J.all[at], now = Date.now();
   if (old?.secure && !w.safe) return;
-  if (c.expires !== null && c.expires <= now) { if (old) { J.all.splice(at, 1); if (old.expires === null || old.expires > now) tell(old, true); } return; }
+  n.gaveCookie(cookieFrom, cookieLine(c));
+  if (c.expires !== null && c.expires <= now) { if (old) { J.all.splice(at, 1); if (old.expires === null || old.expires > now) tellJar(old, true); } return; }
   // No longer than 400 days, and at most 180 for one host.
   if (c.expires !== null) c.expires = Math.min(c.expires, now + 34560000000);
   c.made = old ? old.made : ++J.made;
   if (old) J.all[at] = c; else { J.all.push(c); const near = J.all.filter(x => x.host === c.host); if (near.length > 180) drop(J.all, near[0]); }
-  if (!old || ['value', 'expires', 'secure', 'sameSite', 'partitioned'].some(k => old[k] !== c[k])) tell(c, false);
+  if (!old || ['value', 'expires', 'secure', 'sameSite', 'partitioned'].some(k => old[k] !== c[k])) tellJar(c, false);
 }
 // A date in a cookie: a time, a day, a month by its name and a year, in any order and always in Greenwich. All else is passed over.
 function cookieDate(s) {
