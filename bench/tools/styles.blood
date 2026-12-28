@@ -1,0 +1,300 @@
+/// Compares every element's computed style with Chromium's on the ten pages.
+///
+///     sh bench/tool.sh styles [--only 08] [--all]
+///
+/// Runs `./fleam style` and headless Chromium and prints the values that differ, grouped; `--all` lists
+/// every element. Left out: used values that need layout (width, height, margins of `auto`, grid
+/// tracks), and elements waiting on a container's size.
+namespace fleam.tools
+
+/// Reads each style and turns every colour in it into sRGB by painting it.
+priv const STYLES_SCRIPT: str = r#"<script>addEventListener('load', () => {
+  const cx = Object.assign(document.createElement('canvas'), {width: 1, height: 1}).getContext('2d', {willReadFrequently: true});
+  const rgb = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return `rgb(${d[0]} ${d[1]} ${d[2]} / ${d[3] / 255})`; };
+  const out = [];
+  for (const e of document.querySelectorAll('html, body, body *')) {
+    const s = getComputedStyle(e), o = {};
+    for (const n of NAMES) o[n] = s.getPropertyValue(n).replace(/(rgba?|oklch|oklab|lab|lch|color|hsla?)\([^()]*\)/g, rgb);
+    out.push({tag: e.tagName.toLowerCase(), style: o});
+  }
+  const p = document.createElement('pre'); p.id = 'styles'; p.textContent = JSON.stringify({w: innerWidth, h: innerHeight, out});
+  document.body.append(p);
+})</script>"#
+
+/// An element's style: the names in the order they came and their values.
+priv struct Styled { tag: str = "", line: str = "", waits: bool = false, names: Vec<str> = [], values: Map<str, str> = Map.new<str, str>() }
+
+priv fn read_styled(json: str, list_name: str) -> (Vec<Styled>, str, str) fails { std.json.Bad } {
+    let top: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(json))
+    let w: str = if top.get_field("w")? is .Some(x) { text_of(x.raw()?) } else { "" }
+    let h: str = if top.get_field("h")? is .Some(x) { text_of(x.raw()?) } else { "" }
+    let list: std.json.Cursor = top.field(list_name)?
+    let out: Vec<Styled> = []
+    while list.next_elem()? is .Some(e) {
+        let one: Styled = Styled {}
+        one.tag = e.field("tag")?.as_str()?
+        if e.get_field("line")? is .Some(x) { one.line = text_of(x.raw()?) }
+        if e.get_field("waits")? is .Some(x) { one.waits = x.as_bool()? }
+        let style: std.json.Cursor = e.field("style")?
+        while style.next_field()? is .Some(f) {
+            let name: str = text_of(f.key_raw)
+            one.values.insert(name.clone(), f.value.as_str()?)
+            one.names.push(move name)
+        }
+        out.push(move one)
+    }
+    (move out, move w, move h)
+}
+
+priv fn digit_at(s: [u8], at: u64) -> bool { at < s.len && s[at] >= '0' && s[at] <= '9' }
+
+priv fn digits_end(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while digit_at(s, i) { i += 1 }
+    i
+}
+
+/// Past the number that starts at `at`: `-?\d+(\.\d+)?(e[-+]?\d+)?`. `at` when none does.
+priv fn number_end(s: [u8], at: u64) -> u64 {
+    let i: u64 = if starts(s, at, "-") { at + 1 } else { at }
+    if !digit_at(s, i) { return at }
+    i = digits_end(s, i)
+    if starts(s, i, ".") && digit_at(s, i + 1) { i = digits_end(s, i + 1) }
+    if starts(s, i, "e") {
+        let k: u64 = if starts(s, i + 1, "-") || starts(s, i + 1, "+") { i + 2 } else { i + 1 }
+        if digit_at(s, k) { i = digits_end(s, k) }
+    }
+    i
+}
+
+/// The numbers of a text, and the text with `#` for each.
+priv fn numbers_in(text: str) -> (str, Vec<f64>) {
+    let s: [u8] = text
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    let found: Vec<f64> = []
+    let i: u64 = 0
+    while i < s.len {
+        let e: u64 = number_end(s, i)
+        if e > i { found.push(number_of(text_of(s[i..e]))); rest.push_byte('#'); i = e }
+        else { rest.push_bytes(s[i..i + 1]); i += 1 }
+    }
+    (text_of(rest.view_of()), move found)
+}
+
+/// The colours of a text as `rgb(R G B / A)`, and the text without them.
+priv fn colors_in(text: str) -> (str, Vec<[f64; 4]>) {
+    let s: [u8] = text
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    let found: Vec<[f64; 4]> = []
+    let i: u64 = 0
+    while i < s.len {
+        if starts(s, i, "rgb(") {
+            let at: u64 = i + 4
+            let got: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+            let k: u64 = 0
+            while k < 4 {
+                let e: u64 = number_end(s, at)
+                let behind: str = if k < 2 { " " } else if k == 2 { " / " } else { ")" }
+                if e == at || !starts(s, e, behind) { break }
+                got[k] = number_of(text_of(s[at..e]))
+                at = e + behind.len()
+                k += 1
+            }
+            if k == 4 { found.push(got); i = at; continue }
+        }
+        rest.push_bytes(s[i..i + 1])
+        i += 1
+    }
+    (text_of(rest.view_of()), move found)
+}
+
+/// The words of a picture's value without what Chromium leaves out as the default.
+priv fn picture_words(text: str) -> Vec<str> {
+    let s: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len {
+        let past: u64 = i
+        for word in ["180deg", "ellipse farthest-corner at 50% 50%", "from 0deg at 50% 50%"] { if starts(s, i, word) { past = i + word.len(); break } }
+        if past == i && (s[i] == ',' || blank_byte(s[i])) { past = i + 1 }
+        if past > i { out.push_byte(' '); i = past } else { out.push_bytes(s[i..i + 1]); i += 1 }
+    }
+    let spaced: str = text_of(out.view_of()).replace(" 0px", " 0%")
+    [w.clone() for w in spaced.split(" ") if w != ""]
+}
+
+priv fn same_value(name: str, one: str, two: str) -> bool {
+    if one == two { return true }
+    let (left, ca): (str, Vec<[f64; 4]>) = colors_in(one)
+    let (right, cb): (str, Vec<[f64; 4]>) = colors_in(two)
+    if ca.len() != cb.len() { return false }
+    for i in 0..ca.len() {
+        let x: [f64; 4] = ca[i]
+        let y: [f64; 4] = cb[i]
+        // Chromium's pixel holds 8 bits after multiplying by alpha, so thin colours are coarse.
+        if std.f64.abs(x[3] - y[3]) > 0.004 { return false }
+        for k in 0..3u64 { if std.f64.abs(x[k] - y[k]) * std.f64.max(x[3], y[3]) > 1.1 { return false } }
+    }
+    let a: str = left.clone()
+    let b: str = right.clone()
+    if name.ends_with("image") {
+        // Chromium leaves out what is the default, and names the straight directions.
+        b = b.replace("to right,", "90deg,").replace("to left,", "270deg,").replace("to top,", "0deg,")
+        let other: [u8] = b
+        if !holds(other, " in ") { a = without_space(a) }
+        let p: Vec<str> = picture_words(a)
+        let q: Vec<str> = picture_words(b)
+        if p.len() != q.len() { return false }
+        for i in 0..p.len() { if p[i] != q[i] { return false } }
+        return true
+    }
+    let (shape_a, p): (str, Vec<f64>) = numbers_in(a)
+    let (shape_b, q): (str, Vec<f64>) = numbers_in(b)
+    if shape_a != shape_b { return false }
+    for i in 0..std.num.min(p.len(), q.len()) { if !(std.f64.abs(p[i] - q[i]) < 0.02) { return false } }
+    true
+}
+
+/// Without ` in srgb` and ` in oklab` where a word ends behind them.
+priv fn without_space(text: str) -> str {
+    let s: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len {
+        let past: u64 = i
+        for word in [" in srgb", " in oklab"] { if starts(s, i, word) && edge(s, i + word.len()) { past = i + word.len(); break } }
+        if past > i { i = past } else { out.push_bytes(s[i..i + 1]); i += 1 }
+    }
+    text_of(out.view_of())
+}
+
+/// Chromium changes the style of controls it draws itself. Ours are drawn from the values as written.
+priv fn native(tag: str, name: str) -> bool {
+    match tag {
+        "select" => name == "line-height",
+        "input" => name == "border-top-style" || name == "border-right-style" || name == "border-bottom-style" || name == "border-left-style" || name == "border-top-left-radius" || name == "border-top-right-radius" || name == "border-bottom-left-radius" || name == "border-bottom-right-radius",
+        "option" => name == "line-height" || name == "min-width" || name == "min-height" || name == "white-space" || name == "align-items" || name == "row-gap" || name == "column-gap",
+        _ => false,
+    }
+}
+
+priv fn tidy(name: str, value: str) -> str {
+    let v: str = value.replace("\"", "")
+    let b: [u8] = v
+    if name == "aspect-ratio" && holds(b, "/") {
+        let parts: Vec<str> = v.split("/")
+        if parts.len() == 2 {
+            let ratio: str = fixed(number_of(parts[0].trim()) / number_of(parts[1].trim()), 3)
+            let r: [u8] = ratio
+            let n: u64 = r.len
+            while n > 0 && r[n - 1] == '0' { n -= 1 }
+            while n > 0 && r[n - 1] == '.' { n -= 1 }
+            v = text_of(r[0..n])
+        }
+    }
+    if name == "stroke-width" { v = v.replace("px", "") }
+    // Values Chromium words differently: used values for `auto`, and names for the same thing.
+    if (name == "min-width" || name == "min-height") && v == "0px" { v = "auto" }
+    if name == "grid-auto-rows" && v == "auto" { v = "none" }
+    if name == "align-items" || name == "align-self" || name == "align-content" || name == "justify-items" || name == "justify-self" || name == "justify-content" {
+        if v == "flow-start" { v = "flex-start" } else if v == "flow-end" { v = "flex-end" }
+    }
+    if name.ends_with("radius") { let parts: Vec<str> = v.split(" "); v = parts[0].clone() }
+    if v == "3.35544e+7px" || v == "3.35544e+07px" || v == "3.35544e7px" || v == "3.35544e07px" { v = "33554400px" }
+    v
+}
+
+priv struct Differs { name: str, ours: str, theirs: str, at: Vec<str> = [] }
+
+priv fn styles_of_page(name: str, w: str, h: str, bench: str, all: bool, browser: Browser) -> Answer needs { std.sys.Fs, std.sys.Process } {
+    let file: str = "$bench/pages/$name.html"
+    let ran: Ran = run_program(["${parent_of(bench)}/fleam", "style", file.clone(), w.clone(), h.clone()])
+    let skipped: Vec<str> = ["head", "title", "style", "script", "meta", "link"]
+    let mine: Vec<Styled> = []
+    try {
+        let (every, _, _): (Vec<Styled>, str, str) = read_styled(ran.out, "elements")?
+        for e in move every { let one: Styled = move e; if !skipped.contains(one.tag) { mine.push(move one) } }
+    } catch { std.json.Bad { .. } => return Answer { text: "$name: what fleam says cannot be read", stop: true } }
+    if mine.len() == 0 { return Answer { text: "$name: fleam listed no elements", stop: true } }
+    let unused: Vec<str> = ["width", "height", "top", "right", "bottom", "left", "grid-template-columns", "grid-template-rows"]
+    let names: Vec<str> = [n.clone() for n in mine[0].names if !unused.contains(n)]
+    let quoted_names: Vec<str> = ["\"$n\"" for n in names]
+    let data: Vec<u8> = bytes_of(file) ?? []
+    let page: str = first_replaced(one_line_end(text_of(data)), "</head>", "${STYLES_SCRIPT.replace("NAMES", "[${joined(quoted_names, ", ")}]")}</head>")
+    let said: Result<str, str> = chromium_says(browser, name, page, w, h, "styles", [], [])
+    let json: str = match move said { .Ok(j) => j, .Err(e) => return Answer { text: move e, stop: true } }
+    let theirs: Vec<Styled> = []
+    let head: str = ""
+    try {
+        let (every, tw, th): (Vec<Styled>, str, str) = read_styled(json, "out")?
+        theirs = move every
+        if tw != w || th != h { head = "$name: Chromium's window is $tw x $th, not $w x $h\n" }
+    } catch { std.json.Bad { .. } => return Answer { text: "$name: Chromium's styles cannot be read", stop: true } }
+    let row: str = at_left(name, 14)
+    let same: bool = mine.len() == theirs.len()
+    if same { for i in 0..mine.len() { if mine[i].tag != theirs[i].tag { same = false; break } } }
+    if !same { return Answer { text: "$head${row}the trees differ\n", bad: 1 } }
+    let off: Vec<Differs> = []
+    let found: Map<str, u64> = Map.new<str, u64>()
+    let checked: u64 = 0
+    let waits: u64 = 0
+    let natives: u64 = 0
+    let wrong: u64 = 0
+    for i in 0..mine.len() {
+        if mine[i].waits { waits += 1; continue }
+        for n in names {
+            let x: str = tidy(n, mine[i].values.lookup(n) ?? "")
+            let y: str = tidy(n, theirs[i].values.lookup(n) ?? "")
+            if n.starts_with("margin") && x == "auto" { continue }
+            if n == "outline-width" && (mine[i].values.lookup("outline-style") ?? "") == "none" { continue }
+            checked += 1
+            if same_value(n, x, y) { continue }
+            if native(mine[i].tag, n) { natives += 1; continue }
+            wrong += 1
+            let key: str = "$n\n$x\n$y"
+            let k: u64 = found.lookup(key) ?? off.len()
+            if k == off.len() { found.insert(move key, k); off.push(Differs { name: n.clone(), ours: move x, theirs: move y }) }
+            off[k].at.push("${mine[i].tag}:${mine[i].line}")
+        }
+    }
+    let text: str = "$head$row${at_right("${mine.len()}", 5)} elements${at_right("$checked", 7)} values${at_right("$wrong", 6)} differ"
+    if waits > 0 { text.push(", $waits elements wait on a container") }
+    if natives > 0 { text.push(", $natives more on native controls") }
+    text.push("\n")
+    // The most common first; those as common as each other in the order they were met.
+    let most: u64 = 0
+    for d in off { most = std.num.max(most, d.at.len()) }
+    let count: u64 = most
+    while count > 0 {
+        for d in off {
+            if d.at.len() != count { continue }
+            let shown: Vec<str> = [d.at[k].clone() for k in 0..if all { count } else { std.num.min(count, 3u64) }]
+            text.push("    ${d.name}: ${quoted(d.ours)}, Chromium ${quoted(d.theirs)}  x$count  ${joined(shown, " ")}\n")
+        }
+        count -= 1
+    }
+    Answer { text: move text, bad: wrong }
+}
+
+fn styles_tool(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let only: str = after_word(args, "--only")
+    let all: bool = has_word(args, "--all")
+    let bench: str = bench_dir()
+    let jobs: Vec<(str, str, str)> = [(p.0.clone(), p.1.clone(), p.2.clone()) for p in pages_of(bench) if p.0.starts_with(only)]
+    let browser: Browser = browser_here()
+    let lanes: Vec<u64> = [0, 1, 2, 3]
+    let done: Vec<Vec<Answer>> = std.tasks.par_map(lanes, { lane =>
+        let mine: Vec<Answer> = []
+        let i: u64 = lane
+        while i < jobs.len() { mine.push(styles_of_page(jobs[i].0, jobs[i].1, jobs[i].2, bench, all, browser)); i += 4 }
+        mine
+    })
+    let bad: u64 = 0
+    for i in 0..jobs.len() {
+        let a: Answer = done[i % 4][i / 4].clone()
+        if a.stop { complain(a.text); return 1 }
+        emit(a.text)
+        bad += a.bad
+    }
+    if bad > 0 { 1 } else { 0 }
+}

@@ -15,8 +15,10 @@ began=$(date +%s)
 say() { echo "$(($(date +%s) - began)) s: $*"; }
 
 # What is made from comments has to be made again after a change.
+# The tools are a workspace of their own, which has to go along with this one.
+[ "$(grep -o 'toolchain: *"[^"]*"' workspace.blood)" = "$(grep -o 'toolchain: *"[^"]*"' bench/tools/workspace.blood)" ] || { echo "bench/tools/workspace.blood names another Blood than workspace.blood"; exit 1; }
 sh bench/dom.sh check
-perl bench/natives.pl | cmp - js/natives.blood
+bench/out/tools-dev natives | cmp - js/natives.blood
 blood check
 say "checked"
 blood test
@@ -34,6 +36,7 @@ seeds() {
     done
 }
 job "sh bench/built.sh"
+job "cd bench/tools && BLOOD_DB='$stores/0-tools' blood test"
 if [ "${1:-}" = wide ]; then
     seeds "frames that only paint" 1500 1000 3 --release
     for name in "styles that were kept are" "styles that are shared are" "a page changed by scripts is" "damaged values of every type"; do seeds "$name" 0 1000 2 --release; done

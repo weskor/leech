@@ -1,0 +1,154 @@
+/// Writes js/natives.blood from the comments `/// js: PATH LENGTH [maker] [= N]` above the functions of js/*.blood:
+///   sh bench/tool.sh natives > js/natives.blood
+namespace fleam.tools
+
+struct Native { path: str, how: str, length: str, number: str = "", list: bool = false, name: str = "", id: u64 = 0 }
+
+/// A number alone, or nothing.
+priv fn all_digits(s: str) -> bool {
+    let b: [u8] = s
+    for c in b { if c < '0' || c > '9' { return false } }
+    b.len > 0
+}
+
+/// `PATH LENGTH [maker] [= N]` after what was taken for `get` or `set`.
+priv fn read_shape(t: Vec<str>, from: u64, how: str, list: bool) -> Option<Native> {
+    let n: u64 = t.len()
+    if from + 2 > n { return .None }
+    let path: str = t[from].clone()
+    let b: [u8] = path
+    if b.len == 0 { return .None }
+    for c in b { if blank_byte(c) { return .None } }
+    if !all_digits(t[from + 1]) { return .None }
+    let k: u64 = from + 2
+    let maker: bool = k < n && t[k] == "maker"
+    if maker { k += 1 }
+    let number: str = ""
+    if k + 1 < n && t[k] == "=" && all_digits(t[k + 1]) { number = t[k + 1].clone(); k += 2 }
+    if k != n { return .None }
+    let kind: str = if how != "" { how } else if maker { "m" } else { "f" }
+    .Some(Native { path: move path, how: kind.clone(), length: t[from + 1].clone(), number: move number, list })
+}
+
+priv fn read_comment(line: str, list: bool) -> Option<Native> {
+    let after: str = line[8..].clone()
+    let t: Vec<str> = after.split(" ")
+    if t.len() > 0 && (t[0] == "get" || t[0] == "set") {
+        let got: Option<Native> = read_shape(t, 1, if t[0] == "get" { "g" } else { "s" }, list)
+        if got.is_some() { return move got }
+    }
+    read_shape(t, 0, "", list)
+}
+
+priv fn dots(path: str) -> u64 {
+    let b: [u8] = path
+    let n: u64 = 0
+    for c in b { if c == '.' { n += 1 } }
+    n
+}
+
+/// `N_A_B` for the path `a.b`.
+priv fn const_name(path: str) -> str {
+    let b: [u8] = path
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("N_")
+    let under: bool = true
+    for c in b {
+        let up: u8 = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        if (up >= 'A' && up <= 'Z') || (up >= '0' && up <= '9') { out.push_byte(up); under = false }
+        else if !under { out.push_byte('_'); under = true }
+    }
+    text_of(out.view_of())
+}
+
+fn make_natives() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let rows: Vec<Native> = []
+    let used: Vec<str> = []
+    let waiting: Vec<Native> = []
+    for file in files_in("js", "", ".blood") {
+        if file.ends_with("/natives.blood") || file.ends_with("/letters_data.blood") || file.ends_with("_tests.blood") { continue }
+        let list: bool = file.contains("lib_list")
+        let .Some(data) = bytes_of(file) else { complain(file); return 2 }
+        for (a, z) in lines_of(data) {
+            let line: [u8] = data[a..z]
+            let n: u64 = bare(line)
+            let at: u64 = 0
+            while at < n {
+                if !word_byte(line[at]) { at += 1; continue }
+                let end: u64 = word_end(line, at)
+                if end > at + 2 && starts(line, at, "N_") {
+                    let big: bool = true
+                    for c in line[at + 2..end] { if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { big = false } }
+                    if big { let word: str = text_of(line[at..end]); if !used.contains(word) { used.push(move word) } }
+                }
+                at = end
+            }
+            if starts(line, 0, "/// js: ") {
+                if move read_comment(text_of(line[0..n]), list) is .Some(one) { waiting.push(move one); continue }
+            }
+            if starts(line, 0, "/// js:") { complain("$file: ${text_of(line[0..n])}"); return 2 }
+            let from: u64 = if starts(line, 0, "pub fn ") { 7 } else if starts(line, 0, "fn ") { 3 } else { 0 }
+            if from > 0 && waiting.len() > 0 {
+                let end: u64 = word_end(line, from)
+                if end > from {
+                    let name: str = text_of(line[from..end])
+                    for one in move std.mem.take(mut waiting) { let row: Native = move one; row.name = name.clone(); rows.push(move row) }
+                }
+            }
+        }
+    }
+    if waiting.len() > 0 { complain("a comment without a function"); return 2 }
+    // What makes a class goes before what hangs under it.
+    let deepest: u64 = 0
+    for r in rows { deepest = std.num.max(deepest, dots(r.path)) }
+    let sorted: Vec<Native> = []
+    for d in 0..=deepest { for r in rows { if dots(r.path) == d { sorted.push(r.clone()) } } }
+    let seen: Set<str> = Set.new<str>()
+    let k: u64 = 0
+    for r in mut sorted {
+        let name: str = "${r.how} ${r.path}"
+        if !seen.insert(name.clone()) { complain("twice: $name"); return 2 }
+        r.id = k
+        k += 1
+    }
+    emit("// Made by bench/tools from the comments in js/*.blood. Don't edit.\nnamespace fleam.js\n\n")
+    used.sort()
+    let consts: Vec<str> = [const_name(r.path) for r in sorted]
+    for c in used {
+        let found: u64 = 0
+        let id: u64 = 0
+        for i in 0..consts.len() { if consts[i] == c { found += 1; id = sorted[i].id } }
+        if found != 1 { complain("no function for $c"); return 2 }
+        emit("pub const $c: u32 = $id\n")
+    }
+    emit("\n/// How each one is made (`f` a function, `m` one for `new`, `g` and `s` the halves of a property), how many arguments it says it takes, where it hangs, and a number it is called with.\n")
+    emit("pub const NATIVES: [str; ${sorted.len()}] = [\n")
+    for r in sorted {
+        // In Blood `$$` and a name in a text is what that name stands for.
+        let path: [u8] = r.path
+        let told: std.bytes.Bytes = std.bytes.Bytes.new()
+        let done: bool = false
+        for i in 0..path.len {
+            if !done && path[i] == '$' && i + 1 < path.len && word_byte(path[i + 1]) { told.push_str(r"\u{24}"); done = true }
+            else { told.push_bytes(path[i..i + 1]) }
+        }
+        let length: Option<u64> = try std.num.parse_u64(r.length)
+        emit("    \"${r.how} ${length ?? 0} ${text_of(told.view_of())}${if r.number == "" { "" } else { " " }}${r.number}\",\n")
+    }
+    let names: Vec<str> = []
+    let ids: Vec<Vec<str>> = []
+    let views: Vec<str> = []
+    let by: Map<str, u64> = Map.new<str, u64>()
+    for r in sorted {
+        let at: u64 = by.lookup(r.name) ?? names.len()
+        if at == names.len() { by.insert(r.name.clone(), at); names.push(r.name.clone()); ids.push([]) }
+        ids[at].push("${r.id}")
+        if r.list && r.path.starts_with("%View.prototype.") { views.push("${r.id}") }
+    }
+    let first: str = if views.len() > 0 { views[0].clone() } else { "" }
+    let last: str = if views.len() > 0 { views[views.len() - 1].clone() } else { "" }
+    emit("]\n\nfn native_call<H: Host>(mut e: Engine<H>, which: u32, c: Call) -> Val fails { Halt } {\n    // The methods that arrays and typed arrays share.\n    if which >= $first && which <= $last && (which is ${joined(views, " | ")}) { let _ = this_view(mut e, c.this)? }\n    match which {\n")
+    for i in 0..names.len() { emit("        ${joined(ids[i].clone(), " | ")} => ${names[i]}(mut e, c)?,\n") }
+    emit("        _ => .Undef,\n    }\n}\n")
+    0
+}

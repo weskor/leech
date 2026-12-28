@@ -1,0 +1,393 @@
+/// Writes dom_natives.blood: what scripts can call in Blood, from the comments `/// dom: [get|set] PATH` and `/// app: PATH` above the
+/// functions of live*.blood. After a change in those or in dom/*.js:
+///   sh bench/dom.sh
+/// A PATH of `Node.firstChild` goes on that class, with the node it is called on as the first argument; `.name` goes in the object `n` of the scripts.
+/// With `script` as its argument it gives the scripts of dom/*.js as one text instead. With `late` it gives the parts of those
+/// that are read when first needed, with a zero byte between them, for `fleam-js late`.
+namespace fleam.tools
+
+struct Row { by: str, path: str, how: str, name: str = "", args: str = "", out: str = "", fails: bool = false }
+
+/// What a function says after its arguments, from `p` on: ` fails { .. }` or nothing, and then ` {`.
+/// Where `fails` starts and ends; both are `p` when there is none.
+priv fn tail_fails(s: [u8], p: u64) -> Option<(u64, u64)> {
+    if starts(s, p, " fails { ") {
+        let q: u64 = place(s, p + 9, " } {")
+        if q < s.len { return .Some((p, q + 2)) }
+    }
+    if starts(s, p, " {") { return .Some((p, p)) }
+    .None
+}
+
+/// The same with ` needs ..` before it.
+priv fn tail_needs(s: [u8], p: u64) -> Option<(u64, u64)> {
+    if starts(s, p, " needs ") {
+        for q in p + 7..s.len { if tail_fails(s, q) is .Some(found) { return .Some(found) } }
+    }
+    tail_fails(s, p)
+}
+
+/// `fn NAME(ARGS) -> OUT needs .. fails { .. } {`
+priv fn read_head(line: [u8]) -> Option<(str, str, str, bool)> {
+    if !starts(line, 0, "fn ") { return .None }
+    let e: u64 = word_end(line, 3)
+    if e == 3 || !starts(line, e, "(") { return .None }
+    for i in e + 1..line.len {
+        if line[i] != ')' { continue }
+        let out: str = ""
+        let fails: Option<(u64, u64)> = .None
+        if starts(line, i + 1, " -> ") {
+            for q in i + 6..line.len + 1 {
+                if tail_needs(line, q) is .Some(found) { fails = .Some(found); out = text_of(line[i + 5..q]); break }
+            }
+        }
+        if fails.is_none() { fails = tail_needs(line, i + 1) }
+        let .Some((a, z)) = fails else { continue }
+        let has: bool = z > a
+        if !has {
+            let o: [u8] = out
+            let at: u64 = place(o, 0, " fails {")
+            if at < o.len { out = text_of(o[0..at]); has = true }
+        }
+        return .Some((text_of(line[3..e]), text_of(line[e + 1..i]), move out, has))
+    }
+    .None
+}
+
+/// `[get |set ]PATH` after `/// dom: ` or `/// app: `.
+priv fn read_mark(line: [u8]) -> Option<Row> {
+    if !starts(line, 0, "/// dom: ") && !starts(line, 0, "/// app: ") { return .None }
+    let by: str = text_of(line[4..7])
+    let at: u64 = 9
+    let how: str = "f"
+    if (starts(line, at, "get ") || starts(line, at, "set ")) && at + 4 < line.len && no_blanks(line[at + 4..line.len]) {
+        how = text_of(line[at..at + 1])
+        at += 4
+    }
+    if at >= line.len || !no_blanks(line[at..line.len]) { return .None }
+    .Some(Row { by: move by, path: text_of(line[at..line.len]), how: move how })
+}
+
+priv fn no_blanks(s: [u8]) -> bool {
+    for c in s { if blank_byte(c) { return false } }
+    true
+}
+
+/// The arguments, parted at `, ` but not between `<` and `>`.
+priv fn arguments(text: str) -> Vec<str> {
+    let s: [u8] = text
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < s.len {
+        if s[i] == ',' && s[i + 1] == ' ' {
+            let k: u64 = i + 2
+            while k < s.len && s[k] != '<' && s[k] != '>' { k += 1 }
+            if !(k < s.len && s[k] == '>') {
+                out.push(text_of(s[from..i]))
+                from = i + 2
+                i += 2
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(text_of(s[from..s.len]))
+    while out.len() > 0 && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
+    out
+}
+
+/// `[mut ]NAME: TYPE`
+priv fn argument(a: str) -> Option<(str, str)> {
+    let s: [u8] = a
+    let at: u64 = if starts(s, 0, "mut ") { 4 } else { 0 }
+    let e: u64 = word_end(s, at)
+    if e == at || !starts(s, e, ": ") || e + 2 >= s.len { return .None }
+    .Some((text_of(s[at..e]), text_of(s[e + 2..s.len])))
+}
+
+/// What turns a value of a script into an argument, with `V` for the value.
+priv fn taken(kind: str) -> str {
+    match kind {
+        "u32" => "node_arg(mut e, V)?",
+        "Option<u32>" => "maybe_node(mut e, V)?",
+        "str" => "text_arg(mut e, V)?",
+        "Option<str>" => "maybe_text(mut e, V)?",
+        "Vec<str>" => "texts_arg(mut e, V)?",
+        "Vec<u32>" => "nodes_arg(mut e, V)?",
+        "f64" => "fleam.js.to_number(mut e, V)?",
+        "bool" => "fleam.js.truthy(e.heap, V)",
+        "Option<bool>" => "if V is .Undef { .None } else { .Some(fleam.js.truthy(e.heap, V)) }",
+        _ => "",
+    }
+}
+
+/// And what turns an answer into a value.
+priv fn given_back(kind: str) -> str {
+    match kind {
+        "" => ".Undef",
+        "u32" => "node_value_of(mut e, r)",
+        "bool" => ".Bool(r)",
+        "f64" => ".Num(r)",
+        "str" => "e.heap.text(r)",
+        "Option<str>" => "match r { .Some(s) => e.heap.text(s), .None => .Null }",
+        "Vec<u32>" => "node_list(mut e, r)",
+        "Vec<str>" => "text_list(mut e, r)",
+        _ => "",
+    }
+}
+
+/// The names of dom/*.js that a page may not put its own in the place of.
+const OWN: [str; 15] = ["getAttribute", "setAttribute", "removeAttribute", "hasAttribute", "toggleAttribute", "appendChild", "insertBefore", "removeChild", "cloneNode", "compareDocumentPosition", "closest", "querySelector", "querySelectorAll", "getElementById", "getBoundingClientRect"]
+
+fn make_dom(want: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let rows: Vec<Row> = []
+    let waiting: Vec<Row> = []
+    for file in files_in("", "live", ".blood") {
+        if file.contains("_tests") { continue }
+        let .Some(data) = bytes_of(file) else { complain(file); return 2 }
+        for (a, z) in lines_of(data) {
+            let whole: [u8] = data[a..z]
+            let line: [u8] = whole[0..bare(whole)]
+            if move read_mark(line) is .Some(row) { waiting.push(move row); continue }
+            if starts(line, 0, "/// dom:") || starts(line, 0, "/// app:") { complain("$file: ${text_of(line)}"); return 2 }
+            if waiting.len() == 0 { continue }
+            if move read_head(line) is .Some((name, args, out, fails)) {
+                for one in move std.mem.take(mut waiting) {
+                    let row: Row = move one
+                    row.name = name.clone()
+                    row.args = args.clone()
+                    row.out = out.clone()
+                    row.fails = fails
+                    rows.push(move row)
+                }
+            } else if !starts(line, 0, "///") { complain("$file: not a function: ${text_of(line)}"); return 2 }
+        }
+    }
+    if waiting.len() > 0 { complain("a comment without a function"); return 2 }
+    // All of dom/ is one scope, where the last of two functions with one name would win.
+    let named: Map<str, str> = Map.new<str, str>()
+    let scripts: Vec<str> = files_in("dom", "", ".js")
+    for file in scripts {
+        let .Some(data) = bytes_of(file) else { complain(file); return 2 }
+        for (a, z) in lines_of(data) {
+            let line: [u8] = data[a..z]
+            let at: u64 = declared_at(line)
+            if at == 0 { continue }
+            let word: str = text_of(line[at..word_end(line, at)])
+            if named.lookup(word) is .Some(other) { complain("$file: `$word` is in $other already"); return 2 }
+            named.insert(move word, file.clone())
+        }
+    }
+    let seen: Set<str> = Set.new<str>()
+    for r in rows {
+        let name: str = "${r.how} ${r.path}"
+        if !seen.insert(name.clone()) { complain("twice: $name"); return 2 }
+    }
+    let quiet: bool = want == "script" || want == "late"
+    if !quiet { emit("// Made by bench/tools from the comments in live*.blood and the scripts in dom/. Don't edit.\nnamespace fleam\n\n") }
+    let keys: Vec<str> = []
+    let arms: Vec<Vec<str>> = []
+    let arm: Map<str, u64> = Map.new<str, u64>()
+    let table: Vec<str> = []
+    let at_path: Map<str, u64> = Map.new<str, u64>()
+    for k in 0..rows.len() {
+        let r: Row = rows[k].clone()
+        let own: bool = !r.path.starts_with(".")
+        let does: str = ""
+        let count: u64 = 0
+        if r.by == "app" { does = "${r.name}(mut e, c)?" }
+        else {
+            let n: u64 = 0
+            let set: str = ""
+            let pass: str = ""
+            let doc: str = ""
+            let first: bool = true
+            for a in arguments(r.args) {
+                let .Some((name, kind)) = argument(a) else { complain("${r.name}: $a"); return 2 }
+                if kind == "Doc" { doc = if a.starts_with("mut") { "mut e.host.doc" } else { "e.host.doc" }; continue }
+                let from: str = if own && first { "c.this" } else { "e.arg(c, $n)" }
+                if !(own && first) { n += 1 }
+                first = false
+                if !kind.starts_with("Option") { count = n }
+                let get: str = taken(kind)
+                if get == "" { complain("${r.name}: $kind"); return 2 }
+                set.push("let $name: $kind = ${get.replace("V", from)}; ")
+                // `:invalid` goes by marks that only scripts can make.
+                if name == "sel" { set.push("judged(mut e, k, sel)?; ") }
+                pass.push(", $name")
+            }
+            let give: str = given_back(r.out)
+            if give == "" { complain("${r.name}: gives ${r.out}"); return 2 }
+            let call: str = "${r.name}($doc$pass)"
+            if r.fails { call.push(" catch { Wrong { name, text } => fail wrong(mut e, name, text)? }") }
+            let after: str = if doc.starts_with("mut") { "heard(mut e)?; " } else { "" }
+            does = if r.out == "" { "$set$call; $after.Undef" } else { "${set}let r: ${r.out} = $call; $after$give" }
+        }
+        if r.path == "Node.insertBefore" { count = 2 }
+        table.push("${r.how} $count ${r.path}")
+        at_path.insert(r.path.clone(), k)
+        // What hangs on a class says so when it is called with too little; `n.x` is ours.
+        if own && r.how == "f" && r.by != "app" && count > 0 { does = "enough(mut e, c, $count)?; $does" }
+        let i: u64 = arm.lookup(does) ?? keys.len()
+        if i == keys.len() { arm.insert(does.clone(), i); keys.push(move does); arms.push([]) }
+        arms[i].push("$k")
+    }
+    if !quiet {
+        emit("/// How each one is made (`f` a function, `g` and `s` the halves of a property), how many arguments it says it takes, and where it hangs.\nconst DOM_NATIVES: [str; ${table.len()}] = [\n")
+        for t in table { emit("    \"$t\",\n") }
+        let at: (str) = (where_is(at_path, ".wasmCall"))
+        emit("]\n\n/// What a function of a WebAssembly module is for scripts.\nconst DOM_WASM_CALL: u32 = $at\n/// Those that `app_slots` and `app_handlers` make many of.\nconst DOM_SLOT: u32 = ${where_is(at_path, ".slot")}\nconst DOM_HANDLER: u32 = ${where_is(at_path, ".handler")}\n\nfn dom_call(mut e: fleam.js.Engine<Live>, which: u32, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {\n    match which {\n")
+        for i in 0..keys.len() { emit("        ${joined(arms[i].clone(), " | ")} => { ${keys[i]} },\n") }
+        emit("        _ => .Undef,\n    }\n}\n\n")
+    }
+    let src: std.bytes.Bytes = std.bytes.Bytes.new()
+    let late: Vec<str> = []
+    let wants: Vec<str> = []
+    if !take_scripts(scripts, mut src, mut late, mut wants) { return 2 }
+    if !all_taken(src.view_of(), late, wants) { return 2 }
+    if want == "script" { emit(src.view_of()) }
+    if want == "late" {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        for i in 0..late.len() { if i > 0 { out.push_byte(0) }; out.push_str(late[i]) }
+        emit(out.view_of())
+    }
+    0
+}
+
+priv fn where_is(at: Map<str, u64>, path: str) -> str { if at.lookup(path) is .Some(k) { "$k" } else { "" } }
+
+/// Where the name starts that a line of a script declares at its start; 0 when it declares none.
+priv fn declared_at(line: [u8]) -> u64 {
+    let at: u64 = if starts(line, 0, "async ") { 6 } else { 0 }
+    if starts(line, at, "function* ") && word_end(line, at + 10) > at + 10 { return at + 10 }
+    if starts(line, at, "function ") && word_end(line, at + 9) > at + 9 { return at + 9 }
+    if starts(line, at, "class ") && word_end(line, at + 6) > at + 6 { return at + 6 }
+    if starts(line, 0, "const ") && word_end(line, 6) > 6 { return 6 }
+    if starts(line, 0, "let ") && word_end(line, 4) > 4 { return 4 }
+    0
+}
+
+/// Which of the names that are our own stands at `at`, with a `(` behind it.
+priv fn own_at(s: [u8], at: u64) -> Option<(str, u64)> {
+    let e: u64 = word_end(s, at)
+    if e == at || !starts(s, e, "(") { return .None }
+    for i in 0..15u64 {
+        let name: str = own_name(i)
+        let w: [u8] = name
+        if alike(s[at..e], w) { return .Some((move name, e + 1)) }
+    }
+    .None
+}
+
+priv fn own_name(i: u64) -> str {
+    match i {
+        0 => OWN[0], 1 => OWN[1], 2 => OWN[2], 3 => OWN[3], 4 => OWN[4], 5 => OWN[5], 6 => OWN[6], 7 => OWN[7],
+        8 => OWN[8], 9 => OWN[9], 10 => OWN[10], 11 => OWN[11], 12 => OWN[12], 13 => OWN[13], _ => OWN[14],
+    }.clone()
+}
+
+/// A line with our own names in place of those a page can reach.
+priv fn renamed(line: [u8], mut out: std.bytes.Bytes) {
+    let first: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let kept: u64 = 0
+    while i < line.len {
+        if line[i] == '?' && starts(line, i, "?.") {
+            if own_at(line, i + 2) is .Some((name, past)) {
+                first.push_bytes(line[kept..i]); first.push_str("?.[OWN_$name](")
+                i = past; kept = past; continue
+            }
+        }
+        i += 1
+    }
+    first.push_bytes(line[kept..line.len])
+    let s: [u8] = first.view_of()
+    let dotted: std.bytes.Bytes = std.bytes.Bytes.new()
+    i = 0
+    kept = 0
+    while i < s.len {
+        if s[i] == '.' && i > 0 && (word_byte(s[i - 1]) || s[i - 1] == ')' || s[i - 1] == ']') {
+            if own_at(s, i + 1) is .Some((name, past)) {
+                dotted.push_bytes(s[kept..i]); dotted.push_str("[OWN_$name](")
+                i = past; kept = past; continue
+            }
+        }
+        i += 1
+    }
+    dotted.push_bytes(s[kept..s.len])
+    let t: [u8] = dotted.view_of()
+    let n: u64 = bare(t)
+    if starts(t, 0, "OWN_NAMES(") && ends(t[0..n], ");") && n >= 12 {
+        let pairs: Vec<str> = ["['${own_name(k)}', OWN_${own_name(k)}]" for k in 0..15u64]
+        out.push_bytes(t[10..n - 2]); out.push_str("("); out.push_str(joined(pairs, ", ")); out.push_str(");"); out.push_bytes(t[n..t.len])
+    } else if alike(t[0..n], "OWN_KEYS;") {
+        let keys: Vec<str> = ["OWN_${own_name(k)} = hidden('=${own_name(k)}')" for k in 0..15u64]
+        out.push_str("const "); out.push_str(joined(keys, ", ")); out.push_str(";"); out.push_bytes(t[n..t.len])
+    } else { out.push_bytes(t) }
+}
+
+/// The words of a text that are parted by single spaces, without the empty ones at the end.
+priv fn spaced(text: str) -> Vec<str> {
+    let out: Vec<str> = text.split(" ")
+    while out.len() > 0 && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
+    out
+}
+
+/// Comments that have a line for themselves and the space before a line do nothing for a machine.
+/// Below `// later: NAMES` stands a function that is seldom needed: its lines go along as a text, read at the first call, with the NAMES it takes from this scope.
+priv fn take_scripts(files: Vec<str>, mut src: std.bytes.Bytes, mut late: Vec<str>, mut wants: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    for file in files {
+        let .Some(data) = bytes_of(file) else { complain(file); return false }
+        let later: Option<str> = .None
+        let in_body: bool = false
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        for (a, z) in lines_of(data) {
+            let line: [u8] = data[a..z]
+            let n: u64 = bare(line)
+            if starts(line, 0, "// later: ") && n > 10 { later = .Some(text_of(line[10..n])); continue }
+            if later.is_some() && !in_body && starts(line, 0, "function ") {
+                let e: u64 = word_end(line, 9)
+                if e > 9 && alike(line[e..n], "() {") {
+                    let name: str = text_of(line[9..e])
+                    src.push_str("function $name() { return new Later(")
+                    in_body = true
+                    body.clear()
+                    continue
+                }
+            }
+            if in_body && alike(line[0..n], "}") {
+                let takes: str = later.clone() ?? ""
+                let used: Vec<str> = own_words(body.view_of())
+                if used.len() > 0 { takes.push(" "); takes.push(joined(used, " ")) }
+                let names: str = joined(spaced(takes), ", ")
+                src.push_str("'$names', n.latent(${late.len()}))($names); }\n")
+                late.push(text_of(body.view_of()))
+                wants.push(move takes)
+                later = .None
+                in_body = false
+                continue
+            }
+            let at: u64 = 0
+            while at < line.len && blank_byte(line[at]) { at += 1 }
+            if at == line.len || starts(line, at, "//") { continue }
+            if in_body { renamed(line[at..line.len], mut body) } else { renamed(line[at..line.len], mut src) }
+        }
+        if later.is_some() { complain("$file: what comes later has no end"); return false }
+    }
+    true
+}
+
+/// The `OWN_..` in a text, each once, in order.
+priv fn own_words(s: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len {
+        if !word_byte(s[at]) { at += 1; continue }
+        let e: u64 = word_end(s, at)
+        if e > at + 4 && starts(s, at, "OWN_") { let w: str = text_of(s[at..e]); if !out.contains(w) { out.push(move w) } }
+        at = e
+    }
+    out.sort()
+    out
+}

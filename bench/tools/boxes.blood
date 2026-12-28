@@ -1,0 +1,237 @@
+/// Compares where every element ends up with Chromium, on the ten pages and those in bench/more.
+///
+///     sh bench/tool.sh boxes [--only 08] [--all]
+///     sh bench/tool.sh boxes --page FILE.html 1200 900 [--all]
+///
+/// Runs `./fleam inspect` and headless Chromium, both with the fonts in bench/fonts, and prints the boxes
+/// that are more than half a pixel off; `--all` lists every one. Elements inside an SVG are left out.
+namespace fleam.tools
+
+priv const BOXES_SCRIPT: str = r#"<script>addEventListener('load', async () => {
+  for (const [name, weight, data] of FACES) document.fonts.add(await new FontFace(name, `url(data:font/otf;base64,${data})`, {weight: String(weight)}).load());
+  await document.fonts.ready;
+  const out = [];
+  for (const e of document.querySelectorAll('html, body, body *')) {
+    if (e.ownerSVGElement && e.tagName != 'svg' && e.tagName != 'a') continue;
+    const r = e.getBoundingClientRect();
+    out.push({tag: e.tagName.toLowerCase(), box: [r.x, r.y, r.width, r.height]});
+  }
+  const p = document.createElement('pre'); p.id = 'boxes'; p.textContent = JSON.stringify({w: innerWidth, h: innerHeight, out});
+  document.body.append(p);
+})</script>"#
+
+priv fn base64(data: [u8]) -> str {
+    let letters: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < data.len {
+        let left: u64 = data.len - i
+        let a: u32 = data[i].to_u32()
+        let b: u32 = if left > 1 { data[i + 1].to_u32() } else { 0 }
+        let c: u32 = if left > 2 { data[i + 2].to_u32() } else { 0 }
+        let all: u32 = (a << 16) | (b << 8) | c
+        out.push_byte(letters[((all >> 18) & 63).to_u64()])
+        out.push_byte(letters[((all >> 12) & 63).to_u64()])
+        out.push_byte(if left > 1 { letters[((all >> 6) & 63).to_u64()] } else { '=' })
+        out.push_byte(if left > 2 { letters[(all & 63).to_u64()] } else { '=' })
+        i += 3
+    }
+    text_of(out.view_of())
+}
+
+/// The fonts of bench/fonts as the script takes them.
+priv fn faces(bench: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let out: str = "["
+    let n: u64 = 0
+    for (name, weight, file) in [("Inter", "400", "Inter-Regular.otf"), ("Inter", "500", "Inter-Medium.otf"), ("Inter", "600", "Inter-SemiBold.otf"), ("Inter", "700", "Inter-Bold.otf"), ("Inter", "800", "Inter-ExtraBold.otf"), ("DejaVu Sans Mono", "400", "DejaVuSansMono.ttf")] {
+        let data: Vec<u8> = bytes_of("$bench/fonts/$file") ?? []
+        if data.len() == 0 { complain("$bench/fonts/$file: cannot be read") }
+        if n > 0 { out.push(", ") }
+        out.push("[\"$name\", $weight, \"${base64(data)}\"]")
+        n += 1
+    }
+    out.push("]")
+    out
+}
+
+priv fn file_address(path: str) -> str {
+    let b: [u8] = path
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("file://")
+    for c in b {
+        if word_byte(c) || c == '/' || c == '.' || c == '-' || c == '~' { out.push_byte(c) }
+        else {
+            let digits: [u8] = "0123456789ABCDEF"
+            out.push_byte('%')
+            out.push_byte(digits[(c >> 4).to_u64()])
+            out.push_byte(digits[(c & 15).to_u64()])
+        }
+    }
+    text_of(out.view_of())
+}
+
+priv struct Job { name: str, src: str, w: str, h: str }
+
+/// Where an element stands for one of the two, as it is told and as numbers.
+priv struct Place { told: Vec<str> = [], at: Vec<f64> = [] }
+
+priv struct Element { tag: str = "", node: str = "", line: str = "", waits: bool = false }
+
+/// A number as Python told it: a whole one as it stands.
+priv fn said_number(token: str) -> str {
+    let b: [u8] = token
+    if !holds(b, ".") && !holds(b, "e") && !holds(b, "E") { return if token == "-0" { "0" } else { token.clone() } }
+    told(number_of(token))
+}
+
+/// The same after rounding to two digits.
+priv fn rounded_number(token: str) -> str {
+    let b: [u8] = token
+    if !holds(b, ".") && !holds(b, "e") && !holds(b, "E") { return said_number(token) }
+    told(number_of(fixed(number_of(token), 2)))
+}
+
+priv fn box_of(c: std.json.Cursor) -> Place fails { std.json.Bad } {
+    let out: Place = Place {}
+    let list: std.json.Cursor = c
+    while list.next_elem()? is .Some(x) {
+        let token: str = text_of(x.raw()?)
+        out.at.push(number_of(token))
+        out.told.push(move token)
+    }
+    out
+}
+
+priv struct Theirs { w: str = "", h: str = "", tags: Vec<str> = [], boxes: Vec<Place> = [] }
+
+priv fn read_theirs(json: str) -> Theirs fails { std.json.Bad } {
+    let top: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(json))
+    let out: Theirs = Theirs {}
+    out.w = text_of(top.field("w")?.raw()?)
+    out.h = text_of(top.field("h")?.raw()?)
+    let list: std.json.Cursor = top.field("out")?
+    while list.next_elem()? is .Some(e) {
+        out.tags.push(e.field("tag")?.as_str()?)
+        out.boxes.push(box_of(e.field("box")?)?)
+    }
+    out
+}
+
+/// Every box `fleam inspect` gave, by its element: what is shown when a transform moves it.
+priv fn read_ours(json: str, mut by: Map<str, u64>, mut boxes: Vec<Place>) fails { std.json.Bad } {
+    let top: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(json))
+    let list: std.json.Cursor = top.field("boxes")?
+    while list.next_elem()? is .Some(e) {
+        let node: str = text_of(e.field("node")?.raw()?)
+        let at: std.json.Cursor = if e.get_field("shown")? is .Some(s) { s } else { e.field("box")? }
+        by.insert(move node, boxes.len())
+        boxes.push(box_of(at)?)
+    }
+}
+
+/// The elements `fleam style` lists, without those that have no box.
+priv fn read_listed(json: str) -> Vec<Element> fails { std.json.Bad } {
+    let top: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(json))
+    let list: std.json.Cursor = top.field("elements")?
+    let out: Vec<Element> = []
+    let unboxed: Vec<str> = ["head", "title", "style", "script", "meta", "link", "rect", "path", "g", "circle", "line", "defs", "polyline", "polygon", "ellipse", "lineargradient", "radialgradient", "stop", "use", "symbol", "text", "tspan", "textpath", "switch", "foreignobject", "marker", "clippath", "mask", "pattern", "image", "filter", "desc", "metadata"]
+    while list.next_elem()? is .Some(e) {
+        let tag: str = e.field("tag")?.as_str()?
+        if unboxed.contains(tag) { continue }
+        out.push(Element { tag: move tag, node: text_of(e.field("node")?.raw()?), line: text_of(e.field("line")?.raw()?) })
+    }
+    out
+}
+
+/// What is printed for one page and how much of it is off; an error when Chromium said nothing.
+struct Answer { text: str = "", bad: u64 = 0, stop: bool = false }
+
+priv fn boxes_of_page(job: Job, bench: str, fonts: str, all: bool, browser: Browser) -> Answer needs { std.sys.Fs, std.sys.Process } {
+    let got: Option<Vec<u8>> = bytes_of(job.src)
+    let .Some(data) = move got else { return Answer { text: "${job.src}: cannot be read", stop: true } }
+    let text: str = one_line_end(text_of(data))
+    let page: str = first_replaced(text, "</head>", "${BOXES_SCRIPT.replace("FACES", fonts)}</head>")
+    let full: Option<str> = try std.sys.Fs.resolve(job.src)
+    // The page moves to a folder of its own, but its pictures stay where they are.
+    let based: str = first_replaced(page, "<head>", "<head><base href=\"${file_address(parent_of(full ?? job.src.clone()))}/\">")
+    let said: Result<str, str> = chromium_says(browser, job.name, based, job.w, job.h, "boxes", ["--hide-scrollbars"], ["--virtual-time-budget=5000"])
+    let json: str = match move said { .Ok(j) => j, .Err(e) => return Answer { text: move e, stop: true } }
+    let head: str = ""
+    let theirs: Theirs = read_theirs(json) catch { std.json.Bad { .. } => return Answer { text: "${job.name}: Chromium's boxes cannot be read", stop: true } }
+    if theirs.w != job.w || theirs.h != job.h { head = "${job.name}: Chromium's window is ${theirs.w} x ${theirs.h}, not ${job.w} x ${job.h}\n" }
+    let program: str = "${parent_of(bench)}/fleam"
+    let ran: Ran = run_program([program.clone(), "inspect", job.src.clone(), job.w.clone(), job.h.clone(), "$bench/fonts"])
+    let row: str = at_left(job.name, 14)
+    if ran.code != 0 {
+        let err: [u8] = ran.err
+        let from: u64 = err.len - std.num.min(err.len, 300u64)
+        while from < err.len && (err[from] & 192) == 128 { from += 1 }
+        return Answer { text: "$head${row}fleam failed: ${text_of(err[from..err.len])}\n", bad: 1 }
+    }
+    let by: Map<str, u64> = Map.new<str, u64>()
+    let ours: Vec<Place> = []
+    let listed: Ran = run_program([move program, "style", job.src.clone(), job.w.clone(), job.h.clone()])
+    let order: Vec<Element> = []
+    try {
+        read_ours(ran.out, mut by, mut ours)?
+        order = read_listed(listed.out)?
+    } catch { std.json.Bad { .. } => return Answer { text: "${job.name}: what fleam says cannot be read", stop: true } }
+    let same: bool = order.len() == theirs.tags.len()
+    if same { for i in 0..order.len() { if order[i].tag != theirs.tags[i] { same = false; break } } }
+    if !same { return Answer { text: "$head${row}the trees differ\n", bad: 1 } }
+    let off: u64 = 0
+    let lines: str = ""
+    for i in 0..order.len() {
+        let a: Element = order[i].clone()
+        // An SVG in another one has no box here.
+        if (a.tag == "svg" || a.tag == "a") && !by.contains(a.node) { continue }
+        let one: Place = if by.lookup(a.node) is .Some(k) { ours[k].clone() } else { Place { told: ["0", "0", "0", "0"], at: [0.0, 0.0, 0.0, 0.0] } }
+        let far: bool = false
+        for k in 0..std.num.min(one.at.len(), theirs.boxes[i].at.len()) { if std.f64.abs(one.at[k] - theirs.boxes[i].at[k]) > 0.5 { far = true } }
+        if !far { continue }
+        off += 1
+        if all || off <= 4 {
+            let x: Vec<str> = [said_number(t) for t in one.told]
+            let y: Vec<str> = [rounded_number(t) for t in theirs.boxes[i].told]
+            lines.push("    ${a.tag}:${a.line}  [${joined(x, ", ")}], Chromium [${joined(y, ", ")}]\n")
+        }
+    }
+    Answer { text: "$head$row${at_right("${order.len()}", 5)} boxes${at_right("$off", 6)} off\n$lines", bad: off }
+}
+
+fn boxes_tool(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let only: str = after_word(args, "--only")
+    let all: bool = has_word(args, "--all")
+    let bench: str = bench_dir()
+    let jobs: Vec<Job> = []
+    for page in pages_of(bench) { if page.0.starts_with(only) { jobs.push(Job { name: page.0.clone(), src: "$bench/pages/${page.0}.html", w: page.1.clone(), h: page.2.clone() }) } }
+    // Pages of our own, for what the ten leave out; they have no reference picture.
+    for file in files_in("$bench/more", "", ".html") {
+        let name: str = stem_of(file)
+        if name.starts_with(only) { jobs.push(Job { name: move name, src: file.clone(), w: "900", h: "1600" }) }
+    }
+    for k in 0..args.len() {
+        if args[k] == "--page" {
+            if k + 3 >= args.len() { complain(USAGE); return 1 }
+            jobs = [Job { name: stem_of(args[k + 1]), src: args[k + 1].clone(), w: args[k + 2].clone(), h: args[k + 3].clone() }]
+            break
+        }
+    }
+    let fonts: str = faces(bench)
+    let browser: Browser = browser_here()
+    let lanes: Vec<u64> = [0, 1, 2, 3]
+    let done: Vec<Vec<Answer>> = std.tasks.par_map(lanes, { lane =>
+        let mine: Vec<Answer> = []
+        let i: u64 = lane
+        while i < jobs.len() { mine.push(boxes_of_page(jobs[i], bench, fonts, all, browser)); i += 4 }
+        mine
+    })
+    let bad: u64 = 0
+    for i in 0..jobs.len() {
+        let a: Answer = done[i % 4][i / 4].clone()
+        if a.stop { complain(a.text); return 1 }
+        emit(a.text)
+        bad += a.bad
+    }
+    if bad > 0 { 1 } else { 0 }
+}

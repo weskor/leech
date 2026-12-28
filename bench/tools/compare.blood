@@ -1,0 +1,119 @@
+/// How far a renderer is from Chromium on the ten pages.
+///
+///     sh bench/tool.sh compare -- ./fleam render {html} {png} {w} {h} bench/fonts
+///     sh bench/tool.sh compare --time --only 08 -- COMMAND ...
+///
+/// `off` is the share of pixels where any channel differs by more than 25 of 255. `--time` adds the
+/// median wall time of 7 runs and the peak memory. Renders land in bench/out/.
+namespace fleam.tools
+
+priv extern service Usage { fn of(who: i32, @ptr mut into: [i64]) -> i32 = "getrusage"; }
+
+/// Runs one program and says how long it took, in ns, how much memory it took at most, in KB, and how it ended.
+/// A child starts out with the peak memory of the process that made it, so a small one has to do that: this one, which has loaded no pictures.
+fn measure(words: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, Usage } {
+    let cmd: std.sys.Command = std.sys.command(words[0].clone())
+    for k in 1..words.len() { std.sys.arg(mut cmd, words[k].clone()) }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Inherit
+    let began: u64 = std.perf.now_ns()
+    let got: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    let took: u64 = std.perf.now_ns() - began
+    match move got {
+        .Ok(o) => {
+            // `struct rusage`: two times of two numbers each, then the peak. -1 asks for the children.
+            let use: [i64; 18] = [0i64; 18]
+            let _ = Usage.of(0 - 1, mut use)
+            emit("$took ${use[4]} ${code_of(o.status)}\n")
+            0
+        },
+        .Err(e) => { complain("${words[0]}: $e"); 1 },
+    }
+}
+
+priv struct Timed { ms: f64 = 0.0, mb: f64 = 0.0, code: i64 = 0, err: str = "" }
+
+priv fn timed(me: str, words: Vec<str>) -> Timed needs { std.sys.Process } {
+    let all: Vec<str> = [me.clone(), "peak"]
+    for w in words { all.push(w.clone()) }
+    let ran: Ran = run_program(all)
+    if ran.code != 0 { return Timed { code: ran.code, err: ran.err.clone() } }
+    let out: str = ran.out.trim().clone()
+    let parts: Vec<str> = out.split(" ")
+    if parts.len() != 3 { return Timed { code: 1, err: ran.err.clone() } }
+    Timed { ms: number_of(parts[0]) / 1000000.0, mb: number_of(parts[1]) / 1024.0, code: number_of(parts[2]).to_i64(), err: ran.err.clone() }
+}
+
+priv fn picture(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let .Some(data) = bytes_of(path) else { return .None }
+    let made: Option<image.Image> = try image.decode(data, image.Caps.default())
+    made
+}
+
+/// The last `n` letters of a text.
+priv fn tail_of(s: str, n: u64) -> str {
+    let b: [u8] = s
+    let at: u64 = b.len
+    let seen: u64 = 0
+    while at > 0 && seen < n {
+        at -= 1
+        if (b[at] & 192) != 128 { seen += 1 }
+    }
+    text_of(b[at..b.len])
+}
+
+priv fn filled(word: str, html: str, png: str, w: str, h: str) -> str {
+    word.replace("{html}", html).replace("{png}", png).replace("{w}", w).replace("{h}", h)
+}
+
+fn compare_tool(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let cut: u64 = args.len()
+    for k in 0..args.len() { if args[k] == "--" { cut = k; break } }
+    if cut + 1 >= args.len() { complain(USAGE); return 1 }
+    let opts: Vec<str> = [args[k].clone() for k in 0..cut]
+    let only: str = after_word(opts, "--only")
+    let bench: str = bench_dir()
+    let me: str = "$bench/out/tools"
+    for page in pages_of(bench) {
+        let name: str = page.0.clone()
+        let w: str = page.1.clone()
+        let h: str = page.2.clone()
+        if !name.starts_with(only) { continue }
+        let png: str = "$bench/out/$name.png"
+        try { std.sys.Fs.remove(png)? } catch { std.sys.IoError { .. } => {} }
+        let fill: Vec<str> = [filled(args[k], "$bench/pages/$name.html", png, w, h) for k in cut + 1..args.len()]
+        let first: Timed = timed(me, fill.clone())
+        let there: Option<bool> = try std.sys.Fs.exists(png)
+        if !(there ?? false) { emit("${at_left(name, 14)} FAILED (exit ${first.code}) ${tail_of(first.err.trim().clone(), 200)}\n"); continue }
+        let .Some(a) = picture("$bench/chromium/$name.png") else { complain("$bench/chromium/$name.png: cannot be read"); return 1 }
+        let .Some(b) = picture(png) else { complain("$png: cannot be read"); return 1 }
+        if a.w != b.w || a.h != b.h { emit("${at_left(name, 14)} WRONG SIZE ${b.w}x${b.h}, wanted ${w}x$h\n"); continue }
+        let count: u64 = a.w.to_u64() * a.h.to_u64()
+        let far: u64 = 0
+        let sum: u64 = 0
+        let ours: [u8] = b.pixels
+        let theirs: [u8] = a.pixels
+        for i in 0..count {
+            let most: u8 = 0
+            for c in 0..3u64 {
+                let x: u8 = theirs[i * 4 + c]
+                let y: u8 = ours[i * 4 + c]
+                let d: u8 = if x > y { x - y } else { y - x }
+                sum += d.to_u64()
+                if d > most { most = d }
+            }
+            if most > 25 { far += 1 }
+        }
+        let off: f64 = far.to_f64() / count.to_f64() * 100.0
+        let mean: f64 = sum.to_f64() / (count * 3).to_f64() / 2.55
+        let row: str = "${at_left(name, 14)}${at_right(fixed(off, 2), 7)}% off${at_right(fixed(mean, 2), 7)}% mean"
+        if has_word(opts, "--time") {
+            let times: Vec<f64> = []
+            for _ in 0..7 { times.push(timed(me, fill.clone()).ms) }
+            times.sort_by { (x: f64, y: f64) -> std.Ordering => if x < y { std.Ordering.Less } else if x > y { std.Ordering.Greater } else { std.Ordering.Equal } }
+            row.push("${at_right(fixed(times[3], 1), 8)} ms${at_right(fixed(first.mb, 1), 7)} MB")
+        }
+        emit("$row\n")
+    }
+    0
+}

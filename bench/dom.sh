@@ -7,14 +7,15 @@ out=bench/out
 put() { cmp -s "$out/$1.new" "$1.blood" || { [ "$how" != check ] || { echo "$1.blood is not up to date: run sh bench/dom.sh"; exit 1; }; cp "$out/$1.new" "$1.blood"; }; }
 how=${1:-write}
 mkdir -p $out
+sh bench/tool.sh build
 [ -f dom_code.blood ] || printf 'namespace fleam\nconst DOM_CODE: str = ""\nconst DOM_WORDS: str = ""\n' > dom_code.blood
 [ -f dom_late.blood ] || printf 'namespace fleam\nconst DOM_LATE: [u8; 1] = b"x"\nconst LATE_ENDS: [u32; 1] = [1]\n' > dom_late.blood
-perl bench/dom.pl > $out/dom_natives.new
+$out/tools-dev dom > $out/dom_natives.new
 put dom_natives
 blood build js/run -o $out/fleam-js > $out/fleam-js.txt 2>&1 || { cat $out/fleam-js.txt; exit 1; }
-perl bench/dom.pl late > $out/dom_late.txt
+$out/tools-dev dom late > $out/dom_late.txt
 ./$out/fleam-js late $out/dom_late.txt > $out/dom_late.new || { cat $out/dom_late.new; exit 1; }
 put dom_late
-perl bench/dom.pl script > $out/dom.js
+$out/tools-dev dom script > $out/dom.js
 ./$out/fleam-js pack $out/dom_natives.new $out/dom.js > $out/dom_code.new || { cat $out/dom_code.new; exit 1; }
 put dom_code

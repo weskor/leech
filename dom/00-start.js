@@ -1,5 +1,5 @@
 // What a browser gives a script, as far as it can be written in JavaScript itself. All files in here are one function, in the
-// order of their names; `n` has what is written in Blood (`live_tree.blood`, `live_page.blood`). `bench/dom.pl` packs them.
+// order of their names; `n` has what is written in Blood (`live_tree.blood`, `live_page.blood`). `bench/dom.sh` packs them.
 (function (n) {
 'use strict';
 const G = globalThis;
