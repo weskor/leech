@@ -1,0 +1,1043 @@
+/// Brings the picture that a host keeps of a page up to date by drawing only where something changed: after scrolling the rows there
+/// are move and a strip is drawn, and a frame that only paints draws the ink of what changed.
+namespace fleam
+
+/// Where the last picture of a layout is no longer right, in the places of the page. A new layout has all of it to draw.
+/// `lit`, `glows` and `clock` are what that picture was drawn with.
+struct Stale {
+    all: bool = true,
+    /// Why all of it: see `why_whole`.
+    why: u8 = 0,
+    list: Vec<Rect> = [],
+    /// While boxes are moved and put back.
+    hold: bool = false,
+    /// The moving pictures that are in the picture, and which frame of each.
+    reels: Vec<(u32, u64)> = [],
+    /// How many boxes changed since `reach` was worked out.
+    grown: u32 = 0,
+    /// What the styles hold that reaches past its own ink: 0 as long as nobody asked, else 1, with 2 for a background that stays with the window
+    /// and 4 for a `backdrop-filter`.
+    odd: u8 = 0,
+    lit: Vec<Lit> = [],
+    glows: Vec<Style> = [],
+    clock: f64 = AT_REST,
+    /// `Flow.reach` for these places, until something moves.
+    reach: Vec<Extent> = [],
+    /// The layout before this one, none or one, until this one is held against it (`settle_stale`): until then the picture is that of the old one, and `list` has
+    /// what was no longer right in it. `woke` are the frames that were taken over and laid out again all the same, and `lost` that there were too many.
+    was: Vec<Wake> = [],
+    woke: Vec<Woken> = [],
+    lost: bool = false,
+    /// From which row down the picture is, how many rows, and how wide.
+    view: [f64; 3] = [0.0, 0.0, 0.0],
+    /// The names of the pictures in `reels`, while a layout is let go.
+    names: Vec<str> = [],
+    /// The styles that were changed where they lie since the picture was made, as several boxes can have one: `note_slid`.
+    slid: Vec<u32> = [],
+}
+
+/// What a layout left behind for the next one to be held against: its frames, in which those that were taken over have left a stub with the place they had and
+/// their number in the new list (`STUB`, in `shows`); which element of then is which now; which are as they were with all that is in them; those that are not
+/// so by themselves; and whether the styles went on from one to the other at all.
+struct Wake { frames: Vec<Frame> = [], to: Vec<u32> = [], same: Vec<bool> = [], turned: Vec<u32> = [], plain: bool = false }
+
+/// A frame that was taken over and was laid out from the inside after all: what it drew on before that, from its own corner, and a mark of what was in it.
+@derive(Copy)
+struct Woken { id: u32, ink: Rect, mark: u64 }
+
+/// `Frame.aged` of what a frame leaves in the old list when it is moved over.
+const STUB: u8 = 64
+/// So many frames may wake up in a layout; with more the picture is drawn as a whole.
+priv const MOST_WOKEN: u64 = 3000
+
+/// An area of a picture, in its pixels.
+@derive(Copy, Eq)
+pub struct Patch { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+/// What `App.redraw` answers: the picture, none when there is no page or it is too large; the number to hand back with it the next time; how many rows what was
+/// there went up, or down when that is below 0; and the areas that were drawn after that, the whole picture when it is a new one.
+pub struct Redrawn { pub canvas: Option<svg.Canvas>, pub number: u64, pub moved: i64, pub areas: Vec<Patch>,
+    /// Why all of it was drawn, for who measures; empty when not.
+    pub why: str = "" }
+
+/// What the picture shows that a host got last: from where down, of which window, and whether it was the page alone.
+@derive(Copy)
+struct Pic { number: u64 = 0, count: u64 = 0, top: u64 = 0, front: u16 = 0, bare: bool = false, sketched: u64 = 0 }
+
+/// Why a whole picture was drawn, for who measures.
+priv fn why_whole(code: u8) -> str {
+    if code > 20 { return "a layout with frames that are not found again" }
+    match code { 0 => "a new layout", 1 => "scrolled sideways", 2 => "a box whose ink is not simple to say", 3 => "a picture that moves in a background", 4 => "much is picked", 5 => "a backdrop-filter", 6 => "a background that stays with the window",
+        7 => "scrolled far", 8 => "most of the window", 9 => "no picture to go on from", 10 => "something over the page or in it", 11 => "a part of a drawing nowhere",
+        12 => "a layout with frames that are not found again", 13 => "a layout that changed a box whose ink is not simple to say", 14 => "a layout that changed the page itself", 15 => "a layout that changed much",
+        16 => "a layout that changed what drawings share", 17 => "a layout with all styles made anew", _ => "a picture that moves and is another one" }
+}
+
+fn Flow.blot_all(mut f: Flow, why: u8) {
+    if f.stale.all { return }
+    f.stale.all = true
+    f.stale.why = why
+    f.stale.list = []
+    if f.stale.was.len() > 0 { let had: Vec<Wake> = std.mem.take(mut f.stale.was); f.stale.woke = []; spare_back(mut f, move had) }
+}
+
+/// The list of frames of the layout before serves the next one.
+priv fn spare_back(mut f: Flow, move had: Vec<Wake>) {
+    if had.len() == 0 || f.spare.cap() > 0 { return }
+    f.spare = std.mem.take(mut had[0].frames)
+    f.spare.clear()
+}
+
+/// More areas than this become one.
+priv const MOST_STALE: u64 = 12
+/// With more of the window than this to draw, in hundredths, all of it is drawn.
+priv const MOST_PATCHED: u64 = 60
+
+/// Says that the picture is no longer right at `r`, in the places of the page.
+fn Flow.blot(mut f: Flow, r: Rect) {
+    if f.stale.all || f.stale.hold { return }
+    f.stale.odd = 0
+    if !(r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite()) { f.blot_all(2); return }
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    // Most of what is in a box that changed draws inside what the box said already.
+    for a in f.stale.list { if a.x <= r.x && a.y <= r.y && a.x + a.w >= r.x + r.w && a.y + a.h >= r.y + r.h { return } }
+    f.stale.list.push(r)
+    if f.stale.list.len() > 4 * MOST_STALE { tidy_areas(mut f.stale.list) }
+}
+
+/// Makes a long list of areas shorter: those that lie over each other become one, and then those that are nearest below each other.
+@inline(never)
+priv fn tidy_areas(mut list: Vec<Rect>) {
+    loop {
+        let joined: bool = false
+        let i: u64 = 0
+        while i < list.len() {
+            let j: u64 = i + 1
+            while j < list.len() {
+                let (a, b): (Rect, Rect) = (list[i], list[j])
+                if a.x > b.x + b.w + 2.0 || b.x > a.x + a.w + 2.0 || a.y > b.y + b.h + 2.0 || b.y > a.y + a.h + 2.0 { j += 1; continue }
+                list[i] = around_both(a, b)
+                list[j] = list[list.len() - 1]
+                list.truncate(list.len() - 1)
+                joined = true
+                // It grew, so those that were passed may lie over it now.
+                j = i + 1
+            }
+            i += 1
+        }
+        if !joined { break }
+    }
+    if list.len() <= 2 * MOST_STALE { return }
+    fleam.js.arrange(mut list) { (a: Rect, b: Rect) -> Ordering => if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal } }
+    while list.len() > 2 * MOST_STALE {
+        let (best, least): (u64, f64) = (0, 1e300)
+        for i in 0..list.len() - 1 { let both: Rect = around_both(list[i], list[i + 1]); let more: f64 = both.w * both.h - list[i].w * list[i].h - list[i + 1].w * list[i + 1].h; if more < least { least = more; best = i } }
+        list[best] = around_both(list[best], list[best + 1])
+        let _ = try list.remove(best + 1)
+    }
+}
+
+/// A style was changed where it lies, for one of the boxes that have it; the others say where they stand when their turn comes (`slid_lately`).
+fn note_slid(mut f: Flow, slot: u32) { if !f.stale.all && f.stale.slid.len() < 64 && !f.stale.slid.contains(slot) { f.stale.slid.push(slot) } }
+fn slid_lately(f: Flow, slot: u32) -> bool { !f.stale.all && (f.stale.slid.len() >= 64 || f.stale.slid.contains(slot)) }
+
+/// The same for a box that only stands elsewhere: a layout that is still to be held against the one before sees that by itself.
+fn blot_moved(mut f: Flow, id: u32) { if f.stale.was.len() == 0 { blot_box(mut f, id) } }
+
+/// The same for all that a box and what is in it draw on. Call it before and after the box changes.
+fn blot_box(mut f: Flow, id: u32) {
+    if f.stale.all || f.stale.hold { return }
+    match ink_on_page(f, id) { .Some(r) => f.blot(r), .None => f.blot_all(2) }
+    if f.stale.all || f.stale.reach.len() != f.frames.len() || id.to_u64() >= f.frames.len() { f.stale.reach = []; return }
+    // How far its frames reach is kept, and can only grow: after many changes it is worked out afresh.
+    f.stale.grown += 1
+    if f.stale.grown > MOST_GROWN { f.stale.reach = []; f.stale.grown = 0; return }
+    let reach: Vec<Extent> = std.mem.take(mut f.stale.reach)
+    let next: Vec<u32> = [id]
+    while next.len() > 0 {
+        let k: u32 = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        reach_up(f, k, mut reach)
+        for x in f.frames[k.to_u64()].kids { next.push(x) }
+        if next.len() > 100_000 { reach = []; break }
+    }
+    f.stale.reach = move reach
+}
+
+/// So many boxes may change before the reach of all frames is worked out again.
+priv const MOST_GROWN: u32 = 200
+
+/// Where a box draws on the page with all around it that moves it. None when that is not simple to say.
+@inline(never)
+priv fn ink_on_page(f: Flow, id: u32) -> Option<Rect> {
+    if id == NO_NODE || id.to_u64() >= f.frames.len() { return .None }
+    // The background of the root and of the body is that of the whole page.
+    let up: u32 = f.frames[id.to_u64()].up
+    if up == NO_NODE || up == 0 || f.frames[up.to_u64()].up == 0 || f.frames[up.to_u64()].up == NO_NODE { return .None }
+    let chain: Vec<u32> = []
+    let k: u32 = above(f, id)
+    while k != NO_NODE { chain.push(k); if chain.len() > 600 { return .None }; k = above(f, k) }
+    let t: svg.Transform = svg.tf_identity()
+    let more: f64 = 2.0
+    let n: u64 = chain.len()
+    while n > 0 {
+        n -= 1
+        let k: u32 = chain[n]
+        let one: view Frame = f.frames[k.to_u64()]
+        let s: view Style = f.look(k)
+        // Drawn in space, more than once, on its side or by a drawing: its places are not those of the page.
+        if stands_deep(f, k) || s.afar() >= 0.0 || one.pieces() > 0 || one.count_again() > 0 || one.count_guests() > 0 || one.quarter() != 0.0 { return .None }
+        if one.what is .Block | .Atom && moved(s) { t = svg.tf_mul(t, turn_of(f, k)) }
+        if s.count_filters() > 0 { if !spreads_evenly(s.filters()) { return .None }; more += spread_of(s.filters()) * t.max_scale() }
+    }
+    if !t.is_finite() { return .None }
+    let own: view Frame = f.frames[id.to_u64()]
+    if own.pieces() > 0 || own.count_again() > 0 || own.quarter() != 0.0 || !spreads_evenly(f.look(id).filters()) { return .None }
+    let r: Rect = ink_whole(f, id, t, NO_NODE)
+    // Nothing is drawn of it, as of a box with `scale(0)`: then nothing changes in the picture when it does.
+    if r.w <= 0.0 || r.h <= 0.0 || f.look(id).opacity <= 0.0 { return .Some(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) }
+    .Some(grown(r, more + spread_of(f.look(id).filters()) * t.max_scale()))
+}
+
+/// Whether filters reach no further than `spread_of` says.
+priv fn spreads_evenly(list: Vec<Filter>) -> bool {
+    for x in list { if !(x.name is "blur" | "drop-shadow" | "brightness" | "contrast" | "grayscale" | "hue-rotate" | "invert" | "opacity" | "saturate" | "sepia") { return false } }
+    true
+}
+
+/// What the styles of a layout hold that a change beside it shows in: see `Stale.odd`.
+@inline(never)
+priv fn odd_looks(f: Flow) -> u8 {
+    let out: u8 = 1
+    for s in f.styles {
+        if s.count_backdrop() > 0 { out = out | 4 }
+        if s.ground.len() > 0 { for h in s.ground[0].back.holds { if h == "fixed" { out = out | 2 }; if h == "local" { out = out | 8 } } }
+    }
+    out
+}
+
+priv fn same_lit(a: Vec<Lit>, b: Vec<Lit>) -> bool {
+    if a.len() != b.len() { return false }
+    for k in 0..a.len() {
+        let (x, y): (view Lit, view Lit) = (a[k], b[k])
+        if x.home != y.home || x.line != y.line || x.lo != y.lo || x.hi != y.hi || x.y != y.y || x.h != y.h || x.back != y.back || x.ink != y.ink || x.mark != y.mark || x.ends != y.ends || x.text != y.text || x.glow != y.glow || x.bare != y.bare { return false }
+    }
+    true
+}
+
+/// Notes what is drawn otherwise than the last time without the layout knowing: what is picked or lit up, and pictures that move.
+@inline(never)
+priv fn blot_others(mut f: Flow) {
+    if f.stale.all { return }
+    if !same_lit(f.stale.lit, f.lit) || f.stale.glows != f.glows {
+        let homes: Vec<u32> = []
+        for x in f.stale.lit { if !homes.contains(x.home) { homes.push(x.home) } }
+        for x in f.lit { if !homes.contains(x.home) { homes.push(x.home) } }
+        if homes.len() > 200 { f.blot_all(4); return }
+        for id in homes { blot_box(mut f, id) }
+    }
+    if f.stale.reels.len() == 0 { return }
+    let turned: Vec<u32> = []
+    let stay: Vec<(u32, u64)> = []
+    for (k, was) in f.stale.reels {
+        let i: u64 = k.to_u64()
+        if i >= f.pictures.len() || f.pictures[i].reel.len() == 0 { continue }
+        // It is still there, though nobody may draw it this time: the host is to hear of its next frame.
+        if reel_frame(f.pictures[i].reel[0], f.clock) == was && f.clock >= 0.0 { f.pictures[i].reel[0].drawn = f.clock; stay.push((k, was)) } else { turned.push(k) }
+    }
+    f.stale.reels = move stay
+    if turned.len() == 0 { return }
+    let ids: Vec<u32> = []
+    let found: Vec<u32> = []
+    for i in 0..f.frames.len() { let k: u32 = f.frames[i].shows; if k != NO_NODE && turned.contains(k) { ids.push(i.to_u32()); if !found.contains(k) { found.push(k) } } }
+    // One in a background or a drawing can be anywhere.
+    if found.len() < turned.len() { f.blot_all(3); return }
+    for id in ids { blot_box(mut f, id) }
+}
+
+/// The areas of a picture of `w` by `rows` from `top` down that have to be drawn again, when the last one started at `was`. None for all of it.
+@inline(never)
+priv fn stale_areas(mut f: Flow, was: u64, top: u64, w: u64, rows: u64, mut why: u8) -> Option<Vec<Patch>> {
+    if f.stale.all { why = f.stale.why; return .None }
+    if f.over || f.away.len() > 0 { why = 10; return .None }
+    if f.stale.odd == 0 { f.stale.odd = odd_looks(f) }
+    // A background that goes along with what is scrolled in its box is drawn by how far that is.
+    if f.stale.odd & 8 != 0 && f.stale.list.len() > 0 && f.moved_in.len() > 0 { why = 2; return .None }
+    let out: Vec<Patch> = []
+    if was != top {
+        if f.stale.odd & 2 != 0 { why = 6; return .None }
+        let by: u64 = if top > was { top - was } else { was - top }
+        if by >= rows { why = 7; return .None }
+        out.push(Patch { x: 0, y: if top > was { rows - by } else { 0 }, w, h: by })
+    }
+    for r in f.stale.list {
+        let a: Area = area_of(r.x - 1.0, r.y - top.to_f64() - 1.0, r.x + r.w + 1.0, r.y + r.h - top.to_f64() + 1.0, w, rows)
+        if no_area(a) { continue }
+        out.push(Patch { x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 })
+    }
+    // Two become one when that is hardly more to draw.
+    loop {
+        let joined: bool = false
+        for i in 0..out.len() { for j in i + 1..out.len() {
+            if joined { continue }
+            let (x, y): (u64, u64) = (std.num.min(out[i].x, out[j].x), std.num.min(out[i].y, out[j].y))
+            let both: Patch = Patch { x, y, w: std.num.max(out[i].x + out[i].w, out[j].x + out[j].w) - x, h: std.num.max(out[i].y + out[i].h, out[j].y + out[j].h) - y }
+            if both.w * both.h > out[i].w * out[i].h + out[j].w * out[j].h + 4000 && out.len() <= MOST_STALE { continue }
+            out[i] = both
+            let _ = try out.remove(j)
+            joined = true
+        } }
+        if !joined { break }
+    }
+    if f.stale.odd & 4 != 0 && out.len() > 0 && !hold_backdrops(f, was, top, w, rows, mut out) { why = 5; return .None }
+    let all: u64 = 0
+    for a in out { all += a.w * a.h }
+    if all * 100 > w * rows * MOST_PATCHED { why = 8; return .None }
+    .Some(move out)
+}
+
+/// A box with a `backdrop-filter` shows what is under it and around it, as far as its blur reaches, and an area is drawn on a canvas of its own. So an
+/// area that comes by such a box is made to hold all of it with what it reaches. False when that cannot be said of one.
+@inline(never)
+priv fn hold_backdrops(f: Flow, was: u64, top: u64, w: u64, rows: u64, mut out: Vec<Patch>) -> bool {
+    let zones: Vec<Patch> = []
+    for i in 0..f.frames.len() {
+        let id: u32 = i.to_u32()
+        if f.frames[i].up == NO_NODE && i != 0 { continue }
+        let s: view Style = f.look(id)
+        if s.count_backdrop() == 0 { continue }
+        if !spreads_evenly(s.effect[0].backdrop) || stands_deep(f, id) { return false }
+        let .Some((t, more)) = page_way(f, id) else { return false }
+        let far: f64 = more + 2.0
+        for x in s.effect[0].backdrop { if x.name == "blur" { far += x.amount * 4.0 * t.max_scale() } else if x.name == "drop-shadow" { far += (x.shadow.blur * 4.0 + std.f64.max(x.shadow.x.abs(), x.shadow.y.abs())) * t.max_scale() } }
+        let r: Rect = grown(bounds(t, frame_rect(f, id)), far)
+        if !(r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite()) { return false }
+        let a: Area = area_of(r.x, r.y - top.to_f64(), r.x + r.w, r.y + r.h - top.to_f64(), w, rows)
+        if no_area(a) { continue }
+        let z: Patch = Patch { x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 }
+        // At the edge of the window a blur has less to go by, so rows that were there or come there are not those of a whole drawing.
+        if was != top {
+            let (lo, hi): (f64, f64) = (std.f64.min(was.to_f64(), top.to_f64()), std.f64.max(was.to_f64(), top.to_f64()) + rows.to_f64())
+            if r.y < hi - rows.to_f64() + 1.0 || r.y + r.h > lo + rows.to_f64() - 1.0 { out.push(z) }
+        }
+        zones.push(z)
+        if zones.len() > 40 { return false }
+    }
+    // One that grew may come by the next.
+    loop {
+        let grew: bool = false
+        for i in 0..out.len() { for z in zones {
+            let a: Patch = out[i]
+            if a.x >= z.x + z.w || z.x >= a.x + a.w || a.y >= z.y + z.h || z.y >= a.y + a.h { continue }
+            if a.x <= z.x && a.y <= z.y && a.x + a.w >= z.x + z.w && a.y + a.h >= z.y + z.h { continue }
+            let (x, y): (u64, u64) = (std.num.min(a.x, z.x), std.num.min(a.y, z.y))
+            out[i] = Patch { x, y, w: std.num.max(a.x + a.w, z.x + z.w) - x, h: std.num.max(a.y + a.h, z.y + z.h) - y }
+            grew = true
+        } }
+        if !grew { break }
+    }
+    true
+}
+
+/// Moves the rows of a picture `by` up, or down when that is below 0. What comes into it is not drawn here.
+priv fn move_rows(mut cv: svg.Canvas, by: i64) {
+    let row: u64 = cv.width * 4
+    if by > 0 { let n: u64 = by.to_u64(); if n < cv.height { cv.pixels.copy_within(0, n * row, (cv.height - n) * row) } }
+    if by < 0 { let n: u64 = (0 - by).to_u64(); if n < cv.height { cv.pixels.copy_within(n * row, 0, (cv.height - n) * row) } }
+}
+
+/// As `draw`, on the picture that `draw` or this gave the last time, which started at `was`: only what is no longer right is drawn, and `areas` says where
+/// that was, after the rows that are still there moved to where they are now. None for `had`, or one that no longer fits, makes a new picture.
+fn Page.redraw(mut me: Page, move had: Option<svg.Canvas>, was: u64, top: u64, rows: u64, mut areas: Vec<Patch>, mut moved: i64, mut why: str) -> Option<svg.Canvas> {
+    areas = []
+    moved = 0
+    let code: u8 = 9
+    let w: u64 = me.w.to_u64()
+    let fits: bool = match had { .Some(cv) => cv.width == w && cv.height == rows && me.seats.len() == 0, .None => false }
+    let plan: Option<Vec<Patch>> = .None
+    if fits {
+        let .Some(f) = move me.take_flow() else { return .None }
+        f.clock = me.clock
+        settle_stale(me.dom, mut f)
+        blot_others(mut f)
+        plan = stale_areas(mut f, was, top, w, rows, mut code)
+        me.flow = .Some(move f)
+    }
+    let out: Option<svg.Canvas> = .None
+    if move plan is .Some(list) {
+        let .Some(cv) = move had else { return .None }
+        let .Some(f) = move me.take_flow() else { return .None }
+        if top != was { move_rows(mut cv, top.to_i64() - was.to_i64()) }
+        let fine: bool = true
+        if list.len() > 0 {
+            f.stamps = std.mem.take(mut me.stamps)
+            f.reach = std.mem.take(mut f.stale.reach)
+            if f.reach.len() != f.frames.len() { f.reach = reach_of_all(f) }
+            for a in list {
+                let marks: Vec<Mark> = []
+                let part: Option<svg.Canvas> = paint_from(me.dom, mut f, a.x.to_f64(), (top + a.y).to_f64(), a.w, a.h, .Drawn, mut marks)
+                let .Some(piece) = move part else { fine = false; break }
+                for y in 0..a.h { cv.pixels.copy_from_slice(((a.y + y) * w + a.x) * 4, piece.pixels, y * a.w * 4, a.w * 4) }
+            }
+            f.stale.reach = std.mem.take(mut f.reach)
+            me.stamps = std.mem.take(mut f.stamps)
+        }
+        me.flow = .Some(move f)
+        if fine { areas = move list; moved = top.to_i64() - was.to_i64(); out = .Some(move cv) }
+    }
+    let whole: bool = out is .None
+    if whole {
+        why = why_whole(code)
+        // Which boxes that was, for who wants to know why a page is slow.
+        if code == 8 { if me.flow is .Some(f) { for r in f.stale.list { why.push(" ${r.x.round()},${(r.y - top.to_f64()).round()},${r.w.round()},${r.h.round()}") } } }
+        out = me.draw(top, rows)
+        areas = [Patch { x: 0, y: 0, w, h: rows }]
+    }
+    if move std.mem.replace(mut me.flow, .None) is .Some(f) {
+        let reach: Vec<Extent> = if whole { [] } else { std.mem.take(mut f.stale.reach) }
+        // What was drawn at this moment, by this or by a whole drawing before it, shows the frame of this moment.
+        let reels: Vec<(u32, u64)> = if whole { [] } else { std.mem.take(mut f.stale.reels) }
+        for k in 0..f.pictures.len() {
+            if f.pictures[k].reel.len() == 0 || f.pictures[k].reel[0].drawn != me.clock || me.clock < 0.0 { continue }
+            let known: bool = false
+            for (x, _) in reels { if x.to_u64() == k { known = true } }
+            if !known { reels.push((k.to_u32(), reel_frame(f.pictures[k].reel[0], me.clock))) }
+        }
+        let had: Vec<Wake> = std.mem.take(mut f.stale.was)
+        spare_back(mut f, move had)
+        f.stale = Stale { all: out is .None, odd: f.stale.odd, lit: f.lit.clone(), glows: f.glows.clone(), clock: me.clock, reach: move reach, grown: f.stale.grown, reels: move reels, view: [top.to_f64(), rows.to_f64(), w.to_f64()] }
+        me.flow = .Some(move f)
+    }
+    out
+}
+
+/// The picture is no longer right where these boxes are.
+fn Page.blot_frames(mut me: Page, ids: Vec<u32>) {
+    if move std.mem.replace(mut me.flow, .None) is .Some(f) { for id in ids { blot_box(mut f, id) }; me.flow = .Some(move f) }
+}
+
+// ── after a new layout ──────────────────────────────────────────────────────────────────────────
+
+/// A layout is let go, and the next one is to say what it draws otherwise: what was not right in the picture stays so, and what the next one
+/// cannot know by itself is said here. None when all is to be drawn.
+fn stale_left(d: Dom, mut f: Flow) -> Vec<Stale> {
+    if f.stale.all { return if f.stale.why == 0 { [] } else { [Stale { why: f.stale.why }] } }
+    settle_stale(d, mut f)
+    // Why all is drawn is still to be told.
+    if f.stale.all { return [Stale { why: f.stale.why }] }
+    // What is picked stands in frames that are gone after this.
+    if f.stale.lit.len() > 0 {
+        let homes: Vec<u32> = []
+        for x in f.stale.lit { if !homes.contains(x.home) { homes.push(x.home) } }
+        if homes.len() > 200 { return [Stale { why: 4 }] }
+        for id in homes { blot_box(mut f, id) }
+        if f.stale.all { return [Stale { why: f.stale.why }] }
+    }
+    let had: Stale = std.mem.replace(mut f.stale, Stale {})
+    let names: Vec<str> = []
+    for (k, _) in had.reels { if k.to_u64() >= f.pictures.len() { return [Stale { why: 18 }] }; names.push(f.pictures[k.to_u64()].name.clone()) }
+    let Stale { list, reels, clock, view, .. } = move had
+    [Stale { all: false, list: move list, reels: move reels, clock, view, names: move names }]
+}
+
+/// The layout that follows goes on with what `stale_left` gave, and keeps the frames of the one before until it is asked what differs.
+fn go_on_stale(mut f: Flow, move had: Vec<Stale>, move wake: Wake) {
+    let (woke, lost): (Vec<Woken>, bool) = (std.mem.take(mut f.stale.woke), f.stale.lost)
+    let fine: bool = had.len() == 1
+    if fine { for k in 0..had[0].reels.len() { let i: u64 = had[0].reels[k].0.to_u64(); if i >= f.pictures.len() || k >= had[0].names.len() || f.pictures[i].name != had[0].names[k] { fine = false } } }
+    if !fine { spare_back(mut f, [move wake]); f.stale = Stale { why: 18 }; return }
+    let Stale { list, reels, clock, view, .. } = move std.mem.replace(mut had[0], Stale {})
+    f.stale = Stale { all: false, list: move list, reels: move reels, clock, view, was: [move wake], woke: move woke, lost }
+}
+
+/// A frame that was taken over is about to be laid out again: what it drew on is kept, as nothing else knows that afterwards.
+fn note_woken(mut f: Flow, id: u32) {
+    if f.stale.lost { return }
+    if f.stale.woke.len() >= MOST_WOKEN { f.stale.lost = true; f.stale.woke = []; return }
+    let out: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let _ = ink_own(f, id, svg.tf_identity(), false, true, mut out)
+    let one: view Frame = f.frames[id.to_u64()]
+    f.stale.woke.push(Woken { id, ink: Rect { x: out.x - one.x, y: out.y - one.y, w: out.w, h: out.h }, mark: content_mark(f.frames, id.to_u64()) })
+}
+
+/// Holds a layout against the one before it, of which the host has a picture, and notes where the two draw something else. After this `Flow.stale` is
+/// as after a frame that only painted.
+fn settle_stale(d: Dom, mut f: Flow) {
+    if f.stale.was.len() == 0 { return }
+    let had: Vec<Wake> = std.mem.take(mut f.stale.was)
+    let woke: Vec<Woken> = std.mem.take(mut f.stale.woke)
+    let code: u8 = if f.stale.all { 0 } else if f.stale.lost { 15 } else { differs(d, mut f, mut had[0], woke) }
+    if code != 0 { f.blot_all(code) }
+    spare_back(mut f, move had)
+}
+
+priv fn stir(k: u64, v: u64) -> u64 { let x: u64 = (k ^ v).wrapping_mul(1_099_511_628_211); x ^ (x >> 31) }
+priv fn stir_in(k: u64, v: f64) -> u64 { stir(k, v.to_bits()) }
+
+priv fn cell_mark(seed: u64, c: Cell, i: u64) -> u64 {
+    let kind: u64 = match c.kind { .Glyph => 0, .Space => 1, .Tab => 2, .Newline => 3, .Open => 4, .Close => 5, .Atom => 6, .Wall => 7, .Hidden => 8 }
+    let k: u64 = stir(stir(seed, c.glyph), (c.frame.to_u64() + 1_099_511_627_776 - i) * 16 + kind)
+    k = stir(k, c.font.to_u64() * 8 + (if c.gone { 1 } else { 0 }) + (if c.small { 2 } else { 0 }) + (if c.split { 4 } else { 0 }))
+    stir_in(stir_in(stir_in(stir_in(stir_in(stir_in(k, c.x), c.w), c.y), c.dx), c.dy), c.shy)
+}
+
+/// A number for all that frame `i` of a list shows of its own beside its box and its style: lines, letters, the pieces of inline boxes, its marker and the
+/// borders of a table. Places count from its own corner, and frames from itself, so that it says the same for the same thing in another list.
+@inline(never)
+priv fn content_mark(all: Vec<Frame>, i: u64) -> u64 {
+    let one: view Frame = all[i]
+    let k: u64 = stir(7, one.lines.len() * 8191 + one.cells.len() * 31 + one.parts.len())
+    for l in one.lines {
+        k = stir(stir_in(stir_in(stir_in(stir_in(stir_in(k, l.x), l.y), l.w), l.h), l.base), l.from * 65_537 + l.to + (if l.both { 1 << 40 } else { 0 }))
+        if l.dots is .Some(c) { k = cell_mark(k, c, i) }
+    }
+    for c in one.cells { k = cell_mark(k, c, i) }
+    for q in one.parts { k = stir(stir_in(stir_in(stir_in(stir_in(k, q.x), q.y), q.w), q.h), (q.frame.to_u64() + 1_099_511_627_776 - i) * 4 + (if q.first { 1 } else { 0 }) + (if q.last { 2 } else { 0 })) }
+    for n in 0..one.text.len() { k = stir(k, one.text.byte(n).to_u64()) }
+    k = stir(k, one.shows.to_u64() * 256 + (if one.replaced { 1 } else { 0 }) + (if one.button { 2 } else { 0 }) + (if one.fieldset { 4 } else { 0 }) + (if one.marker { 8 } else { 0 }) + (if one.marks_itself { 16 } else { 0 }) + (if one.torn { 32 } else { 0 }) + (if one.left_out { 64 } else { 0 }) + (if one.out { 128 } else { 0 }))
+    if one.rare.len() == 0 { return k }
+    let r: view Rare = one.rare[0]
+    for n in 0..r.mark_text.len() { k = stir(k, r.mark_text.byte(n).to_u64()) }
+    for n in 0..r.control.len() { k = stir(k, r.control.byte(n).to_u64()) }
+    for n in 0..r.pseudo.len() { k = stir(k, r.pseudo.byte(n).to_u64()) }
+    k = stir_in(stir_in(stir_in(stir_in(k, r.drop), r.over), r.under), r.push)
+    k = stir(k, r.limit * 8 + (if r.stops { 1 } else { 0 }) + (if r.veiled { 2 } else { 0 }) + (if r.reaches { 4 } else { 0 }))
+    k = stir(k, r.nth.to_u64())
+    for x in r.strokes { k = stir(stir_in(stir_in(stir_in(stir_in(stir_in(stir_in(stir_in(stir_in(k, x.x), x.y), x.w), x.h), x.color.r), x.color.g), x.color.b), x.color.a), x.look.to_u64()) }
+    for c in r.ending { k = cell_mark(k, c, i) }
+    for q in r.past { k = stir_in(stir_in(k, q.x), q.y) }
+    k = stir_in(k, r.below)
+    // The border of a fieldset leaves room for its legend, and an item draws the words of its marker.
+    if r.legend != NO_NODE && r.legend.to_u64() < all.len() { let x: view Frame = all[r.legend.to_u64()]; k = stir_in(stir_in(stir_in(stir_in(k, x.x - one.x), x.y - one.y), x.w), x.h) }
+    if r.mark_box != NO_NODE && r.mark_box.to_u64() < all.len() && r.mark_box.to_u64() != i {
+        let x: view Frame = all[r.mark_box.to_u64()]
+        k = stir(k, x.cells.len())
+        for c in x.cells { k = cell_mark(k, c, r.mark_box.to_u64()) }
+        if x.kids.len() > 0 && x.kids[0].to_u64() < all.len() { k = stir_in(stir_in(k, all[x.kids[0].to_u64()].w), all[x.kids[0].to_u64()].h) }
+    }
+    k
+}
+
+/// Whether a style turns, moves or blurs the box and what is in it.
+priv fn warps(s: Style) -> bool { moved(s) || s.count_filters() > 0 }
+
+/// How a box is brought to the page by what is around it and by itself, and how far filters on the way make its ink reach. None when that is not simple to say.
+@inline(never)
+priv fn page_way(f: Flow, id: u32) -> Option<(svg.Transform, f64)> {
+    let chain: Vec<u32> = [id]
+    let k: u32 = above(f, id)
+    while k != NO_NODE { chain.push(k); if chain.len() > 600 { return .None }; k = above(f, k) }
+    let t: svg.Transform = svg.tf_identity()
+    let more: f64 = 3.0
+    let n: u64 = chain.len()
+    while n > 0 {
+        n -= 1
+        let k: u32 = chain[n]
+        let one: view Frame = f.frames[k.to_u64()]
+        let s: view Style = f.look(k)
+        if one.rare.len() > 0 && (one.pieces() > 0 || one.count_again() > 0 || one.count_guests() > 0 || one.quarter() != 0.0 || one.rules() > 0) { return .None }
+        if s.turn.len() + s.effect.len() > 0 || s.afar() >= 0.0 || s.solid() {
+            if stands_deep(f, k) || s.afar() >= 0.0 || is_led(s) || !spreads_evenly(s.filters()) { return .None }
+            if one.what is .Block | .Atom && moved(s) { t = svg.tf_mul(t, turn_of(f, k)) }
+            if s.count_filters() > 0 { more += spread_of(s.filters()) * t.max_scale() }
+        }
+    }
+    if !t.is_finite() { return .None }
+    .Some((t, more))
+}
+
+/// How far the box of a style draws past itself.
+priv fn box_reach(s: Style) -> f64 {
+    let more: f64 = outline_reach(s)
+    for x in s.shadows { if !x.inset { more = std.f64.max(more, x.blur * 1.5 + std.f64.max(0.0, x.spread) + std.f64.max(x.x.abs(), x.y.abs())) } }
+    more
+}
+
+/// Where the letters of text frame `id` are drawn, which stand in the lines of `home`.
+@inline(never)
+priv fn ink_of_words(f: Flow, home: u32, id: u32, t: svg.Transform) -> Rect {
+    let out: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let block: view Frame = f.frames[home.to_u64()]
+    let far: f64 = std.f64.max(f.look(home).text.size, f.look(id).text.size) + text_reach(f, home) + marks_reach(f, home)
+    let found: bool = false
+    if block.cells.len() <= 4000 { for l in block.lines {
+        let (a, b): (f64, f64) = (1e30, -1e30)
+        for n in l.from..std.num.min(l.to, block.cells.len()) { let c: Cell = block.cells[n]; if c.frame == id { a = std.f64.min(a, c.x); b = std.f64.max(b, c.x + c.w) } }
+        if b >= a { found = true; out = around_both(out, bounds(t, grown(Rect { x: block.x + a, y: block.y + l.y, w: b - a + 0.01, h: l.h + 0.01 }, far))) }
+    } }
+    if !found { let _ = ink_own(f, home, t, true, true, mut out) }
+    // An inline box that is moved takes its letters along.
+    let up: u32 = f.frames[id.to_u64()].up
+    if up != NO_NODE && up != home && f.frames[up.to_u64()].what == .Inline { let more: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; let _ = ink_own(f, up, t, false, true, mut more); out = around_both(out, more) }
+    out
+}
+
+/// What one frame draws on by itself, without what is in it. `bare` leaves out its box, for one that shows nothing of it; `home` is the block whose lines it stands in.
+@inline(never)
+priv fn ink_alone(f: Flow, id: u32, t: svg.Transform, bare: bool, home: u32) -> Rect {
+    let out: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let one: view Frame = f.frames[id.to_u64()]
+    if one.what is .Text | .Break { return if home != NO_NODE && home.to_u64() < f.frames.len() { ink_of_words(f, home, id, t) } else { out } }
+    let _ = ink_own(f, id, t, bare, true, mut out)
+    if one.what == .Inline && home != NO_NODE && home.to_u64() < f.frames.len() {
+        let block: view Frame = f.frames[home.to_u64()]
+        let far: f64 = f.look(id).text.size * 0.5 + text_reach(f, id) + box_reach(f.look(id))
+        for q in block.parts { if q.frame == id { out = around_both(out, bounds(t, grown(Rect { x: block.x + q.x, y: block.y + q.y, w: q.w + 0.01, h: q.h + 0.01 }, far))) } }
+    }
+    out
+}
+
+/// Whether a frame shows something of its box, so that the box at another place or of another size is another picture. `carried` is for the root
+/// and the body, whose background is that of the page.
+@inline(never)
+priv fn draws_box(f: Flow, id: u32, carried: bool) -> bool {
+    let one: view Frame = f.frames[id.to_u64()]
+    if one.what is .Text | .Break { return false }
+    if one.replaced || one.shows != NO_NODE || one.button || one.fieldset || one.marker || one.marks_itself { return true }
+    if one.rare.len() > 0 && (one.control() != "" || one.mark() != NO_NODE || one.count_strokes() > 0 || one.legend() != NO_NODE || one.over() != 0.0 || one.under() != 0.0 || one.limit() > 0 || one.veiled() || one.count_ending() > 0 || one.rules() > 0 || one.pieces() > 0 || one.count_guests() > 0) { return true }
+    let s: view Style = f.look(id)
+    (!carried && has_background(s)) || s.border[0] > 0.0 || s.border[1] > 0.0 || s.border[2] > 0.0 || s.border[3] > 0.0 || s.shadows.len() > 0 || has_outline(s) || s.effect.len() > 0 || s.turn.len() > 0 || clips(s) || clips_beyond(s)
+}
+
+/// Whether two styles differ only in what a box shows of itself where it is: its colour behind, its border, shadows and outline.
+@inline(never)
+priv fn tints_alone(f: Flow, a: u32, b: u32) -> bool {
+    if f.faces[a.to_u64()] != f.faces[b.to_u64()] { return false }
+    let (x, y): (Style, view Style) = (f.styles[a.to_u64()].clone(), f.styles[b.to_u64()])
+    // Pictures behind a box can be cut to its letters.
+    if x.count_back() > 0 || y.count_back() > 0 { return false }
+    x.background = y.background
+    x.ground = y.ground.clone()
+    x.shadows = y.shadows.clone()
+    x.sides = y.sides.clone()
+    x.ring = y.ring.clone()
+    x.border_style = y.border_style.clone()
+    x.outline = y.outline
+    // Only a control goes by whether the page dressed it, and that draws itself.
+    x.dressed = y.dressed
+    // Which rules gave it its custom properties, and in which notation its colours were written, shows in nothing by itself.
+    x.scope = y.scope
+    x.vivid = y.vivid
+    x == y
+}
+
+priv fn same_style(f: Flow, a: u32, b: u32) -> bool { a == b || (f.styles[a.to_u64()] == f.styles[b.to_u64()] && f.faces[a.to_u64()] == f.faces[b.to_u64()]) }
+
+/// One step of holding two layouts against each other: frame `o` of the old one and `n` of the new one, either of which may be missing, the blocks
+/// whose lines they stand in, and what is known from further up.
+@derive(Copy)
+priv struct Pair { o: u32, n: u32, lo: u32, ln: u32, bits: u8, cut: u32 = NO_NODE }
+
+/// The box that the kids of `n` are cut off at as a whole, when one further out is `had`: the outermost one that cuts off and is turned or moved
+/// by a transform. Such a box cuts along edges between pixels, and only where something in it draws, so what its edges look like goes by all in it.
+priv fn cut_for(f: Flow, had: u32, n: u32, bits: u8) -> u32 { if had == NO_NODE && (bits & WARPED) != 0 && cuts(f, n) { n } else { had } }
+
+/// Something around it has another style, so all in it may look otherwise.
+priv const FORCED: u8 = 1
+/// Something around it is turned or moved otherwise than before.
+priv const TORN: u8 = 2
+/// Something around it is turned, moved or blurred, so its frames do not say where it is drawn.
+priv const WARPED: u8 = 4
+
+priv struct Diff {
+    /// By frame of the new layout: the stub it left in the old one.
+    back: Vec<u32>,
+    seen: Vec<bool>,
+    /// How many frames of the old layout were met.
+    met: u64 = 0,
+    woken: Map<u32, u64> = Map.new(),
+    /// How many inks were worked out.
+    inks: u64 = 0,
+    view: [f64; 3],
+    /// Per eight rows of the picture, from where to where something changed; and the sum of that.
+    spans: Vec<[f64; 2]> = [],
+    covered: f64 = 0.0,
+    /// The block whose lines were said last.
+    lined: u32 = NO_NODE,
+    /// A run of frames of the new layout that were found to be as they were, one by one.
+    clean: [u64; 2] = [0, 0],
+    /// What is known of `<html>`: it stands elsewhere, has a background, keeps its own.
+    root: [bool; 3] = [false, false, false],
+    reach: Vec<Extent> = [],
+    /// The box that what is looked at now is cut off at (`cut_for`), and the last one that was noted as a whole.
+    cut: u32 = NO_NODE,
+    cut_done: u32 = NO_NODE,
+}
+
+/// So many inks may be worked out for one layout: with more, all is drawn.
+priv const MOST_INKS: u64 = 3000
+
+/// Parts of a drawing that others draw with.
+priv fn is_lent(tag: str) -> bool { tag is "defs" | "symbol" | "linearGradient" | "lineargradient" | "radialGradient" | "radialgradient" | "pattern" | "clipPath" | "clippath" | "mask" | "filter" | "marker" | "use" }
+
+/// Whether none of the elements that changed is something that other parts of the page may draw with: what stands in a drawing and has a name, or is kept there to be used.
+@inline(never)
+priv fn drawings_stay(d: Dom, turned: Vec<u32>) -> bool {
+    for i in turned {
+        let k: u32 = i
+        let named: bool = false
+        for _ in 0..600 {
+            if k == NO_NODE || k.to_u64() >= d.nodes.len() { break }
+            let one: view Node = d.nodes[k.to_u64()]
+            if one.tag != "" {
+                if is_lent(one.tag) { return false }
+                for a in one.attrs { if a.name == "id" { named = true } }
+                if one.tag == "svg" && named { return false }
+            }
+            if k == 0 { break }
+            k = one.parent
+        }
+    }
+    true
+}
+
+/// What differs between the layout that `w` is left of and this one is noted in `Flow.stale`. Not 0 when all is to be drawn: why.
+@inline(never)
+priv fn differs(d: Dom, mut f: Flow, mut w: Wake, woke: Vec<Woken>) -> u8 {
+    if !w.plain { return 17 }
+    let (many, was): (u64, u64) = (f.frames.len(), w.frames.len())
+    if many == 0 || was == 0 || w.frames[0].aged == STUB { return 21 }
+    if w.turned.len() > 5000 { return 15 }
+    if !drawings_stay(d, w.turned) { return 16 }
+    let x: Diff = Diff { back: Vec.filled<u32>(many, NO_NODE), seen: Vec.filled<bool>(many, false), view: f.stale.view }
+    x.spans = Vec.filled<[f64; 2]>((x.view[1] / 8.0).to_u64() + 2, [1e30, -1e30])
+    for i in 0..was {
+        if w.frames[i].aged != STUB { continue }
+        let to: u64 = w.frames[i].shows.to_u64()
+        if to >= many || x.back[to] != NO_NODE { return 22 }
+        x.back[to] = i.to_u32()
+    }
+    for k in 0..woke.len() { x.woken.insert(woke[k].id, k) }
+    let next: Vec<Pair> = [Pair { o: 0, n: 0, lo: NO_NODE, ln: NO_NODE, bits: 0 }]
+    while next.len() > 0 {
+        let at: Pair = next[next.len() - 1]
+        next.truncate(next.len() - 1)
+        let code: u8 = differs_at(d, mut f, mut w, woke, mut x, at, mut next)
+        if code != 0 { return code }
+    }
+    // A frame that was not come by hangs in no other, so nobody draws it: white space between blocks, for one. One that was drawn before and
+    // is not now was come by from the old side, as every old frame in a box is held against the new ones there.
+    if x.reach.len() == f.frames.len() { f.stale.reach = std.mem.take(mut x.reach); f.stale.grown = 0 }
+    0
+}
+
+priv fn differs_at(d: Dom, mut f: Flow, mut w: Wake, woke: Vec<Woken>, mut x: Diff, at: Pair, mut next: Vec<Pair>) -> u8 {
+    x.cut = at.cut
+    if at.n == NO_NODE { return gone_at(mut f, mut w, mut x, at, mut next) }
+    let n: u64 = at.n.to_u64()
+    if n >= x.seen.len() || x.seen[n] { return 25 }
+    x.seen[n] = true
+    if at.o == NO_NODE { return came_at(mut f, mut x, at, mut next) }
+    if at.o.to_u64() >= w.frames.len() { return 26 }
+    x.met += 1
+    if w.frames[at.o.to_u64()].aged == STUB { return moved_at(mut f, mut w, woke, mut x, at, mut next) }
+    paired_at(d, mut f, mut w, woke, mut x, at, mut next)
+}
+
+/// Whether a frame of a list is the root, or stands right in it as the body does: what those show is the background of the whole page.
+priv fn is_near_root(all: Vec<Frame>, id: u64) -> bool { let up: u32 = all[id].up; up == NO_NODE || up == 0 || up.to_u64() >= all.len() || all[up.to_u64()].up == 0 }
+
+/// The frames in one, with those of a drawing.
+priv fn all_kids(one: Frame) -> Vec<u32> {
+    let out: Vec<u32> = one.kids.clone()
+    for k in 0..one.count_guests() { out.push(one.rare[0].guests[k]) }
+    out
+}
+
+/// Notes an area, when it is in the picture. Not 0 when all is to be drawn.
+priv fn blot_seen(mut f: Flow, mut x: Diff, r: Rect) -> u8 {
+    if !(r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite()) { return 13 }
+    if r.w <= 0.0 || r.h <= 0.0 { return 0 }
+    // Something changed in a turned box that cuts off: all of that box is drawn, once.
+    if x.cut != NO_NODE && x.cut != x.cut_done {
+        x.cut_done = x.cut
+        let .Some(all) = ink_on_page(f, x.cut) else { return 13 }
+        let code: u8 = blot_seen(mut f, mut x, all)
+        if code != 0 { return code }
+    }
+    let (top, low): (f64, f64) = (x.view[0], x.view[0] + x.view[1])
+    if r.y + r.h < top - 2.0 || r.y > low + 2.0 || r.x + r.w < -2.0 || r.x > x.view[2] + 2.0 { return 0 }
+    let (from, to): (f64, f64) = (std.f64.max(0.0, r.x - 1.0), std.f64.min(x.view[2], r.x + r.w + 1.0))
+    let (a, b): (u64, u64) = ((std.f64.max(0.0, r.y - 1.0 - top) / 8.0).to_u64(), (std.f64.max(0.0, std.f64.min(low, r.y + r.h + 1.0) - top) / 8.0).to_u64())
+    for k in a..=std.num.min(b, x.spans.len() - 1) {
+        let had: [f64; 2] = x.spans[k]
+        let now: [f64; 2] = [std.f64.min(had[0], from), std.f64.max(had[1], to)]
+        x.covered += (now[1] - now[0]) - std.f64.max(0.0, had[1] - had[0])
+        x.spans[k] = now
+    }
+    if x.covered * 8.0 * 100.0 > x.view[1] * x.view[2] * 60.0 { return 8 }
+    f.blot(r)
+    if f.stale.all { 13 } else { 0 }
+}
+
+/// Whether what a frame of the new layout reaches lies outside the picture, when it is `down` further and may be `more` higher.
+priv fn out_of_view(x: Diff, id: u32, bits: u8, down: f64, more: f64) -> bool {
+    if (bits & WARPED) != 0 || id == NO_NODE || id.to_u64() >= x.reach.len() { return false }
+    let e: Extent = x.reach[id.to_u64()]
+    e.low + down + more < x.view[0] - 8.0 || e.top + down - more > x.view[0] + x.view[1] + 8.0
+}
+
+/// One more ink is worked out. Not 0 when that is too many.
+priv fn count_ink(f: Flow, mut x: Diff) -> u8 {
+    x.inks += 1
+    if x.inks > MOST_INKS { return 15 }
+    // With many of them it pays to know what is out of sight.
+    if x.inks == 48 && x.reach.len() == 0 { x.reach = reach_of_all(f) }
+    0
+}
+
+/// Notes what frame `n` of the new layout draws on by itself.
+@inline(never)
+priv fn blot_new(mut f: Flow, mut x: Diff, n: u32, home: u32, bare: bool, bits: u8) -> u8 {
+    if out_of_view(x, if f.frames[n.to_u64()].what is .Block | .Atom { n } else { home }, bits, 0.0, 0.0) { return 0 }
+    let code: u8 = count_ink(f, mut x)
+    if code != 0 { return code }
+    let .Some((t, more)) = page_way(f, n) else { return 13 }
+    let r: Rect = grown(ink_alone(f, n, t, bare, home), more)
+    blot_seen(mut f, mut x, r)
+}
+
+/// Notes what frame `o` of the old layout drew on by itself, which is still whole there.
+@inline(never)
+priv fn blot_old(mut f: Flow, mut w: Wake, mut x: Diff, o: u32, home: u32, bare: bool) -> u8 {
+    let code: u8 = count_ink(f, mut x)
+    if code != 0 { return code }
+    // The frames around it are whole as well, so for a moment the old list is the one that everything asks.
+    std.mem.swap(mut f.frames, mut w.frames)
+    let r: Option<Rect> = match page_way(f, o) { .Some((t, more)) => .Some(grown(ink_alone(f, o, t, bare, home), more)), .None => .None }
+    std.mem.swap(mut f.frames, mut w.frames)
+    let .Some(ink) = r else { return 13 }
+    blot_seen(mut f, mut x, ink)
+}
+
+/// Notes what a frame drew on that was taken over: `o` is the stub it left and `n` where it is now.
+@inline(never)
+priv fn blot_stub(mut f: Flow, w: Wake, woke: Vec<Woken>, mut x: Diff, o: u32, n: u32, home: u32, bare: bool, bits: u8) -> u8 {
+    let (sx, sy, sw, sh): (f64, f64, f64, f64) = (w.frames[o.to_u64()].x, w.frames[o.to_u64()].y, w.frames[o.to_u64()].w, w.frames[o.to_u64()].h)
+    let (nx, ny, nw, nh, aged): (f64, f64, f64, f64, u8) = (f.frames[n.to_u64()].x, f.frames[n.to_u64()].y, f.frames[n.to_u64()].w, f.frames[n.to_u64()].h, f.frames[n.to_u64()].aged)
+    let same_place: bool = sx == nx && sy == ny && sw == nw && sh == nh
+    // What turned it before is no longer known.
+    if (bits & TORN) != 0 || (!same_place && warps(f.look(n))) { return 13 }
+    let (wider, higher): (f64, f64) = ((sw - nw).abs(), (sh - nh).abs())
+    if aged != 0 && out_of_view(x, if f.frames[n.to_u64()].what is .Block | .Atom { n } else { home }, bits, sy - ny, higher) { return 0 }
+    let code: u8 = count_ink(f, mut x)
+    if code != 0 { return code }
+    let .Some((t, more)) = page_way(f, n) else { return 13 }
+    let local: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if aged != 0 {
+        // It is what it was, so what it draws on is that of now, from where it stood.
+        let l: Rect = ink_alone(f, n, svg.tf_identity(), bare, home)
+        if l.w <= 0.0 && l.h <= 0.0 { return 0 }
+        local = Rect { x: l.x + sx - nx - wider - 1.0, y: l.y + sy - ny - higher - 1.0, w: l.w + 2.0 * wider + 2.0, h: l.h + 2.0 * higher + 2.0 }
+    } else {
+        let k: u64 = x.woken.get(n) ?? u64.MAX
+        if k >= woke.len() { return 27 }
+        let r: Rect = woke[k].ink
+        local = Rect { x: sx + r.x - 1.5, y: sy + r.y - 1.5, w: r.w + 3.0, h: r.h + 3.0 }
+    }
+    blot_seen(mut f, mut x, grown(bounds(t, local), more))
+}
+
+/// Notes what a frame of the old layout drew on, whole or not.
+priv fn blot_before(mut f: Flow, mut w: Wake, woke: Vec<Woken>, mut x: Diff, o: u32, n: u32, lo: u32, ln: u32, bare: bool, bits: u8) -> u8 {
+    if o == NO_NODE || o.to_u64() >= w.frames.len() { return 28 }
+    if w.frames[o.to_u64()].aged != STUB { return blot_old(mut f, mut w, mut x, o, lo, bare) }
+    if n == NO_NODE { return 29 }
+    blot_stub(mut f, w, woke, mut x, o, n, ln, bare, bits)
+}
+
+/// A frame of the old layout that is nowhere in the new one.
+@inline(never)
+priv fn gone_at(mut f: Flow, mut w: Wake, mut x: Diff, at: Pair, mut next: Vec<Pair>) -> u8 {
+    let o: u64 = at.o.to_u64()
+    if o >= w.frames.len() || w.frames[o].aged == STUB { return 30 }
+    if is_near_root(w.frames, o) { return 14 }
+    x.met += 1
+    let code: u8 = blot_old(mut f, mut w, mut x, at.o, at.lo, false)
+    if code != 0 { return code }
+    let lo: u32 = if w.frames[o].what is .Block | .Atom { at.o } else { at.lo }
+    for k in all_kids(w.frames[o]) {
+        // What was in it and was taken over stands somewhere else now: that is not followed.
+        if k.to_u64() >= w.frames.len() || w.frames[k.to_u64()].aged == STUB { return 31 }
+        next.push(Pair { o: k, n: NO_NODE, lo, ln: NO_NODE, bits: at.bits | FORCED, cut: at.cut })
+    }
+    0
+}
+
+/// A frame of the new layout that the old one had nothing for.
+@inline(never)
+priv fn came_at(mut f: Flow, mut x: Diff, at: Pair, mut next: Vec<Pair>) -> u8 {
+    let n: u64 = at.n.to_u64()
+    if is_near_root(f.frames, n) { return 14 }
+    let code: u8 = blot_new(mut f, mut x, at.n, at.ln, false, at.bits)
+    if code != 0 { return code }
+    let ln: u32 = if f.frames[n].what is .Block | .Atom { at.n } else { at.ln }
+    let bits: u8 = at.bits | FORCED | (if warps(f.look(at.n)) { WARPED } else { 0 })
+    for k in all_kids(f.frames[n]) {
+        if k.to_u64() >= x.back.len() || x.back[k.to_u64()] != NO_NODE { return 32 }
+        next.push(Pair { o: NO_NODE, n: k, lo: NO_NODE, ln, bits, cut: cut_for(f, at.cut, at.n, bits) })
+    }
+    0
+}
+
+/// Whether the frames from `n` up to `end` were all taken over from where `o` was, and are what and where they were.
+@inline(never)
+priv fn fine_run(f: Flow, w: Wake, mut x: Diff, o: u64, n: u64, end: u64) -> bool {
+    for j in n..end {
+        let b: u32 = x.back[j]
+        let one: view Frame = f.frames[j]
+        let fine: bool = b != NO_NODE && b.to_u64() + n == j + o && one.aged != 0 && !one.shoved && !x.seen[j]
+        if fine { let s: view Frame = w.frames[b.to_u64()]; fine = s.x == one.x && s.y == one.y && s.w == one.w && s.h == one.h }
+        if !fine { x.clean = [n + 1, j]; return false }
+    }
+    true
+}
+
+/// A frame that was taken over.
+@inline(never)
+priv fn moved_at(mut f: Flow, mut w: Wake, woke: Vec<Woken>, mut x: Diff, at: Pair, mut next: Vec<Pair>) -> u8 {
+    let (o, n): (u64, u64) = (at.o.to_u64(), at.n.to_u64())
+    let forced: bool = (at.bits & FORCED) != 0
+    let (aged, what, end): (u8, What, u64) = (f.frames[n].aged, f.frames[n].what, f.frames[n].ends.to_u64())
+    // One whose lines were scrolled since it was taken over is not where it was, though its box is.
+    let same_place: bool = w.frames[o].x == f.frames[n].x && w.frames[o].y == f.frames[n].y && w.frames[o].w == f.frames[n].w && w.frames[o].h == f.frames[n].h && !f.frames[n].shoved
+    if !forced && aged != 0 && same_place && end > n + 1 && end <= f.frames.len() {
+        // All in it is as it was, as nearly everything on a page is.
+        let known: bool = n >= x.clean[0] && n < x.clean[1]
+        if (known && end <= x.clean[1]) || (!known && fine_run(f, w, mut x, o + 1, n + 1, end)) {
+            for j in n + 1..end { if x.seen[j] { return 33 }; x.seen[j] = true }
+            x.met += end - n - 1
+            return 0
+        }
+    }
+    let warped: bool = warps(f.look(at.n))
+    let code: u8 = 0
+    if (forced || !same_place || aged == 0) && n != 0 && is_near_root(f.frames, n) { return 14 }
+    if what is .Text | .Break {
+        // The block that has its lines says where those are. With another look around it, all its lines count.
+        if forced && at.ln != NO_NODE && x.lined != at.ln {
+            x.lined = at.ln
+            code = blot_before(mut f, mut w, woke, mut x, at.lo, at.ln, at.lo, at.ln, true, at.bits)
+            if code == 0 { code = blot_new(mut f, mut x, at.ln, at.ln, true, at.bits) }
+        }
+    } else if aged != 0 {
+        if forced || !same_place {
+            let bare: bool = !forced && !draws_box(f, at.n, false)
+            code = blot_stub(mut f, w, woke, mut x, at.o, at.n, at.ln, bare, at.bits)
+            if code == 0 { code = blot_new(mut f, mut x, at.n, at.ln, bare, at.bits) }
+        }
+    } else {
+        let k: u64 = x.woken.get(at.n) ?? u64.MAX
+        if k >= woke.len() { return 34 }
+        if forced || !same_place || woke[k].mark != content_mark(f.frames, n) {
+            code = blot_stub(mut f, w, woke, mut x, at.o, at.n, at.ln, false, at.bits)
+            if code == 0 { code = blot_new(mut f, mut x, at.n, at.ln, false, at.bits) }
+        }
+    }
+    if code != 0 { return code }
+    let (lo, ln): (u32, u32) = if what is .Block | .Atom { (at.o, at.n) } else { (at.lo, at.ln) }
+    let bits: u8 = at.bits | (if warped { WARPED } else { 0 }) | (if warped && !same_place { TORN } else { 0 })
+    let cut: u32 = cut_for(f, at.cut, at.n, bits)
+    for k in all_kids(f.frames[n]) {
+        if k.to_u64() >= x.back.len() { return 35 }
+        let b: u32 = x.back[k.to_u64()]
+        if b == NO_NODE { next.push(Pair { o: NO_NODE, n: k, lo: NO_NODE, ln, bits: bits | FORCED, cut }); continue }
+        // It was in the same frame before.
+        if b.to_u64() + n != k.to_u64() + o { return 36 }
+        next.push(Pair { o: b, n: k, lo, ln, bits, cut })
+    }
+    0
+}
+
+/// Whether frame `o` of the old layout is what `k` of the new one was.
+priv fn was_this(f: Flow, w: Wake, x: Diff, o: u32, k: u32) -> bool {
+    if o.to_u64() >= w.frames.len() { return false }
+    let (a, b): (view Frame, view Frame) = (w.frames[o.to_u64()], f.frames[k.to_u64()])
+    if a.aged == STUB { return x.back[k.to_u64()] == o }
+    if x.back[k.to_u64()] != NO_NODE || a.what != b.what { return false }
+    if a.node == NO_NODE || b.node == NO_NODE { return a.node == b.node && a.pseudo() == b.pseudo() }
+    a.node.to_u64() < w.to.len() && w.to[a.node.to_u64()] == b.node
+}
+
+/// A frame that both layouts made.
+@inline(never)
+priv fn paired_at(d: Dom, mut f: Flow, mut w: Wake, woke: Vec<Woken>, mut x: Diff, at: Pair, mut next: Vec<Pair>) -> u8 {
+    let (o, n): (u64, u64) = (at.o.to_u64(), at.n.to_u64())
+    let forced: bool = (at.bits & FORCED) != 0
+    let (deep, same_place, own, warped, was_warped, words, block): (bool, bool, bool, bool, bool, bool, bool) = (forced, false, false, false, false, false, false)
+    let tag: str = ""
+    {
+        let (a, b): (view Frame, view Frame) = (w.frames[o], f.frames[n])
+        let (sa, sb): (u32, u32) = (a.style, b.style)
+        if sa.to_u64() >= f.styles.len() || sb.to_u64() >= f.styles.len() { return 37 }
+        words = b.what is .Text | .Break
+        block = b.what is .Block | .Atom
+        if a.what != b.what || a.out != b.out || a.replaced != b.replaced { deep = true }
+        // Another colour behind a box or around it, as most of what `:hover` does, leaves all in it as it was.
+        // Its words have the look of the box they stand in, of which they show the letters only.
+        else if !same_style(f, sa, sb) { if !forced && tints_alone(f, sa, sb) { own = !words } else { deep = true } }
+        if a.rare.len() + b.rare.len() > 0 {
+            // The look of a first line is in frames of its own, which nothing here goes through.
+            if a.first() != NO_NODE || b.first() != NO_NODE || a.own() != NO_NODE || b.own() != NO_NODE { deep = true }
+            if a.control() != b.control() || a.pseudo() != b.pseudo() || (a.mark() == NO_NODE) != (b.mark() == NO_NODE) { deep = true }
+            if a.mark() != NO_NODE && b.mark() != NO_NODE && (a.mark().to_u64() >= f.styles.len() || b.mark().to_u64() >= f.styles.len() || !same_style(f, a.mark(), b.mark())) { deep = true }
+        }
+        // A box that is tied to another has its style filled in where it lies.
+        if waits_for(f.styles[sb.to_u64()]) || waits_for(f.styles[sa.to_u64()]) { deep = true }
+        same_place = a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.refer == b.refer
+        // What is drawn from the page itself, as a drawing or a field, is another thing when something in its element changed.
+        let drawn: bool = b.replaced || b.shows != NO_NODE || b.button || (b.rare.len() > 0 && (b.control() != "" || b.count_guests() > 0))
+        own = own || a.text != b.text || a.shows != b.shows || (drawn && (b.node == NO_NODE || b.node.to_u64() >= w.same.len() || !w.same[b.node.to_u64()]))
+        warped = warps(f.styles[sb.to_u64()])
+        was_warped = warps(f.styles[sa.to_u64()])
+        if b.node != NO_NODE && b.node != 0 && !words && b.node.to_u64() < d.nodes.len() && d.nodes[b.node.to_u64()].tag is "html" | "body" { tag = d.nodes[b.node.to_u64()].tag.clone() }
+    }
+    // The background of the root, or else of the body, is that of the whole page, and goes by where the root is.
+    let carried: bool = false
+    if tag != "" {
+        if deep || own { return 14 }
+        let s: view Style = f.look(at.n)
+        if tag == "html" { x.root = [!same_place, has_background(s), is_contained(s)] }
+        if (x.root[0] || !same_place) && s.count_back() > 0 { return 14 }
+        carried = tag == "html" || (!x.root[1] && !x.root[2] && !is_contained(s))
+    }
+    let alike: bool = deep || own || content_mark(w.frames, o) == content_mark(f.frames, n)
+    let code: u8 = 0
+    if deep || own || !same_place || !alike {
+        if words {
+            code = blot_old(mut f, mut w, mut x, at.o, at.lo, false)
+            if code == 0 { code = blot_new(mut f, mut x, at.n, at.ln, false, at.bits) }
+        } else {
+            // A box that shows nothing of itself is the same picture at another size, and at another place when it has no lines either.
+            let bare: bool = !deep && !own && !draws_box(f, at.n, carried)
+            let still: bool = bare && alike && w.frames[o].x == f.frames[n].x && w.frames[o].y == f.frames[n].y
+            let empty: bool = bare && alike && f.frames[n].lines.len() == 0 && f.frames[n].what != .Inline
+            if !still && !empty {
+                code = blot_old(mut f, mut w, mut x, at.o, at.lo, bare)
+                if code == 0 { code = blot_new(mut f, mut x, at.n, at.ln, bare, at.bits) }
+            }
+        }
+    }
+    if code != 0 { return code }
+    let (lo, ln): (u32, u32) = if block { (at.o, at.n) } else { (at.lo, at.ln) }
+    let bits: u8 = at.bits | (if deep { FORCED } else { 0 }) | (if warped { WARPED } else { 0 }) | (if (warped || was_warped) && (deep || !same_place) { TORN } else { 0 })
+    let (old, new): (Vec<u32>, Vec<u32>) = (all_kids(w.frames[o]), all_kids(f.frames[n]))
+    let cut: u32 = cut_for(f, at.cut, at.n, bits)
+    let p: u64 = 0
+    for k in new {
+        if k.to_u64() >= x.back.len() { return 38 }
+        let q: u64 = p
+        while q < old.len() && q < p + 16 && !was_this(f, w, x, old[q], k) { q += 1 }
+        if q >= old.len() || q >= p + 16 {
+            // One that was taken over from somewhere else is not followed.
+            if x.back[k.to_u64()] != NO_NODE { return 39 }
+            next.push(Pair { o: NO_NODE, n: k, lo: NO_NODE, ln, bits: bits | FORCED, cut })
+            continue
+        }
+        for j in p..q { if w.frames[old[j].to_u64()].aged == STUB { return 40 }; next.push(Pair { o: old[j], n: NO_NODE, lo, ln: NO_NODE, bits: bits | FORCED, cut }) }
+        next.push(Pair { o: old[q], n: k, lo, ln, bits, cut })
+        p = q + 1
+    }
+    for j in p..old.len() { if old[j].to_u64() >= w.frames.len() || w.frames[old[j].to_u64()].aged == STUB { return 41 }; next.push(Pair { o: old[j], n: NO_NODE, lo, ln: NO_NODE, bits: bits | FORCED, cut }) }
+    0
+}

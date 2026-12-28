@@ -39,6 +39,7 @@ job "sh bench/built.sh"
 job "cd bench/tools && BLOOD_DB='$stores/0-tools' blood test"
 if [ "${1:-}" = wide ]; then
     seeds "frames that only paint" 1500 1000 3 --release
+    seeds "a picture brought up to date" 600 3000 2 --release
     for name in "styles that were kept are" "styles that are shared are" "a page changed by scripts is" "damaged values of every type"; do seeds "$name" 0 1000 2 --release; done
 fi
 # Frames that change only what is painted beside new layouts, and layouts that take over what did not change; half of these in a frame.
@@ -50,7 +51,11 @@ seeds "damaged letters in colour" 0 2000 1
 seeds "damaged headers of films" 0 1000 1
 seeds "random bytes never stop a decoder" 0 3000 1
 seeds "that takes over" 0 200 4
+seeds "a style asked between layouts" 0 200 4
+seeds "a style that is asked for often is told" 0 200 2
 seeds "a new style that only paints" 0 300 2
+# Pictures that are brought up to date beside whole drawings.
+seeds "a picture brought up to date" 0 600 2 --release
 seeds "damaged layouts" 0 2000 4
 seeds "damaged pages" 0 2000 2
 # Texts for scripts and pages with letters that are longer than a byte where nobody expects them.

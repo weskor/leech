@@ -143,6 +143,12 @@ static void check_live(Bytes font) {
     MUST(next > 0 && next <= 50 && fleam_live_draw(l, 0, 60, px, sizeof px) && px[sizeof px - 3] == 255);
     while (next >= 0) next = fleam_live_run(l, next);
     MUST(fleam_live_turn(l) != turn && fleam_live_draw(l, fleam_live_top(l), 60, px, sizeof px) && !memcmp(px + sizeof px - 4, "\xff\0\0\xff", 4));
+    /* A picture that is kept is brought up to date: all of it at first, then nothing as long as nothing changes. */
+    uint8_t kept[sizeof px];
+    uint64_t pic = fleam_live_redraw(l, 0, fleam_live_top(l), 60, kept, sizeof kept);
+    MUST(pic && says(l, FLEAM_REDRAWN, "\"areas\":[[0,0,80,60]]") && !memcmp(kept, px, sizeof px));
+    pic = fleam_live_redraw(l, pic, fleam_live_top(l), 60, kept, sizeof kept);
+    MUST(pic && says(l, FLEAM_REDRAWN, "\"moved\":0,\"areas\":[]") && !memcmp(kept, px, sizeof px) && !fleam_live_redraw(l, pic, 0, 60, kept, 7));
     MUST(fleam_live_pointer(l, FLEAM_MOVE, 5, 5, 0, 0) && fleam_live_pointer(l, FLEAM_DOWN, 5, 5, 0, 0) && fleam_live_pointer(l, FLEAM_UP, 5, 5, 0, 0));
     fleam_live_run(l, 60);
     /* Asked twice, for its length and then for itself, it is still there. */

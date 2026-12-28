@@ -102,7 +102,7 @@ function makeXhr() {
       q.of = this; running.add(this);
       tell(this, 'loadstart'); if (s.q === q && q.hears) tell(s.upload, 'loadstart', 0, q.body.length);
       if (s.q !== q) return;
-      if (near) { q.id = -1; later(() => done(...near, undefined, near[0] === 200 ? 'OK' : '')); } else q.id = ask('fetch', q.url, q.method, headed(q.headers), q.body, done, 'xmlhttprequest');
+      if (near) { q.id = -1; later(() => done(...near, undefined, near[0] === 200 ? 'OK' : '')); } else q.id = ask('fetch', q.url, q.method, headed(q.headers), q.body, done, 'xmlhttprequest', s.withCredentials ? { credentials: 'include' } : undefined);
       arm(this);
     }
     abort() { const s = own(this); if (sends(s)) fail(this, 'abort'); if (s.readyState === 4) { empty(s); s.readyState = 0; } }

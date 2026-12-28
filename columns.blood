@@ -320,10 +320,13 @@ priv fn until_break(f: Flow, k: u32, depth: u64) -> f64 {
 priv fn least_inside(f: Flow, k: u32, high: f64, after: f64, depth: u64) -> f64 {
     let one: view Frame = f.frames[k.to_u64()]
     if holds_text(f, k) { return first_lines(f, k, high, after) - lifts(f, k) }
-    if side_by_side(f, k) || is_table(f, k) || f.look(k).display.ends_with("-group") || f.avoids { return least_of_rows(f, k, high, after, depth) - lifts(f, k) }
+    if side_by_side(f, k) || is_table(f, k) || f.look(k).display.ends_with("-group") || f.avoids || starts_with_group(f, one) { return least_of_rows(f, k, high, after, depth) - lifts(f, k) }
     for z in one.kids { let x: view Frame = f.frames[z.to_u64()]; if !x.out && x.what == .Block && !floats(f, z) && x.h > 0.0 { return with_edge(f, k, z, x.y + least_of(f, z, high, 0.0, depth + 1)) - lifts(f, k) } }
     bare_least(f, k)
 }
+
+/// Whether the first box in it is a block in an inline element.
+priv fn starts_with_group(f: Flow, one: Frame) -> bool { for z in one.kids { let x: view Frame = f.frames[z.to_u64()]; if !x.out && x.h > 0.0 { return x.via() != NO_NODE } }; false }
 
 /// What has to stay together of box `k` when `least` of it does: when that is all of its only box, the edge below as well.
 priv fn with_edge(f: Flow, k: u32, z: u32, least: f64) -> f64 {
@@ -350,11 +353,16 @@ priv fn least_of_rows(f: Flow, k: u32, high: f64, after: f64, depth: u64) -> f64
         if starts_empty(f, k, b) { return std.f64.max(0.02, if is_grid(f.look(k).display) { 0.0 } else { pads(f, k).t }) }
         // What sticks out of the box goes on beside what comes after it.
         if low > f.frames[k.to_u64()].h + HAIR && after > 0.0 { return std.f64.max(least_with_next(f, bands, n, high, 0.0, depth + 1), f.frames[k.to_u64()].h + after) }
-        if !has_lines(f, k) || f.avoids { let least: f64 = least_with_next(f, bands, n, high, rest, depth + 1); return if b.kids.len() == 1 { with_edge(f, k, b.kids[0], least) } else { least } }
+        let group: f64 = 0.0
+        if lines_of(f, b) == 1 && f.frames[b.kids[0].to_u64()].via() != NO_NODE {
+            group = first_groups(f, bands, n, 0, f.look(k).text.orphans(), high, depth + 1)
+            if group > high + HAIR { group = 0.0 }
+        }
+        if !has_lines(f, k) || f.avoids { let least: f64 = std.f64.max(least_with_next(f, bands, n, high, rest, depth + 1), group); return if b.kids.len() == 1 { with_edge(f, k, b.kids[0], least) } else { least } }
         // What starts lower in its line can go on alone.
         let out: f64 = 0.02
         for z in b.kids { if f.frames[z.to_u64()].y <= b.y + HAIR { out = std.f64.max(out, b.y + least_of(f, z, high, 0.0, depth + 1)) } }
-        return out
+        return std.f64.max(out, group)
     }
     std.f64.max(rest, bare_least(f, k))
 }
@@ -385,6 +393,13 @@ priv fn tail_of(f: Flow, bands: Vec<CutRow>, n: u64, high: f64, after: f64, dept
     std.f64.max(if bands[next].h > 0.0 { 0.02 } else { 0.0 }, need - low)
 }
 
+/// Whether two rows are blocks right behind each other in the same inline element: together those are one line.
+priv fn one_group(f: Flow, a: CutRow, b: CutRow) -> bool {
+    if a.kind != .Row || b.kind != .Row || a.kids.len() != 1 || b.kids.len() != 1 { return false }
+    let via: u32 = f.frames[a.kids[0].to_u64()].via()
+    via != NO_NODE && f.frames[b.kids[0].to_u64()].via() == via
+}
+
 /// How many lines a box counts for among those of the box it is in: a block in an inline element is one.
 priv fn lines_of(f: Flow, b: CutRow) -> u64 {
     if b.kind != .Row || b.kids.len() != 1 { return 0 }
@@ -392,17 +407,45 @@ priv fn lines_of(f: Flow, b: CutRow) -> u64 {
     if one.via() != NO_NODE { 1 } else if one.node == NO_NODE { one.lines.len() } else { 0 }
 }
 
-/// Where the next row ends, when `widows` has row `n` go along with it to the next column. Chromium counts no further than the first line that
-/// does not fit when that is a block in an inline element, so then one goes along that need not.
+/// How much has to be in a column of the lines from row `n` on, when so many stand before it: `orphans` keeps the first ones together. A line that can be
+/// parted itself, as one with several blocks in it, needs no more than its start. From the top of the box they are in.
 @inline(never)
-priv fn with_line(f: Flow, g: Running, n: u64, high: f64) -> f64 {
-    if n + 1 >= g.bands.len() || lines_of(f, g.bands[n]) != 1 || lines_of(f, g.bands[n + 1]) != 1 { return 0.0 }
+priv fn first_groups(f: Flow, bands: [CutRow], n: u64, before: u64, orphans: u64, high: f64, depth: u64) -> f64 {
+    let (at, lines): (u64, u64) = (n, before + 1)
+    loop {
+        let need: f64 = least_of_row(f, bands[at], high, 0.0, depth)
+        let more: bool = at + 1 < bands.len() && lines_of(f, bands[at + 1]) == 1
+        if lines >= orphans || !more || one_group(f, bands[at], bands[at + 1]) || need < bands[at].y + bands[at].h - HAIR { return need }
+        at += 1
+        lines += 1
+    }
+}
+
+/// Up to where the next line has to go along with row `n`, when that starts a line itself and all of that fits in the `room` there is: `orphans` keeps the first lines together, and `widows` has the last
+/// ones go on together. Chromium counts no further than the first line that does not fit when that is a block in an inline element, so then one goes
+/// along that need not. A line of several blocks goes along as a whole.
+@inline(never)
+priv fn with_line(f: Flow, g: Running, n: u64, high: f64, room: f64) -> f64 {
+    let next: u64 = n + 1
+    if next >= g.bands.len() || lines_of(f, g.bands[n]) != 1 || (n > 0 && one_group(f, g.bands[n - 1], g.bands[n])) { return 0.0 }
+    while next < g.bands.len() && one_group(f, g.bands[n], g.bands[next]) { next += 1 }
+    // One that is parted itself is there already, however much of it.
+    if next >= g.bands.len() || lines_of(f, g.bands[next]) != 1 || g.bands[next - 1].y + g.bands[next - 1].h - g.bands[n].y > room + HAIR { return 0.0 }
     let t: view TextStyle = f.look(g.id).text
-    if t.widows() < 2 || (f.frames[g.bands[n + 1].kids[0].to_u64()].via() == NO_NODE && n + 2 < g.bands.len()) { return 0.0 }
+    let (orphans, widows): (u64, u64) = (t.orphans(), t.widows())
+    let last: bool = !(f.frames[g.bands[next].kids[0].to_u64()].via() == NO_NODE && next + 1 < g.bands.len())
     let before: u64 = 0
-    for m in 0..n { if g.placed.len() > m && g.placed[g.placed.len() - 1 - m].from != g.col { break }; before += lines_of(f, g.bands[n - 1 - m]) }
-    if before < t.orphans() { return 0.0 }
-    let need: f64 = least_of_row(f, g.bands[n + 1], high, 0.0, 0) - g.bands[n].y
+    for m in 0..n {
+        if g.placed.len() > m && g.placed[g.placed.len() - 1 - m].from != g.col {
+            // One that goes on in this column is a line here too.
+            if g.placed[g.placed.len() - 1 - m].to == g.col && !one_group(f, g.bands[n - 1 - m], g.bands[n - m]) { before += lines_of(f, g.bands[n - 1 - m]) }
+            break
+        }
+        if !one_group(f, g.bands[n - 1 - m], g.bands[n - m]) { before += lines_of(f, g.bands[n - 1 - m]) }
+    }
+    let alone: bool = before + 1 < orphans
+    if !alone && (before < orphans || widows < 2 || !last) { return 0.0 }
+    let need: f64 = std.f64.max(first_groups(f, g.bands, next, before + 1, if alone { orphans } else { 0 }, high, 0), g.bands[next].y + 0.02) - g.bands[n].y
     if need > high + HAIR { 0.0 } else { need }
 }
 
@@ -581,9 +624,14 @@ priv fn run_ready(d: Dom, mut f: Flow, mut c: Cutting, mut g: Running, n: u64) -
         // When it already has to stay with what is before it, a break here is as bad as one further on.
         held = f.avoids && n > 0 && stay_together(f, g.bands[n - 1], g.bands[n])
         let need: f64 = (if held { least_held(f, g.bands[n], high) } else { least_with_next(f, g.bands, n, high, g.after, 0) }) - g.bands[n].y
-        if !held && y + h <= edge + HAIR { line = with_line(f, g, n, high); need = std.f64.max(need, line) }
+        if !held && y + h <= edge + HAIR { line = with_line(f, g, n, high, edge - y); need = std.f64.max(need, line) }
         if need < h - HAIR || (f.frames[k.to_u64()].lines.len() > 1 && can_part(f, k) && !holds_on(f.look(k).break_inside())) { edge = low_of(mut f, c, g.col) }
-        if y + need > edge + HAIR { c.low = std.f64.min(c.low, y + need - edge); let tight: bool = slot(mut f, c.plan, g.col).tight; if g.started || (tight && !can_part(f, k)) || (starts_empty(f, g.id, g.bands[n]) && (is_grid(f.look(g.id).display) || g.top + pads(f, g.id).t <= edge + HAIR)) { next = true } else if !can_part(f, k) || holds_on(f.look(k).break_inside()) { c.bad = true; c.stuck = true } }
+        if y + need > edge + HAIR { c.low = std.f64.min(c.low, y + need - edge); let tight: bool = slot(mut f, c.plan, g.col).tight; if g.started || (tight && !can_part(f, k)) || (starts_empty(f, g.id, g.bands[n]) && (is_grid(f.look(g.id).display) || g.top + pads(f, g.id).t <= edge + HAIR)) { next = true } else if !can_part(f, k) || holds_on(f.look(k).break_inside()) { c.bad = true; c.stuck = true } else if line > 0.0 && y + line > edge + HAIR { c.bad = true } }
+    }
+    if !next && !c.real && h > 0.0 && y <= begin + HAIR && y + h <= edge + HAIR {
+        // The first line of a column cannot go on in the next one, so what has to stay with it asks for higher ones.
+        let more: f64 = y + with_line(f, g, n, HUGE, edge - y) - edge
+        if more > HAIR { c.bad = true; c.low = std.f64.min(c.low, more) }
     }
     if !next && h > 0.0 && y <= begin + HAIR && higher_next(f, c, g.col) && least_of_row(f, g.bands[n], high, 0.0, 0) - g.bands[n].y > edge - y + HAIR {
         // There is no room for it here, but where the columns around go on there is more.

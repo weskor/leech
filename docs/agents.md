@@ -29,6 +29,7 @@ open, so read `names`, then use `click @22`. After another page has opened, read
 | `text SELECTOR` | the text in an element |
 | `run SCRIPT` | run JavaScript in the page and show what comes of it |
 | `draw FILE.png` | a picture of the window |
+| `redraw [FILE.png]` | the same, on the picture of the last `redraw`: says by how many rows that was moved and which areas were drawn |
 | `scroll Y`, `size W H`, `wait MS` | |
 | `open ADDRESS` | another page, with the same cookies |
 | `windows`, `window 1`, `shut 1` | the windows the page opened; look at one, 0 is the page itself; close one |

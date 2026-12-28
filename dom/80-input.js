@@ -117,7 +117,7 @@ function follow(a, ev) {
   const rel = (a.getAttribute('rel') ?? '').toLowerCase().split(/\s+/), mute = rel.includes('noreferrer'), ref = toldBy(a);
   // Whoever follows a link by hand gets a page of the host's, unless that wants all windows here.
   if (w < 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) { const name = a.getAttribute('target') ?? document.querySelector('base[target]')?.getAttribute('target') ?? '', alone = mute || rel.includes('noopener') || (/^_blank$/i.test(name) && !rel.includes('opener')); if (file || to === '' || ev.ctrlKey || ev.metaKey || ev.shiftKey || !n.popups()[1]) { const who = ref ?? refersTo(); n.go(to, file ? 'download' : 'open', '', undefined, undefined, undefined, who[0], who[1]); } else openAt(to, name, { alone, user, ref }); return; }
-  if (file) { setOut({ how: 'push', url: to, by: a, user, file: a.getAttribute('download'), go: () => n.go(to, 'download', '') }); return; }
+  if (file) { setOut({ how: 'push', url: to, by: a, user, file: a.getAttribute('download'), go: () => n.go(to, 'download', a.getAttribute('download') ?? '') }); return; }
   if (w === n.thisFrame()) goTo(to, false, { by: a, user, ref }); else sendWindow(w, to, false, 'get', '', null, { by: a, user, ref });
 }
 // ── the pointer ──

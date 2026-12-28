@@ -1,5 +1,5 @@
-// `Intl`, small: English in full; of Dutch, German, French, Spanish, Italian and Portuguese the numbers, money, dates, lists and plurals, and the commonest names of time zones. Whatever else is asked
-// for is said, and comes out as in English. Right is what ICU makes of it. All but the first lines is read when a page first asks for it (`later`), so it costs other pages nothing.
+// `Intl`, small: English in full; of Dutch, German, French, Spanish, Italian and Portuguese the numbers, money, dates, lists and plurals, and the commonest names of time zones, and of 17 more
+// (`77-tongues.js`) the same but for the names of zones. Whatever else is asked for is said, and comes out as in English. Right is what ICU makes of it. All but the first lines is read when a page first asks for it (`later`), so it costs other pages nothing.
 
 function Later(names, text) { return madeFrom(names, text); }
 let speech;
@@ -15,7 +15,7 @@ define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { defi
   put(String, { localeCompare(that, l, o) { return l === undefined && o === undefined ? same.call(this, that) : inWords().compare(String(this), String(that), l, o); } });
 }
 
-// later: n define make refuse hidden tagged namesInEnglish namesElsewhere timesElsewhere
+// later: n define make refuse hidden tagged namesInEnglish namesElsewhere timesElsewhere tongueSigns tongueSv tongueDa tongueNb tongueFi tonguePl tongueCs tongueSk tongueHu tongueRo tongueTr tongueUk tongueRu tongueEl tongueJa tongueZh tongueTw tongueKo
 function makeSpeech() {
   const wrong = text => { throw new RangeError(text); }, words = s => s.split(' '), DASH = '\u2009–\u2009';
   // In the tables `~` stands for a space where no line ends and `^` for a narrow one.
@@ -41,7 +41,12 @@ function makeSpeech() {
     pt: { ...far, money: '-c~#', signs: 'USDUS$ EUR€ GBP£ BRLR$', big: '4:3:~mil 7:6:~mi 10:9:~bi 13:12:~tri', dash: '–', months: 'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro', days: 'domingo segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado',
       dot: '.', dots: '.', pad: true, join: [' de ', ' de '], after: ', ', at: ' às ', and: 'e ou' },
   };
-  const { de, fr, es, it, pt } = LANGS, english = L => L === US || L === GB, HOME = words('en-US en-GB nl-NL de-DE fr-FR es-ES it-IT pt-BR');
+  const { de, fr, es, it, pt } = LANGS, english = L => L === US || L === GB, HOME = words('en-US en-GB nl-NL de-DE fr-FR es-ES it-IT pt-BR sv-SE da-DK fi-FI pl-PL cs-CZ sk-SK hu-HU ro-RO tr-TR uk-UA ru-RU el-GR ja-JP zh-CN zh-TW ko-KR');
+  // The others have their tables in `77-tongues.js`, and each is read when it is first asked for.
+  const TONGUES = { sv: tongueSv, da: tongueDa, nb: tongueNb, no: tongueNb, fi: tongueFi, pl: tonguePl, cs: tongueCs, sk: tongueSk, hu: tongueHu, ro: tongueRo, tr: tongueTr, uk: tongueUk, ru: tongueRu, el: tongueEl, ja: tongueJa, zh: tongueZh, tw: tongueTw, ko: tongueKo }, heard = {};
+  // Chinese goes by the script it is written in more than by the country; Hong Kong has its own, which is not here.
+  const hantOf = t => /^zh-(Hant(-TW)?|TW)$/.test(t), spoken = s => Object.hasOwn(LANGS, s) || Object.hasOwn(TONGUES, s);
+  const tongueOf = tag => tag === 'en-GB' ? GB : LANGS[tag.slice(0, 2)] ?? (k => heard[k] ??= TONGUES[k]())(hantOf(tag) ? 'tw' : tag.slice(0, 2));
   const NARROW = 'PLNzł RUB₽ TRY₺ UAH₴ SEKkr NOKkr DKKkr ISKkr CZKKč HUFFt THB฿ SGD$ ARS$ CLP$ COP$ ZARR IDRRp MYRRM NGN₦ KZT₸ GEL₾';
   const CENTS = 'BHD3 JOD3 KWD3 LYD3 OMR3 TND3 AFN ALL BIF CLP COP DJF GNF HUF IDR IQD IRR ISK JPY KMF KPW KRW LAK LBP MGA MMK PKR PYG RWF SLL SOS SYP UGX VND VUV XAF XOF XPF YER';
   // How a unit is written when short, narrow and long, as far as that does not follow. `!`: without a space.
@@ -68,14 +73,15 @@ function makeSpeech() {
   const asked = o => o === undefined ? make(null) : o === null ? refuse('options are an object') : Object(o);
   const matcher = o => { const v = o.localeMatcher; if (v !== undefined && !/^(lookup|best fit)$/.test(v)) wrong('no such `localeMatcher`'); };
   const bare = t => t.replace(/-[a-z\d]-.*/, '');
-  const nearest = t => { t = bare(t); const s = t.split('-')[0]; return HOME.includes(t) ? t : Object.hasOwn(LANGS, s) ? s : undefined; };
+  const nearest = t => { t = bare(t); if (t === 'nb-NO') return 'nb'; const s = t.split('-')[0]; return HOME.includes(t) || /^zh-(Hans(-CN)?|Hant(-TW)?)$/.test(t) ? t : s !== 'tw' && spoken(s) ? s : undefined; };
   // Settles on a language: `tag` is its name, `L` what is known of it, `ext` answers with a wish behind `-u-`.
   function settle(l, o, only) {
     const all = listOf(l); matcher(o);
     for (const t of all) {
-      const tag = nearest(t), L = tag === 'en-GB' ? GB : LANGS[tag?.slice(0, 2)], known = tag && !(only && !english(L));
-      if (tag !== bare(t) || !known) n.missing(`\`Intl${only ?? ''}\` in \`${bare(t)}\`${known ? `, other than in \`${tag}\`,` : ''}`);
-      if (known) return { tag, L, ext: k => { const m = new RegExp(`-u-(?:.*-)?${k}(?:-([a-z\\d]{3,8}))?(?=-|$)`).exec(t); return m ? m[1] ?? 'true' : undefined; } };
+      const tag = nearest(t), L = tag && tongueOf(tag), there = tag && !(only && !english(L));
+      // Norwegian as written in Norway is just Norwegian here, as in Chromium.
+      if (tag !== bare(t) && !(tag === 'nb' && bare(t) === 'nb-NO') || !there) n.missing(`\`Intl${only ?? ''}\` in \`${bare(t)}\`${there ? `, other than in \`${tag}\`,` : ''}`);
+      if (there) return { tag, L, ext: k => { const m = new RegExp(`-u-(?:.*-)?${k}(?:-([a-z\\d]{3,8}))?(?=-|$)`).exec(t); return m ? m[1] ?? 'true' : undefined; } };
     }
     return { tag: 'en-US', L: US, ext: () => {} };
   }
@@ -85,6 +91,61 @@ function makeSpeech() {
   const partsOf = (list, more) => { const out = []; for (const [type, value] of list) { const last = out.at(-1); if (value !== '') if (type === 'literal' && last?.type === type) last.value += value; else out.push({ type, value, ...more }); } return out; };
   const textOf = list => { let s = ''; for (const p of list) s += p[1] ?? p.value; return s; };
   const SHARED = { source: 'shared' }, START = { source: 'startRange' }, END = { source: 'endRange' };
+
+  // ── languages that came later ──
+
+  // All a language has to say is in its table, which `bench/tongues.mjs` writes. A pattern is a text with `{code}` where a part goes; what is read here the maker holds against ICU.
+  const CODED = { y: ['year', 'numeric'], yy: ['year', '2-digit'], M: ['month', 'numeric'], MM: ['month', '2-digit'], N: ['month', 'long'], L: ['month', 'long'], n: ['month', 'short'], l: ['month', 'short'], O: ['month', 'narrow'], o: ['month', 'narrow'], Q: ['month', 'long'], q: ['month', 'short'], d: ['day', 'numeric'], dd: ['day', '2-digit'],
+    E: ['weekday', 'long'], f: ['fractionalSecond', undefined], C: ['weekday', 'long'], e: ['weekday', 'short'], c: ['weekday', 'short'], F: ['weekday', 'narrow'], G: ['weekday', 'narrow'], H: ['hour', 'numeric'], HH: ['hour', '2-digit'], m: ['minute', 'numeric'], mm: ['minute', '2-digit'], s: ['second', 'numeric'], ss: ['second', '2-digit'], a: ['dayPeriod', undefined], b: ['dayPeriod', undefined], t: ['timeZoneName', undefined] };
+  const coded = p => p.split(/[{}]/).map((x, i) => i % 2 ? [...CODED[x], x] : x).filter(x => x !== '');
+  function tongueDay(L, { weekday: w, year: y, month: m, day: d }) {
+    if (!w && !y && !m && !d) return '';
+    const sm = m ? { numeric: 1, '2-digit': 2, short: 3, long: 4, narrow: 5 }[m] : '', own = L.dp[(!w ? '' : w === 'long' ? 'E' : w === 'short' ? 'e' : 'F') + (!y ? '' : y === 'numeric' ? 'y' : 'Y') + sm + (!d ? '' : d === 'numeric' ? 'd' : 'D')];
+    if (own !== undefined) return own;
+    let p = L.dp[(w ? 'E' : '') + (y ? 'y' : '') + (sm === 2 ? 1 : sm) + (d ? 'd' : '')] ?? '';
+    if (y === '2-digit') p = p.replace('{y}', '{yy}');
+    if (d === '2-digit') p = p.replace('{d}', '{dd}');
+    if (m === '2-digit') p = p.replace('{M}', '{MM}');
+    if (w === 'short') p = p.replace('{E}', '{e}').replace('{C}', '{c}');
+    return w === 'narrow' ? p.replace('{E}', '{G}').replace('{C}', '{F}') : p;
+  }
+  function tongueClock(L, cycle, { hour: h, minute: m, second: s }) {
+    if (!h && !m && !s) return '';
+    const c = !h ? '' : cycle < 'h2' ? 'h' : 'H', own = L.tp[c + (!h ? '' : h === 'numeric' ? 'j' : 'J') + (!m ? '' : m === 'numeric' ? 'n' : 'm') + (!s ? '' : s === 'numeric' ? 'x' : 's')];
+    if (own !== undefined) return own;
+    let p = L.tp[c + (h ? 'j' : '') + (m ? 'm' : '') + (s ? 's' : '')] ?? '';
+    if (h === '2-digit') p = p.replace('{H}', '{HH}');
+    return p;
+  }
+  // The whole of a date and time as one pattern. `style` is where the two styles are in their list, or -1.
+  function tonguePattern(L, cycle, f, dateStyle, timeStyle) {
+    const at = x => ['full', 'long', 'medium', 'short'].indexOf(x), usual = cycle === undefined || (cycle < 'h2') === (L.h < 'h2');
+    const day = dateStyle ? L.ds[at(dateStyle)] : tongueDay(L, f);
+    let time = timeStyle ? (usual ? L.ts : L.tx)[at(timeStyle)] : tongueClock(L, cycle, f);
+    if (time && f.fractionalSecondDigits) time = time.replace(/\{ss?\}/, `$&${L.point[0]}{f}`);
+    if (f.timeZoneName && !timeStyle) time = time ? L.zg.replace('{T}', L.zpad ? time.replace('{H}', '{HH}') : time) : '{t}';
+    if (!day || !time) return day || time;
+    const m = f.month, w = f.weekday ? 'E' : '', k = m === 'long' || m === 'narrow' ? 4 : m === 'short' ? 3 : m || f.day || f.year ? 1 : 0;
+    const glue = dateStyle ? L.sg[at(dateStyle)] : (!f.minute && L.dt[k + w + 'h']) || (L.dt[k + w] ?? L.dt[k] ?? L.dt[1]);
+    return glue.replace('{E}', f.weekday === 'long' ? '{E}' : '{e}').replace('{D}', day).replace('{T}', time);
+  }
+  const tongueName = (L, code, t) => code === 'a' || code === 'b' ? (code === 'a' ? L.ap : L.bp).split('|').findLast(x => +x.split(':')[0] <= t.hour).split(':')[1] : L[code].split('|')[/[EeCcFG]/.test(code) ? t.weekday : t.month];
+  function tonguePlural(L, i, f, ordinal) {
+    const k = +i, d = k % 10, h = k % 100, v = f.length;
+    if (ordinal) return L.p === 'sv' && (d === 1 || d === 2) && h !== 11 && h !== 12 || L.p === 'hu' && (+`${i}.${f || 0}` === 1 || +`${i}.${f || 0}` === 5) || L.p === 'ro' && +`${i}.${f || 0}` === 1 ? 'one' : L.p === 'uk' && d === 3 && h !== 13 ? 'few' : 'other';
+    const n = +`${i}.${f || 0}`, few = d > 1 && d < 5 && (h < 12 || h > 14);
+    switch (L.p) {
+      case 'ja': return 'other';
+      case 'sv': return k === 1 && !v ? 'one' : 'other';
+      case 'da': return n === 1 || n !== k && k < 2 ? 'one' : 'other';
+      case 'pl': return v ? 'other' : k === 1 ? 'one' : few ? 'few' : 'many';
+      case 'cs': return v ? 'many' : k === 1 ? 'one' : k > 1 && k < 5 ? 'few' : 'other';
+      case 'ro': return k === 1 && !v ? 'one' : v || !n || n !== 1 && h > 0 && h < 20 ? 'few' : 'other';
+      case 'ru': case 'uk': return v ? 'other' : d === 1 && h !== 11 ? 'one' : few ? 'few' : 'many';
+      default: return n === 1 ? 'one' : 'other';
+    }
+  }
+  // ── as far as the maker reads ──
 
   // ── numbers ──
 
@@ -142,6 +203,7 @@ function makeSpeech() {
     return { i: all.slice(0, at).padStart(s.minimumIntegerDigits, '0'), f: f || s.trailingZeroDisplay !== 'stripIfInteger' ? f.padEnd(least, '0') : '', size: y.s === '0' ? 0 : size(y) };
   }
   function plural(L, { i, f }, ordinal) {
+    if (L.p) return tonguePlural(L, i, f, ordinal);
     const k = +i;
     if (ordinal) return f ? 'other' : english(L) ? (k % 100 > 10 && k % 100 < 14 ? '' : ['', 'one', 'two', 'few'][k % 10]) || 'other' : L === fr && k === 1 ? 'one' : L === it && [8, 11, 80, 800].includes(k) ? 'many' : 'other';
     return (L === fr || L === pt ? k < 2 : k === 1 && (L === es ? !+f : !f)) ? 'one' : [fr, es, it, pt].includes(L) && !f && k && /0{6}$/.test(i) ? 'many' : 'other';
@@ -159,17 +221,17 @@ function makeSpeech() {
     let low = 0, high = style === 'percent' ? 0 : 3;
     if (style === 'currency') {
       if (!code) refuse('which currency?');
-      code = code.toUpperCase(); Object.assign(s, { currency: code, currencyDisplay: show, currencySign: book, plus: L.money, less: book === 'accounting' && L.book || L.money });
+      code = code.toUpperCase(); Object.assign(s, { currency: code, currencyDisplay: show, currencySign: book, plus: book === 'accounting' && L.ahead || L.money, less: book === 'accounting' && L.book || L.money });
       if (s.notation === 'standard') { const c = signIn(CENTS, code); low = high = c ? +c || 0 : 2; }
       s.mark = signIn(L.signs, code);
-      if (!s.mark && show !== 'code') { s.mark = signIn(US.signs, code); if (!english(L)) n.missing(`the sign of \`${code}\` in \`${tag}\``); }
-      if (show === 'narrowSymbol') s.mark = signIn(NARROW, code) ?? s.mark?.replace(/^(?!R)[A-Z]+(?=[$¥])|(?<=[$£])[A-Z]+$/, '');
+      if (!s.mark && show !== 'code') { s.mark = signIn(US.signs, code); if (!english(L) && !L.dp) n.missing(`the sign of \`${code}\` in \`${tag}\``); }
+      if (show === 'narrowSymbol') s.mark = L.dp && (signIn(L.narrow ?? '', code) ?? signIn(tongueSigns(), code)) || (signIn(NARROW, code) ?? s.mark?.replace(/^(?!R)[A-Z]+(?=[$¥])|(?<=[$£])[A-Z]+$/, ''));
       if (show === 'code' || !s.mark) s.mark = code;
       if (show === 'name') { n.missing(`the name of \`${code}\``); s.plus = s.less = '-#u'; s.names = [' ' + code, ' ' + code]; }
       else if (/c#/.test(L.money) && /[^\p{S}]$/u.test(s.mark)) { s.plus = s.plus.replace('c', 'c~'); s.less = s.less.replace('c', 'c~'); }
     }
     if (style === 'unit') { if (!unit) refuse('which unit?'); s.unit = unit; s.unitDisplay = wide; s.plus = s.less = '-#u'; s.names = measured(L, unit, wide, tag); }
-    if (style === 'percent' || unit === 'percent' && wide !== 'long' && style === 'unit') s.plus = s.less = L === de || L === fr || L === es ? '-#~%' : '-#%';
+    if (style === 'percent' || unit === 'percent' && wide !== 'long' && style === 'unit') s.plus = s.less = L.percent ?? (L === de || L === fr || L === es ? '-#~%' : '-#%');
     setDigits(s, o, low, high);
     const c = pick(o, 'compactDisplay', 'short long', 'short');
     if (compact) {
@@ -189,14 +251,15 @@ function makeSpeech() {
   // What comes after a number for one and for more of a unit.
   function measured(L, unit, wide, tag) {
     const [one, per] = unit.split('-per-'), named = (u, w) => (L === GB && BRITISH.get(u) || MEASURES.get(u))[w].split('/'), long = wide === 'long';
-    if (!english(L) && !(wide === 'short' && /^((kilo|centi|milli)?(gram|meter)|(kilo|mega|giga)byte|percent)$/.test(unit))) n.missing(`the unit \`${unit}\` (${wide}) in \`${tag}\``);
+    // Other letters than ours have other short names; a percentage has its sign alone.
+    if (L.dp ? unit !== 'percent' || wide === 'long' : !english(L) && !(wide === 'short' && /^((kilo|centi|milli)?(gram|meter)|(kilo|mega|giga)byte|percent)$/.test(unit))) n.missing(`the unit \`${unit}\` (${wide}) in \`${tag}\``);
     const tail = !per ? '' : long ? ` per ${named(per, wide)[0]}` : '/' + (per === 'minute' ? 'min' : /^(second|hour|day|week|month|year)$/.test(per) ? per[0] : named(per, 'short')[0]);
     const whole = long ? undefined : { 'mile-per-hour': 'mph', 'mile-per-gallon': L !== GB ? 'mpg' : wide === 'narrow' ? 'mpgUS' : 'mpg US' }[unit], [a, b = a] = whole ? [(wide === 'narrow' ? '!' : '') + whole] : named(one, wide);
     return [a, b].map(t => (t[0] === '!' ? t.slice(1) : (L === fr ? '\u202f' : ' ') + t) + (whole ? '' : tail));
   }
   // The number itself as `[type, value]`s, and what the text around it depends on.
   function laidOut(s, x) {
-    if (x.odd) return { minus: x.minus, one: 1, core: [[x.odd === 'NaN' ? 'nan' : 'infinity', x.odd]], nan: x.odd === 'NaN', odd: true, tail: '' };
+    if (x.odd) return { minus: x.minus, one: 1, core: [[x.odd === 'NaN' ? 'nan' : 'infinity', x.odd === 'NaN' && s.L.nan || x.odd]], nan: x.odd === 'NaN', odd: true, tail: '' };
     if (s.style === 'percent') x = { ...x, e: x.e + 2 };
     const { L, notation } = s, usual = notation === 'standard', power = notation[0] === 's' && !usual || notation[0] === 'e', short = p => rounded(s, { ...x, e: x.e - p });
     const find = k => power ? [k, notation[0] === 'e' ? Math.floor((k - 1) / 3) * 3 : k - 1, ''] : s.steps.findLast(w => k >= w[0]) ?? [0, 0, ''];
@@ -206,7 +269,7 @@ function makeSpeech() {
     const { i, f } = r, g = s.useGrouping, first = g && i.length >= (g === 'min2' || g === 'auto' && L.two ? 5 : 4) ? i.length % 3 || 3 : i.length, core = [['integer', i.slice(0, first)]];
     for (let k = first; k < i.length; k += 3) core.push(['group', spaced(L.point[1])], ['integer', i.slice(k, k + 3)]);
     if (f) core.push(['decimal', L.point[0]], ['fraction', f]);
-    if (power) core.push(['exponentSeparator', 'E'], ['exponentMinusSign', to[1] < 0 ? '-' : ''], ['exponentInteger', String(Math.abs(to[1]))]);
+    if (power) core.push(['exponentSeparator', L.exp ?? 'E'], ['exponentMinusSign', to[1] < 0 ? L.minus ?? '-' : ''], ['exponentInteger', String(Math.abs(to[1]))]);
     if (to[2]) core.push(['literal', /^\s?/.exec(to[2])[0]], ['compact', to[2].trimStart()]);
     return { minus: x.minus, zero: !+(i + f), one: plural(L, r) === 'one' ? 0 : 1, core, tail: to[2] };
   }
@@ -216,7 +279,7 @@ function makeSpeech() {
     let to = out[0];
     for (const c of x.tail && s.currency ? s.plus.replace('c~-', '-c~') : sign === '-' ? s.less : s.plus) {
       if (c === '#') to = out[1];
-      else if (c === '-') to.push(['approximatelySign', about], [sign === '-' ? 'minusSign' : 'plusSign', sign]);
+      else if (c === '-') to.push(['approximatelySign', about], sign === '-' ? ['minusSign', s.L.minus ?? sign] : ['plusSign', sign]);
       else if (c === 'c') to.push(['currency', s.mark]);
       else if (c === 'u') { const w = s.names[x.one], gap = /^\s?/.exec(w)[0]; to.push(['literal', gap], [s.unit ? 'unit' : 'currency', w.slice(gap.length)]); }
       // Letters keep away from digits only.
@@ -233,7 +296,7 @@ function makeSpeech() {
     if (english(s.L) || s.L === es) y.one = 1;
     const [p, q] = around(s, x), [r, t] = around(s, y), names = s.names ? [q, t].map(w => w.splice(0))[1] : [], A = textOf(p) + textOf(q) + x.tail;
     // What stands around both is written once when it is more than one character.
-    const once = A.length > 1 && s.unit !== 'percent' && A === textOf(r) + textOf(t) + y.tail, line = partsOf([['literal', !once && A || /^[se][cn]/.test(s.notation) ? ` ${dash} ` : dash]], SHARED);
+    const once = A.length > 1 && s.unit !== 'percent' && A === textOf(r) + textOf(t) + y.tail, line = partsOf([['literal', !once && A || /^[se][cn]/.test(s.notation) ? ` ${dash.trim()} ` : dash]], SHARED);
     if (once && x.tail) x.core.splice(-2);
     return once ? [...partsOf(p, SHARED), ...partsOf(x.core, START), ...line, ...partsOf(y.core, END), ...partsOf([...t, ...names], SHARED)] : [...partsOf([...p, ...x.core, ...q], START), ...line, ...partsOf([...r, ...y.core, ...t], END), ...partsOf(names, SHARED)];
   }
@@ -262,8 +325,10 @@ function makeSpeech() {
       if (timeStyle) { f.hour = f.minute = N; if (timeStyle !== 'short') { f.second = N; if (timeStyle !== 'medium') f.timeZoneName = timeStyle === 'full' ? 'long' : 'short'; } }
     } else if (!(need & 1 && (f.weekday || f.year || f.month || f.day)) && !(need & 2 && (f.dayPeriod || f.hour || f.minute || f.second || f.fractionalSecondDigits))) { if (usual & 1) f.year = f.month = f.day = N; if (usual & 2) f.hour = f.minute = f.second = N; }
     for (const k of ['era', 'dayPeriod']) if (f[k] && !english(L)) n.missing(`\`${k}\` (${f[k]}) in \`${tag}\``);
-    if (f.day && f.year && !f.month || f.hour && f.second && !f.minute || f.month && f.weekday && !f.day) n.missing(`a date with only \`${Object.keys(f).join('`, `')}\``);
-    if (f.hour) s.hourCycle = h12 === undefined ? hc ?? (L.half ? 'h12' : 'h23') : h12 ? 'h12' : 'h23';
+    if (!L.dp && (f.day && f.year && !f.month || f.hour && f.second && !f.minute || f.month && f.weekday && !f.day)) n.missing(`a date with only \`${Object.keys(f).join('`, `')}\``);
+    if (f.hour) s.hourCycle = h12 === undefined ? hc ?? L.h ?? (L.half ? 'h12' : 'h23') : h12 ? tag === 'ja' ? 'h12' : L.h12 ?? 'h12' : 'h23';
+    // What ICU makes of the date then is another pattern.
+    if (dateStyle && timeStyle && /^(ja|zh)/.test(tag) && (s.hourCycle < 'h2') !== (L.h < 'h2')) n.missing(`\`dateStyle\` with the other hours in \`${tag}\``);
     s.pattern = patternOf(s, f);
     return s;
   }
@@ -293,6 +358,7 @@ function makeSpeech() {
   // One of the English names as the language has it; `k` is 0 in winter, 1 in summer and 2 for both.
   function zoneSaid(s, name, k) {
     if (!name || english(s.L)) return s.L === GB ? name.replace('St. ', 'St ') : name;
+    if (s.L.utc) { if (name === ALONE[0]) return s.L.utc; n.missing(`the name of the time zone \`${name}\` in \`${s.locale}\` (it is the English one)`); return name; }
     const [how, lands, alone] = FAR.get(s.L).split(';').map(x => x.split('|')), i = ALONE.indexOf(name), at = LANDS.indexOf(name.replace(/( Standard| Summer| Daylight)? Time$/, ''));
     if (i >= 0) return alone[i];
     if (at >= 0) return lands[at].replace('~', how[k]).replace(/(küsten|Zentral)-Zeit/, '$1zeit');
@@ -301,11 +367,11 @@ function makeSpeech() {
   }
   function zoneText(s, w, t) {
     const { L, timeZone } = s, long = w.startsWith('long'), a = Math.abs(t.ahead) / 6e4, h = Math.floor(a / 60), m = Math.floor(a % 60), sec = Math.round(a * 60 % 60);
-    const offset = `${L === fr ? 'UTC' : 'GMT'}${t.ahead < 0 ? L === fr ? '−' : '-' : '+'}${long ? `${two(h)}:${two(m)}` : h + (m || sec ? ':' + two(m) : '')}${sec ? ':' + two(sec) : ''}`;
+    const colon = L.colon ?? ':', offset = `${L.gmt ?? (L === fr ? 'UTC' : 'GMT')}${t.ahead < 0 ? L.tzm ?? L.minus ?? (L === fr ? '−' : '-') : '+'}${long ? `${two(h)}${colon}${two(m)}` : h + (m || sec ? colon + two(m) : '')}${sec ? colon + two(sec) : ''}`;
     if (w.endsWith('Offset') || /^([+-]|Etc)|\d/.test(timeZone)) return offset;
     if (timeZone === 'UTC') return w === 'short' ? 'UTC' : w === 'long' ? zoneSaid(s, ALONE[0], 0) : offset;
     const [std, summer, both, place, inner, how, now] = n.zoneWords(timeZone, t.at), stem = std.replace(/( Standard)? Time$/, '').replaceAll(' ', '_');
-    const row = long ? undefined : L === US && timeZone === 'Pacific/Honolulu' ? ['', 'HST', 'HDT', 'HST'] : words(BRIEF.get(L) ?? '').map(x => x.split(':')).find(x => x[0] === stem);
+    const row = long ? undefined : L === US && timeZone === 'Pacific/Honolulu' ? ['', 'HST', 'HDT', 'HST'] : words(L.zones ?? BRIEF.get(L) ?? '').map(x => x.split(':')).find(x => x[0] === stem);
     const name = k => long ? zoneSaid(s, [std, summer, both][k], k) : k === 1 && summer === 'British Summer Time' ? L === GB && 'BST' : [std, summer, std][k] && row?.[k + 1];
     if (!w.endsWith('Generic')) return name(now ? 1 : 0) || offset;
     // `Central European Time`; where the clocks are never moved the name for winter; and by the place when there is no such name.
@@ -315,7 +381,10 @@ function makeSpeech() {
     return all ? `${all} (${inner})` : `${L === GB ? place.replace('St. ', 'St ') : place} Time`;
   }
   // The pieces of a date in order: texts, and `[part, width]`s; a third says that it does not stand alone.
-  function patternOf(s, f) { const a = datePattern(s, f), b = timePattern(s, f); return a.length && b.length ? [...a, joint(s.L, f), ...b] : [...a, ...b]; }
+  function patternOf(s, f) {
+    if (s.L.dp) return coded(tonguePattern(s.L, s.hourCycle, f, s.f === f ? s.dateStyle : undefined, s.f === f ? s.timeStyle : undefined)).map(p => p[0] === 'fractionalSecond' ? [p[0], +f.fractionalSecondDigits] : p[0] === 'timeZoneName' ? [p[0], f.timeZoneName] : p);
+    const a = datePattern(s, f), b = timePattern(s, f); return a.length && b.length ? [...a, joint(s.L, f), ...b] : [...a, ...b];
+  }
   const joint = (L, { weekday: w, month: m, day, year, hour, minute }) => w && !day && !m && !year ? L === US ? ' ' : hour && !minute && L !== fr ? ', ' : L.after : m === 'long' ? L === es && w ? ', ' : L.at : L === fr && (!m || m === N || m === TWO) ? ' ' : ', ';
   function datePattern({ L }, { weekday: w, era, year: y, month: m, day: d, minute }) {
     const D = ['day', d], M = ['month', m, d || y], Y = ['year', y], W = ['weekday', w, d || minute];
@@ -351,6 +420,7 @@ function makeSpeech() {
   function fieldText(s, [k, w, amid], t) {
     const { L, hourCycle } = s;
     let v = t[k]; const h = t.hour;
+    if (L.dp && (k === 'month' && w !== N && w !== TWO || k === 'weekday' || k === 'dayPeriod')) return tongueName(L, amid ?? (k === 'month' ? 'N' : k === 'weekday' ? 'E' : 'a'), t);
     if (k === 'month') { if (w === N || w === TWO) v++; else { const long = words(L.months)[v]; return w === 'long' ? long : w === 'narrow' ? long[0].toUpperCase() : L.short && (amid || L !== de) ? words(L.short)[v] : L.sept && v === 8 ? L.sept : long.slice(0, 3) + (L.dots ?? ''); } }
     if (k === 'weekday') { const long = words(L.days)[v]; return w === 'long' ? long : w === 'narrow' ? L === es && v === 3 ? 'X' : long[0].toUpperCase() : long.slice(0, L.day) + (L === de && amid ? '.' : L.dot ?? ''); }
     if (k === 'era') return (w === 'long' ? ['Before Christ', 'Anno Domini'] : w === 'short' ? ['BC', 'AD'] : 'BA')[t.full > 0 ? 1 : 0];
@@ -367,7 +437,7 @@ function makeSpeech() {
     // A day or a time alone does not say how far apart two dates are.
     if (far && (f.hour || f.minute || f.second || f.day)) { if (!f.day && !f.month && !f.year && !f.weekday || far === 3) f.year ??= N; if (f.year && !s.f.year || far > 1) f.month ??= N; f.day ??= N; }
     const once = dateParts(s, patternOf(s, f), x);
-    if (textOf(once) === textOf(dateParts(s, patternOf(s, f), y))) return partsOf(once, SHARED);
+    if (textOf(once) === textOf(dateParts(s, patternOf(s, f), y))) return partsOf(L.dp && !far ? dateParts(s, s.pattern, x) : once, SHARED);
     // Within a day the name of the zone is the short one, but for seconds without a date.
     if (!far && (!f.second || f.day || f.month || f.year || f.weekday)) f.timeZoneName &&= f.timeZoneName.replace(/^long(?!O)/, 'short');
     if (!en) n.missing(`\`formatRange\` of dates as short as it can be in \`${s.locale}\``);
@@ -376,7 +446,7 @@ function makeSpeech() {
     if (L === GB && f.weekday && f.day && all[1] === L.after && hour < 0) all[1] = ' ';
     let i = 0, j = all.length;
     // Within a day the date is written once, and in English the month and the year are too: `Mar 5 – 8, 2026`.
-    if (!far) { i = Math.max(hour, 0); if (hour > 0 && all[i - 1][0] !== 'literal' && L !== fr && L !== pt) all[i - 1] = ', '; if (en && !f.second && f.hour) j = at(off('noon') && at('dayPeriod') > 0 ? 'dayPeriod' : f.minute ? 'minute' : 'hour') + 1; }
+    if (!far) { i = Math.max(hour, 0); if (hour > 0 && !L.dp && all[i - 1][0] !== 'literal' && L !== fr && L !== pt) all[i - 1] = ', '; if (en && !f.second && f.hour) j = at(off('noon') && at('dayPeriod') > 0 ? 'dayPeriod' : f.minute ? 'minute' : 'hour') + 1; }
     else if (en && far < 3 && hour < 0 && !f.minute && !f.second && !f.dayPeriod && !f.era && f.day && f.month !== N && f.month !== TWO) { const spots = ['day', ...f.weekday ? ['weekday', 'month'] : far > 1 ? ['month'] : []].map(at).filter(k => k >= 0); i = Math.min(...spots); j = Math.max(...spots) + 1; }
     return [...partsOf(dateParts(s, all.slice(0, i), x), SHARED), ...partsOf(dateParts(s, all.slice(i, j), x), START), { type: 'literal', value: L === GB && !far && f.hour && !f.second && s.hourCycle > 'h2' ? '–' : DASH, ...SHARED }, ...partsOf(dateParts(s, all.slice(i, j), y), END), ...partsOf(dateParts(s, all.slice(j), x), SHARED)];
   }
@@ -423,8 +493,8 @@ function makeSpeech() {
     return s;
   }, {
     select: kindOf,
-    selectRange(s, a, b) { if (a === undefined || b === undefined) refuse('from where to where?'); const [x, y] = [a, b].map(v => { v = Number(v); return v === v ? v : wrong('no range goes to `NaN`'); }); return x !== y && [US, GB, es].includes(s.L) ? 'other' : kindOf(s, b); },
-    resolvedOptions: s => ({ ...show(s, 'locale type notation ' + ROUND), pluralCategories: words('one two few many other').filter(k => k === 'other' || [1, 2, 3, 8, 1e6].some(i => plural(s.L, { i, f: '' }, s.type === 'ordinal') === k)), ...show(s, LAST) }),
+    selectRange(s, a, b) { if (a === undefined || b === undefined) refuse('from where to where?'); const [x, y] = [a, b].map(v => { v = Number(v); return v === v ? v : wrong('no range goes to `NaN`'); }); if (s.L.sr !== undefined) { const to = kindOf(s, b), odd = s.L.sr.split(' ').find(w => w.startsWith(`${kindOf(s, a)}-${to}:`)); return odd ? odd.split(':')[1] : to; } return x !== y && [US, GB, es].includes(s.L) ? 'other' : kindOf(s, b); },
+    resolvedOptions: s => ({ ...show(s, 'locale type notation ' + ROUND), pluralCategories: s.L.cats ? words(s.type === 'ordinal' ? s.L.ocats : s.L.cats) : words('one two few many other').filter(k => k === 'other' || [1, 2, 3, 8, 1e6].some(i => plural(s.L, { i, f: '' }, s.type === 'ordinal') === k)), ...show(s, LAST) }),
   });
   const UNITS = words('year quarter month week day hour minute second'), SHORT = words('yr. qtr. mo. wk. day hr. min. sec.');
   let spans;
@@ -432,6 +502,12 @@ function makeSpeech() {
     v = Number(v); unit = `${unit}`.replace(/s$/, '');
     const k = UNITS.indexOf(unit), { L, style } = s, minus = v < 0 || Object.is(v, -0), short = k === 1 || L === US ? SHORT[k] : SHORT[k]?.replace('.', '');
     if (k < 0 || !Number.isFinite(v)) wrong(`\`${v}\` of \`${unit}\` is no time`);
+    if (L.rel) {
+      const t = L.rel[style].split('|')[k].split('~'), many = L.cats.split(' '), near = s.numeric === 'auto' && Number.isInteger(v) && v > -3 && v < 3 && t[2 * many.length + v + 2];
+      if (near) return [['literal', near]];
+      const abs = digitsOf(Math.abs(v)), x = laidOut(s.number, abs), [a, b] = t[(minus ? many.length : 0) + many.indexOf(plural(L, rounded(s.number, abs), false))].split('#');
+      return [['literal', a], ...x.core.map(p => [...p, unit]), ['literal', b]];
+    }
     if (!english(L)) {
       const t = (spans ??= timesElsewhere())[s.locale.slice(0, 2)], forms = (t[style] ?? t.short).split('|')[k].split('~'), near = s.numeric === 'auto' && Number.isInteger(v) && v > -3 && v < 3 && forms[v + 6];
       if (near) return [['literal', near]];
@@ -452,6 +528,11 @@ function makeSpeech() {
   function listed({ L, type, style }, list) {
     const all = []; for (const x of list ?? (list === null ? refuse('`null` is no list') : [])) all.push(typeof x === 'string' ? x : refuse('a list has texts in it'));
     const end = all.length - 1, unit = type === 'unit', or = type === 'disjunction';
+    if (L.lists) {
+      // What stands between two, between the first of more, and before the last.
+      const [mid, last, both] = L.lists.split('|').slice(or ? 3 : 0);
+      return all.flatMap((x, k) => [...k ? [['literal', k < end ? mid : end > 1 ? last : both]] : [], ['element', x]]);
+    }
     let word = words(L.and)[or ? 1 : 0];
     if (style === 'short' && !or && !unit && L === US) word = '&';
     if (L === es) word = !or && /^h?i(?![ae])/i.test(all[end]) ? 'e' : or && /^(h?o|8|11(?!\d))/i.test(all[end]) ? 'u' : word;
@@ -462,7 +543,7 @@ function makeSpeech() {
     if (Object(o) !== o && o !== undefined) refuse('options are an object');
     o = asked(o);
     const { L, tag } = settle(l, o), s = { L, locale: tag, type: pick(o, 'type', 'conjunction disjunction unit', 'conjunction'), style: pick(o, 'style', TEXT, 'long') };
-    if (!english(L) && s.type !== 'disjunction' && (s.style !== 'long' || s.type === 'unit')) n.missing(`\`Intl.ListFormat\` (${s.type}, ${s.style}) in \`${tag}\``);
+    if (!english(L) && (s.type !== 'disjunction' || L.lists) && (s.style !== 'long' || s.type === 'unit')) n.missing(`\`Intl.ListFormat\` (${s.type}, ${s.style}) in \`${tag}\``);
     return s;
   }, { format: (s, list) => textOf(listed(s, list)), formatToParts: (s, list) => partsOf(listed(s, list)), resolvedOptions: s => show(s, 'locale type style') });
   const order = String.prototype.localeCompare;
@@ -477,8 +558,10 @@ function makeSpeech() {
   }
   klass('Collator', true, (l, o) => {
     o = asked(o);
-    const usage = pick(o, 'usage', 'sort search', 'sort'), { tag, ext } = settle(l, o), co = pick(o, 'collation') ?? ext('co'), caseFirst = pick(o, 'caseFirst', 'upper lower false', ext('kf') ?? 'false'), kn = ext('kn');
+    const usage = pick(o, 'usage', 'sort search', 'sort'), { L, tag, ext } = settle(l, o), co = pick(o, 'collation') ?? ext('co'), caseFirst = pick(o, 'caseFirst', 'upper lower false', ext('kf') ?? 'false'), kn = ext('kn');
     if (co !== undefined && co !== 'default') n.missing(`the order \`${co}\``);
+    // Most of the later languages have letters of their own in another place.
+    if (L.dp && !/^(ru|el)/.test(tag)) n.missing(`the order of letters in \`${tag}\``);
     if (caseFirst === 'upper') n.missing('`caseFirst: \'upper\'`');
     return { locale: tag, usage, sensitivity: pick(o, 'sensitivity', 'base accent case variant', 'variant'), ignorePunctuation: !!o.ignorePunctuation, collation: 'default', numeric: o.numeric === undefined ? !!kn && kn !== 'false' : !!o.numeric, caseFirst };
   }, { compare: compared, resolvedOptions: s => show(s, 'locale usage sensitivity ignorePunctuation collation numeric caseFirst') });
@@ -541,6 +624,9 @@ function makeSpeech() {
   const regionName = (k, brief) => (brief ? namesOf('briefRegion').get(k) : undefined) ?? namesOf('region').get(k);
   // What languages call themselves, as menus to choose one show it.
   const CALLED = 'af:Afrikaans|am:አማርኛ|ar:العربية|az:azərbaycan|be:беларуская|bg:български|bn:বাংলা|bs:bosanski|ca:català|cs:čeština|cy:Cymraeg|da:dansk|de:Deutsch|el:Ελληνικά|es:español|et:eesti|eu:euskara|fa:فارسی|fi:suomi|fil:Filipino|fr:français|ga:Gaeilge|gl:galego|gu:ગુજરાતી|he:עברית|hi:हिन्दी|hr:hrvatski|hu:magyar|hy:հայերեն|id:Indonesia|is:íslenska|it:italiano|ja:日本語|ka:ქართული|kk:қазақ тілі|km:ខ្មែរ|kn:ಕನ್ನಡ|ko:한국어|ky:кыргызча|lo:ລາວ|lt:lietuvių|lv:latviešu|mk:македонски|ml:മലയാളം|mn:монгол|mr:मराठी|ms:Melayu|mt:Malti|my:မြန်မာ|nb:norsk bokmål|ne:नेपाली|nl:Nederlands|nn:norsk nynorsk|no:norsk|pa:ਪੰਜਾਬੀ|pl:polski|ps:پښتو|pt:português|ro:română|ru:русский|si:සිංහල|sk:slovenčina|sl:slovenščina|sq:shqip|sr:српски|sv:svenska|sw:Kiswahili|ta:தமிழ்|te:తెలుగు|th:ไทย|tr:Türkçe|uk:українська|ur:اردو|uz:o‘zbek|vi:Tiếng Việt|zh:中文|zu:isiZulu';
+  // And countries in the languages that are spoken there, for the menus to choose one of those.
+  const PLACED = 'af:NANamibië,ZASuid-Afrika|am:ETኢትዮጵያ|ar:AEالإمارات العربية المتحدة,BHالبحرين,DJجيبوتي,DZالجزائر,EGمصر,EHالصحراء الغربية,ERإريتريا,ILإسرائيل,IQالعراق,JOالأردن,KMجزر القمر,KWالكويت,LBلبنان,LYليبيا,MAالمغرب,MRموريتانيا,OMعُمان,PSالأراضي الفلسطينية,QAقطر,SAالمملكة العربية السعودية,SDالسودان,SOالصومال,SSجنوب السودان,SYسوريا,TDتشاد,TNتونس,YEاليمن|az:AZAzərbaycan|be:BYБеларусь|bg:BGБългария|bn:BDবাংলাদেশ,INভারত|bs:BABosna i Hercegovina|ca:ADAndorra,ESEspanya,FRFrança,ITItàlia|cs:CZČesko|cy:GBY Deyrnas Unedig|da:DKDanmark,GLGrønland|el:CYΚύπρος,GRΕλλάδα|et:EEEesti|eu:ESEspainia|fa:AFافغانستان,IRایران|fi:FISuomi|fil:PHPilipinas|ga:GBan Ríocht Aontaithe,IEÉire|gl:ESEspaña|gu:INભારત|he:ILישראל|hi:INभारत|hr:BABosna i Hercegovina,HRHrvatska|hu:HUMagyarország|hy:AMՀայաստան|id:IDIndonesia|is:ISÍsland|ja:JP日本|ka:GEსაქართველო|kk:CNقىتاي,KZҚазақстан|km:KHកម្ពុជា|kn:INಭಾರತ|ko:CN중국,KP조선민주주의인민공화국,KR대한민국|ky:KGКыргызстан|lo:LAລາວ|lt:LTLietuva|lv:LVLatvija|mk:MKСеверна Македонија|ml:INഇന്ത്യ|mn:MNМонгол|mr:INभारत|ms:BNBrunei,IDIndonesia,MYMalaysia,SGSingapura|mt:MTMalta|my:MMမြန်မာ|ne:INभारत,NPनेपाल|nn:NONoreg|no:NONorge|pa:INਭਾਰਤ,PKپاکستان|pl:PLPolska|ps:AFافغانستان,PKپاکستان|ro:MDRepublica Moldova,RORomânia|ru:BYБеларусь,KGКиргизия,KZКазахстан,MDМолдова,RUРоссия,UAУкраина|si:LKශ්‍රී ලංකාව|sk:SKSlovensko|sl:SISlovenija|sq:ALShqipëri,MKMaqedonia e Veriut,XKKosovë|sr:BAБосна и Херцеговина,MECrna Gora,RSСрбија,XKКосово|sv:AXÅland,FIFinland,SESverige|sw:CDKongo - Kinshasa,KEKenya,TZTanzania,UGUganda|ta:INஇந்தியா,LKஇலங்கை,MYமலேசியா,SGசிங்கப்பூர்|te:INభారతదేశం|th:THไทย|tr:CYKıbrıs,TRTürkiye|uk:UAУкраїна|ur:INبھارت,PKپاکستان|uz:AFافغانستان,UZOʻzbekiston|vi:VNViệt Nam|zh:CN中国,HK中國香港特別行政區,MO中國澳門特別行政區,MY马来西亚,SG新加坡,TW台灣|zu:ZAiNingizimu Afrika';
+  const placedItself = (l, r) => new RegExp(`(?:^|\\|)${l === 'nb' ? 'no' : l}:(?:[^|]*,)?${r}([^|,]*)`).exec(PLACED)?.[1];
   const callsItself = k => new RegExp(`(?:^|\\|)${k}:([^|]*)`).exec(CALLED)?.[1];
   // Names of places and languages in the other languages that are here; what is the same in English is not in the list.
   const NAMED_ALIKE = /^(?:nl|de|fr|es|it|pt)(?:-(?:nl|be|de|fr|es|it|br))?$/;
@@ -570,6 +656,7 @@ function makeSpeech() {
       if (!CODES[type].test(code)) wrong(`\`${code}\` is no ${type}`);
       const at = s.asks.split('-')[0], script = /-[a-z]{4}\b/.test(s.asks);
       if (type === 'language' && at !== 'en' && !script && code.toLowerCase() === at && callsItself(at)) return callsItself(at);
+      if (type === 'region' && !brief && !script && s.asks.split('-')[1] === code.toLowerCase() && (name = placedItself(at, code.toUpperCase()))) return name;
       if (!brief && !script && (type === 'region' || type === 'language') && (name = nameElsewhere(at, type, code))) {
         if (!NAMED_ALIKE.test(s.asks)) n.missing(`\`Intl.DisplayNames\` in \`${s.asks}\`, other than in \`${at}\`,`);
         return name;

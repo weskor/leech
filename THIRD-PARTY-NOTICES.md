@@ -7,7 +7,7 @@ Fleam is under the Apache License 2.0 (see [LICENSE](LICENSE)). This lists what 
 | What | Where | From | Terms |
 |---|---|---|---|
 | What characters are | `unicode_data.blood`, `js/letters_data.blood` | Unicode 17.0.0 | Unicode License V3 |
-| Names of languages, regions, currencies and time zones, and how times are said | `dom/77-names.js`, `dom/76-intl.js`, `js/zone_data.blood` | ICU 78.3, with the data of CLDR | Unicode License V3 |
+| Names of languages, regions, currencies and time zones, and how times are said | `dom/77-names.js`, `dom/76-intl.js`, `dom/77-tongues.js`, `js/zone_data.blood` | ICU 78.3, with the data of CLDR | Unicode License V3 |
 | Time zones | `js/zone_data.blood` | tzdata 2026f of IANA | public domain |
 | Where English words may be parted | `hyphen_data.blood` | `hyph-en-us.tex` of hyph-utf8 | below |
 | Encodings with one byte a letter, and the names of all | `charset_data.blood` | the tables of web-platform-tests, which follow the Encoding Standard of WHATWG | BSD 3-Clause, below |

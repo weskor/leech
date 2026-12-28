@@ -175,7 +175,10 @@ enum {
        `forward`, `download` or `post`; `back` and `forward` have in `body` by how many pages. With `asks: leave` in `headers` somebody should be asked
        first whether to leave the page. With `window` a window was opened, its number in `window` and its name in `body`, and with `close` one was
        closed, or the page itself wants to be (0). With `copy` the page puts text on the clipboard, which stands in `url`, and as HTML,
-       when it has that too, in `body`. Nothing when there is none. */
+       when it has that too, in `body`. With `download` the name a link gives stands in `body`: it is the page's word, so take no path from it.
+       Only when they say something there are `referrer` (the address of who asks) and `policy`, by which `referer` is worked out again when a
+       request is sent on, and for a `fetch` its `mode` (`no-cors`, `same-origin`), `redirect` (`error`, `manual`) and `credentials` (`omit`: no
+       cookies at all; `include`: the page wants them for other origins too; else for its own origin only). Nothing when there is none. */
     FLEAM_ASKS = 5,
     /* [{"kind":"log","text":"..."}]: the console since the last time, errors, and what a script used that is not there. */
     FLEAM_SAID = 6,
@@ -194,6 +197,8 @@ enum {
     FLEAM_KEPT = 11,
     /* [{"id":0,"opener":0,"name":"","url":"https://...","title":"","w":1200,"h":900}]: the page itself, which is 0, and the windows it opened. */
     FLEAM_WINDOWS = 13,
+    /* {"moved":60,"areas":[[0,840,1200,60]],"why":""}: what the last fleam_live_redraw did. */
+    FLEAM_REDRAWN = 14,
     /* [{"url":"https://...","cookie":"a=1; path=/; samesite=lax"}]: what scripts did to cookies since the last time, after fleam_live_cookies was
        called once: the address of the page, and the cookie as `Set-Cookie` has it. Whether it is taken is up to the host. */
     FLEAM_COOKIES = 15
@@ -262,6 +267,12 @@ uint32_t fleam_live_height(uint64_t handle);
 uint64_t fleam_live_turn(uint64_t handle);
 /* As fleam_draw. */
 bool fleam_live_draw(uint64_t handle, uint32_t top, uint32_t rows, uint8_t *out, size_t len);
+/* As fleam_live_draw, for a host that kept the picture it got the last time: `out` still holds that one, and `number` is what this
+   call answered then, 0 for none. Only what changed is drawn: FLEAM_REDRAWN says by how many rows the picture was moved up (down
+   when below 0), as the window was scrolled, and which areas of `out` (x, y, width, height, in pixels) are new after that; no areas
+   when nothing changed. With another number, size or window, and after anything but scrolling and painting, all of it is drawn, and
+   `why` says so. Answers with the number of this picture, 0 when nothing could be drawn. A fleam_live_draw in between does no harm. */
+uint64_t fleam_live_redraw(uint64_t handle, uint64_t number, uint32_t top, uint32_t rows, uint8_t *out, size_t len);
 
 /* What went wrong inside fleam on this thread; 0 when nothing did. */
 int32_t fleam_last_trap_code(void);
