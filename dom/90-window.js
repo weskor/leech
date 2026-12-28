@@ -427,7 +427,9 @@ function watchFile(x) {
     else later(() => { x[WAIT] = 'load'; fire(x, 'load'); });
     return;
   }
-  if (x.localName === 'link' && x.getAttribute('integrity')) n.missing('`integrity` on a sheet');
+  // One of another kind is never fetched, and says nothing.
+  if (tag === 'link' && !/^\s*(text\/css)?\s*(;|$)/i.test(x.getAttribute('type') ?? '')) return;
+  if (tag === 'link' && x.getAttribute('integrity')) n.missing('`integrity` on a sheet');
   files.set(x, true);
   soonFiles();
 }
