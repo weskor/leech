@@ -106,28 +106,81 @@ priv fn b32(d: [u8], at: u64) -> u64 { (b16(d, at) << 16) | b16(d, at + 2) }
 priv fn s16(d: [u8], at: u64) -> f64 { let v: u64 = b16(d, at); if v >= 32768 { v.to_f64() - 65536.0 } else { v.to_f64() } }
 
 /// Whether bytes begin as a font file does.
-priv fn is_font(d: [u8]) -> bool { b32(d, 0) is 0x4F54544F | 0x00010000 | 0x74727565 | 0x774F4646 | 0x774F4632 }
+priv fn is_font(d: [u8]) -> bool { b32(d, 0) is 0x4F54544F | 0x00010000 | 0x74727565 | 0x774F4646 | 0x774F4632 | TTCF }
+/// A collection: several fonts that share tables in one file.
+const TTCF: u64 = 0x74746366
 
 /// Reads a font file, also one packed as WOFF or WOFF2. `None` when it is not one, or has no outlines this reader knows.
-pub fn read_font(move data: Vec<u8>) -> Option<Font> {
-    if b32(data, 0) is 0x774F4646 | 0x774F4632 { let .Some(plain) = move unwoff(data) else { return .None }; return read_sfnt(move plain) }
-    read_sfnt(move data)
+/// Of a collection (`.ttc`, `.otc`) it is the first.
+pub fn read_font(move data: Vec<u8>) -> Option<Font> { read_font_at(move data, 0) }
+
+/// The font with that number in a collection, 0 being the first. A file with one font has only that one. A collection packed as WOFF2 is refused.
+pub fn read_font_at(move data: Vec<u8>, index: u32) -> Option<Font> {
+    if b32(data, 0) is 0x774F4646 | 0x774F4632 {
+        if index != 0 { return .None }
+        let .Some(plain) = move unwoff(data) else { return .None }
+        return read_sfnt(move plain, 0)
+    }
+    let .Some(start) = font_start(data, index) else { return .None }
+    read_sfnt(move data, start)
 }
 
-priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
+/// Where the list of tables of a font stands. In a collection the offsets in that list count from the start of the file, as everywhere else.
+priv fn font_start(d: [u8], index: u32) -> Option<u64> {
+    if b32(d, 0) != TTCF { return if index == 0 { .Some(0) } else { .None } }
+    let at: u64 = 12 + index.to_u64() * 4
+    if index.to_u64() >= b32(d, 8) || at + 4 > d.len { return .None }
+    let start: u64 = b32(d, at)
+    if start == 0 || start + 12 > d.len { .None } else { .Some(start) }
+}
+
+/// What a font in a file is called: its family and which one of the family it is, such as `Bold`.
+pub struct FontName { pub family: str, pub style: str }
+
+/// The fonts in a file, in the order of their numbers for `add_font_at`; none when it is no font file. Of a collection no more than the first 256.
+pub fn font_names(data: [u8]) -> Vec<FontName> {
+    let out: Vec<FontName> = []
+    if b32(data, 0) is 0x774F4646 | 0x774F4632 {
+        if move unwoff(data) is .Some(plain) { if b32(plain, 0) != 0x774F4646 && b32(plain, 0) != 0x774F4632 { return font_names(plain) } }
+        return out
+    }
+    if !is_font(data) { return out }
+    let n: u64 = if b32(data, 0) == TTCF { std.num.min(b32(data, 8), 256) } else { 1 }
+    for k in 0..n {
+        if b32(data, 0) == TTCF && 12 + k * 4 + 4 > data.len { break }
+        let one: FontName = FontName { family: "", style: "" }
+        if font_start(data, k.to_u32()) is .Some(start) {
+            for i in 0..b16(data, start + 4) {
+                let rec: u64 = start + 12 + i * 16
+                if rec + 16 > data.len { break }
+                if b32(data, rec) != 0x6E616D65 { continue }
+                let t: u64 = b32(data, rec + 8)
+                if t >= data.len { continue }
+                one.family = family_name(data, t)
+                one.style = name_in(data, t, 17)
+                if one.style == "" { one.style = name_in(data, t, 2) }
+                break
+            }
+        }
+        out.push(move one)
+    }
+    out
+}
+
+priv fn read_sfnt(move data: Vec<u8>, start: u64) -> Option<Font> {
     let f: Font = Font {}
     let name: u64 = 0
     let os2: u64 = 0
     {
         let d: [u8] = data.view_of()
-        let magic: u64 = b32(d, 0)
+        let magic: u64 = b32(d, start)
         if magic != 0x4F54544F && magic != 0x00010000 && magic != 0x74727565 { return .None }
-        let n: u64 = b16(d, 4)
+        let n: u64 = b16(d, start + 4)
         let cmap: u64 = 0
         let cff: u64 = 0
         let dyes: Dyes = Dyes {}
         for i in 0..n {
-            let rec: u64 = 12 + i * 16
+            let rec: u64 = start + 12 + i * 16
             let tag: u64 = b32(d, rec)
             let off: u64 = b32(d, rec + 8)
             if off >= d.len { continue }
@@ -163,7 +216,7 @@ priv fn read_sfnt(move data: Vec<u8>) -> Option<Font> {
         dyes.bare = cff == 0 && f.glyf == 0
         if f.upem < 16.0 || cmap == 0 || (dyes.bare && dyes.strikes + dyes.sbix == 0) { return .None }
         if dyes.strikes + dyes.sbix + dyes.colr > 0 || dyes.drawn { f.dyes = [dyes] }
-        if f.dyes.len() > 0 { for v in [d.len, f.from.to_u64(), f.glyphs, dyes.strikes, dyes.shots, dyes.sbix, dyes.colr, dyes.cpal, f.upem.to_u64(), b32(d, 12), b32(d, 16)] { f.dyes[0].mark = stirred(f.dyes[0].mark, v) } }
+        if f.dyes.len() > 0 { for v in [d.len, f.from.to_u64(), f.glyphs, dyes.strikes, dyes.shots, dyes.sbix, dyes.colr, dyes.cpal, f.upem.to_u64(), start, b32(d, start + 12), b32(d, start + 16)] { f.dyes[0].mark = stirred(f.dyes[0].mark, v) } }
         if dyes.bare { f.widths = f.long_metrics; f.long_metrics = 0 }
         for i in 0..b16(d, cmap + 2) {
             let rec: u64 = cmap + 4 + i * 8

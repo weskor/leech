@@ -368,3 +368,121 @@ test "an instance for text without optical sizing is not taken for text with it"
     let none: Font = Font { coords: [0.0], axes: [Axis { tag: OPTICAL, min: 12.0, usual: 12.0, max: 128.0 }] }
     assert font_gap(set, TextStyle { size: 128.0 }) < font_gap(none, TextStyle { size: 128.0 })
 }
+
+/// Two fonts over the same tables, the second bold: a collection made of a font with one table list, as a `.ttc` has them.
+fn test_collection(plain: Vec<u8>) -> Vec<u8> {
+    let n: u64 = ((plain[4].to_u64() << 8) | plain[5].to_u64())
+    let dir: u64 = 12 + n * 16
+    // The tables of the font stand behind the header and two lists, moved up by this.
+    let up: u64 = 20 + dir * 2 - dir
+    let out: Vec<u8> = []
+    for v in [0x74746366u64, 0x00010000, 2, 20, 20 + dir] { test_put32(mut out, v) }
+    let os2: u64 = 0
+    for one in 0u64..2u64 {
+        for k in 0..12u64 { out.push(plain[k]) }
+        for i in 0..n {
+            let rec: u64 = 12 + i * 16
+            let (tag, off, len): (u64, u64, u64) = (test_read32(plain, rec), test_read32(plain, rec + 8), test_read32(plain, rec + 12))
+            if tag == 0x4F532F32 { os2 = off }
+            // The second does not vary, so its weight is that of its OS/2 table.
+            test_put32(mut out, if tag == 0x66766172 && one == 1 { 0x78766172u64 } else { tag })
+            test_put32(mut out, 0)
+            // The second has an OS/2 table of its own, at the end.
+            test_put32(mut out, if tag == 0x4F532F32 && one == 1 { plain.len() + up } else { off + up })
+            test_put32(mut out, len)
+        }
+    }
+    for k in dir..plain.len() { out.push(plain[k]) }
+    let other: u64 = out.len()
+    for k in 0..96u64 { out.push(if os2 + k < plain.len() { plain[os2 + k] } else { 0 }) }
+    out[other + 4] = (700u64 >> 8).to_u8()
+    out[other + 5] = (700u64 & 255).to_u8()
+    out
+}
+fn test_read32(d: Vec<u8>, at: u64) -> u64 { (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64() }
+fn test_put32(mut out: Vec<u8>, v: u64) { for s in [24u64, 16, 8, 0] { out.push(((v >> s) & 255).to_u8()) } }
+fn test_sfnt() -> Vec<u8> { match move unwoff(unwrapped(TEST_WOFF)) { .Some(d) => move d, .None => [] } }
+
+test "a collection has its fonts by number, and the file is held once" {
+    let file: Vec<u8> = test_collection(test_sfnt())
+    let names: Vec<FontName> = font_names(file)
+    assert names.len() == 2 && names[0].family == "Fleam Test" && names[0].style == "Regular" && names[1].family == "Fleam Test"
+    assert font_names(test_sfnt()).len() == 1 && font_names([1, 2, 3, 4, 5]).len() == 0
+    assert read_font_at(file.clone(), 2) is .None && read_font_at(test_sfnt(), 1) is .None
+    let .Some(first) = read_font(file.clone()) else { assert false; return }
+    let .Some(second) = read_font_at(file.clone(), 1) else { assert false; return }
+    assert first.weight == 100 && first.top == 900 && second.weight == 700 && second.axes.len() == 0 && first.common == second.common
+    let p: Page = Page.new()
+    assert p.add_font_at(file.clone(), 0) && p.add_font_at(file.clone(), 1) && !p.add_font_at(file.clone(), 2)
+    assert p.fonts[0].data.len() == file.len() && p.fonts[1].data.len() == 0 && p.fonts[1].from == 0
+    // The second reads its letters in the bytes of the first, and both draw.
+    let one: Type = type_at(p.fonts, 1)
+    assert one.d.len == file.len() && one.glyph(65) != 0 && one.advance(one.glyph(65)) == 600.0
+    assert p.load("<style>body{margin:0;font:10px/1 'Fleam Test'}</style><b style=display:inline-block>A</b><i style=display:inline-block;font-style:normal>A</i>", 100.0, 20.0)
+    let all: str = p.inspect()
+    assert all.contains("\"box\":[0,0,6") && p.draw(0, 20) is .Some(_) && p.lacks() == ""
+}
+
+test "what no font has a letter for is told" {
+    let p: Page = Page.new()
+    assert p.add_font(unwrapped(TEST_WOFF))
+    assert p.load("<p>A o Á</p>", 100.0, 100.0) && p.lacks() == ""
+    // Without white space, private use and emoji; each once, sorted.
+    assert p.load("<p>中 x é中\u{3000}\u{E000}\u{200B} 😀 A</p>", 100.0, 100.0)
+    assert p.lacks() == "xé中"
+    assert p.load("<style>@font-face{font-family:T;src:url(t)}p{font-family:T}</style><p>中</p>", 100.0, 100.0)
+    assert p.lacks() == ""
+    assert p.add_file("t", []) && p.lacks() == "中"
+    let app: App = App.new()
+    assert app.add_font(unwrapped(TEST_WOFF)) && app.load("<html lang=ja><p>Á</p><script>document.body.append('か')</script>", "https://a.test/", 100.0, 100.0)
+    assert app.lacks() == "か" && app.lang() == "ja"
+    // More than 200 leave no script out.
+    let all: Vec<u32> = [0x4E00u32 + k.to_u32() for k in 0..600u64]
+    all.push(0xAC00)
+    let text: str = lacks_text(all)
+    assert text.ends_with("가") && [c for c in text.chars()].len() == 200
+}
+
+test "which fonts have what a page lacks" {
+    assert fonts_for("", "") == []
+    assert fonts_for("中", "") == [("NotoSansCJK-Regular.ttc", 2)]
+    assert fonts_for("中", "zh-Hant-TW") == [("NotoSansCJK-Regular.ttc", 3)] && fonts_for("中", "zh-HK") == [("NotoSansCJK-Regular.ttc", 4)]
+    assert fonts_for("中か", "en") == [("NotoSansCJK-Regular.ttc", 0)] && fonts_for("中한", "") == [("NotoSansCJK-Regular.ttc", 1)] && fonts_for("か", "ko") == [("NotoSansCJK-Regular.ttc", 1)]
+    assert fonts_for("שاไ", "") == [("NotoSansArabic-Regular.ttf", 0), ("NotoSansHebrew-Regular.ttf", 0), ("NotoSansThai-Regular.ttf", 0)]
+    assert fonts_for("బ", "") == [("NotoSansTelugu-Regular.ttf", 0)] && fonts_for("ස", "") == [("NotoSansSinhala-Regular.ttf", 0)]
+    assert fonts_for("☐", "") == [("NotoSansSymbols-Regular.ttf", 0), ("NotoSansSymbols2-Regular.ttf", 0), ("DejaVuSans.ttf", 0)]
+}
+
+test "damaged collections never stop the reader" (seed: u64) {
+    let x: u64 = (seed * 104_729 + 11) % 2_147_483_648
+    let data: Vec<u8> = test_collection(test_sfnt())
+    let near: u64 = if seed % 2 == 0 { 20 + 2 * (12 + 16 * 14) } else { data.len() }
+    for _ in 0..seed % 6 + 1 {
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        let at: u64 = x / 512 % std.num.min(near, data.len())
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        let v: u64 = x / 65_536
+        if v % 37 == 0 { data.truncate(at + 1) } else { data[at] = if v % 5 == 0 { 255 } else if v % 5 == 1 { 0 } else { (v / 5 % 256).to_u8() } }
+    }
+    assert font_names(data).len() <= 256
+    for k in 0u32..3u32 {
+        if move read_font_at(data.clone(), k) is .Some(f) {
+            let path: svg.PathBuf = svg.path_buf_new(64)
+            for g in 0..std.num.min(f.glyphs, 12) { f.whole().outline(g, 0.0, 0.0, 0.1, mut path) }
+        }
+    }
+}
+
+test "a WOFF2 with more or less in it than it says is no font" {
+    let fine: Vec<u8> = unwrapped(TEST_WOFF2)
+    assert unwoff(fine) is .Some(_)
+    let longer: Vec<u8> = fine.clone()
+    for _ in 0..4 { longer.push(0) }
+    assert unwoff(longer) is .None
+    // Nor when its length counts them in.
+    longer[11] += 4
+    assert unwoff(longer) is .None
+    let short: Vec<u8> = fine.clone()
+    short[11] -= 4
+    assert unwoff(short) is .None
+}

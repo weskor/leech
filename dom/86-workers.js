@@ -137,7 +137,7 @@ function wanted(what, key, ...how) {
 let asks = 0;
 function atOnce(...how) { return wanted('an `XMLHttpRequest` that is waited for', `${++asks} ${how[0]}`, 'fetch', ...how); }
 // Takes away what only a window has, and gives what only a worker has.
-// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp lazily inLines
+// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp lazily inLines fontSet
 function workerMaker() {
   return h => {
   const gone = /^(HTML|SVG|CSS|MathML|XPath|XML(Doc|Ser)|on|inner|outer|screen|scroll|page|DOM(Impl|Par|Tok|StringM)|(Mouse|Pointer|Wheel|Drag|Keyboard|Input|Focus|Composition|Text|Touch|UI|PopState|HashChange|PageTransition|BeforeUnload|Submit|FormData|Toggle|Command|Storage|Transition|Animation|AnimationPlayback|MediaQueryList|Clipboard|Device\w+|ContentVis\w+|Navigat\w+|Track)Event$)/;
@@ -158,7 +158,7 @@ function workerMaker() {
   const nav = make(Nav.prototype);
   for (const k of ['appCodeName', 'appName', 'appVersion', 'platform', 'product', 'userAgent', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'permissions', 'locks', 'storage']) if (k in navigator) define(Nav.prototype, k, { get: () => navigator[k], enumerable: true, configurable: true });
   const said = (k, value) => define(G, k, { get: () => value, enumerable: true, configurable: true });
-  said('location', place); said('navigator', nav);
+  said('location', place); said('navigator', nav); said('fonts', fontSet);
   define(G, 'self', { get: () => G, set() {}, enumerable: true, configurable: true });
   define(G, 'name', { get: () => h.name, set(v) { define(G, 'name', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
   const calls = { importScripts(...list) { bringScripts(list); }, close() { shutWorker(); } };

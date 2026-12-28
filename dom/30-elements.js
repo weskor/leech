@@ -248,8 +248,8 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   set height(v) { this.setAttribute('height', v >>> 0); }
   get x() { return n.measure(this, 12); }
   get y() { return n.measure(this, 13); }
-  get naturalWidth() { return Math.round(natural(this, 0)); }
-  get naturalHeight() { return Math.round(natural(this, 1)); }
+  get naturalWidth() { return Math.floor(Math.fround(natural(this, 0))); }
+  get naturalHeight() { return Math.floor(Math.fround(natural(this, 1))); }
   // Without a choice it is `src`. (A look at the choice brings the page up to the tree.)
   get currentSrc() { if (n.here(this) && this.loading === 'lazy' && !this.complete) return ''; if (!this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') { const v = this.getAttribute('src'); return v === null ? '' : address(v) ?? v; } const u = n.fileName(this); return u && (address(u) ?? u); }
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }

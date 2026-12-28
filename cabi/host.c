@@ -71,6 +71,14 @@ static void check_promises(Bytes font) {
     MUST(fleam_load(l, (const uint8_t *)"<meta charset=no-such-one>\xc3\xa9", 28, 8, 8));
     MUST(!fleam_add_font(l, (const uint8_t *)"not a font", 10) && !fleam_add_font(l, NULL, 0));
     MUST(fleam_add_font(l, font.at, font.len));
+    {
+        uint8_t names[512];
+        uint64_t n = fleam_font_names(font.at, font.len, NULL, 0);
+        MUST(n > 2 && n <= sizeof names && fleam_font_names(font.at, font.len, names, sizeof names) == n && memcmp(names, "[{\"family\":\"", 12) == 0);
+        MUST(!fleam_add_font_at(l, font.at, font.len, 1) && fleam_add_font_at(l, font.at, font.len, 0));
+        uint8_t lacking[16];
+        MUST(load(l, "<p>\xe4\xb8\xad", 8, 8) && fleam_lacks(l, lacking, sizeof lacking) == 3 && !memcmp(lacking, "\xe4\xb8\xad", 3));
+    }
 
     MUST(load(l, "<style>body{margin:0;background:#f00}p{margin:4px 0 0;height:20px;background:#00f}</style><p>", 8, 8));
     MUST(fleam_draw(l, 0, 8, px, sizeof px));

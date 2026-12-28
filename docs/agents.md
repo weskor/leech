@@ -45,6 +45,9 @@ Exit 0 is fine, 1 means that something went wrong on the way, 2 that nothing cou
 Time on the page is its own: `wait 5000` takes no five seconds. A page counts as ready once it has fetched nothing for a second of that time, or after
 five; after a step 300 ms are enough. When something comes later still, `wait 3000`. Cookies and storage last as long as the command.
 
+The fonts are those of the machine, or with `--fonts` those of that folder. For letters none of them has, as of Chinese or Arabic, fonts of Noto
+(or DejaVu) are looked for in the same place; without them those letters are boxes.
+
 ## Check a page you are making
 
     fleam check page.html 1200 900 FONTS

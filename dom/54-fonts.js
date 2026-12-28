@@ -17,7 +17,8 @@ class FontFace {
     own.src = bytes ? `url("data:font/ttf;base64,${n.toBase64(bytes)}")` : String(source);
     this[STOP] = Promise.withResolvers(); this[STOP].promise.catch(() => {});
     this[IN] = fileIn(own.src);
-    if (bytes) settleFace(this, n.fontState(this[IN], false));
+    // Bytes that are no font are a mistake in what was given, not one on the way.
+    if (bytes) settleFace(this, n.fontState(this[IN], false), 'SyntaxError');
     else if (!/^\s*(url|local)\(/i.test(own.src)) { this[WAIT] = 'error'; this[STOP].reject(new DOMException('that is no source of a font', 'SyntaxError')); }
   }
   get status() { return this[MAKES] && this[WAIT] === 'unloaded' && this[IN] ? ['unloaded', 'loaded', 'error'][n.fontState(this[IN], false)] : this[WAIT]; }
@@ -27,13 +28,14 @@ class FontFace {
     return this[STOP].promise;
   }
 }
-function settleFace(f, s) { if (s === 1) { f[WAIT] = 'loaded'; f[STOP].resolve(f); } else { f[WAIT] = 'error'; f[STOP].reject(new DOMException('the font cannot be read', 'NetworkError')); } }
+function settleFace(f, s, kind = 'NetworkError') { if (s === 1) { f[WAIT] = 'loaded'; f[STOP].resolve(f); } else { f[WAIT] = 'error'; f[STOP].reject(new DOMException('the font cannot be read', kind)); } }
 for (const k of ['family', ...FACE_WORDS.map(w => w[0])]) define(FontFace.prototype, k, { get() { return this[OF][k]; }, set(v) { v = String(v); if (k !== 'family' && (v = n.inFace(FACE_WORDS.find(w => w[0] === k)[1], v)) === null) bad(`that is no \`${k}\` of a font`, 'SyntaxError'); this[OF][k] = v; if (this[MAKES]) this[MAKES].style.setProperty(k === 'family' ? 'font-family' : FACE_WORDS.find(w => w[0] === k)[1], this[OF][k]); else if (fontSet[LISTS].has(this)) hangFaces(); }, enumerable: true, configurable: true });
 
 // Those that scripts add stand in a sheet nobody sees.
 const faceText = f => `@font-face { font-family: ${quoted(f[OF].family)}; src: ${f[OF].src}; ${FACE_WORDS.filter(([k, , usual]) => f[OF][k] !== usual).map(([k, name]) => `${name}: ${f[OF][k]};`).join(' ')} }`;
 const madeFaces = () => [...fontSet[LISTS]].map(faceText).join('\n');
-const hangFaces = () => putAdopted(document);
+// A worker has no page: there are only the fonts its script adds.
+const hangFaces = () => { if ('document' in G) putAdopted(document); };
 const facesOf = new WeakMap();
 function faceOf(r) {
   let f = facesOf.get(r);
@@ -48,7 +50,7 @@ function faceOf(r) {
   return f;
 }
 const rulesIn = function* (list) { for (const r of list) { if (r instanceof CSSFontFaceRule) yield r; else if (r instanceof CSSImportRule) { if (r.styleSheet) yield* rulesIn(r.styleSheet.cssRules); } else if (r instanceof CSSGroupingRule && !(r instanceof CSSStyleRule)) yield* rulesIn(r.cssRules); } };
-function allFaces() { const out = []; for (const s of [...document.styleSheets, ...document.adoptedStyleSheets]) if (!s.disabled) for (const r of rulesIn(s.cssRules)) out.push(faceOf(r)); return [...out, ...fontSet[LISTS]]; }
+function allFaces() { if (!('document' in G)) return [...fontSet[LISTS]]; const out = []; for (const s of [...document.styleSheets, ...document.adoptedStyleSheets]) if (!s.disabled) for (const r of rulesIn(s.cssRules)) out.push(faceOf(r)); return [...out, ...fontSet[LISTS]]; }
 
 class FontFaceSet extends EventTarget {
   constructor() { refuse('Illegal constructor'); }
@@ -85,7 +87,7 @@ function lookAtFonts(now) {
   const done = [];
   for (const f of wantsFont) { const s = n.fontState(f[IN], false); if (s) { wantsFont.delete(f); settleFace(f, s); done.push(f); } }
   const wait = wantsFont.size > 0 || n.fontsWaiting(now === true) > 0;
-  if (fontsHeld && document.readyState !== 'loading') { fontsHeld = false; if (!wait && !fontSet[WAIT]) fontSet[STOP].resolve(fontSet); }
+  if (fontsHeld && (!('document' in G) || document.readyState !== 'loading')) { fontsHeld = false; if (!wait && !fontSet[WAIT]) fontSet[STOP].resolve(fontSet); }
   if (wait === fontSet[WAIT]) return;
   fontSet[WAIT] = wait;
   if (wait) { if (!fontsHeld) fontSet[STOP] = Promise.withResolvers(); later(() => send(fontSet, trust(new FontFaceSetLoadEvent('loading')), false)); }

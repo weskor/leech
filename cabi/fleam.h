@@ -41,13 +41,23 @@ uint32_t fleam_version(void);
 uint64_t fleam_open(void);
 bool fleam_close(uint64_t handle);
 
-/* An OpenType or TrueType file (.otf, .ttf) for every page. Fonts stay when another page is loaded. Without any,
-   letters are left out and take half their size. */
+/* An OpenType or TrueType file (.otf, .ttf) for every page, also packed as WOFF or WOFF2; of a collection (.ttc, .otc) the first
+   font. Fonts stay when another page is loaded. Without any, letters are left out and take half their size. */
 bool fleam_add_font(uint64_t handle, const uint8_t *data, size_t len);
+/* The font with that number in a collection, 0 being the first. A file that was handed over before is held once. */
+bool fleam_add_font_at(uint64_t handle, const uint8_t *data, size_t len, uint32_t index);
+/* The fonts in a file, in the order of those numbers: [{"family":"..","style":".."}], [] when it is no font file. In UTF-8 without a 0 at the
+   end; answers its length, and writes nothing when `out` is too small. No handle is needed. */
+uint64_t fleam_font_names(const uint8_t *data, size_t len, uint8_t *out, size_t out_len);
 
 /* Whether the page has emoji that no font shows. A font for those (NotoColorEmoji.ttf) is large and most pages do without: a host can wait for
    this, hand one over then, and ask for its answers again. */
 bool fleam_needs_emoji(uint64_t handle);
+
+/* The characters of the page's text for which none of its fonts has a letter, in UTF-8 without a 0 at the end: each once, sorted, at most 200,
+   without emoji, white space, controls and private use. A host can hand over a font that has them and ask for its answers again. Answers the
+   length, 0 when nothing lacks or fonts of the page are still to come, and writes nothing when `out` is too small. */
+uint64_t fleam_lacks(uint64_t handle, uint8_t *out, size_t len);
 
 /* Takes a page, in UTF-8, UTF-16 with its mark or any encoding of the web that it names itself (a name nobody knows is passed over), and a window in CSS pixels, from 1 to 100000 each way. It replaces the page before it
    and its files. */
@@ -113,7 +123,10 @@ bool fleam_draw(uint64_t handle, uint32_t top, uint32_t rows, uint8_t *out, size
 uint64_t fleam_live_open(void);
 bool fleam_live_close(uint64_t handle);
 bool fleam_live_add_font(uint64_t handle, const uint8_t *data, size_t len);
+bool fleam_live_add_font_at(uint64_t handle, const uint8_t *data, size_t len, uint32_t index);
 bool fleam_live_needs_emoji(uint64_t handle);
+/* fleam_lacks, for the page and its frames. */
+uint64_t fleam_live_lacks(uint64_t handle, uint8_t *out, size_t len);
 
 /* What random numbers start from. Without it they are the same every time. Before fleam_live_load. They are not fit for
    keys and secrets: see fleam_live_chance. */
