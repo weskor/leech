@@ -2361,6 +2361,18 @@ priv fn cell_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     out
 }
 
+/// A first line that starts to the left of its block, as with a negative `text-indent`.
+priv struct Early { priv on: bool = false, priv more: bool = false, priv from: f64 = 0.0 }
+/// A word ends here, with the edges behind it and then a space. The widest one counts.
+priv fn Early.end(mut me: Early, mut lo: f64, mut word: f64, edges: f64, space: f64, hang: f64) {
+    let to: f64 = word + edges
+    if me.on && to <= 0.0 { me.more = true; me.from = to + space; word = me.from; return }
+    // The first that ends past the start goes to the next line as a whole, when there is anything before it.
+    lo = std.f64.max(lo, if me.on && me.more { to - me.from + hang } else { to })
+    me.on = false
+    word = hang
+}
+
 priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let i: u64 = id.to_u64()
     let lo: f64 = 0.0
@@ -2368,6 +2380,8 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     let dent: Dent = dent_in(f, id, 0.0)
     let line: f64 = dent.at(f.frames[i].cells, 0)
     let word: f64 = line
+    // Where the text is pulled to the left, words go on in the first line for as long as they end before its start.
+    let early: Early = Early { on: line < 0.0 }
     // What every line has that is not the first.
     let hang: f64 = if dent.hanging { dent.by } else { 0.0 }
     // Spaces only count once something follows them on the line, unless they are kept.
@@ -2389,7 +2403,7 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         if c.kind == .Newline {
             let (end, more) = closed_after(f, id, k + 1)
             hi = std.f64.max(hi, line + kept + more + aside[0] + aside[1])
-            lo = std.f64.max(lo, word + more)
+            early.end(mut lo, mut word, more, 0.0, hang)
             // Passing over them adds their width again.
             aside = [0.0, 0.0]
             line = dent.at(f.frames[i].cells, k + 1) - more; word = line + more; held = 0.0; kept = 0.0; pause = 0.0; counted = end
@@ -2403,7 +2417,7 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         }
         if c.kind == .Wall { if c.split { lo = std.f64.max(lo, word); word = hang }; continue }
         if c.kind == .Tab { c.w = tab_reach(c, line + held) }
-        if trails(c) && c.kept != 1 { held += c.w; if c.kept == 2 { kept += c.w }; if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more); word = hang; pause = 0.0; counted = end } else { pause += c.w }; continue }
+        if trails(c) && c.kept != 1 { held += c.w; if c.kept == 2 { kept += c.w }; if c.split { let (end, more) = joined_after(f, id, k + 1); early.end(mut lo, mut word, more, c.w, hang); pause = 0.0; counted = end } else { pause += c.w }; continue }
         if c.kind == .Glyph || c.kept & 1 == 1 {
             if soft && !c.tied { lo = std.f64.max(lo, word - since); word = since; pause = 0.0 }
             soft = c.loose == 2
@@ -2413,9 +2427,11 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         if c.kind is .Close | .Open { line += b } else { line += held + b; held = 0.0; kept = 0.0 }
         if c.kind != .Close && (a != 0.0 || c.kind != .Open) { word += pause; pause = 0.0 }
         word += a
-        if c.split { let (end, more) = joined_after(f, id, k + 1); lo = std.f64.max(lo, word + more + std.f64.max(0.0, c.shy)); word = hang; pause = 0.0; counted = end }
+        if c.split { let (end, more) = joined_after(f, id, k + 1); early.end(mut lo, mut word, more + std.f64.max(0.0, c.shy), 0.0, hang); pause = 0.0; counted = end }
     }
-    (std.f64.max(lo, word), std.f64.max(hi, line + kept + aside[0] + aside[1]))
+    early.end(mut lo, mut word, 0.0, 0.0, hang)
+    if early.on || dent.by < 0.0 { hi = std.f64.max(hi, lo) }
+    (lo, std.f64.max(hi, line + kept + aside[0] + aside[1]))
 }
 
 /// Flex items in a row.
@@ -4559,7 +4575,11 @@ priv fn flex_add(d: Dom, mut f: Flow, id: u32, k: u32, mut g: FlexWork) {
         f.frames[k.to_u64()].given = .Some(std.f64.max(0.0, (g.ch ?? 0.0) - own.t - own.b - own.mt - own.mb))
         forget_hung(mut f, k, 0)
     }
+    // The same for an item whose own height is a part of that.
+    let parted: bool = !tells && g.row && f.frames[k.to_u64()].given is .None && !f.frames[k.to_u64()].replaced && f.look(k).width == .Auto && asks_part(f.look(k).height) && shapes_kid(f, k)
+    if parted { give_height(mut f, k, g.cw, g.ch); parted = f.frames[k.to_u64()].given is .Some(_) }
     let one: Item = flex_item(d, mut f, id, k, g.row, g.cw, g.known_h, g.wraps)
+    if parted { f.frames[k.to_u64()].given = .None; forget_spans(mut f, k) }
     if tells { f.frames[k.to_u64()].given = .None; forget_hung(mut f, k, 0) }
     // Reversed, an item starts at its far side.
     g.items.push(if g.flip { Item { m0: one.m1, m1: one.m0, am0: one.am1, am1: one.am0, ..one } } else { one })
@@ -4576,6 +4596,9 @@ priv fn hangs(f: Flow, k: u32, deep: u64) -> bool {
     }
     false
 }
+
+/// Whether something right in it has a part of its height, and its width from that.
+priv fn shapes_kid(f: Flow, k: u32) -> bool { for x in f.frames[k.to_u64()].kids { if asks_part(f.look(x).height) && f.look(x).width == .Auto && (f.frames[x.to_u64()].replaced || f.look(x).ratio > 0.0) { return true } }; false }
 
 /// Whether something in this item takes its height, and with that its width, from how high the item is.
 priv fn leans_on(f: Flow, k: u32) -> bool {
@@ -4815,7 +4838,7 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
         let (least, most) = spans_in(d, mut f, k, cw)
         let shaped: Option<f64> = if has_shape(f, k) { let (v, _, _) = shaped_width(f, k, cw, ch); v } else { .None }
         // A field or closed list that is told a width shrinks to what it would be by itself, one with a part of a width to nothing.
-        if replaced { least = if !(f.frames[k.to_u64()].control() is "text" | "select") { within(open, lo_w, hi_w) } else if !may_vanish(f, k) { within(open, lo_w, hi_w) } else if px_of(f.look(k).width, .None) is .Some(_) { let z: Edges = edges(f.look(k), cw); within(std.f64.min(open, own_width(d, f, k) + z.l + z.r), lo_w, hi_w) } else { extra } }
+        if replaced { least = if !(f.frames[k.to_u64()].control() is "text" | "select" | "range" | "bar") { within(open, lo_w, hi_w) } else if f.frames[k.to_u64()].control() == "bar" { extra } else if !may_vanish(f, k) { within(open, lo_w, hi_w) } else if px_of(f.look(k).width, .None) is .Some(_) { let z: Edges = edges(f.look(k), cw); within(std.f64.min(open, own_width(d, f, k) + z.l + z.r), lo_w, hi_w) } else { extra } }
         // An item shrinks to what is in it, also when it asks for a width.
         else if shows && !alone(f.look(k)) && f.look(k).width != .Auto { let (a, _) = inner_spans(d, mut f, k); least = std.f64.max(a + m.l + m.r, shaped ?? 0.0) }
         // A picture whose file is not there, with a shape by its attributes or by `aspect-ratio`, does not shrink below the width it asks for, as in Chromium.
