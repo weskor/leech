@@ -553,7 +553,8 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
             if name == "host" || name == "host-context" {
                 let list: Vec<Selector> = []
                 spec += 1000
-                if arg != "" { let .Some(some) = move selector_list(arg, depth + 1, false) else { return .None }; spec += best_spec(some); list = move some } else if name == "host-context" { return .None }
+                // With brackets it takes one compound and no more.
+                if called { let .Some(some) = move selector_list(arg, depth + 1, false) else { return .None }; if some.len() != 1 || some[0].parts.len() != 1 || some[0].pseudo != "" { return .None }; spec += best_spec(some); list = move some } else if name == "host-context" { return .None }
                 cur.push(if name == "host-context" { .HostAround(move list) } else { .Host(move list) })
                 continue
             }
@@ -668,10 +669,30 @@ priv fn parse_selector(s: str, depth: u64) -> Option<Selector> {
     if cur.len() == 0 && pseudo != "" { cur.push(.Any) }
     if cur.len() == 0 { return .None }
     parts.push(Compound { simples: snug(move cur), comb })
-    for one in mut parts { put_late(mut one) }
+    for one in mut parts { bare_host(mut one); put_late(mut one) }
     // Inside `:is()` and the like it is still known by its name, as it may not stand there.
     if depth == 0 && comb == SWAP_COMB { pseudo = "" }
     .Some(Selector { parts: snug(move parts), pseudo, spec, odd })
+}
+
+/// The host has nothing that selectors see from inside but what `:host()` asks of it: what else stands beside `:host` leaves it matching nothing. What someone does to it,
+/// as `:host:hover`, and `:has()` of what is in its shadow count.
+priv fn bare_host(mut one: Compound) {
+    let host: bool = false
+    for x in one.simples { if x is .Host(_) | .HostAround(_) { host = true } }
+    if !host { return }
+    let seen: bool = false
+    for x in one.simples {
+        let ok: bool = match x {
+            .Not(list) => { let has: bool = false; for s in list { for o in s.parts[s.parts.len() - 1].simples { if o is .Has(_) { has = true } } }; has },
+            .Nth { .. } | .NthOf(_) | .Empty | .Root | .Lang(_) => false,
+            .Is(list) => { let names: bool = false; for s in list { for o in s.parts[s.parts.len() - 1].simples { if o is .Host(_) | .HostAround(_) { names = true } } }; names },
+            .State(s) => !(s is .Defined | .Back | .Forth),
+            _ => true,
+        }
+        if !ok { seen = true }
+    }
+    if seen { one.simples.push(.Never) }
 }
 
 /// From a part of a view transition to the root of the page it is on.
@@ -936,7 +957,7 @@ priv fn read_block(mut sh: Sheet, given: Vec<Given>, src: str, from: u64, to: u6
             }
             else if head.starts_with("@import") { if early { let rest: str = head[7..].clone(); import_sheet(mut sh, given, brackets_shut(rest), lines.base, line, at, vw, vh) } else { note(mut sh, line, "`$head` comes after other rules, so it does not count") } }
             else if head.starts_with("@") { if !head.starts_with("@charset") { note(mut sh, line, "ignored `$head`") } }
-            else if at.parent == "" || !read_decl(mut decls, head, line) { note(mut sh, line, "not a declaration: `$head`") }
+            else if at.parent == "" || !(if i > start && is_space(b[i - 1]) { read_decl(mut decls, src[start..i].trim_start().clone(), line) } else { read_decl(mut decls, head, line) }) { note(mut sh, line, "not a declaration: `$head`") }
             i += 1
             continue
         }
@@ -1117,17 +1138,72 @@ priv fn read_decl(mut out: Vec<Decl>, s: str, line: u32) -> bool {
     let at: u64 = std.bytes.find_byte(s, 0, s.len(), ':')
     if at >= s.len() || at == 0 || s.byte(at - 1) == '\\' { return false }
     let name: str = s[0..at].trim().clone()
+    // `--` alone is no name, and a text that runs on to the next line makes a declaration none, though the end of a sheet closes one.
+    if name == "--" || (std.bytes.find_byte(s, at, s.len(), '\n') < s.len() && has_broken_text(s[at + 1..s.len()])) { return false }
     let value: str = brackets_shut(s[at + 1..s.len()].trim())
     if value == "" && !name.starts_with("--") || value.contains("(") && has_bad_url(value) { return false }
+    if name.starts_with("--") && (value.ends_with(")") || value.ends_with("]") || value.ends_with("}")) && has_stray_closer(value) { return false }
     let mark: u64 = value.len()
     for k in 0..value.len() { if value.byte(k) == '!' { mark = k } }
     let important: bool = mark < value.len() && lower(value[mark + 1..value.len()].trim()) == "important"
     if important { value = value[0..mark].trim().clone() }
     if name.starts_with("--") { name = unescape_ident(name) } else { if std.bytes.find_byte(name, 0, name.len(), '\\') < name.len() { name = unescape_ident(name) }; name = lower(name); value = parted(plain_words(value)) }
+    if value.contains("(") { value = small_refs(move value) }
     // With a `var()` that is none, as `var(-a)`, a declaration does not count at all.
     if (value.contains("var(") || value.contains("env(")) && fits_refs(value) == .Some(false) { return false }
     out.push(Decl { name, value, important, line })
     true
+}
+
+/// Whether a quoted text has the end of a line in it.
+priv fn has_broken_text(b: [u8]) -> bool {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if quote == 0 {
+            if c == '"' || c == '\'' { quote = c } else if c == '/' && i + 1 < b.len && b[i + 1] == '*' { i += 2; while i + 1 < b.len && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }; i += 2; continue }
+        } else if c == quote { quote = 0 } else if c == '\n' { return true }
+        i += 1
+    }
+    false
+}
+
+/// Whether a bracket closes that never opened.
+priv fn has_stray_closer(b: [u8]) -> bool {
+    let deep: u32 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' || c == '\'' { i = past_text(b, i); continue }
+        if c == '(' || c == '[' || c == '{' { deep += 1 }
+        else if c == ')' || c == ']' || c == '}' { if deep == 0 { return true }; deep -= 1 }
+        i += 1
+    }
+    false
+}
+
+/// `VAR(` and `Env(` as they are looked for everywhere else: the names of functions count in any letters.
+fn small_refs(move value: str) -> str {
+    let b: [u8] = value
+    let out: str = ""
+    let done: u64 = 0
+    let i: u64 = 2
+    while i + 1 < b.len {
+        i = std.bytes.find_byte(b, i + 1, b.len, '(')
+        if i >= b.len { break }
+        if (b[i - 1] | 32) != 'r' && (b[i - 1] | 32) != 'v' { continue }
+        let word: str = if (b[i - 3] | 32) == 'v' && (b[i - 2] | 32) == 'a' && b[i - 1] | 32 == 'r' { "var" } else if (b[i - 3] | 32) == 'e' && (b[i - 2] | 32) == 'n' && b[i - 1] | 32 == 'v' { "env" } else { continue }
+        if i > 3 && is_word(b[i - 4]) || value[i - 3..i] == word { continue }
+        out.push(value[done..i - 3])
+        out.push(word)
+        done = i
+    }
+    if done == 0 { return value }
+    out.push(value[done..])
+    out
 }
 
 /// Whether a quoted text comes next, after spaces.
@@ -1298,7 +1374,7 @@ fn fits_refs(value: str) -> Option<bool> {
         let c: u8 = b[i]
         if c == '\\' { i += 2; continue }
         if c == '"' || c == '\'' { i += 1; while i < b.len && b[i] != c { if b[i] == '\\' { i += 1 }; i += 1 }; i += 1; continue }
-        if (c == ';' || c == '!') && (open.len() == 0 || open[open.len() - 1]) { return .Some(false) }
+        if (c == ';' || c == '!' && !(i > 0 && b[i - 1] == '<' && same_word(value, i + 1, "--"))) && (open.len() == 0 || open[open.len() - 1]) { return .Some(false) }
         if c == '(' {
             let ring: bool = i >= 3 && same_word(low, i - 3, "env") && (i == 3 || !is_word(b[i - 4]))
             let mine: bool = ring || i >= 3 && same_word(low, i - 3, "var") && (i == 3 || !is_word(b[i - 4]))

@@ -254,7 +254,7 @@ function makeBars() {
 
 // The text written since `document.open`, and the scripts in it whose turn has not come. All of it is read again for every piece, and what is new
 // goes behind what is there: nodes stay the same ones.
-let opened = null, waits = [], runs = false, pieces = 0;
+let opened = null, waits = [], runs = false, pieces = 0, docShut = false;
 function openPage() {
   if (opened !== null || (state === 'loading' && !loaded)) return;
   const me = n.thisFrame();
@@ -268,7 +268,8 @@ function writePage(s) {
     if (moduleRuns || state === 'loading' || (current && state !== 'complete')) { n.say('warn', 'what a script that came later writes with `document.write` is left out'); return; }
     openPage();
   }
-  if (opened === true) return;
+  // After `document.close` only the scripts that still wait to run can add to it.
+  if (docShut && !(current && n.here(current))) return;
   if (current && n.here(current)) {
     // What a script writes comes right after it.
     const text = current.textContent, end = opened.indexOf(text + '</script'), at = end < 0 ? opened.length : (opened.indexOf('>', end + text.length) + 1 || opened.length) + (penned.get(current)?.all ?? 0);
@@ -363,9 +364,11 @@ function finished(s) {
   const i = s.search(/<script\b(?![\s\S]*<\/script)/i);
   return i >= 0 ? s.slice(0, i) : s;
 }
+// The scripts in the text that was written wait for their turn; one that a script makes does not.
+const parsed = new WeakSet();
 function putPage(all) {
   const p = n.page(all ? opened : finished(opened), true);
-  for (const x of n.tagged(p, 'script')) n.setRan(x, false);
+  for (const x of n.tagged(p, 'script')) { n.setRan(x, false); parsed.add(x); }
   grow(document, p);
 }
 function grow(at, p) {
@@ -383,11 +386,11 @@ function grow(at, p) {
 function runWaiting() {
   if (runs) return;
   const x = waits.shift();
-  if (!x) { if (opened === true) { opened = null; endPage(); } return; }
+  if (!x) { if (docShut) { docShut = false; opened = null; endPage(); } return; }
   runs = true;
   start(x, () => { runs = false; runWaiting(); });
 }
-function closePage() { if (opened === null || opened === true) return; putPage(true); opened = true; runWaiting(); }
+function closePage() { if (opened === null || docShut) return; putPage(true); docShut = true; runWaiting(); }
 function endPage() { setState('interactive'); fire(document, 'DOMContentLoaded', { bubbles: true }); later(atEnd); }
 function frameOpened(x) { x = holderOf(x); if (x[WIN] !== undefined) return; x[GOES] = (x[GOES] ?? 0) + 1; coming.add(x); }
 

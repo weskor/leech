@@ -1793,6 +1793,8 @@ priv fn modernize(mut d: Decl) {
     if d.name.starts_with("-webkit-") { old_values(mut d) }
     d.turns = d.name is "-webkit-margin-start" | "-webkit-margin-end" | "-webkit-padding-start" | "-webkit-padding-end" || d.name.contains("inline-start") || d.name.contains("inline-end") || d.name is "corner-start-start-shape" | "corner-start-end-shape" | "corner-end-end-shape" | "corner-end-start-shape" || (d.name is "border-start-start-radius" | "border-start-end-radius" | "border-end-end-radius" | "border-end-start-radius")
     d.flows = d.turns || d.name.contains("-inline") || d.name.contains("-block") || d.name is "inline-size" | "block-size" | "-webkit-margin-before" | "-webkit-margin-after" | "-webkit-padding-before" | "-webkit-padding-after" || d.name.starts_with("border-start-") || d.name.starts_with("border-end-")
+    // The older name has a word of its own for this.
+    if d.name is "page-break-before" | "page-break-after" && lower(d.value) == "always" { d.value = "page" }
     d.name = modern_name(d.name)
 }
 
@@ -2480,7 +2482,24 @@ priv fn in_drawing(d: Dom, n: Node) -> bool {
 
 /// In an SVG a bare number is as good as pixels.
 priv fn add_px(mut d: Decl) { if d.name == "transform-origin" { let all: Vec<str> = []; for t in split_top(d.value, ' ') { let v: Option<f64> = try std.num.parse_f64(t); all.push(if v is .Some(_) { "${t}px" } else { t.clone() }) }; d.value = std.text.join(all, " ") }
+    if d.name == "clip-path" && d.value.contains("(") && !d.value.contains("url(") && !d.value.contains("path(") && !d.value.contains("shape(") { d.value = units_within(d.value) }
     if d.name is "font-size" | "letter-spacing" | "word-spacing" { let v: Option<f64> = try std.num.parse_f64(d.value.trim()); if v is .Some(_) { d.value = "${d.value.trim()}px" } } }
+
+/// The bare numbers among the words of a function, as pixels: an attribute of a drawing may leave the unit out.
+priv fn units_within(value: str) -> str {
+    let b: [u8] = value
+    let out: str = ""
+    let (i, done): (u64, u64) = (0, 0)
+    while i < b.len {
+        if !is_digit(b[i]) { i += 1; continue }
+        let alone: bool = i == 0 || b[i - 1] is '(' | ',' | ' ' || b[i - 1] == '-' && (i == 1 || b[i - 2] is '(' | ',' | ' ')
+        while i < b.len && (is_digit(b[i]) || b[i] == '.') { i += 1 }
+        if alone && (i == b.len || b[i] is ')' | ',' | ' ') { out.push(value[done..i]); out.push("px"); done = i }
+        while i < b.len && !(b[i] is '(' | ')' | ',' | ' ') { i += 1 }
+    }
+    out.push(value[done..])
+    out
+}
 
 /// Chromium takes that for every length in the `style` of what is no HTML, and pages have icons with `style="width:20"`.
 fn add_units(mut d: Decl) {
@@ -2659,7 +2678,7 @@ priv fn match_simples(d: Dom, p: Places, list: Vec<Simple>, node: u32, tree: u32
                 while at != NO_NODE && at != 0 && !ok { ok = match_any(d, p, list, at, d.tree_of(at), root); at = d.nodes[at.to_u64()].parent }
                 ok
             },
-            .Slotted(x) => d.slot_in(node, tree) != NO_NODE && match_any(d, p, x, node, d.tree_of(node), root),
+            .Slotted(x) => n.tag != "slot" && d.slot_in(node, tree) != NO_NODE && match_any(d, p, x, node, d.tree_of(node), root),
             .Part(names) => d.has_parts(node, tree, names),
             .Empty => !n.full && (if d.split() { d.kids_of(node).len() == 0 } else { n.kids.len() == 0 }),
             .State(s) => in_state(d, n, node, s),
@@ -2706,7 +2725,7 @@ priv fn in_state(d: Dom, n: Node, node: u32, s: State) -> bool {
         // Without scripts nobody says what an element of a page's own is.
         .Hover | .Active | .Focused | .FocusSeen | .FocusIn | .Aimed | .Modal | .Popped => n.bits & bit_of(s) != 0,
         .Defined => n.bits & DEFINED != 0 || n.attr("is") is .None && (n.tag.replace("-", "") == n.tag || n.tag is "annotation-xml" | "color-profile" | "font-face" | "font-face-src" | "font-face-uri" | "font-face-format" | "font-face-name" | "missing-glyph"),
-        .InRange | .OutOfRange => n.tag == "input" && in_range(lower(n.attr("type") ?? ""), n.attr("min") ?? "", n.attr("max") ?? "", n.attr("value") ?? "") == .Some(s == .InRange),
+        .InRange | .OutOfRange => n.tag == "input" && !(n.attr("readonly") is .Some(_) && lower(n.attr("type") ?? "") != "range") && in_range(lower(n.attr("type") ?? ""), n.attr("min") ?? "", n.attr("max") ?? "", n.attr("value") ?? "") == .Some(s == .InRange),
         .Default => {
             if n.tag == "option" { return n.attr("selected").is_some() }
             if n.tag == "input" && lower(n.attr("type") ?? "") is "checkbox" | "radio" { return n.attr("checked").is_some() }
@@ -2963,10 +2982,9 @@ priv fn resolve_custom(scopes: Vec<Scope>, sheet: Sheet, raw: Map<str, str>, up:
         },
     }
     // One with a type of its own does not take what is not of that type.
-    if sheet.props.get_view_str(name) is .Some(reg) && reg.syntax != "*" && v is .Some(t) {
-        if asks_room(t) { room = true }
-        let typed: Option<str> = typed_text(reg.syntax, t, around, false)
-        v = move typed
+    // What comes to nothing there is as if it was unset.
+    if sheet.props.get_view_str(name) is .Some(reg) && reg.syntax != "*" {
+        if v is .Some(t) { if asks_room(t) { room = true }; let typed: Option<str> = typed_text(reg.syntax, t, around, false); v = move typed }
         if v is .None { v = if reg.inherits { inherited(scopes, sheet, up, name, false) } else { reg.initial.clone() } }
     }
     done.insert(name.clone(), v)
@@ -2987,7 +3005,7 @@ priv fn inherited(scopes: Vec<Scope>, sheet: Sheet, at: u32, name: str, below: b
 }
 
 /// The value at the element itself: its own scope when it has one, else what comes from above.
-priv fn var_at(scopes: Vec<Scope>, sheet: Sheet, scope: u32, own: bool, name: str) -> Option<str> {
+fn var_at(scopes: Vec<Scope>, sheet: Sheet, scope: u32, own: bool, name: str) -> Option<str> {
     if own && scopes[scope.to_u64()].own.get_view_str(name) is .Some(v) { return v.to_owned() }
     inherited(scopes, sheet, scope, name, true)
 }
@@ -3273,6 +3291,7 @@ priv fn passes_down(name: str) -> bool {
 
 /// For `@supports (name: value)`.
 priv fn supports_decl(name: str, value: str) -> bool {
+    if name == "--" { return false }
     if name.starts_with("--") { return fits_refs(value) ?? !value.contains("!") }
     if fits_refs(value) is .Some(fits) { return fits && supports_decl(name, "inherit") }
     // Taken without a report, but only other browsers know them, and pages ask for these to tell those apart.
@@ -3394,7 +3413,8 @@ priv fn quiet_fits(name: str, v: str, c: Around) -> bool {
             for k in 0..all.len() {
                 let t: Vec<str> = split_top(all[k], ' ')
                 if k + 1 == all.len() { return t.len() == 1 && has_word(POINTERS, lower(t[0])) }
-                if !(t.len() is 1 | 3) || !t[0].contains("(") { return false }
+                // A gradient is no pointer.
+                if !(t.len() is 1 | 3) || !t[0].contains("(") || lower(t[0]).contains("gradient(") { return false }
                 for j in 1..t.len() { if plain(t[j], c) is .None { return false } }
             }
             return false
@@ -3470,7 +3490,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
     if v == "" || (v.byte(0) == ' ' && v.trim() == "") { return .No }
     if s.ties.len() > 0 && s.ties[0].calls.len() > 0 { drop_call(mut s, name) }
     if (name.starts_with("align-") || name.starts_with("justify-")) && v.contains("flow-") { return set(mut s, o, c, name, lower(v).replace("flow-start", "flex-start").replace("flow-end", "flex-end")) }
-    if v.contains("anchor") && has_anchor(v) && has_word(TIED, name) { return if tie_value(mut s, name, v) { .Yes } else { .No } }
+    if v.contains("anchor") && has_anchor(v) && has_word(TIED, name) { return if tie_value(mut s, name, v, c) { .Yes } else { .No } }
     let ok: bool = match name {
         "color" => { s.text.vivid = if lower(v) is "inherit" | "currentcolor" { o.text.vivid } else { is_vivid(v) }; tint(mut s.text.color, o.text.color, v, c) },
         "background-color" => {
@@ -3705,7 +3725,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             true
         },
         "outline-width" => stroke(mut s.outline, o.outline, v, c),
-        "outline-style" => { s.open_ring(); word(mut s.ring[0].outline_style, o.outline_style(), v, "auto $BORDER_STYLES") },
+        "outline-style" => { if lower(v) == "hidden" { return .No }; s.open_ring(); word(mut s.ring[0].outline_style, o.outline_style(), v, "auto $BORDER_STYLES") },
         "outline-color" => { s.open_ring(); ink(mut s.ring[0].outline_color, o.outline_color(), v, c, "currentcolor") },
         "outline-offset" => { s.open_ring(); dots(mut s.ring[0].outline_offset, o.outline_offset(), v, c) },
 
@@ -3923,7 +3943,7 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
             if parts.len() == 0 || parts.len() > 2 { return .No }
             for t in parts {
                 if t == "auto" { autos += 1; continue }
-                if whole(t, c) is .Some(n) { if n < 1 || count is .Some(_) { return .No }; count = .Some(n); continue }
+                if whole(t, c) is .Some(n) && t != "0" { if n < 1 || count is .Some(_) { return .No }; count = .Some(n); continue }
                 let .Some(n) = pixels(t, c) else { return .No }
                 if n < 0.0 || wide is .Some(_) { return .No }
                 wide = .Some(n)
@@ -4132,7 +4152,9 @@ priv fn set(mut s: Style, o: Style, c: Around, name: str, v: str) -> Set1 {
         "contain" => {
             if v == "inherit" { s.holds = o.holds; return .Yes }
             let bits: u8 = 0
-            for t in split_top(v, ' ') { bits |= match t { "none" => 0, "style" => 16, "size" => 1, "inline-size" => 2, "layout" => 4, "paint" => 8, "strict" => 29, "content" => 28, _ => return .No } }
+            let words: Vec<str> = split_top(v, ' ')
+            // `none`, `strict` and `content` stand alone, and nothing is said twice.
+            for t in words { let one: u8 = match t { "none" | "strict" | "content" if words.len() > 1 => return .No, "none" => 0, "style" => 16, "size" => 1, "inline-size" => 2, "layout" => 4, "paint" => 8, "strict" => 29, "content" => 28, _ => return .No }; if (bits & one) != 0 || (one is 1 | 2) && (bits & 3) != 0 { return .No }; bits |= one }
             s.holds = bits
             true
         },

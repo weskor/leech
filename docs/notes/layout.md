@@ -139,3 +139,4 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
   In a table with shared borders `hidden` wins, then the widest, then the style (`SHARED_LOOKS`), then the first; at a corner the wider one goes on (`join_corners`).
 - `inspect.blood`: computed styles, boxes with their rules, problems and findings as JSON. `box` is where layout puts a box; `shown` is there too when a
   transform moves it.
+- `reach_from` (`snap.blood`) leaves room behind what is in a box only when that box can scroll or is the root, counts a transformed box of a scroller also where it stood, and passes over boxes of nothing by nothing that were put somewhere, as Chromium does.

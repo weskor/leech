@@ -146,3 +146,4 @@
 - `Object.assign` reads getters once: an object of the window gets its getters by a class. After a merge run `sh bench/dom.sh`: old generated scripts build without a word (`check.sh` finds them).
 - `autofocus`: `Doc.autos` lists what was said to have it, in order; `flushAutofocus` (`dom/82-tops.js`) gives each one chance, at a frame. A `ResizeObserver` tells again in the same frame only of what stands deeper than what was told before (`tellSizes`).
 - `<link rel=expect blocking=render>` holds frames back (`framesAwait` in `dom/90-window.js`) and has one run where its target was read; pages without it pay one look through the head. `blocking` on scripts and sheets does nothing.
+- Of the scripts in a document that was opened again only those of its text (`parsed` in `dom/85-frames.js`) wait for their turn; one that a script makes is put there as on any page. After `document.close` a script that still waits can write (`docShut`).

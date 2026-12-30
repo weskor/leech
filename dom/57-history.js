@@ -10,6 +10,8 @@ function makeTree() {
   // A window: `all` has its places and `at` which of them it shows. `blank` is one with the empty page it began with, which leaves no place behind.
   // `came` says how the page in it came there. The outermost has the `step` where all of them are.
   const all = new Map();
+  // `turn` goes up with every change of the places or of which of them is shown, and `made` with every new one.
+  let turn = 0, made = 0;
   // A page: the windows in it, and what those were when it was left (`old`), for when somebody comes back. Places with the same one need no other page.
   const page = () => ({ kids: [], old: null, origin: null, markup: null, mute: false });
   const place = (url, doc, step) => ({ url, state: null, doc, step, slot: {}, id: null, mark: undefined, rest: 'auto', scroll: null });
@@ -37,8 +39,9 @@ function makeTree() {
   // A new place for `w`, behind the one it is at or instead of it. Answers with the places that are gone.
   function put(w, how, p) {
     const old = now(w);
-    w.top.goal = null;
+    w.top.goal = null; turn++;
     if (how === 'replace') { p.step = old.step; p.slot = w.blank ? {} : old.slot; w.all[w.at] = p; return [old]; }
+    made++;
     const l = prune(w);
     p.step = ++w.top.step; w.at = w.all.push(p) - 1;
     return l;
@@ -55,7 +58,7 @@ function makeTree() {
     return true;
   }
   // Where all of them are once `w` is at `p`.
-  function arrive(w, p) { const top = w.top; top.step = top.goal ?? p.step; top.goal = null; }
+  function arrive(w, p) { const top = w.top; turn++; top.step = top.goal ?? p.step; top.goal = null; }
   // Goes to a step: all windows whose place is another one there hear so, the outer ones first. The outermost can keep all of them from it.
   // hear so, the outer ones first. The outermost can keep all of them from it. `bound` says what a `sandbox` leaves to who asks: nothing outside of `w` but the outermost (1), or not that either (2).
   function go(w, step, user, bound = 0) {
@@ -63,7 +66,7 @@ function makeTree() {
     const look = k => { const p = k.all.findLast(p => p.step <= step), here = now(k); if (p && p !== here) { turns.push([k, p]); if (p.doc !== here.doc) return; } for (const x of here.doc.kids) look(x); };
     look(top);
     if (bound && turns.some(([k]) => { while (k.up && k !== w) k = k.up; return k !== w && bound > 1; })) return false;
-    if (!turns.length) { top.step = step; return; }
+    if (!turns.length) { top.step = step; turn++; return; }
     top.goal = step; let waits = false;
     for (const [k, p] of turns) if (all.get(k.id) === k) { const same = p.doc === now(k).doc; if (!same) waits = true; if (n.tellFrame(k.id, 'goesTo', p, user) === false && k === top) { top.goal = null; return 'off'; } if (top.goal === null && !same) return; }
     if (!waits) top.goal = null;
@@ -72,8 +75,11 @@ function makeTree() {
     of: id => all.get(id), add, put, enter, go, page, place, now, arrive,
     // The nearest step at which `w` is at `p`.
     stepOf(w, p) { const here = w.top.goal ?? w.top.step, l = steps(w).filter(s => w.all.findLast(q => q.step <= s) === p); return l.findLast(s => s <= here) ?? l[0] ?? p.step; },
-    drop(id) { const w = all.get(id); if (!w) return; if (w.up) { const l = now(w.up).doc.kids, k = l.indexOf(w); if (k >= 0) l.splice(k, 1); } gone(w); },
+    drop(id) { const w = all.get(id); if (!w) return; turn++; if (w.up) { const l = now(w.up).doc.kids, k = l.indexOf(w); if (k >= 0) l.splice(k, 1); } gone(w); },
     length: w => steps(w).length,
+    turn: () => turn, made: () => made,
+    // For the host: where the page was at each of the steps, and at which of them it is.
+    list() { const w = all.get(0), l = steps(w); return [l.findLastIndex(s => s <= w.top.step), ...l.map(s => (w.all.findLast(p => p.step <= s) ?? now(w)).url)]; },
     // By so many steps from where all of them are; what is beyond belongs to the host.
     by(w, k, user, bound) { later(() => { if (all.get(w.id) !== w) return; const l = steps(w), i = l.findLastIndex(s => s <= (w.top.goal ?? w.top.step)) + k; if (l[i] !== undefined) { if (go(w, l[i], user, bound) === false) n.say('error', 'a frame in a `sandbox` may not take the page around it elsewhere'); } else if (w.top.id === 0) n.go('', k < 0 ? 'back' : 'forward', String(k < 0 ? -i : i - l.length + 1)); }); },
     each(f) { for (const id of [...all.keys()]) f(id); },
@@ -87,6 +93,16 @@ const statesHere = new WeakMap(), isOuter = () => n.thisFrame() === 0;
 S.copy ??= v => structuredClone(v);
 const toKeep = v => v === null || typeof v !== 'object' || isOuter() ? v : S.copy(v);
 function stateOf(p) { const s = p.state; if (s === null || typeof s !== 'object' || isOuter()) return s; if (!statesHere.has(p)) statesHere.set(p, structuredClone(s)); return statesHere.get(p); }
+// What the host hears of the places, when that is not what it heard last: whether there was a new one, which it is at, and their addresses, a line each.
+let heardTurn = -1, heardMade = 0, heardAt = null;
+function placesNow() {
+  const t = S.tree;
+  if (!t) { const a = n.address(); if (a === heardAt) return ''; heardAt = a; return '0\n0\n' + a; }
+  if (t.turn() === heardTurn) return '';
+  const cut = t.made() !== heardMade ? 1 : 0;
+  heardTurn = t.turn(); heardMade = t.made();
+  return cut + '\n' + t.list().join('\n');
+}
 const cameBy = () => ({ reload: 'reload', traverse: 'back_forward' })[mine?.came?.how] ?? 'navigate';
 // Whether all of the page has loaded, as those around it know it for one without scripts.
 const isWhole = () => full && !mine?.loads;

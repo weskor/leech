@@ -141,7 +141,7 @@ class Document extends Node {
     writeAway(this, list.join(''));
   }
   writeln(...list) { this.write(...list, '\n'); }
-  open() { if (this === document && isXml(this)) bad('a page of XML is not written to', 'InvalidStateError'); if (this === document) openPage(); else { awayText.delete(this); writeAway(this, ''); } return this; }
+  open(...a) { if (a.length >= 3) { if (!this.defaultView) bad('a document without a window opens none', 'InvalidAccessError'); return this.defaultView.open(...a); } if (this === document && isXml(this)) bad('a page of XML is not written to', 'InvalidStateError'); if (this === document) openPage(); else { awayText.delete(this); writeAway(this, ''); } return this; }
   close() { if (isXml(this)) bad('a page of XML is not written to', 'InvalidStateError'); if (this === document) closePage(); else awayText.delete(this); }
 }
 listed(Document);
