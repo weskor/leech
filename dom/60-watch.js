@@ -316,7 +316,7 @@ function changed(came, went, set, changes) {
     if (tag === 'script') runWritten(x);
     else if (tag === 'img') pictureCame(x);
     else if (tag === 'image') { if (x instanceof SVGElement && !x[WAIT]) watchFile(x); }
-    else if (tag === 'link') watchFile(x);
+    else if (tag === 'link') watchFile(x, true);
     else if (tag === 'details') detailsCame(x);
     else if (tag === 'iframe') { if (!unread.has(x)) frameCame(x); }
     else if (tag === 'style') styleCame(x);

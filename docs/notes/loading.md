@@ -18,6 +18,8 @@ What a page asks for, and in which order scripts, sheets, fonts and pictures com
 - A module goes by its address, with `KIND\x01` before it when it is asked for `with { type: .. }`. One that waits in the middle does not hold up the next (`heedModule`). A host has to say what kind of file a module is: another kind than JavaScript is refused, no kind at all is taken.
 - A lazy picture that is far away does not take a `data:` address at once when it was lazy before it got that, as in Chromium; one whose file is there already does (`TOLD_EARLY`).
 - A script with a file that a script puts on the page never runs right away, also when its file is there already, and those with `async = false` run in the order they were put there (`putThere` in `dom/90-window.js`), as in browsers.
+- No script waits for a sheet that another script put there (`watchFile`), as in browsers: Google's translate button came before what it calls was defined.
+- What rules named files for is noted (`Page.meet`) before the rules are read anew, as elements that keep their styles do not tell it again.
 - A script written with `defer` or as a module goes among those that wait, by its place (`runLast`).
 - A sheet that came and is empty is there (`Page.with_something`), so its `<link>` says `load`. A WOFF2 whose short offsets do not reach over its letters is refused, as browsers do. Where the file of the `@font-face` that fits best is not there, the text goes to the next family, not to another weight (`Faced.make`).
 - `load` waits for the fonts, for the pictures of rules and for the files that a `<use>` takes parts from (`Page.owes_looks`), and for scripts that others add, as in Chromium: scripts measure text at that moment.

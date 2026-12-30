@@ -410,7 +410,8 @@ function runWritten(x) { if (writes && opened === null && atLast && isLast(x)) {
 
 const files = new Map();
 // Pictures and sheets say when they are there. The page itself asks the host for them.
-function watchFile(x) {
+// `added` is a sheet that a script put on the page: no script waits for that.
+function watchFile(x, added = false) {
   const tag = x.localName;
   if (tag === 'img') { const l = decoding.get(x); if (l) for (const f of [...l]) f(); if (n.isInert(x)) return; }
   if (tag === 'link' && x.hasAttribute('disabled')) return;
@@ -430,7 +431,7 @@ function watchFile(x) {
   // One of another kind is never fetched, and says nothing.
   if (tag === 'link' && !/^\s*(text\/css)?\s*(;|$)/i.test(x.getAttribute('type') ?? '')) return;
   if (tag === 'link' && x.getAttribute('integrity')) n.missing('`integrity` on a sheet');
-  files.set(x, true);
+  files.set(x, added);
   soonFiles();
 }
 // A picture that is there already and is only put in another place does not load again. In a `<picture>` it does when that shows another file.
@@ -504,7 +505,7 @@ function lookAtFiles() { for (const x of files.keys()) { const own = x.localName
 let unstyled = null;
 function whenStyled(x, go) {
   const holding = f => f.localName === 'link' && n.here(f) && (!x || f.compareDocumentPosition(x) & 4) && (!f.media || matchMedia(f.media).matches);
-  const look = () => { for (const f of files.keys()) if (holding(f)) return; unstyled = null; go(); };
+  const look = () => { for (const [f, added] of files) if (!added && holding(f)) return; unstyled = null; go(); };
   unstyled = look; look();
 }
 // Files come many at a time: one look for all of them.
