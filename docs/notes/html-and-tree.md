@@ -21,3 +21,4 @@ From markup to the tree, shadow trees, names for screen readers, encodings.
   Without a report: text of `::before` and `::after`, pages in frames, `aria-owns` and `aria-describedby`. The text of `<title>` is in the tree for this.
 - `doc.blood`: the page as scripts will change it: `Doc`, a tree of linked `Knot`s with what `Dom` leaves out (comments, the text of scripts, templates, shadows as they are written, what is typed in a field). `doc_of` reads a
   page, `read_piece` a part of one for `innerHTML`, `markup` writes one out, and `dom_of` makes the `Dom` that is laid out and drawn. All 37 bench pages and 20 saved sites gave the same `inspect` through it as straight.
+- What a script writes into a `<noscript>` is text, as is one within what it writes; not in a `<template>`, where nothing runs (`Doc.read_piece`).

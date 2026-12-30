@@ -524,11 +524,15 @@ function stopAll() {
   if (!loaded && state !== 'loading' && opened === null) { loaded = full = true; coming.clear(); files.clear(); later(() => { if (!isGone()) setState('complete'); }); }
   if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameStops');
 }
+// Only a page that has pictures when it is read waits for that, and no frame does.
+let rested = true;
 function atEnd() {
   if (loaded || state === 'loading' || opened !== null || holds > 0) return;
   for (const x of coming) if (n.here(x) && !isLazy(x) && n.homeOf(x) === document) return;
   for (const x of files.keys()) if (n.here(x) && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   if (n.owesLooks()) return;
+  // Pictures take their time in a browser: timers set at the end of the page, as those of jQuery for `$(…)`, run before `load`.
+  if (!rested) { rested = true; setTimeout(() => setTimeout(() => later(atEnd))); return; }
   loaded = true;
   early.clear();
   // Whoever looks at the page saw it before this.
@@ -615,7 +619,7 @@ function begin(still) {
     }
   };
   seekExpected();
-  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = after.length && aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); if (mapped) ways(); const go = () => run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); }); // A sheet that came by `preload` and is put to use in its `load` is there before scripts that wait for the end of the page, as it was read long ago.
+  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = after.length && aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); }); // A sheet that came by `preload` and is put to use in its `load` is there before scripts that wait for the end of the page, as it was read long ago.
     if (turns) later(go); else go(); });
 }
 

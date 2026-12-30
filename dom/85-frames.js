@@ -2,18 +2,29 @@
 
 // Windows go by numbers, 0 is that of the page itself. `live_frames.blood` tells what each of them has to itself.
 const GOES = hidden('goes');
-const isWindow = x => x !== null && typeof x === 'object' && (x === G || outsides.has(x) || n.isWindow(x));
+const isWindow = x => x !== null && typeof x === 'object' && (x === G || n.isWindow(x) || outsides().has(x));
 
 // What scripts here see of window `w`: the window itself, or when it is of another origin only what anybody may use of it.
 function windowOf(w) {
   if (w < 0) return null;
-  if (n.isNear(w)) return n.frameWindow(w);
-  for (const [x, k] of outsides) if (k === w) return x;
+  // What was given out once stays the window of that frame, whatever page is in it: pages ask `e.source === frame.contentWindow`.
+  for (const [x, k] of outsides()) if (k === w) return x;
+  if (n.isNear(w) && !goesFar.has(w)) return n.frameWindow(w);
   const x = outside(w);
-  outsides.set(x, w);
+  outsides().set(x, w);
   return x;
 }
-const outsides = new Map();
+// All windows of one origin see the same ones, as they hand them to each other; one without an origin has its own. Which those are is found out once.
+let seenOutside = null;
+function outsides() {
+  if (seenOutside) return seenOutside;
+  const o = n.origin(), all = S.outsides ??= new Map();
+  if (o === 'null') return seenOutside = new Map();
+  if (!all.has(o)) all.set(o, new Map());
+  return seenOutside = all.get(o);
+}
+// Frames with their first, empty page that are on their way to another origin.
+const goesFar = new Set();
 // The window that opened window `w`, as long as it is there and neither wants to be rid of the other.
 function openerOf(w) { const by = w > 0 && S.tree ? tree().of(w)?.opener ?? -1 : -1; return by >= 0 && n.isOpen(by) ? windowOf(by) : null; }
 // One that has been told to close counts as closed right away.
@@ -29,16 +40,29 @@ function outside(w) {
   const at = new Proxy(place, { ...stays(shut), get(o, k) { return k === 'replace' ? o.replace : quiet(k) ? undefined : shut(); }, set(o, k, v) { if (k !== 'href') shut(); to(v); return true; }, has: (o, k) => k in o || quiet(k) || shut(), getOwnPropertyDescriptor: listOf, ownKeys: () => ['replace', 'href', 'then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable] });
   const own = {
     get window() { return me; }, get self() { return me; }, get frames() { return me; }, get location() { return at; }, set location(v) { to(v); }, get closed() { return isShut(w); }, get length() { return n.frames(w).length; },
-    get top() { return n.isOpen(w) ? windowOf(n.topFrame(w)) : null; }, get parent() { return windowOf(n.frameAround(w)); }, get opener() { return openerOf(w); }, close() { closeWindow(w); }, focus() {}, blur() {}, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(w, list, n.thisFrame()); },
+    get top() { return n.isOpen(w) ? windowOf(n.topFrame(w)) : null; }, get parent() { return windowOf(n.frameAround(w)); }, get opener() { return openerOf(w); }, close() { closeWindow(w); }, focus() {}, blur() {}, postMessage(...list) { if (!list.length) refuse('`postMessage` takes a message'); post(w, list, n.callingFrame()); },
   };
   const kid = k => { const l = n.frames(w); return typeof k !== 'string' ? undefined : /^\d+$/.test(k) ? l[k] : l.find(x => n.frameName(x) === k && k !== ''); };
-  const me = new Proxy(own, {
+  // While the page in it is of this origin, all of that window is there. `any` does what `f` does with the window, or else `g`.
+  const OWN = ['window', 'self', 'frames', 'postMessage', 'close', 'closed'], any = (f, g) => n.isNear(w) ? f(n.frameWindow(w)) : g();
+  const far = {
     ...stays(shut),
     get(o, k) { if (FOR_ALL.includes(k)) return o[k]; const x = kid(k); return x !== undefined ? windowOf(x) : quiet(k) ? undefined : shut(); },
     set(o, k, v) { if (k !== 'location') shut(); to(v); return true; },
     has: (o, k) => FOR_ALL.includes(k) || quiet(k) || kid(k) !== undefined || shut(),
     getOwnPropertyDescriptor(o, k) { const x = kid(k); return x !== undefined && !FOR_ALL.includes(k) ? { value: windowOf(x), writable: false, enumerable: false, configurable: true } : listOf(o, k); },
     ownKeys: () => [...n.frames(w).keys()].map(String).concat(FOR_ALL, 'then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable),
+  };
+  const me = new Proxy(own, {
+    ...far,
+    get: (o, k) => OWN.includes(k) ? o[k] : any(g => g[k], () => far.get(o, k)),
+    set: (o, k, v) => any(g => { g[k] = v; return true; }, () => far.set(o, k, v)),
+    has: (o, k) => any(g => k in g, () => far.has(o, k)),
+    getOwnPropertyDescriptor: (o, k) => any(g => { const d = Object.getOwnPropertyDescriptor(g, k); return d && { ...d, configurable: true }; }, () => far.getOwnPropertyDescriptor(o, k)),
+    defineProperty: (o, k, d) => any(g => Reflect.defineProperty(g, k, d), () => far.defineProperty()),
+    deleteProperty: (o, k) => any(g => Reflect.deleteProperty(g, k), () => far.deleteProperty()),
+    getPrototypeOf: () => any(g => Object.getPrototypeOf(g), () => null),
+    ownKeys: () => any(g => Reflect.ownKeys(g), () => far.ownKeys()),
   });
   return me;
 }
@@ -69,7 +93,7 @@ const saysAt = to => { n.setAddress(to); };
 function refersTo() { return n.referring(); }
 // What that comes to at `to`. An empty page is told as one of the same site.
 const toldAt = (who, to) => n.referrerFor(who[0], who[1], /^about:/i.test(to) ? who[0] : to);
-function frameWent(x) { const w = n.frameOf(x); comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; if (w >= 0) { n.closeFrame(w); tree().drop(w); } later(atEnd); }
+function frameWent(x) { const w = n.frameOf(x); comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; if (w >= 0) { n.closeFrame(w); tree().drop(w); goesFar.delete(w); } later(atEnd); }
 function loadFrame(x) {
   const src = x.getAttribute('src')?.trim() ?? '';
   const to = x.hasAttribute('srcdoc') ? 'about:srcdoc' : src === '' ? 'about:blank' : address(src) ?? 'about:blank';
@@ -103,6 +127,7 @@ function goFrame(x, to, how = 'get', body = '', kind = null, from = -1, o = null
   // Nobody is here to be asked, so it goes on whatever the page says.
   if (n.heard('beforeunload')) { if (tree().asks(me)) n.say('warn', 'the page wants somebody to be asked before it goes (`beforeunload`)'); if (!still()) return; }
   if (own) coming.add(x);
+  if (own && me.blank && /^https?:/i.test(to) && new URL(to).origin !== location.origin) goesFar.add(w);
   if (own && from < 0 && n.isInside(to)) { n.say('error', `the page \`${to}\` is not shown in an \`<iframe>\` of itself`); to = 'about:blank'; }
   const back = o?.to ?? (how === 'reload' ? tree().now(me) : null), who = o?.ref || (own && toldBy(x)) || refersTo();
   if (/^about:/i.test(to)) { later(() => { if (still()) fillFrame(x, /^about:srcdoc/i.test(to) ? back?.doc.markup ?? (own ? x.getAttribute('srcdoc') : null) ?? '' : '', to, from, how, o); }); return; }
