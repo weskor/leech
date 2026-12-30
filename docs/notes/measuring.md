@@ -1,0 +1,43 @@
+# Measuring
+
+Pictures, computed styles and boxes against Chromium; size and speed of the program.
+
+`sh bench/release.sh [OUT]` builds the program by what it does most: a build that counts goes over the pages here first, and over `bench/train.html`, which does with scripts what sites do. On four saved sites with their
+scripts it took 5 to 7% fewer instructions than the plain build and was 1.4% smaller (26 December 2026). `check.sh` does not build it, and the tests were not run with it.
+
+Text that runs both ways in many boxes in each other, fonts per letter, and sheets with `@font-face` or `@keyframes` that come and go while a page is read, on 28 December 2026, in million instructions before and after: gradle 3,980 and 2,482, segment 7,216 and 6,816, React 5,927 and 5,723, Wikipedia 13,952 and 13,686; GitHub and Kadaster the same. Hold only programs against each other that were built alike: one without `--symbols` takes 1 to 2% more.
+
+Blood 0.0.25 in place of 0.0.23, on 27 December 2026, without a change in the code: 2 to 5% fewer instructions on five saved sites with their scripts, 5 to 10% fewer on three still pages, and the program 13.8 MB in place of 14.1.
+
+The plain program is 14.1 MB on 27 December 2026 (13.0 before windows, media elements and the encodings came in). On 26 December it was 11.3 MB: 8.6 MB of steps, 2.0 MB of tables and scripts, and 0.6 MB of places for traps, which no option leaves out. With `blood build --opt s` it is 10.0 MB and takes 3 to 5% more instructions on four saved sites
+with their scripts, 3 to 35% more on three still pages; with `--opt 2` 10.9 MB and about 1% more on the sites.
+`sh bench/still.sh OUT` builds the C library without scripts, from `cabi/abi.blood` only: 6.5 MB, 5.7 MB with `--opt s`, and as WebAssembly 7.4 MB (2.7 MB gzipped). Three bench pages came out of it with the same pixels.
+
+`bench/pages` holds ten self-contained Tailwind 4.3.5 pages and `bench/chromium` how headless Chromium
+drew them with the fonts in `bench/fonts`. `bench/tailwind/gen.py` makes the pages.
+`bench/more` holds pages of our own, which only `tool.sh boxes` compares.
+
+    sh bench/tool.sh compare --time -- ./fleam render {html} {png} {w} {h} bench/fonts
+    sh bench/tool.sh styles
+    sh bench/tool.sh boxes [--page FILE.html 1200 900]
+
+The first holds pictures against those in `bench/chromium`. The other two compare every computed style and every
+box with the Chromium on this machine. The tools are in Blood, in `bench/tools`: a workspace of its own, as it has to
+build while what it writes does not, so `blood toolchain use` and `blood pkg update` are to be run there as well. Try `tool.sh boxes --page` on a
+page of your own as well: the ten pages no longer find much.
+
+fleam on 24 December 2026, share of pixels off: 01 0.16%, 02 0.13%, 03 0.11%, 04 0.12%, 05 0.08%, 06 0.39%,
+07 0.07%, 08 0.09%, 09 0.07%, 10 0.06%. On a desktop with a Ryzen 7 9800X3D: 19 to 33 ms for a whole run including the
+PNG, 15 to 25 MB. The binary was 5.2 MB then. What is left on 06 is a Japanese word no bench font has, and
+an italic that the machine behind the references had and `bench/fonts` lacks.
+
+Blitz 0.3.0-beta.8 at `5a130bc`, share of pixels off: 01 17.66%, 02 3.11%, 03 1.60%, 04 0.96%,
+05 5.98%, 06 1.28%, 07 4.03%, 08 30.90%, 09 0.50%, 10 2.35%. On a 2-core cloud VM: Blitz 32 ms cold,
+21 MB, 13 MB binary; Chromium 209 ms, 196 MB, 261 MB on disk. **Times from that VM can't be compared
+with another machine**: measure Blitz (`bench/blitzshot`) and Chromium again before claiming a speed.
+
+What Blitz got wrong on these pages, so ours should not: container queries missing; wrong angle for
+corner gradients on boxes that are not square; SVG icons vanish when `currentColor` is `oklch`; no
+ellipsis or line clamp; no backdrop blur; grayscale; blur cut off; `::first-letter`; select and
+placeholder not drawn; inline badge radius. What it got right: separate crates for dom, html, paint
+and net, providers supplied by the host, a very fast cold start.

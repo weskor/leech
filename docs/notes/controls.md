@@ -1,0 +1,21 @@
+# Form controls
+
+What controls look like and how large they are.
+
+- A text field that is told a height has the line its font asks for, whatever `line-height` says, as in Chromium, also when that height comes to nothing. After a `<br>` at the end of a block an inline box is flat, and the last baseline is that of the line before.
+- A `<select>` always has `overflow: clip` (browser sheet), as in Chromium, so what a page says there does not move its line. The one row of a flex box with `contain: size` is as thick as that box is high (`flex_begin`), and a lost picture whose height comes from its ratio is no lower than its `contain-intrinsic-size`.
+- `opacity` on `::placeholder` goes in the colour of its text, as that is all there is of it. `sendBeacon` is `no-cors` unless what is sent has a kind that needs to be asked for first.
+- `dial.blood`: the picture in a field for dates and times, dressed by `::-webkit-calendar-picker-indicator` (`Dial`). Its size goes into the width and height of the field, and where a press opens the calendar is where it stands (`dial_seen`). In the browser sheet a gradient of `#010203` stands for the browser's own picture: any other background is drawn as it is.
+- A field is as many letters wide as the first font of its text says, but as many of a `0` when that font has none or says it is much wider (`own_width`), as in Chromium.
+- A tick box or radio button that the browser draws has no border and no padding, whatever a page asks (`finish`).
+- What a field shows stands in the middle of the height that `min-height` and `max-height` leave (`Inner.lo` and `.hi`).
+- A `<fieldset>` is always a block or an inline block, whatever `display` asks for (`settle_display`), and the gap for its `<legend>` is cut out of the border over its whole height.
+- `cols`, `rows` and `size` that are 0 or no number mean the usual one (`count_asked`). A `document.NAME` that gives a list gives the same one every time.
+- `field-sizing: content` makes a text field a control as wide as its text and a `<textarea>` a box with text in it. A `<select>` keeps the height it has otherwise, a few pixels more than Chromium's.
+- `control.blood`: what form controls show, how wide they are and their native look as Chromium's on Linux: text fields, buttons, lists, sliders, progress
+  bars, meters, file and colour fields. Fields for dates are in `moment.blood`. A `<legend>` is placed by `place_legend` in `layout.blood`.
+  A border or background from the page takes the look of its own from a control (`Style.dressed`), but not with `revert`. `accent-color` goes to what draws ticks, bars and knobs.
+- `gauge.blood`: the pieces of sliders, progress bars and meters that the page dresses itself (`::-webkit-slider-thumb`, `::-webkit-slider-runnable-track`, `::-webkit-progress-bar` ..). Their styles are worked out when they are needed (`piece_style`) and are not kept in frames. The track says how high the slider is (`slider_height`), and the knob starts at the top of
+  the track. A knob is dressed only when both it and the slider have `appearance: none`. Transforms, opacity, filters, clips and masks on pieces are reported. Without a report: a disabled slider still shows its track, and pulling at one reckons with a knob of 16 pixels.
+- `moment.blood` (what a field for dates shows, and its width), `live_card.blood` (what opens: a page of its own drawn over the window, one for all windows, `Card.pane`), `dom/84-dates.js` (typing in the parts, calendar, clock, colours). What is half typed is in `Doc.parts`. Scripts may open one only after someone did something (`spendAct`, `isActing`,
+  `navigator.userActivation`). Suggestions from a `<datalist>` are reported.

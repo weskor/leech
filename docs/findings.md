@@ -98,8 +98,8 @@ cryptography is unaudited. Until that changes, don't point this at hostile pages
 
 ## Not known yet
 
-- Whether layout and paint in Blood are faster than Blitz. AGENTS.md has times for fleam, but from another
+- Whether layout and paint in Blood are faster than Blitz. [measuring.md](notes/measuring.md) has times for fleam, but from another
   machine than Blitz's 32 ms and 21 MB, so they can't be compared.
 - How the outlines of damaged fonts behave beyond a small sweep: mostly the tables for choosing and placing glyphs were tried.
-- Text shaping for the scripts of India and South-East Asia, whose letters change places. Arabic and the like work; AGENTS.md
-  has how that was checked.
+- Text shaping for the scripts of India and South-East Asia, whose letters change places. Arabic and the like work;
+  [results.md](notes/results.md) has how that was checked.

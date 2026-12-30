@@ -5,8 +5,8 @@ whole pages: HTML and CSS in, a PNG or JSON out, and a line for everything it co
 `check` with a window size also names text that is cut off, sticks out or is hard to read, and the
 declarations behind it with their lines.
 Pictures are read from beside the page. Nothing is fetched from the network, but for `fleam open`, which has `curl` do it.
-[AGENTS.md](AGENTS.md) has the plan and the
-current state, [docs/findings.md](docs/findings.md) what was measured and learned so far.
+[AGENTS.md](AGENTS.md) is the guide to the project and leads to
+the notes of every part, [docs/findings.md](docs/findings.md) what was measured and learned so far.
 
 To use it from another program, build the library; [cabi/fleam.h](cabi/fleam.h) says what it does and
 [cabi/host.c](cabi/host.c) and [cabi/host.mjs](cabi/host.mjs) are small hosts in C and JavaScript.
