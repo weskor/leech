@@ -2,7 +2,7 @@
 
 let keepers = null;
 const inKeepers = () => keepers ??= makeKeepers();
-lazily(inKeepers, 'LockManager Lock Cache CacheStorage Clipboard ClipboardItem Permissions PermissionStatus StorageManager UserActivation');
+lazily(inKeepers, 'LockManager Lock Cache CacheStorage Clipboard ClipboardItem Permissions PermissionStatus StorageManager UserActivation Geolocation GeolocationPositionError');
 define(G, 'caches', { get: () => inKeepers().caches, enumerable: true, configurable: true });
 // later: n S refuse bad define listed tagged handlers make later asJob inFetch address isActing hasActed takeHanded ask savedOf inPacker onAbort AbortSignal EventTarget DOMException Blob Event OF NOW WAIT
 function makeKeepers() {
@@ -133,8 +133,25 @@ function makeKeepers() {
   class UserActivation { constructor(k) { secret(k); } }
   reads(UserActivation, { hasBeenActive: hasActed, isActive: isActing });
 
+  // Nobody can say where the device is, so whoever asks hears what a person answers who does not want to tell.
+  class GeolocationPositionError { constructor(k) { secret(k); } }
+  reads(GeolocationPositionError, { code: s => s.code, message: s => s.message });
+  for (const o of [GeolocationPositionError, GeolocationPositionError.prototype]) ['PERMISSION_DENIED', 'POSITION_UNAVAILABLE', 'TIMEOUT'].forEach((k, i) => define(o, k, { value: i + 1, enumerable: true }));
+  const place = (a, good, wrong) => {
+    need(a, 1); if (typeof good !== 'function' || (wrong !== undefined && wrong !== null && typeof wrong !== 'function')) refuse('this takes functions');
+    n.missing('the place of the device (`navigator.geolocation`)');
+    if (wrong) later(() => wrong(some(GeolocationPositionError, { code: 1, message: 'User denied Geolocation' })));
+  };
+  let watches = 0;
+  class Geolocation {
+    constructor(k) { secret(k); }
+    clearWatch(id) { need(arguments, 1); }
+    getCurrentPosition(good, wrong = null) { place(arguments, good, wrong); }
+    watchPosition(good, wrong = null) { place(arguments, good, wrong); return ++watches; }
+  }
+
   // What this window had is free again for others.
   function letGo() { for (const o of S.locks?.values() ?? []) { const mine = o.held.some(x => x.me === me) || o.waits.some(x => x.me === me); o.held = o.held.filter(x => x.me !== me); o.waits = o.waits.filter(x => x.me !== me); if (mine) settle(o); } }
-  for (const C of [LockManager, Lock, Cache, CacheStorage, Clipboard, ClipboardItem, Permissions, PermissionStatus, StorageManager, UserActivation]) tagged(listed(C));
-  return { LockManager, Lock, Cache, CacheStorage, Clipboard, ClipboardItem, Permissions, PermissionStatus, StorageManager, UserActivation, letGo, caches: some(CacheStorage, {}), locks: some(LockManager, {}), clipboard: some(Clipboard, {}), permissions: some(Permissions, {}), storage: some(StorageManager, {}), userActivation: some(UserActivation, {}) };
+  for (const C of [LockManager, Lock, Cache, CacheStorage, Clipboard, ClipboardItem, Permissions, PermissionStatus, StorageManager, UserActivation, Geolocation, GeolocationPositionError]) tagged(listed(C));
+  return { LockManager, Lock, Cache, CacheStorage, Clipboard, ClipboardItem, Permissions, PermissionStatus, StorageManager, UserActivation, Geolocation, GeolocationPositionError, letGo, geolocation: some(Geolocation, {}), caches: some(CacheStorage, {}), locks: some(LockManager, {}), clipboard: some(Clipboard, {}), permissions: some(Permissions, {}), storage: some(StorageManager, {}), userActivation: some(UserActivation, {}) };
 }
