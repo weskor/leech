@@ -146,5 +146,5 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
 - `reach_from` (`snap.blood`) leaves room behind what is in a box only when that box can scroll or is the root, counts a transformed box of a scroller also where it stood, and passes over boxes of nothing by nothing that were put somewhere, as Chromium does.
 - White space straight inside a table, its groups and rows is nothing, also between words or boxes on a line, unless it is kept (`mend_table`).
 - The height that percentages in a box go by before its width is known (`height_inside`) is held by its `min-height` and `max-height` too.
-- A grid item with a ratio gets its width from its row when its own width is `auto` or a percentage: to a column that asks how wide it is, a part of that column says nothing (`goes_by_row`).
+- A grid item with a ratio gets its width from its row when its own width is `auto` or a percentage: to a column that asks how wide it is, a part of that column says nothing (`goes_by_row`), also for pictures. An inline grid with several of those in a row does not count them in its own width yet.
 - `getClientRects()` of an inline element with blocks in it (`torn_rects`) always has a piece before, between and after them, empty or not; `position: relative` on the block does not move its line.

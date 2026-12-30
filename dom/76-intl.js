@@ -30,24 +30,43 @@ function makeSpeech() {
   const far = { point: ',.', money: '-#~c', signs: 'USD$ EUR€ GBP£', join: [' ', ' '], day: 3, sep: '/', after: ' ', halves: 'AM PM', about: '~', dash: '-' };
   const LANGS = {
     en: US,
-    nl: { ...far, money: 'c~-#', book: '(c~#)', signs: 'USDUS$ EUR€ GBP£', big: '4:3:K 7:6:~mln. 10:9:~mld. 13:12:~bln.', months: 'januari februari maart april mei juni juli augustus september oktober november december', short: 'jan feb mrt apr mei jun jul aug sep okt nov dec',
+    nl: { ...far, money: 'c~-#', book: '(c~#)', signs: 'USDUS$ EUR€ GBP£ CADC$ AUDAU$', big: '4:3:K 7:6:~mln. 10:9:~mld. 13:12:~bln.', months: 'januari februari maart april mei juni juli augustus september oktober november december', short: 'jan feb mrt apr mei jun jul aug sep okt nov dec',
       days: 'zondag maandag dinsdag woensdag donderdag vrijdag zaterdag', day: 2, sep: '-', at: ' om ', halves: 'a.m. p.m.', and: 'en of' },
-    de: { ...far, big: '7:6:~Mio. 10:9:~Mrd. 13:12:~Bio.', about: '≈', dash: '–', months: 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember', short: 'Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.',
+    de: { ...far, signs: 'USD$ EUR€ GBP£ AUDAU$', big: '7:6:~Mio. 10:9:~Mrd. 13:12:~Bio.', about: '≈', dash: '–', months: 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember', short: 'Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.',
       days: 'Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag', day: 2, sep: '.', join: ['. ', ' '], after: ', ', at: ' um ', tiny: true, hour: ' Uhr', and: 'und oder' },
-    fr: { ...far, point: ',^', book: '(#~c)', signs: 'USD$US EUR€ GBP£GB', big: '4:3:~k 7:6:~M 10:9:~Md 13:12:~Bn', about: '≃', dash: '–', months: 'janvier février mars avril mai juin juillet août septembre octobre novembre décembre',
+    fr: { ...far, point: ',^', book: '(#~c)', signs: 'USD$US EUR€ GBP£GB CAD$CA AUD$AU NZD$NZ MXN$MX SGD$SG HKD$HK', big: '4:3:~k 7:6:~M 10:9:~Md 13:12:~Bn', about: '≃', dash: '–', months: 'janvier février mars avril mai juin juillet août septembre octobre novembre décembre',
       short: 'janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.', days: 'dimanche lundi mardi mercredi jeudi vendredi samedi', dot: '.', pad: true, at: ' à ', hour: ' h', and: 'et ou' },
-    es: { ...far, two: true, signs: 'USDUS$ EUR€ GBP', big: '4:3:~mil 7:6:~M 11:9:~mil~M 13:12:~B', months: 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre', sept: 'sept',
+    es: { ...far, two: true, signs: 'USDUS$ EUR€ GBP CAD AUD NZD INR MXN', big: '4:3:~mil 7:6:~M 11:9:~mil~M 13:12:~B', months: 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre', sept: 'sept',
       days: 'domingo lunes martes miércoles jueves viernes sábado', join: [' de ', ' de '], brief: [' ', ' '], after: ', ', at: ' a las ', halves: 'a.~m. p.~m.', tiny: true, and: 'y o' },
-    it: { ...far, two: true, signs: 'USD EUR€ GBP£', big: '4:3:K 7:6:~Mln 10:9:~Mld 13:12:~Bln', months: 'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre', days: 'domenica lunedì martedì mercoledì giovedì venerdì sabato', pad: true, at: ' alle ore ', tiny: true, and: 'e o' },
-    pt: { ...far, money: '-c~#', signs: 'USDUS$ EUR€ GBP£ BRLR$', big: '4:3:~mil 7:6:~mi 10:9:~bi 13:12:~tri', dash: '–', months: 'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro', days: 'domingo segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado',
+    it: { ...far, two: true, signs: 'USD EUR€ GBP£ INR MXN', big: '4:3:K 7:6:~Mln 10:9:~Mld 13:12:~Bln', months: 'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre', days: 'domenica lunedì martedì mercoledì giovedì venerdì sabato', pad: true, at: ' alle ore ', tiny: true, and: 'e o' },
+    pt: { ...far, money: '-c~#', signs: 'USDUS$ EUR€ GBP£ BRLR$ AUDAU$', big: '4:3:~mil 7:6:~mi 10:9:~bi 13:12:~tri', dash: '–', months: 'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro', days: 'domingo segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado',
       dot: '.', dots: '.', pad: true, join: [' de ', ' de '], after: ', ', at: ' às ', and: 'e ou' },
   };
-  const { de, fr, es, it, pt } = LANGS, english = L => L === US || L === GB, HOME = words('en-US en-GB nl-NL de-DE fr-FR es-ES it-IT pt-BR sv-SE da-DK fi-FI pl-PL cs-CZ sk-SK hu-HU ro-RO tr-TR uk-UA ru-RU el-GR ja-JP zh-CN zh-TW ko-KR');
+  const { de, fr, es, it, pt } = LANGS, english = L => L.of === US || L.of === GB, HOME = words('en-US en-GB nl-NL de-DE fr-FR es-ES it-IT pt-BR sv-SE da-DK fi-FI pl-PL cs-CZ sk-SK hu-HU ro-RO tr-TR uk-UA ru-RU el-GR ja-JP zh-CN zh-TW ko-KR');
   // The others have their tables in `77-tongues.js`, and each is read when it is first asked for.
   const TONGUES = { sv: tongueSv, da: tongueDa, nb: tongueNb, no: tongueNb, fi: tongueFi, pl: tonguePl, cs: tongueCs, sk: tongueSk, hu: tongueHu, ro: tongueRo, tr: tongueTr, uk: tongueUk, ru: tongueRu, el: tongueEl, ja: tongueJa, zh: tongueZh, tw: tongueTw, ko: tongueKo }, heard = {};
   // Chinese goes by the script it is written in more than by the country; Hong Kong has its own, which is not here.
   const hantOf = t => /^zh-(Hant(-TW)?|TW)$/.test(t), spoken = s => Object.hasOwn(LANGS, s) || Object.hasOwn(TONGUES, s);
-  const tongueOf = tag => tag === 'en-GB' ? GB : LANGS[tag.slice(0, 2)] ?? (k => heard[k] ??= TONGUES[k]())(hantOf(tag) ? 'tw' : tag.slice(0, 2));
+  for (const L of [GB, ...Object.values(LANGS)]) L.of = L;
+  // What a region does otherwise than its language, and only that. `coin`: `point` for money. `euro`: the euro goes as in Ireland. `below`: `money` below nothing. `dates`, in digits: by default, with two digits
+  // each, without the year, as `dateStyle: 'short'` and as `'medium'`. `apart`: what stands behind a long name of a day, `short` one likewise. `clock`: what stands behind hours, minutes and seconds.
+  const K = '4:3:K 7:6:M 10:9:B 13:12:T', am = { half: true, big: K, near: ', ' }, swiss = { point: ".'", percent: '-#%', money: 'c~#', below: 'c-#' }, ES = { point: '.,', two: false, percent: '-#%', money: '-c~#', big: '4:3:~K 7:6:~M 11:9:~mil~M 13:12:~B', half: true, halves: 'a.m. p.m.', signs: 'EUR USD GBP CAD AUD NZD INR MXN' };
+  const REGIONS = {
+    'de-LU': {}, 'de-BE': {}, 'de-CH': { ...swiss, signs: 'USD$ EUR GBP£ AUDAU$' }, 'de-LI': { ...swiss, below: '-c~#', signs: 'USD$ EUR GBP£ AUDAU$' },
+    'de-AT': { point: ',~', coin: ',.', money: '-c~#', months: de.months.replace('Januar', 'Jänner'), short: 'Jän. Feb. März Apr. Mai Juni Juli Aug. Sep. Okt. Nov. Dez.' },
+    'fr-CH': { point: ',^', coin: '.^', percent: '-#%', dates: 'dd.MM.y|dd.MM.y|dd.MM.|dd.MM.yy', apart: ', ' }, 'fr-BE': { dates: 'dd/MM/y|dd/MM/y|dd/MM|d/MM/yy' }, 'fr-LU': { point: ',.' },
+    'fr-CA': { point: ',~', signs: 'USD$~US EUR€ GBP£ CAD$ AUD$~AU NZD$~NZ SGD$~SG INR MXN', big: '4:3:~k 7:6:~M 10:9:~G 13:12:~T', dates: 'y-MM-dd|y-MM-dd|MM-dd|y-MM-dd', short: fr.short.replace('juil.', 'juill.'), clock: [' h ', ' min ', ' s'] },
+    'it-CH': { ...swiss, two: true, signs: 'USD EUR€ GBP£ INR MXN AUDA$', big: '4:3:K 7:6:~Mln 10:9:~Mld 13:12:~Bln', dates: 'dd/MM/y|dd.MM.y|dd/MM|dd.MM.yy', apart: ', ' },
+    'en-CH': { ...swiss, euro: true, big: K, near: ', ', dates: 'dd.MM.y|dd.MM.y|dd.MM|dd.MM.y' }, 'en-IE': { big: K, near: ', ', apart: ' ', dates: 'd/M/y|dd/MM/y|d/M|dd/MM/y' },
+    'en-CA': { signs: 'USDUS$ CAD$ AUDA$', dates: 'y-MM-dd|y-MM-dd|MM-dd|y-MM-dd', halves: 'a.m. p.m.', plain: true },
+    'en-AU': { ...am, signs: 'AUD$ EUR USD GBP CAD NZD INR MXN', short: 'Jan Feb Mar Apr May June July Aug Sept Oct Nov Dec', apart: ' ', dates: 'dd/MM/y|dd/MM/y|d/M|d/M/yy' }, 'en-NZ': { ...am, signs: 'USDUS$ NZD$ AUDA$', dates: 'd/MM/y|dd/MM/y|d/M|dd/MM/y' },
+    'en-SG': { ...am, signs: 'USDUS$ SGD$ AUDA$', dates: 'dd/MM/y|dd/MM/y|dd/MM|d/M/yy' }, 'en-IN': { ...am, signs: 'AUDA$', lakh: true, big: '4:3:K 6:5:L 8:7:Cr 13:12:LCr', dates: 'd/M/y|dd/MM/y|dd/MM|dd/MM/yy' },
+    'en-001': am, 'en-DE': { point: ',.', coin: '.,', percent: '-#~%', big: K, near: ', ' }, 'en-NL': { point: ',.', coin: '.,', big: K, near: ', ' }, 'en-AT': { point: ',.', percent: '-#~%', money: '-c~#', big: K, near: ', ' },
+    'es-419': ES, 'es-MX': { ...ES, signs: ES.signs + '$', money: '-c#', big: '4:3:~k 7:6:~M 11:9:~mil~M 13:12:~B', sept: undefined, dates: 'd/M/y|dd/MM/y|d/M|dd/MM/yy' }, 'es-US': { ...ES, signs: ES.signs.replace('USD', 'USD$'), money: '-c#', dates: 'd/M/y|dd/MM/y|d/M|d/M/y' },
+    'pt-PT': { digits: true, point: ',~', two: true, money: '-#~c', big: '4:3:~mil 7:6:~M 10:9:~mM 13:12:~Bi', dates: 'dd/MM/y|dd/MM/y|dd/MM|dd/MM/yy|dd/MM/y' }, 'nl-BE': { dates: 'd/M/y|dd/MM/y|d/M|d/MM/y' },
+  };
+  const regionOf = tag => Object.hasOwn(REGIONS, tag) ? heard[tag] ??= { ...(tag.startsWith('en') && tag !== 'en-CA' ? GB : LANGS[tag.slice(0, 2)]), ...REGIONS[tag] } : undefined;
+  const tongueOf = tag => tag === 'en-GB' ? GB : regionOf(tag) ?? LANGS[tag.slice(0, 2)] ?? (k => heard[k] ??= TONGUES[k]())(hantOf(tag) ? 'tw' : tag.slice(0, 2));
   const NARROW = 'PLNzł RUB₽ TRY₺ UAH₴ SEKkr NOKkr DKKkr ISKkr CZKKč HUFFt THB฿ SGD$ ARS$ CLP$ COP$ ZARR IDRRp MYRRM NGN₦ KZT₸ GEL₾';
   const CENTS = 'BHD3 JOD3 KWD3 LYD3 OMR3 TND3 AFN ALL BIF CLP COP DJF GNF HUF IDR IQD IRR ISK JPY KMF KPW KRW LAK LBP MGA MMK PKR PYG RWF SLL SOS SYP UGX VND VUV XAF XOF XPF YER';
   // How a unit is written when short, narrow and long, as far as that does not follow. `!`: without a space.
@@ -74,7 +93,7 @@ function makeSpeech() {
   const asked = o => o === undefined ? make(null) : o === null ? refuse('options are an object') : Object(o);
   const matcher = o => { const v = o.localeMatcher; if (v !== undefined && !/^(lookup|best fit)$/.test(v)) wrong('no such `localeMatcher`'); };
   const bare = t => t.replace(/-[a-z\d]-.*/, '');
-  const nearest = t => { t = bare(t); if (t === 'nb-NO') return 'nb'; const s = t.split('-')[0]; return HOME.includes(t) || /^zh-(Hans(-CN)?|Hant(-TW)?)$/.test(t) ? t : s !== 'tw' && spoken(s) ? s : undefined; };
+  const nearest = t => { t = bare(t); if (t === 'nb-NO') return 'nb'; const s = t.split('-')[0]; return HOME.includes(t) || Object.hasOwn(REGIONS, t) || /^zh-(Hans(-CN)?|Hant(-TW)?)$/.test(t) ? t : s !== 'tw' && spoken(s) ? s : undefined; };
   // Settles on a language: `tag` is its name, `L` what is known of it, `ext` answers with a wish behind `-u-`.
   function settle(l, o, only) {
     const all = listOf(l); matcher(o);
@@ -203,11 +222,13 @@ function makeSpeech() {
     const f = all.slice(at).replace(/0+$/, '');
     return { i: all.slice(0, at).padStart(s.minimumIntegerDigits, '0'), f: f || s.trailingZeroDisplay !== 'stripIfInteger' ? f.padEnd(least, '0') : '', size: y.s === '0' ? 0 : size(y) };
   }
-  function plural(L, { i, f }, ordinal) {
+  function plural(L, { i, f }, ordinal, e = 0) {
+    // With a power of ten it goes by the number itself: "1E4 bits".
+    if (e > 0) { f = f.padEnd(e, '0'); i += f.slice(0, e); f = f.slice(e); }
     if (L.p) return tonguePlural(L, i, f, ordinal);
     const k = +i;
-    if (ordinal) return f ? 'other' : english(L) ? (k % 100 > 10 && k % 100 < 14 ? '' : ['', 'one', 'two', 'few'][k % 10]) || 'other' : L === fr && k === 1 ? 'one' : L === it && [8, 11, 80, 800].includes(k) ? 'many' : 'other';
-    return (L === fr || L === pt ? k < 2 : k === 1 && (L === es ? !+f : !f)) ? 'one' : [fr, es, it, pt].includes(L) && !f && k && /0{6}$/.test(i) ? 'many' : 'other';
+    if (ordinal) return f ? 'other' : english(L) ? (k % 100 > 10 && k % 100 < 14 ? '' : ['', 'one', 'two', 'few'][k % 10]) || 'other' : L.of === fr && k === 1 ? 'one' : L.of === it && [8, 11, 80, 800].includes(k) ? 'many' : 'other';
+    return (L.of === fr || L.of === pt ? k < 2 : k === 1 && (L.of === es ? !+f : !f)) ? 'one' : [fr, es, it, pt].includes(L.of) && !f && k && /0{6}$/.test(i) ? 'many' : 'other';
   }
   const signIn = (list, code) => { const s = words(list).find(w => w.startsWith(code)); return s && spaced(s.slice(3) || code); };
   function newNumbers(l, o) {
@@ -224,15 +245,16 @@ function makeSpeech() {
       if (!code) refuse('which currency?');
       code = code.toUpperCase(); Object.assign(s, { currency: code, currencyDisplay: show, currencySign: book, plus: book === 'accounting' && L.ahead || L.money, less: book === 'accounting' && L.book || L.money });
       if (s.notation === 'standard') { const c = signIn(CENTS, code); low = high = c ? +c || 0 : 2; }
+      s.point = L.coin; if (code === 'EUR' && L.euro) { s.point = '.,'; s.plus = s.less = '-c#'; } else if (L.below && s.less === L.money) s.less = L.below;
       s.mark = signIn(L.signs, code);
-      if (!s.mark && show !== 'code') { s.mark = signIn(US.signs, code); if (!english(L) && !L.dp) n.missing(`the sign of \`${code}\` in \`${tag}\``); }
+      if (!s.mark && show !== 'code') { s.mark = signIn(US.signs, code); if (s.mark && !english(L) && !L.dp) n.missing(`the sign of \`${code}\` in \`${tag}\``); }
       if (show === 'narrowSymbol') s.mark = L.dp && (signIn(L.narrow ?? '', code) ?? signIn(tongueSigns(), code)) || (signIn(NARROW, code) ?? s.mark?.replace(/^(?!R)[A-Z]+(?=[$¥])|(?<=[$£])[A-Z]+$/, ''));
       if (show === 'code' || !s.mark) s.mark = code;
       if (show === 'name') { n.missing(`the name of \`${code}\``); s.plus = s.less = '-#u'; s.names = [' ' + code, ' ' + code]; }
       else if (/c#/.test(L.money) && /[^\p{S}]$/u.test(s.mark)) { s.plus = s.plus.replace('c', 'c~'); s.less = s.less.replace('c', 'c~'); }
     }
     if (style === 'unit') { if (!unit) refuse('which unit?'); s.unit = unit; s.unitDisplay = wide; s.plus = s.less = '-#u'; s.names = measured(L, unit, wide, tag); }
-    if (style === 'percent' || unit === 'percent' && wide !== 'long' && style === 'unit') s.plus = s.less = L.percent ?? (L === de || L === fr || L === es ? '-#~%' : '-#%');
+    if (style === 'percent' || unit === 'percent' && wide !== 'long' && style === 'unit') s.plus = s.less = L.percent ?? (L.of === de || L.of === fr || L.of === es ? '-#~%' : '-#%');
     setDigits(s, o, low, high);
     const c = pick(o, 'compactDisplay', 'short long', 'short');
     if (compact) {
@@ -251,12 +273,13 @@ function makeSpeech() {
     .map(w => { const [k, a, b, c] = w.replace(/_/g, ' ').split(':'), long = k.replace(/er$/, x => /(met|lit)er$/.test(k) ? 're' : x); return [k, { short: a, narrow: '!' + (b ?? a), long: c ?? `${long}/${long}s` }]; }));
   // What comes after a number for one and for more of a unit.
   function measured(L, unit, wide, tag) {
-    const [one, per] = unit.split('-per-'), named = (u, w) => (L === GB && BRITISH.get(u) || MEASURES.get(u))[w].split('/'), long = wide === 'long';
+    const [one, per] = unit.split('-per-'), named = (u, w) => (L.of === GB && BRITISH.get(u) || MEASURES.get(u))[w].split('/'), long = wide === 'long';
     // Other letters than ours have other short names; a percentage has its sign alone.
     if (L.dp ? unit !== 'percent' || wide === 'long' : !english(L) && !(wide === 'short' && /^((kilo|centi|milli)?(gram|meter)|(kilo|mega|giga)byte|percent)$/.test(unit))) n.missing(`the unit \`${unit}\` (${wide}) in \`${tag}\``);
     const tail = !per ? '' : long ? ` per ${named(per, wide)[0]}` : '/' + (per === 'minute' ? 'min' : /^(second|hour|day|week|month|year)$/.test(per) ? per[0] : named(per, 'short')[0]);
-    const whole = long ? undefined : { 'mile-per-hour': 'mph', 'mile-per-gallon': L !== GB ? 'mpg' : wide === 'narrow' ? 'mpgUS' : 'mpg US' }[unit], [a, b = a] = whole ? [(wide === 'narrow' ? '!' : '') + whole] : named(one, wide);
-    return [a, b].map(t => (t[0] === '!' ? t.slice(1) : (L === fr ? '\u202f' : ' ') + t) + (whole ? '' : tail));
+    const whole = long ? undefined : { 'mile-per-hour': 'mph', 'mile-per-gallon': L.of !== GB ? 'mpg' : wide === 'narrow' ? 'mpgUS' : 'mpg US' }[unit], [a, b = a] = whole ? [(wide === 'narrow' ? '!' : '') + whole] : named(one, wide);
+    if (L.of === fr && !long && /byte$/.test(one)) return measured({ ...L, of: undefined }, unit, wide, tag).map(t => t.replace(/^ /, L.point[1] === '~' ? '\u00a0' : '\u202f').replace(/B|byte/, 'o'));
+    return [a, b].map(t => (t[0] === '!' ? t.slice(1) : (L.of === fr && L.point[1] !== '~' ? '\u202f' : L.point[1] === '~' && L.of === fr ? '\u00a0' : ' ') + t) + (whole ? '' : tail));
   }
   // The number itself as `[type, value]`s, and what the text around it depends on.
   function laidOut(s, x) {
@@ -267,12 +290,12 @@ function makeSpeech() {
     let to = usual || x.s === '0' ? [0, 0, ''] : find(size(x)), r = short(to[1]);
     // 999,999 becomes a thousand thousands, which is a million.
     if (!usual && r.size + to[1] > size(x)) { to = find(r.size + to[1]); r = short(to[1]); }
-    const { i, f } = r, g = s.useGrouping, first = g && i.length >= (g === 'min2' || g === 'auto' && L.two ? 5 : 4) ? i.length % 3 || 3 : i.length, core = [['integer', i.slice(0, first)]];
-    for (let k = first; k < i.length; k += 3) core.push(['group', spaced(L.point[1])], ['integer', i.slice(k, k + 3)]);
-    if (f) core.push(['decimal', L.point[0]], ['fraction', f]);
+    const { i, f } = r, point = s.point ?? L.point, g = s.useGrouping, two = L.lakh ? 2 : 3, first = g && i.length >= (g === 'min2' || g === 'auto' && L.two ? 5 : 4) ? (i.length - 3) % two || two : i.length, core = [['integer', i.slice(0, first)]];
+    for (let k = first, to; k < i.length; k = to) { to = i.length - k > 3 ? k + two : i.length; core.push(['group', spaced(point[1])], ['integer', i.slice(k, to)]); }
+    if (f) core.push(['decimal', point[0]], ['fraction', f]);
     if (power) core.push(['exponentSeparator', L.exp ?? 'E'], ['exponentMinusSign', to[1] < 0 ? L.minus ?? '-' : ''], ['exponentInteger', String(Math.abs(to[1]))]);
     if (to[2]) core.push(['literal', /^\s?/.exec(to[2])[0]], ['compact', to[2].trimStart()]);
-    return { minus: x.minus, zero: !+(i + f), one: plural(L, r) === 'one' ? 0 : 1, core, tail: to[2] };
+    return { minus: x.minus, zero: !+(i + f), one: plural(L, r, false, to[1]) === 'one' ? 0 : 1, core, tail: to[2] };
   }
   // The text around a number: what comes before it and what comes after.
   function around(s, x, about = '') {
@@ -294,7 +317,7 @@ function makeSpeech() {
     const x = laidOut(s, digitsOf(a)), y = laidOut(s, digitsOf(b)), { dash, about } = s.L;
     if (x.nan || y.nan) wrong('no range goes to `NaN`');
     if (textOf(numberParts(s, a)) === textOf(numberParts(s, b))) return partsOf(numberParts(s, a, about), SHARED);
-    if (english(s.L) || s.L === es) y.one = 1;
+    if (english(s.L) || s.L.of === es) y.one = 1;
     const [p, q] = around(s, x), [r, t] = around(s, y), names = s.names ? [q, t].map(w => w.splice(0))[1] : [], A = textOf(p) + textOf(q) + x.tail;
     // What stands around both is written once when it is more than one character.
     const once = A.length > 1 && s.unit !== 'percent' && A === textOf(r) + textOf(t) + y.tail, line = partsOf([['literal', !once && A || /^[se][cn]/.test(s.notation) ? ` ${dash.trim()} ` : dash]], SHARED);
@@ -321,7 +344,7 @@ function makeSpeech() {
         const brief = dateStyle === 'short';
         Object.assign(f, { year: N, month: dateStyle === 'medium' ? 'short' : 'long', day: N });
         if (dateStyle === 'full') f.weekday = 'long';
-        if (brief || dateStyle === 'medium' && L === de) { f.month = N; if (L === de || L === LANGS.nl) f.month = f.day = TWO; if (brief && L.tiny) f.year = TWO; }
+        if (brief || dateStyle === 'medium' && (L.of === de || L.dates?.split('|')[4])) { f.month = N; if (L.of === de || L.of === LANGS.nl) f.month = f.day = TWO; if (brief && L.tiny) f.year = TWO; }
       }
       if (timeStyle) { f.hour = f.minute = N; if (timeStyle !== 'short') { f.second = N; if (timeStyle !== 'medium') f.timeZoneName = timeStyle === 'full' ? 'long' : 'short'; } }
     } else if (!(need & 1 && (f.weekday || f.year || f.month || f.day)) && !(need & 2 && (f.dayPeriod || f.hour || f.minute || f.second || f.fractionalSecondDigits))) { if (usual & 1) f.year = f.month = f.day = N; if (usual & 2) f.hour = f.minute = f.second = N; }
@@ -358,7 +381,7 @@ function makeSpeech() {
   const LANDS = 'Central European|Eastern European|Western European|Eastern|Central|Mountain|Pacific'.split('|'), ALONE = ['Coordinated Universal Time', 'Greenwich Mean Time', 'British Summer Time', 'Irish Standard Time'];
   // One of the English names as the language has it; `k` is 0 in winter, 1 in summer and 2 for both.
   function zoneSaid(s, name, k) {
-    if (!name || english(s.L)) return s.L === GB ? name.replace('St. ', 'St ') : name;
+    if (!name || english(s.L)) return s.L.of === GB ? name.replace('St. ', 'St ') : name;
     if (s.L.utc) { if (name === ALONE[0]) return s.L.utc; n.missing(`the name of the time zone \`${name}\` in \`${s.locale}\` (it is the English one)`); return name; }
     const [how, lands, alone] = FAR.get(s.L).split(';').map(x => x.split('|')), i = ALONE.indexOf(name), at = LANDS.indexOf(name.replace(/( Standard| Summer| Daylight)? Time$/, ''));
     if (i >= 0) return alone[i];
@@ -368,43 +391,45 @@ function makeSpeech() {
   }
   function zoneText(s, w, t) {
     const { L, timeZone } = s, long = w.startsWith('long'), a = Math.abs(t.ahead) / 6e4, h = Math.floor(a / 60), m = Math.floor(a % 60), sec = Math.round(a * 60 % 60);
-    const colon = L.colon ?? ':', offset = `${L.gmt ?? (L === fr ? 'UTC' : 'GMT')}${t.ahead < 0 ? L.tzm ?? L.minus ?? (L === fr ? '−' : '-') : '+'}${long ? `${two(h)}${colon}${two(m)}` : h + (m || sec ? colon + two(m) : '')}${sec ? colon + two(sec) : ''}`;
+    const colon = L.colon ?? ':', offset = `${L.gmt ?? (L.of === fr ? 'UTC' : 'GMT')}${t.ahead < 0 ? L.tzm ?? L.minus ?? (L.of === fr ? '−' : '-') : '+'}${long ? `${two(h)}${colon}${two(m)}` : h + (m || sec ? colon + two(m) : '')}${sec ? colon + two(sec) : ''}`;
     if (w.endsWith('Offset') || /^([+-]|Etc)|\d/.test(timeZone)) return offset;
     if (timeZone === 'UTC') return w === 'short' ? 'UTC' : w === 'long' ? zoneSaid(s, ALONE[0], 0) : offset;
     const [std, summer, both, place, inner, how, now] = n.zoneWords(timeZone, t.at), stem = std.replace(/( Standard)? Time$/, '').replaceAll(' ', '_');
-    const row = long ? undefined : L === US && timeZone === 'Pacific/Honolulu' ? ['', 'HST', 'HDT', 'HST'] : words(L.zones ?? BRIEF.get(L) ?? '').map(x => x.split(':')).find(x => x[0] === stem);
-    const name = k => long ? zoneSaid(s, [std, summer, both][k], k) : k === 1 && summer === 'British Summer Time' ? L === GB && 'BST' : [std, summer, std][k] && row?.[k + 1];
+    const row = long ? undefined : L.of === US && timeZone === 'Pacific/Honolulu' ? ['', 'HST', 'HDT', 'HST'] : words(L.zones ?? BRIEF.get(L.of) ?? '').map(x => x.split(':')).find(x => x[0] === stem);
+    const name = k => long ? zoneSaid(s, [std, summer, both][k], k) : k === 1 && summer === 'British Summer Time' ? L.of === GB && 'BST' : [std, summer, std][k] && row?.[k + 1];
     if (!w.endsWith('Generic')) return name(now ? 1 : 0) || offset;
     // `Central European Time`; where the clocks are never moved the name for winter; and by the place when there is no such name.
     const winter = (how === '0' || how === '3') && name(0), all = winter || name(2);
     if (all && (how < '2' || all !== name(2))) return all;
     if (!english(L)) n.missing(`the name of the ${all ? `place \`${inner}` : `time zone \`${place} Time`}\` in \`${s.locale}\` (it is the English one)`);
-    return all ? `${all} (${inner})` : `${L === GB ? place.replace('St. ', 'St ') : place} Time`;
+    return all ? `${all} (${inner})` : `${L.of === GB ? place.replace('St. ', 'St ') : place} Time`;
   }
   // The pieces of a date in order: texts, and `[part, width]`s; a third says that it does not stand alone.
   function patternOf(s, f) {
     if (s.L.dp) return coded(tonguePattern(s.L, s.hourCycle, f, s.f === f ? s.dateStyle : undefined, s.f === f ? s.timeStyle : undefined)).map(p => p[0] === 'fractionalSecond' ? [p[0], +f.fractionalSecondDigits] : p[0] === 'timeZoneName' ? [p[0], f.timeZoneName] : p);
     const a = datePattern(s, f), b = timePattern(s, f); return a.length && b.length ? [...a, joint(s.L, f), ...b] : [...a, ...b];
   }
-  const joint = (L, { weekday: w, month: m, day, year, hour, minute }) => w && !day && !m && !year ? L === US ? ' ' : hour && !minute && L !== fr ? ', ' : L.after : m === 'long' ? L === es && w ? ', ' : L.at : L === fr && (!m || m === N || m === TWO) ? ' ' : ', ';
-  function datePattern({ L }, { weekday: w, era, year: y, month: m, day: d, minute }) {
+  const joint = (L, { weekday: w, month: m, day, year, hour, minute }) => w && !day && !m && !year ? L.of === US ? ' ' : hour && !minute && L.of !== fr ? ', ' : L.after : m === 'long' ? L.of === es && w ? ', ' : L.at : L.of === fr && (!m || m === N || m === TWO) ? ' ' : ', ';
+  function datePattern({ L, dateStyle }, { weekday: w, era, year: y, month: m, day: d, minute }) {
     const D = ['day', d], M = ['month', m, d || y], Y = ['year', y], W = ['weekday', w, d || minute];
     let out = [];
-    if (m && m !== N && m !== TWO) { const [a, b] = m !== 'long' && L.brief || L.join || []; out = L === US ? [M, ...d ? [' ', D] : [], ...y ? [d ? ', ' : ' ', Y] : []] : [...d ? [D, a] : [], M, ...y ? [b, Y] : []]; }
+    if (m === 'short' && d && L.digits && !dateStyle) out = y ? [D, '/', ['month', TWO], '/', Y] : [D, '/', ['month', TWO]];
+    else if (m && m !== N && m !== TWO) { const [a, b] = m !== 'long' && L.brief || L.join || []; out = L.of === US ? [M, ...d ? [' ', D] : [], ...y ? [d ? ', ' : ' ', Y] : []] : [...d ? [D, a] : [], M, ...y ? [b, Y] : []]; }
+    else if (m && d && L.dates) { const all = L.dates.split('|'); out = (!y ? all[2] : dateStyle === 'medium' ? all[4] : dateStyle ? all[3] : d === TWO || m === TWO ? all[1] : all[0]).match(/([a-zA-Z])\1*|[^a-zA-Z]+/g).map(p => p[0] === 'y' ? ['year', p[1] || y === TWO && !dateStyle ? TWO : N] : p[0] === 'M' ? ['month', p[1] ? TWO : N] : p[0] === 'd' ? ['day', p[1] ? TWO : N] : p); }
     else if (m) {
-      if (L === es && !(d && y)) { M[1] = N; D[1] = d && N; }
+      if (L.of === es && !(d && y)) { M[1] = N; D[1] = d && N; }
       if (L.pad && (y && !d || d && (w || d === m))) { M[1] = TWO; D[1] = d && TWO; }
-      out = (L === US ? [M, D, Y] : [D, M, Y]).filter(p => p[1]).flatMap((p, k) => k ? [L === de && !d ? '/' : L.sep, p] : [p]);
-      if (L === de && d && !y) out.push('.');
-    } else out = [...y ? [Y] : [], ...y && d ? [' '] : [], ...d ? [D] : [], ...d && L === de && w ? ['.'] : []];
+      out = (L.of === US ? [M, D, Y] : [D, M, Y]).filter(p => p[1]).flatMap((p, k) => k ? [L.of === de && !d ? '/' : L.sep, p] : [p]);
+      if (L.of === de && d && !y) out.push('.');
+    } else out = [...y ? [Y] : [], ...y && d ? [' '] : [], ...d ? [D] : [], ...d && L.of === de && w ? ['.'] : []];
     if (era) out.push(...out.length ? [' '] : [], ['era', era]);
-    return !w ? out : !out.length ? [W] : d && (m || L !== US) ? [W, L === GB && !y || L === es && !m ? ' ' : L.after, ...out] : [...out, ' ', W];
+    return !w ? out : !out.length ? [W] : d && (m || L.of !== US) ? [W, (w === 'long' && !(L.half && dateStyle) ? L.apart : undefined) || (!y && L.near) || (L.of === GB && !y || L.of === es && !m ? ' ' : L.after), ...out] : [...out, ' ', W];
   }
   function timePattern({ L, hourCycle, timeStyle }, { hour, minute, second, fractionalSecondDigits: frac, dayPeriod: by, timeZoneName: z, weekday: w, day }) {
-    const out = [], half = hour && hourCycle < 'h2', asIs = L === es || L === it && !minute || (half ? L.half || !timeStyle : !L.half && minute === TWO && (second ? second === TWO : !z) && (!w || day));
+    const out = [], half = hour && hourCycle < 'h2', asIs = L.of === es || L.of === it && !minute || (half ? L.half || !timeStyle : !L.half && minute === TWO && (second ? second === TWO : !z) && (!w || day));
     if (hour) out.push(['hour', asIs ? hour : TWO]);
-    if (minute) out.push(...hour ? [':'] : [], ['minute', hour || second ? TWO : N]);
-    if (second) out.push(...hour || minute ? [':'] : [], ['second', minute ? TWO : N], ...frac ? [L.point[0]] : []);
+    if (minute) out.push(...hour ? [L.clock?.[0] ?? ':'] : [], ['minute', hour || second ? TWO : N]);
+    if (second) out.push(...hour || minute ? [L.clock?.[1] ?? ':'] : [], ['second', minute ? TWO : N], ...frac ? [L.point[0]] : L.clock ? [L.clock[2]] : []);
     if (frac) out.push(['fractionalSecond', +frac]);
     if (half || by && !hour) out.push(...out.length ? [' '] : [], ['dayPeriod', english(L) ? by : undefined]);
     if (hour && !half && !minute && L.hour) out.push(L.hour);
@@ -422,8 +447,8 @@ function makeSpeech() {
     const { L, hourCycle } = s;
     let v = t[k]; const h = t.hour;
     if (L.dp && (k === 'month' && w !== N && w !== TWO || k === 'weekday' || k === 'dayPeriod')) return tongueName(L, amid ?? (k === 'month' ? 'N' : k === 'weekday' ? 'E' : 'a'), t);
-    if (k === 'month') { if (w === N || w === TWO) v++; else { const long = words(L.months)[v]; return w === 'long' ? long : w === 'narrow' ? long[0].toUpperCase() : L.short && (amid || L !== de) ? words(L.short)[v] : L.sept && v === 8 ? L.sept : long.slice(0, 3) + (L.dots ?? ''); } }
-    if (k === 'weekday') { const long = words(L.days)[v]; return w === 'long' ? long : w === 'narrow' ? L === es && v === 3 ? 'X' : long[0].toUpperCase() : long.slice(0, L.day) + (L === de && amid ? '.' : L.dot ?? ''); }
+    if (k === 'month') { if (w === N || w === TWO) v++; else { const long = words(L.months)[v]; return w === 'long' ? long : w === 'narrow' ? long[0].toUpperCase() : L.short && (amid || L.of !== de) ? words(L.short)[v] : L.sept && v === 8 ? L.sept : long.slice(0, 3) + (L.dots ?? ''); } }
+    if (k === 'weekday') { const long = words(L.days)[v]; return w === 'long' ? long : w === 'narrow' ? L.of === es && v === 3 ? 'X' : long[0].toUpperCase() : long.slice(0, L.day) + (L.of === de && amid ? '.' : L.dot ?? ''); }
     if (k === 'era') return (w === 'long' ? ['Before Christ', 'Anno Domini'] : w === 'short' ? ['BC', 'AD'] : 'BA')[t.full > 0 ? 1 : 0];
     if (k === 'dayPeriod') return !w ? words(L.halves)[h < 12 ? 0 : 1].replace('~', ' ') : h === 12 ? w === 'narrow' ? 'n' : 'noon' : h < 12 ? 'in the morning' : h < 18 ? 'in the afternoon' : h < 21 ? 'in the evening' : 'at night';
     if (k === 'fractionalSecond') return String(v).padStart(3, '0').slice(0, w);
@@ -442,14 +467,14 @@ function makeSpeech() {
     // Within a day the name of the zone is the short one, but for seconds without a date.
     if (!far && (!f.second || f.day || f.month || f.year || f.weekday)) f.timeZoneName &&= f.timeZoneName.replace(/^long(?!O)/, 'short');
     if (!en) n.missing(`\`formatRange\` of dates as short as it can be in \`${s.locale}\``);
-    else { if (f.hour) f.hour = L === US || s.hourCycle < 'h2' ? N : TWO; else for (const k of L === US ? ['day', 'month'] : ['day']) if (f[k] === TWO) f[k] = N; }
+    else { if (f.hour) f.hour = L.of === US || s.hourCycle < 'h2' ? N : TWO; else for (const k of L.of === US ? ['day', 'month'] : ['day']) if (f[k] === TWO) f[k] = N; }
     const all = patternOf({ ...s, timeStyle: undefined }, f), at = k => all.findIndex(p => p[0] === k), hour = at('hour');
-    if (L === GB && f.weekday && f.day && all[1] === L.after && hour < 0) all[1] = ' ';
+    if (L.of === GB && f.weekday && f.day && all[1] === L.after && hour < 0) all[1] = ' ';
     let i = 0, j = all.length;
     // Within a day the date is written once, and in English the month and the year are too: `Mar 5 – 8, 2026`.
-    if (!far) { i = Math.max(hour, 0); if (hour > 0 && !L.dp && all[i - 1][0] !== 'literal' && L !== fr && L !== pt) all[i - 1] = ', '; if (en && !f.second && f.hour) j = at(off('noon') && at('dayPeriod') > 0 ? 'dayPeriod' : f.minute ? 'minute' : 'hour') + 1; }
+    if (!far) { i = Math.max(hour, 0); if (hour > 0 && !L.dp && all[i - 1][0] !== 'literal' && L.of !== fr && L.of !== pt) all[i - 1] = ', '; if (en && !f.second && f.hour) j = at(off('noon') && at('dayPeriod') > 0 ? 'dayPeriod' : f.minute ? 'minute' : 'hour') + 1; }
     else if (en && far < 3 && hour < 0 && !f.minute && !f.second && !f.dayPeriod && !f.era && f.day && f.month !== N && f.month !== TWO) { const spots = ['day', ...f.weekday ? ['weekday', 'month'] : far > 1 ? ['month'] : []].map(at).filter(k => k >= 0); i = Math.min(...spots); j = Math.max(...spots) + 1; }
-    return [...partsOf(dateParts(s, all.slice(0, i), x), SHARED), ...partsOf(dateParts(s, all.slice(i, j), x), START), { type: 'literal', value: L === GB && !far && f.hour && !f.second && s.hourCycle > 'h2' ? '–' : DASH, ...SHARED }, ...partsOf(dateParts(s, all.slice(i, j), y), END), ...partsOf(dateParts(s, all.slice(j), x), SHARED)];
+    return [...partsOf(dateParts(s, all.slice(0, i), x), SHARED), ...partsOf(dateParts(s, all.slice(i, j), x), START), { type: 'literal', value: L.of === GB && !far && f.hour && !f.second && s.hourCycle > 'h2' ? '–' : DASH, ...SHARED }, ...partsOf(dateParts(s, all.slice(i, j), y), END), ...partsOf(dateParts(s, all.slice(j), x), SHARED)];
   }
 
   // ── the classes ──
@@ -501,7 +526,7 @@ function makeSpeech() {
   let spans;
   function relative(s, v, unit) {
     v = Number(v); unit = `${unit}`.replace(/s$/, '');
-    const k = UNITS.indexOf(unit), { L, style } = s, minus = v < 0 || Object.is(v, -0), short = k === 1 || L === US ? SHORT[k] : SHORT[k]?.replace('.', '');
+    const k = UNITS.indexOf(unit), { L, style } = s, minus = v < 0 || Object.is(v, -0), short = k === 1 || L.of === US ? SHORT[k] : SHORT[k]?.replace('.', '');
     if (k < 0 || !Number.isFinite(v)) wrong(`\`${v}\` of \`${unit}\` is no time`);
     if (L.rel) {
       const t = L.rel[style].split('|')[k].split('~'), many = L.cats.split(' '), near = s.numeric === 'auto' && Number.isInteger(v) && v > -3 && v < 3 && t[2 * many.length + v + 2];
@@ -510,7 +535,7 @@ function makeSpeech() {
       return [['literal', a], ...x.core.map(p => [...p, unit]), ['literal', b]];
     }
     if (!english(L)) {
-      const t = (spans ??= timesElsewhere())[s.locale.slice(0, 2)], forms = (t[style] ?? t.short).split('|')[k].split('~'), near = s.numeric === 'auto' && Number.isInteger(v) && v > -3 && v < 3 && forms[v + 6];
+      const t = (spans ??= timesElsewhere())[s.locale.slice(0, 2)], forms = (s.locale === 'pt-PT' ? (t[style] ?? t.short).replace(/(^|~|\|)em /g, '$1dentro de ') : t[style] ?? t.short).split('|')[k].split('~'), near = s.numeric === 'auto' && Number.isInteger(v) && v > -3 && v < 3 && forms[v + 6];
       if (near) return [['literal', near]];
       const x = laidOut(s.number, digitsOf(Math.abs(v))), [a, b] = forms[(minus ? 2 : 0) + x.one].split('#');
       return [['literal', a], ...x.core.map(p => [...p, unit]), ['literal', b]];
@@ -518,7 +543,7 @@ function makeSpeech() {
     const near = s.numeric === 'auto' && [-1, 0, 1].includes(v) && (k === 4 ? ['yesterday', 'today', 'tomorrow'][v + 1] : k === 7 ? v ? '' : 'now' : !v || k < 4 ? `${['last', 'this', 'next'][v + 1]} ${style === 'long' || k > 4 ? unit : short}` : '');
     if (near) return [['literal', near]];
     const x = laidOut(s.number, digitsOf(Math.abs(v))), few = !x.one;
-    const name = style === 'long' ? ` ${unit}${few ? '' : 's'}` : style === 'narrow' && L === US ? words('y q mo w d h m s')[k] : ' ' + (k === 4 && !few ? 'days' : k === 1 && L === GB ? 'qtr' : k === 1 && !few ? 'qtrs.' : short);
+    const name = style === 'long' ? ` ${unit}${few ? '' : 's'}` : style === 'narrow' && L.of === US ? words('y q mo w d h m s')[k] : ' ' + (k === 4 && !few ? 'days' : k === 1 && L.of === GB ? 'qtr' : k === 1 && !few ? 'qtrs.' : short);
     return [['literal', minus ? '' : 'in '], ...x.core.map(p => [...p, unit]), ['literal', name + (minus ? ' ago' : '')]];
   }
   klass('RelativeTimeFormat', false, (l, o) => {
@@ -535,9 +560,9 @@ function makeSpeech() {
       return all.flatMap((x, k) => [...k ? [['literal', k < end ? mid : end > 1 ? last : both]] : [], ['element', x]]);
     }
     let word = words(L.and)[or ? 1 : 0];
-    if (style === 'short' && !or && !unit && L === US) word = '&';
-    if (L === es) word = !or && /^h?i(?![ae])/i.test(all[end]) ? 'e' : or && /^(h?o|8|11(?!\d))/i.test(all[end]) ? 'u' : word;
-    const comma = unit && style === 'narrow' ? ' ' : ', ', last = style === 'narrow' && !or || unit && english(L) ? comma : `${L === US && end > 1 ? ',' : ''} ${word} `;
+    if (style === 'short' && !or && !unit && L.of === US) word = '&';
+    if (L.of === es) word = !or && /^h?i(?![ae])/i.test(all[end]) ? 'e' : or && /^(h?o|8|11(?!\d))/i.test(all[end]) ? 'u' : word;
+    const comma = unit && style === 'narrow' ? ' ' : ', ', last = style === 'narrow' && !or || unit && english(L) ? comma : `${L.of === US && !L.plain && end > 1 ? ',' : ''} ${word} `;
     return all.flatMap((x, k) => [...k ? [['literal', k === end ? last : comma]] : [], ['element', x]]);
   }
   klass('ListFormat', false, (l, o) => {

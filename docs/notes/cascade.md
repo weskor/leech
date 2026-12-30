@@ -102,3 +102,4 @@ Reading CSS, matching, inheritance, custom properties, and what is kept from one
 - `element.style` gets the `-webkit-` names of `PREFIXED` in `app_style_props`, not from `STYLE_PROPS`, so a computed style does not list them. `-webkit-linear-gradient()` and the radial one are turned into those of today (`without_prefix` in `style.blood`), as many sites still write them.
 - `:host` with anything beside it that looks at the element matches nothing (`bare_host` in `css.blood`), as in Chromium. A file that an `@import` in a shadow brings in changes no text by which `sheets_moved` would tell, so then all is styled again (`imports_in_shade`).
 - A declaration with a text that runs on to the next line is none, so `read_decl` gets the value untrimmed; `var(` and `env(` are put in small letters there (`small_refs`), as all else looks for those.
+- `-var(--a)` is a function of another name: a value with only such ones is not valid (`fits_refs`), but for a custom property.

@@ -83,3 +83,4 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - A filter does not let a page find out colours: `feDisplacementMap` does nothing when its map was made with `currentcolor` (`Stage.stained`, `Arts.mingled`). A shape with nothing to it gets no filter (`is_hollow`).
 - `backdrop-filter` sees no further than the nearest box with an effect, a `will-change` for one (`Rests.walls`), a `backdrop-filter` or a `view-transition-name` (`walls_backdrop`). One on `<html>` does nothing.
 - A point in space is brought to where it is on each box (`pick_sheet` in `depth.blood`), so `elementFromPoint` and the pointer are right there.
+- How far text reaches (`ink_own`) counts `text-indent` too, as a box that seems to hold all of its text cuts nothing off.

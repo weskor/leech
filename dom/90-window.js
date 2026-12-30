@@ -603,7 +603,8 @@ function begin(still) {
   }
   if (!hired) for (const k of ['window', 'document', 'location', 'top']) define(G, k, { ...Object.getOwnPropertyDescriptor(G, k), configurable: false });
   if (!hired) { n.staysAs('window', G); n.staysAs('document', document); }
-  for (const x of quick) if (kindOf(x) === 'module') whenRead(x, () => start(x, atEnd)); else start(x, atEnd);
+  const due = new Set(quick);
+  for (const x of quick) { const done = () => { due.delete(x); atEnd(); }; if (kindOf(x) === 'module') whenRead(x, () => start(x, done)); else start(x, done); }
   // A frame starts when the scripts before it are done, as if the page were still being read.
   const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
   const framed = to => { while (inner.length && inner[0] !== to) { const x = inner.shift(); if (unread.delete(x) && n.here(x)) frameCame(x); } inner.shift(); if (!to) unread.clear(); };
@@ -620,8 +621,10 @@ function begin(still) {
       here = false;
     }
   };
+  // A script with `async` whose file is there goes before `DOMContentLoaded`: between the last scripts of a page a browser finds time for it.
+  const quickFirst = end => { if (!due.size) return end(); holds++; later(() => { holds--; end(); }); };
   seekExpected();
-  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); }); // A sheet that came by `preload` and is put to use in its `load` is there before scripts and handlers that wait for the end of the page, as it was read long ago. WP Rocket does that with all sheets.
+  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => quickFirst(() => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); })); // A sheet that came by `preload` and is put to use in its `load` is there before scripts and handlers that wait for the end of the page, as it was read long ago. WP Rocket does that with all sheets.
     // The end of the page is not looked for before that.
     if (turns) { holds++; later(() => whenStyled(null, () => { holds--; go(); })); } else go(); });
 }

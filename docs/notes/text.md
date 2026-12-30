@@ -82,3 +82,4 @@ Fonts, shaping, directions, lines, hyphens, and how letters get their place.
 - A letter at the end of a line that ends in a word (`xx-` before `Txx`) is as wide as without the kerning for the next one (`Cell.snug`, `free_ends`), and has to fit so, as Chromium shapes the end of a line anew.
 - `text-rendering: optimizeSpeed` leaves out ligatures but not kerning (`Forms.hasty`), as measured in Chromium.
 - `avar` of version 2 also moves an axis by where the others stand (`bend_together`).
+- A font whose `descender` is a positive number, by a mistake in it, goes as far below the line as that says, as in Chromium.
