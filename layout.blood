@@ -764,6 +764,56 @@ priv fn ends_in_lines(f: Flow, id: u32, ox: f64, oy: f64) -> Option<Part> {
     .Some(Part { frame: id, x: ox + (if back { r - w } else { l }), y: oy + y, w, h: std.f64.max(0.0, ends[1].y + ends[1].h - b[2] - y), first: true, last: true })
 }
 
+/// Where a block in an inline element stands: moved by `position: relative`, its line stays where it was.
+priv fn block_in_line(f: Flow, k: u32) -> Rect {
+    let r: Rect = frame_rect(f, k)
+    if f.frames[k.to_u64()].share_of() == NO_NODE && f.look(k).position == "relative" { let (_, y): (f64, f64) = shift_of(f, k); r.y -= y }
+    r
+}
+
+/// The line that block `one` stands on in inline element `id`: as wide as there is room in `home`, or in its column.
+priv fn block_row(f: Flow, id: u32, home: u32, one: Rect, e: Edges) -> Rect {
+    let h: view Frame = f.frames[home.to_u64()]
+    let (from, room): (f64, f64) = (h.x + e.l, std.f64.max(0.0, h.w - e.l - e.r))
+    if in_columns(f, home) {
+        let (_, w, gap): (f64, f64, f64) = columns_in(f.look(home), room)
+        from += std.f64.floor(std.f64.max(0.0, one.x - from + 0.01) / std.f64.max(1.0, w + gap)) * (w + gap)
+        room = w
+    }
+    let (x, _) = shift_of(f, id)
+    Rect { x: from + (if f.look(id).position == "relative" { x } else { 0.0 }), w: room, ..one }
+}
+
+/// The boxes of an inline element with blocks in it, in their order: its lines, and one for blocks right behind each other. Before, between and after those
+/// stands a piece of its own, which is empty where nothing is in it.
+@inline(never)
+fn torn_rects(f: Flow, id: u32) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    // Whether the last one is a block, and whether an empty piece waits for the block after it.
+    let (runs, waits): (bool, bool) = (false, false)
+    for k in with_pieces(f, id) {
+        if k == id || f.frames[k.to_u64()].share_of() != NO_NODE {
+            runs = false
+            let home: u32 = f.frames[k.to_u64()].up
+            while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
+            let n: u64 = out.len()
+            if home != NO_NODE { let h: view Frame = f.frames[home.to_u64()]; for q in h.parts.view_of() { if own_of(f, q.frame) == k { out.push(Rect { x: h.x + q.x, y: h.y + q.y, w: q.w, h: q.h }) } } }
+            if out.len() > n { continue }
+            if n == 0 { waits = true } else { let was: Rect = out[n - 1]; out.push(Rect { x: was.x, y: was.y + was.h, w: 0.0, h: 0.0 }) }
+            continue
+        }
+        let one: Rect = block_in_line(f, k)
+        let home: u32 = f.frames[k.to_u64()].up
+        let up: u32 = f.frames[home.to_u64()].up
+        let wide: f64 = if up == NO_NODE { 0.0 } else { let o: Edges = edges(f.look(up), 0.0); std.f64.max(0.0, f.frames[up.to_u64()].w - o.l - o.r) }
+        let row: Rect = block_row(f, id, home, one, edges(f.look(home), wide))
+        if waits { out.push(Rect { w: 0.0, h: 0.0, ..row }); waits = false }
+        if runs { let n: u64 = out.len() - 1; out[n].h = std.f64.max(0.0, one.y + one.h - out[n].y) } else { out.push(row); runs = true }
+    }
+    if runs { let was: Rect = out[out.len() - 1]; out.push(Rect { x: was.x, y: was.y + was.h, w: 0.0, h: 0.0 }) }
+    out
+}
+
 /// Gives inline elements in pieces the box around all of them, as a browser does when it is asked.
 @inline(never)
 priv fn join_torn(mut f: Flow) {
@@ -775,27 +825,19 @@ priv fn join_torn(mut f: Flow) {
         // Blocks right behind each other stand in one box, from the top of the first to the end of the last, however far those between them stick out by their margins.
         let (run, runs): (Rect, bool) = (Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false)
         for k in f.frames[i].shares() {
-            let one: Rect = frame_rect(f, k)
+            let one: Rect = block_in_line(f, k)
             if f.frames[k.to_u64()].share_of() != NO_NODE { if runs { r = around_both(r, run); runs = false }; if one.w > 0.0 { r = around_both(r, one) }; continue }
             // A block counts as a line of its own, as wide as there is room.
             let home: u32 = f.frames[k.to_u64()].up
             let up: u32 = f.frames[home.to_u64()].up
             let wide: f64 = if up == NO_NODE { 0.0 } else { let o: Edges = edges(f.look(up), 0.0); std.f64.max(0.0, f.frames[up.to_u64()].w - o.l - o.r) }
             let e: Edges = edges(f.look(home), wide)
-            let (x, _) = shift_of(f, i.to_u32())
             // A block without a height does not count, unless there is nothing else.
             if one.h <= 0.0 && !closed(f, k) { if r.w == 0.0 && r.h == 0.0 && lone { r.x = f.frames[home.to_u64()].x + e.l; r.y = one.y }; lone = false; continue }
             lone = false
-            let (from, room): (f64, f64) = (f.frames[home.to_u64()].x + e.l, std.f64.max(0.0, f.frames[home.to_u64()].w - e.l - e.r))
-            if in_columns(f, home) {
-                // There that is a column.
-                let (_, w, gap): (f64, f64, f64) = columns_in(f.look(home), room)
-                from += std.f64.floor(std.f64.max(0.0, one.x - from + 0.01) / std.f64.max(1.0, w + gap)) * (w + gap)
-                room = w
-                r = around_both(r, Rect { x: from + (if f.look(i.to_u32()).position == "relative" { x } else { 0.0 }), w: room, ..one })
-                continue
-            }
-            if runs { run.h = std.f64.max(0.0, one.y + one.h - run.y) } else { run = Rect { x: from + (if f.look(i.to_u32()).position == "relative" { x } else { 0.0 }), w: room, ..one }; runs = true }
+            let row: Rect = block_row(f, i.to_u32(), home, one, e)
+            if in_columns(f, home) { r = around_both(r, row); continue }
+            if runs { run.h = std.f64.max(0.0, one.y + one.h - run.y) } else { run = row; runs = true }
         }
         if runs { r = around_both(r, run) }
         f.frames[i].x = r.x

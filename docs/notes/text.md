@@ -41,8 +41,8 @@ Fonts, shaping, directions, lines, hyphens, and how letters get their place.
   a capital, digit or apostrophe stay whole, and the last word of a block goes to the next line first, as in Chromium. `Cell.parted` marks such places. `tool.sh boxes` can't check this: the Chromium of this machine has
   no dictionary in a new profile.
 - `ch` and `ic` go by the font that has the letter (`face_with`, `Around.ic`, `waters` in the styles that are kept).
-- `repeat.blood`: `box-decoration-break: clone` on inline boxes, by putting the ends in as cells of their own. On purpose different: a line leaves room for both ends, as the standard
-  says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns inline boxes are always sliced (blocks are not). What text wants to be wide counts those ends on every line too (`repeated_ends`).
+- `repeat.blood`: `box-decoration-break: clone` on inline boxes, by putting the ends in as cells of their own. Where a line may end does not go by those that are put in at its end: they stick out, as in Chromium.
+  Not beside floats, with a report, and in columns inline boxes are always sliced (blocks are not). What text wants to be wide counts those ends on every line too (`repeated_ends`).
 - Only the letters cast a `text-shadow`, not their `-webkit-text-stroke` (`write_rimmed`), as in Chromium.
 - `<wbr>` is a zero-width space from the browser sheet. 
 - The width of every piece of text (one element, one direction) is rounded up to the 64th of a pixel, as in Chromium (`snap_pieces` in `lines.blood`); its last letter gets what is missing. Of 2,500 random paragraphs with inline elements without edges all boxes are right since;
@@ -81,3 +81,4 @@ Fonts, shaping, directions, lines, hyphens, and how letters get their place.
 - Which files of a font with `unicode-range` are asked for goes by the letters of the page (`Faced.letters`). Those of `content` are taken from the styles too (`letters_shown`), as Font Awesome has its icons in variables (`content: var(--fa)`); not from all variables in the sheet, as that would ask for every file.
 - A letter at the end of a line that ends in a word (`xx-` before `Txx`) is as wide as without the kerning for the next one (`Cell.snug`, `free_ends`), and has to fit so, as Chromium shapes the end of a line anew.
 - `text-rendering: optimizeSpeed` leaves out ligatures but not kerning (`Forms.hasty`), as measured in Chromium.
+- `avar` of version 2 also moves an axis by where the others stand (`bend_together`).
