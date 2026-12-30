@@ -533,7 +533,8 @@ function atEnd() {
   for (const x of files.keys()) if (n.here(x) && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   if (n.owesLooks()) return;
   // Pictures take their time in a browser: timers set at the end of the page, as those of jQuery for `$(…)`, run before `load`.
-  if (!rested) { rested = true; setTimeout(() => setTimeout(() => later(atEnd))); return; }
+  // Whoever else asks meanwhile has to wait as well.
+  if (!rested) { rested = true; holds++; setTimeout(() => setTimeout(() => { holds--; later(atEnd); })); return; }
   loaded = true;
   early.clear();
   // Whoever looks at the page saw it before this.
@@ -620,8 +621,9 @@ function begin(still) {
     }
   };
   seekExpected();
-  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = after.length && aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); }); // A sheet that came by `preload` and is put to use in its `load` is there before scripts that wait for the end of the page, as it was read long ago.
-    if (turns) later(go); else go(); });
+  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); }); // A sheet that came by `preload` and is put to use in its `load` is there before scripts and handlers that wait for the end of the page, as it was read long ago. WP Rocket does that with all sheets.
+    // The end of the page is not looked for before that.
+    if (turns) { holds++; later(() => whenStyled(null, () => { holds--; go(); })); } else go(); });
 }
 
 // ── what hangs on the window ──
