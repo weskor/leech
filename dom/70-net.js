@@ -7,8 +7,8 @@ const plainAddress = v => URL.parse(v, document.baseURI)?.href ?? null;
 const address = v => URL.parse(writtenIn ? n.addressBy(String(v), writtenIn) : v, document.baseURI)?.href ?? null;
 class URL {
   constructor(text, base) { const p = n.url(String(text), base === undefined ? null : String(base)); if (!p) throw new TypeError(`\`${text}\` is not an address`); this[OF] = p; }
-  static parse(text, base) { try { return new URL(text, base); } catch (_) { return null; } }
-  static canParse(text, base) { return URL.parse(text, base) !== null; }
+  static parse(text, base = undefined) { try { return new URL(text, base); } catch (_) { return null; } }
+  static canParse(text, base = undefined) { if (!arguments.length) refuse('`canParse` takes an address'); return URL.parse(text, base) !== null; }
   static createObjectURL(b) { if (kindIn(b) !== 'Blob' && kindIn(b) !== 'File') refuse('`createObjectURL` takes a `Blob`'); const key = 'blob:' + G.location.origin + '/' + crypto.randomUUID(); S.blobs.set(key, b); return key; }
   static revokeObjectURL(key) { key = String(key); S.blobs.delete(key); }
   get href() { return this[OF][8]; }

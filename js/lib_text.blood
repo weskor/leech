@@ -360,7 +360,7 @@ fn text_split<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 fn text_replace<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     if is_missing(c.this) { fail e.type_error("a method of a text on nothing") }
     let (p, f): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
-    if c.a == .Num(1.0) && e.kind(p) == .Regex { let fl: Val = get_of(mut e, p, e.k.flags)?; let s: str = to_str(mut e, fl)?; if !s.contains("g") { fail e.type_error("`replaceAll` needs the flag `g`") } }
+    if c.a == .Num(1.0) && is_pattern(mut e, p)? { let fl: Val = get_of(mut e, p, e.k.flags)?; let s: str = to_str(mut e, fl)?; if !s.contains("g") { fail e.type_error("`replaceAll` needs the flag `g`") } }
     let got: Option<Val> = own_way(mut e, p, e.k.replace, [c.this, f])?
     if got is .Some(v) { return v }
     let t: u32 = this_text(mut e, c)?
@@ -420,7 +420,7 @@ fn text_match<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     if is_missing(c.this) { fail e.type_error("a method of a text on nothing") }
     let p: Val = e.arg(c, 0)
     let all: bool = c.a == .Num(1.0)
-    if all && e.kind(p) == .Regex { let fl: Val = get_of(mut e, p, e.k.flags)?; let s: str = to_str(mut e, fl)?; if !s.contains("g") { fail e.type_error("`matchAll` needs the flag `g`") } }
+    if all && is_pattern(mut e, p)? { let fl: Val = get_of(mut e, p, e.k.flags)?; let s: str = to_str(mut e, fl)?; if !s.contains("g") { fail e.type_error("`matchAll` needs the flag `g`") } }
     let key: u32 = if c.a == .Num(0.0) { e.k.matches } else if all { e.k.match_all } else { e.k.search }
     let got: Option<Val> = own_way(mut e, p, key, [c.this])?
     if got is .Some(v) { return v }
@@ -472,13 +472,24 @@ fn read_regex<H: Host>(mut e: Engine<H>, s: u32, f: u32) -> u32 fails { Halt } {
 
 fn regex_parts<H>(mut e: Engine<H>, v: Val) -> (u32, u32, u32) fails { Halt } { if e.kind(v) == .Regex && v is .Obj(id) { match e.heap.more[e.heap.things[id.to_u64()].more.to_u64()] { .Regex { source, flags, code } => return (source, flags, code), _ => {} } }; fail e.type_error("this is no regular expression") }
 
+/// Whether something counts as a pattern: `Symbol.match` says so, for patterns and for others.
+fn is_pattern<H: Host>(mut e: Engine<H>, v: Val) -> bool fails { Halt } { if !(v is .Obj(_)) { return false }; let m: Val = get_of(mut e, v, e.k.matches)?; if m == .Undef { e.kind(v) == .Regex } else { truthy(e.heap, m) } }
+
 /// js: RegExp 2 maker
 fn regex_new<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (p, f): (Val, Val) = (e.arg(c, 0), e.arg(c, 1))
+    let like: bool = is_pattern(mut e, p)?
+    if c.target == .Undef && f == .Undef && like { let maker: Val = get_of(mut e, p, e.k.constructor)?; if maker == get_str(mut e, .Obj(e.core_id(.Regex)), "constructor")? { return p } }
     if e.kind(p) == .Regex {
-        if c.target == .Undef && f == .Undef { return p }
         let (s, g, _): (u32, u32, u32) = regex_parts(mut e, p)?
         return make_regex(mut e, .Str(s), if f == .Undef { .Str(g) } else { .Str(arg_text(mut e, c, 1)?) }, c.target)?
+    }
+    if like {
+        let raw: Val = get_str(mut e, p, "source")?
+        let s: Val = held(mut e, if raw == .Undef { e.heap.text("") } else { .Str(to_text(mut e, raw)?) })
+        let bare: Val = if f == .Undef { get_of(mut e, p, e.k.flags)? } else { f }
+        let g: Val = held(mut e, if bare == .Undef { e.heap.text("") } else { .Str(to_text(mut e, bare)?) })
+        return make_regex(mut e, s, g, c.target)?
     }
     let s: Val = if p == .Undef { e.heap.text("") } else { .Str(arg_text(mut e, c, 0)?) }
     let g: Val = if f == .Undef { e.heap.text("") } else { .Str(arg_text(mut e, c, 1)?) }
@@ -530,9 +541,11 @@ fn regex_source<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (out, inside, k): (Vec<u16>, bool, u64) = ([], false, 0)
     while k < u.len() {
         let x: u16 = u[k]
-        if x == 92 && k + 1 < u.len() { out.push(x); out.push(u[k + 1]); k += 2; continue }
+        if x == 92 && k + 1 < u.len() && !(u[k + 1] is 10 | 13 | 0x2028 | 0x2029) { out.push(x); out.push(u[k + 1]); k += 2; continue }
         if x == 91 { inside = true } else if x == 93 { inside = false }
-        if x == 47 && !inside { out.push(92); out.push(47) } else if x == 10 { out.push(92); out.push(110) } else if x == 13 { out.push(92); out.push(114) } else { out.push(x) }
+        let put: str = if x == 47 && !inside { "\\/" } else if x == 10 { "\\n" } else if x == 13 { "\\r" } else if x == 0x2028 { "\\u2028" } else if x == 0x2029 { "\\u2029" } else { "" }
+        // An end of a line behind a backslash has that backslash already.
+        if put == "" { if !(x == 92 && k + 1 < u.len()) { out.push(x) } } else { for b in std.bytes.of_str(put) { out.push(b.to_u16()) } }
         k += 1
     }
     e.heap.text_of(out)
@@ -778,7 +791,7 @@ fn regex_search<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let _ = need_object(mut e, c.this)?
     let t: u32 = arg_text(mut e, c, 0)?
     let last: Val = get_of(mut e, c.this, e.k.last)?
-    if last != .Num(0.0) { put_last(mut e, c.this, 0)? }
+    if !same_value(mut e, last, .Num(0.0)) { put_last(mut e, c.this, 0)? }
     let got: Val = regex_run(mut e, c.this, .Str(t))?
     let now: Val = get_of(mut e, c.this, e.k.last)?
     if !same_value(mut e, now, last) { if !set(mut e, id_of(c.this), e.k.last, last, c.this)? { fail e.type_error("`lastIndex` cannot be changed") } }

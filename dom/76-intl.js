@@ -10,7 +10,8 @@ define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { defi
   const list = { toLocaleString(l, o) { let s = ''; for (let i = 0; i < this.length; i++) s += (i ? ',' : '') + (this[i] ?? '').toLocaleString(l, o); return s; } };
   const put = (C, had) => { for (const k of Object.keys(had)) { define(had[k], 'length', { value: k === 'localeCompare' ? 1 : 0, configurable: true }); define(C.prototype, k, { value: had[k], writable: true, configurable: true }); } };
   put(Number, { toLocaleString(l, o) { return inWords().number(num.call(this), l, o); } }); put(BigInt, { toLocaleString(l, o) { return inWords().number(big.call(this), l, o); } });
-  put(Array, list); put(Object.getPrototypeOf(Int8Array), list);
+  put(Array, list); const View = Object.getPrototypeOf(Int8Array), howLong = Object.getOwnPropertyDescriptor(View.prototype, 'length').get;
+  put(View, { toLocaleString(l, o) { howLong.call(this); return list.toLocaleString.call(this, l, o); } });
   put(Date, { toLocaleString(l, o) { return inWords().date(time.call(this), l, o, 3); }, toLocaleDateString(l, o) { return inWords().date(time.call(this), l, o, 1); }, toLocaleTimeString(l, o) { return inWords().date(time.call(this), l, o, 2); } });
   put(String, { localeCompare(that, l, o) { return l === undefined && o === undefined ? same.call(this, that) : inWords().compare(String(this), String(that), l, o); } });
 }

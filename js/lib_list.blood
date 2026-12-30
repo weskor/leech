@@ -137,6 +137,7 @@ fn array_push<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         return .Num(n.to_f64())
     }
     let (o, n): (u32, u64) = listed(mut e, c.this)?
+    if n + c.n > 9007199254740991 { fail e.type_error("a list that is too long") }
     for k in 0..c.n { put_item(mut e, o, n + k, e.arg(c, k))? }
     put_length(mut e, .Obj(o), n + c.n)?
     .Num((n + c.n).to_f64())
@@ -197,7 +198,7 @@ fn array_unshift<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
 }
 
 /// A new list of the class of `o` with these items; `Hole` is a gap.
-fn list_like<H: Host>(mut e: Engine<H>, o: u32, move items: Vec<Val>) -> Val fails { Halt } {
+fn list_like<H: Host>(mut e: Engine<H>, o: u32, move items: Vec<Val>, told: u64, sized: bool) -> Val fails { Halt } {
     let i: u64 = o.to_u64()
     if e.heap.things[i].kind == .View { return view_like_own(mut e, o, items)? }
     if e.heap.things[i].kind == .Array && e.heap.things[i].proto != e.core_id(.Array) || e.heap.things[i].kind == .Proxy && is_array(e, .Obj(o)) || (e.heap.things[i].kind == .Array && e.heap.find(o, e.k.constructor) is .Some(_)) {
@@ -205,9 +206,9 @@ fn list_like<H: Host>(mut e: Engine<H>, o: u32, move items: Vec<Val>) -> Val fai
         let usual: Val = .Obj(e.core_id(.ArrayMaker))
         let maker: Val = species(mut e, .Obj(o), usual)?
         if maker != usual {
-            let out: Val = make(mut e, maker, [.Num(0.0)], .Undef)?
+            let out: Val = make(mut e, maker, [.Num(told.to_f64())], .Undef)?
             for k in 0..items.len() { if items[k] != .Hole { let _ = define_one(mut e, id_of(out), k.to_u32(), Prop { flags: ALL, a: items[k] })? } }
-            put_length(mut e, out, items.len())?
+            if sized { put_length(mut e, out, items.len())? }
             return out
         }
     }
@@ -220,11 +221,11 @@ fn array_slice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (o, n): (u32, u64) = listed(mut e, c.this)?
     let (a, b): (u64, u64) = span(mut e, e.arg(c, 0), e.arg(c, 1), n)?
     if e.heap.things[o.to_u64()].kind == .View { return view_cut(mut e, o, a, b)? }
-    if is_neat(e, o) && b <= e.heap.things[o.to_u64()].items.len() { e.heap.moved += b - a; return list_like(mut e, o, e.heap.things[o.to_u64()].items[a..b].to_vec())? }
+    if is_neat(e, o) && b <= e.heap.things[o.to_u64()].items.len() { e.heap.moved += b - a; return list_like(mut e, o, e.heap.things[o.to_u64()].items[a..b].to_vec(), b - a, true)? }
     let out: Vec<Val> = []
     not_too_long(mut e, b - a)?
     for k in a..b { if there(mut e, o, k)? { let v: Val = item(mut e, o, k)?; out.push(held(mut e, v)) } else { out.push(.Hole) } }
-    list_like(mut e, o, move out)?
+    list_like(mut e, o, move out, b - a, true)?
 }
 
 /// js: Array.prototype.splice 2
@@ -233,9 +234,15 @@ fn array_splice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (a, _): (u64, u64) = span(mut e, e.arg(c, 0), .Undef, n)?
     let count: u64 = if c.n == 0 { 0 } else if c.n == 1 { n - a } else { std.num.min(to_length(mut e, e.arg(c, 1))?, n - a) }
     let new: Vec<Val> = [e.arg(c, k) for k in 2..std.num.max(2u64, c.n)]
+    // What is taken out is a list before anything moves: the class of the list may look.
+    let ready: Val = .Undef
     if is_neat(e, o) && n == e.heap.things[o.to_u64()].items.len() {
         let i: u64 = o.to_u64()
         let gone: Vec<Val> = e.heap.things[i].items[a..a + count].to_vec()
+        ready = held(mut e, list_like(mut e, o, move gone, count, true)?)
+    }
+    if ready != .Undef && is_neat(e, o) && n == e.heap.things[o.to_u64()].items.len() {
+        let i: u64 = o.to_u64()
         let m: u64 = new.len()
         if m == count { for k in 0..m { e.heap.things[i].items[a + k] = new[k] } } else {
             let tail: Vec<Val> = e.heap.things[i].items[a + count..n].to_vec()
@@ -246,15 +253,16 @@ fn array_splice<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
             e.heap.fresh += 16 * m
             e.heap.moved += n - a
         }
-        return list_like(mut e, o, move gone)?
+        return ready
     }
     let gone: Vec<Val> = []
-    not_too_long(mut e, count)?
-    for k in a..a + count { if there(mut e, o, k)? { let v: Val = item(mut e, o, k)?; gone.push(held(mut e, v)) } else { gone.push(.Hole) } }
+    if n - count + new.len() > 9007199254740991 { fail e.type_error("a list that is too long") }
+    if ready == .Undef { not_too_long(mut e, count)? }
+    if ready == .Undef { for k in a..a + count { if there(mut e, o, k)? { let v: Val = item(mut e, o, k)?; gone.push(held(mut e, v)) } else { gone.push(.Hole) } }; ready = held(mut e, list_like(mut e, o, move gone, count, true)?) }
     if new.len() != count { move_items(mut e, o, a + count, a + new.len(), n - a - count)?; if new.len() < count { for k in n - count + new.len()..n { drop_item(mut e, o, n - 1 - (k - (n - count + new.len())))? } } }
     for k in 0..new.len() { put_item(mut e, o, a + k, new[k])? }
     put_length(mut e, .Obj(o), n - count + new.len())?
-    list_like(mut e, o, move gone)?
+    ready
 }
 
 /// js: Array.prototype.concat 1
@@ -271,7 +279,7 @@ fn array_concat<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         if n > 100_000_000 { fail e.type_error("a list that is too long") }
         for j in 0..n { if there(mut e, x, j)? { let w: Val = item(mut e, x, j)?; out.push(held(mut e, w)) } else { out.push(.Hole) } }
     }
-    list_like(mut e, o, move out)?
+    list_like(mut e, o, move out, 0, true)?
 }
 
 /// js: Array.prototype.join 1
@@ -369,7 +377,7 @@ fn array_each<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
         e.heap.born.truncate(mark)
     }
     if into != .Undef { return into }
-    match how { 1 | 2 | 9 => list_like(mut e, o, move out)?, 3 => .Bool(false), 4 => .Bool(true), 6 | 8 => .Num(-1.0), _ => .Undef }
+    match how { 1 | 2 | 9 => list_like(mut e, o, move out, if how == 1 { n } else { 0 }, false)?, 3 => .Bool(false), 4 => .Bool(true), 6 | 8 => .Num(-1.0), _ => .Undef }
 }
 
 fn flatten<H: Host>(mut e: Engine<H>, o: u32, depth: f64, mut out: Vec<Val>) fails { Halt } {
@@ -384,7 +392,7 @@ fn array_flat<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let out: Vec<Val> = []
     let nested: u32 = e.nested
     flatten(mut e, o, depth, mut out) catch { Halt.Thrown(v) => { e.nested = nested; fail Halt.Thrown(v) }, Halt.Stopped => fail Halt.Stopped }
-    list_like(mut e, o, move out)?
+    list_like(mut e, o, move out, 0, false)?
 }
 
 /// js: Array.prototype.reduce 1 = 0
@@ -567,6 +575,7 @@ fn array_sort<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     e.heap.moved += 64 * std.num.min(n, e.heap.things[o.to_u64()].items.len())
     let (list, none): (Vec<Val>, u64) = ([], 0)
     if copy { not_too_long(mut e, n)? }
+    if !copy && n < 2 { return .Obj(o) }
     for k in 0..n { if !copy && !there(mut e, o, k)? { continue }; let v: Val = held(mut e, item(mut e, o, k)?); if v == .Undef { none += 1 } else { list.push(v) } }
     if e.heap.things[o.to_u64()].kind == .View && f == .Undef { list = sort_numbers(mut e, move list) } else { list = sort_list(mut e, move list, f)? }
     for _ in 0..none { list.push(.Undef) }
@@ -604,7 +613,9 @@ fn array_spliced<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let (a, _): (u64, u64) = span(mut e, e.arg(c, 0), .Undef, n)?
     let count: u64 = if c.n == 0 { 0 } else if c.n == 1 { n - a } else { std.num.min(to_length(mut e, e.arg(c, 1))?, n - a) }
     let out: Vec<Val> = []
-    not_too_long(mut e, n)?
+    let m: u64 = n - count + std.num.max(2u64, c.n) - 2
+    if m > 9007199254740991 { fail e.type_error("a list that is too long") }
+    not_too_long(mut e, m)?
     for k in 0..a { out.push(held(mut e, item(mut e, o, k)?)) }
     for k in 2..std.num.max(2u64, c.n) { out.push(e.arg(c, k)) }
     for k in a + count..n { out.push(held(mut e, item(mut e, o, k)?)) }
@@ -900,7 +911,7 @@ const ITERATORS: str = "(function (proto, Iterator, tag, later, keep, endAll, zi
     for (const k in methods) define(proto, k, methods[k])
     const Wrap = Object.create(proto)
     define(Wrap, 'next', { next() { const s = state.get(this); return s.next.call(s.it) } }.next)
-    define(Wrap, 'return', { return() { const s = state.get(this), f = s.it.return; return f === undefined ? { value: undefined, done: true } : f.call(s.it) } }.return)
+    define(Wrap, 'return', { return() { const s = state.get(this), f = s.it.return; return f == null ? { value: undefined, done: true } : f.call(s.it) } }.return)
     define(Iterator, 'from', { from(v) { const it = flat(v, true); if (proto.isPrototypeOf(it)) return it; const o = Object.create(Wrap); state.set(o, { it, next: it.next }); return o } }.from)
     define(Iterator, 'concat', { concat(...all) {
         const list = all.map(v => { object(v); const f = v[Symbol.iterator]; if (typeof f !== 'function') throw new TypeError('this cannot be gone over'); return { v, f } })
@@ -1128,11 +1139,17 @@ fn set_like<H: Host>(mut e: Engine<H>, v: Val) -> (f64, Val, Val) fails { Halt }
     (std.f64.trunc(n), f, g)
 }
 
-fn keys_in<H: Host>(mut e: Engine<H>, v: Val, g: Val) -> Vec<Val> fails { Halt } {
+fn keys_in<H: Host>(mut e: Engine<H>, v: Val, g: Val) -> Vec<Val> fails { Halt } { let i: u64 = keys_open(mut e, v, g)?; keys_rest(mut e, i)? }
+
+fn keys_open<H: Host>(mut e: Engine<H>, v: Val, g: Val) -> u64 fails { Halt } {
     let it: Val = call(mut e, g, v, [])?
     let i: u64 = e.stack.len()
     for _ in 0..4 { e.stack.push(.Undef) }
     iter_have(mut e, i, it)?
+    i
+}
+
+fn keys_rest<H: Host>(mut e: Engine<H>, i: u64) -> Vec<Val> fails { Halt } {
     loop { let got: Option<Val> = iter_next(mut e, i)?; if got is .Some(w) { e.stack.push(w) } else { break } }
     let out: Vec<Val> = e.stack.from(i + 4).to_vec()
     e.stack.truncate(i)
@@ -1152,6 +1169,8 @@ fn set_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let how: u32 = if c.a is .Num(n) { n.to_u32() } else { 0 }
     let v: Val = e.arg(c, 0)
     let (size, f, g): (f64, Val, Val) = set_like(mut e, v)?
+    // `union` and `symmetricDifference` ask for the other keys before they look at their own.
+    let first: Option<u64> = if how is 0 | 3 { .Some(keys_open(mut e, v, g)?) } else { .None }
     let mine: Vec<Val> = []
     let k: u64 = 0
     loop { let got: Option<(u64, Val, Val)> = e.entry_from(id, k); let .Some((j, a, _)) = got else { break }; mine.push(a); k = j + 1 }
@@ -1165,7 +1184,7 @@ fn set_with<H: Host>(mut e: Engine<H>, c: Call) -> Val fails { Halt } {
     let out: Val = new_table(mut e, .Set, up, Table {})
     let o: u32 = id_of(out)
     if how is 1 | 2 && mine.len().to_f64() <= size { for a in mine { let got: Val = call(mut e, f, v, [a])?; if truthy(e.heap, got) == (how == 1) { table_put(mut e, o, a, a)? } }; return out }
-    let theirs: Vec<Val> = keys_in(mut e, v, g)?
+    let theirs: Vec<Val> = if first is .Some(i) { keys_rest(mut e, i)? } else { keys_in(mut e, v, g)? }
     if how is 5 | 6 { for a in theirs { if table_at(mut e, id, a) is .Some(_) != (how == 5) { return .Bool(false) } }; return .Bool(true) }
     if how == 1 { for a in theirs { if table_at(mut e, id, a) is .Some(_) { table_put(mut e, o, a, a)? } }; return out }
     let other: Val = new_table(mut e, .Set, up, Table {})

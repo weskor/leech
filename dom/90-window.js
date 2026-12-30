@@ -691,11 +691,12 @@ function goWindow(x, y, how, by = false) {
   scrollWay(null, x, y, by, how);
   if (lookers.size) soonFrame();
 }
+define(G, 'self', { get: function self() { if (this !== undefined && this !== null && this !== G && !(this instanceof Window)) refuse('this is no window'); return this ?? G; }, set: function self(v) { define(this ?? G, 'self', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 n.hang({
-  clientInformation: navigator, self: G, frames: G, history, navigator, screen, performance, crypto, console, customElements: ownRegistry, status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
+  clientInformation: navigator, frames: G, history, navigator, screen, performance, crypto, console, customElements: ownRegistry, status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
-  getSelection: () => selection, atob: s => { const b = n.fromBase64(String(s).replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
-  btoa: s => { s = String(s); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
+  getSelection: () => selection, atob: function atob(s) { if (!arguments.length) refuse('`atob` takes a text'); const b = n.fromBase64(`${s}`.replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
+  btoa: function btoa(s) { if (!arguments.length) refuse('`btoa` takes a text'); s = `${s}`; const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
   alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '_blank', wishes = '') { return openWindow(String(to), String(name), String(wishes), n.firstFrame()); }, close() { if (!isGone()) closeWindow(n.thisFrame()); }, stop() { stopAll(); }, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => goWindow(...scrollGoal(to, n.scrollX(), n.scrollY()))); },
   moveBy() {}, resizeBy() {},

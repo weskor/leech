@@ -42,7 +42,8 @@ Fonts, shaping, directions, lines, hyphens, and how letters get their place.
   no dictionary in a new profile.
 - `ch` and `ic` go by the font that has the letter (`face_with`, `Around.ic`, `waters` in the styles that are kept).
 - `repeat.blood`: `box-decoration-break: clone` on inline boxes, by putting the ends in as cells of their own. On purpose different: a line leaves room for both ends, as the standard
-  says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns inline boxes are always sliced (blocks are not).
+  says, where Chromium lets the last one stick out. Not beside floats, with a report, and in columns inline boxes are always sliced (blocks are not). What text wants to be wide counts those ends on every line too (`repeated_ends`).
+- Only the letters cast a `text-shadow`, not their `-webkit-text-stroke` (`write_rimmed`), as in Chromium.
 - `<wbr>` is a zero-width space from the browser sheet. 
 - The width of every piece of text (one element, one direction) is rounded up to the 64th of a pixel, as in Chromium (`snap_pieces` in `lines.blood`); its last letter gets what is missing. Of 2,500 random paragraphs with inline elements without edges all boxes are right since;
 - What stands in the middle is cut to a 64th of a pixel (`cut64`), as in Chromium. `space-around` and `space-evenly` are not, and can be off by that much.
