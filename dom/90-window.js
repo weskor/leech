@@ -721,7 +721,6 @@ define(G, 'console', { enumerable: false }); Object.setPrototypeOf(console, {});
 define(console, Symbol.toStringTag, { value: 'console', configurable: true });
 define(G, 'document', { get: () => document, set: undefined, enumerable: true, configurable: true });
 define(G, 'location', { get: () => location, set(v) { goTo(nearBy(String(v), n.firstFrame()), false, by(n.callingFrame())); }, enumerable: true, configurable: true });
-for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) define(Window.prototype, k, { value: EventTarget.prototype[k], writable: true, configurable: true, enumerable: true });
 const NAMES = n.names(EventTarget.prototype); define(NAMES, Symbol.toStringTag, { value: 'WindowProperties', configurable: true });
 Object.setPrototypeOf(Window.prototype, NAMES);
 Object.setPrototypeOf(G, Window.prototype);

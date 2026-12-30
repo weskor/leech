@@ -242,9 +242,9 @@ function decoded(x) {
   }));
 }
 element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referrerPolicy decoding=auto,sync,async loading=eager,lazy fetchPriority=auto,high,low name', class extends HTMLElement {
-  get width() { return n.here(this) && n.measure(this, 6) ? n.measure(this, 2) : parseInt(this.getAttribute('width'), 10) || natural(this, 0); }
+  get width() { return n.here(this) && n.measure(this, 14) ? n.measure(this, 14) - 1 : parseInt(this.getAttribute('width'), 10) || natural(this, 0); }
   set width(v) { this.setAttribute('width', v >>> 0); }
-  get height() { return n.here(this) && n.measure(this, 6) ? n.measure(this, 3) : parseInt(this.getAttribute('height'), 10) || natural(this, 1); }
+  get height() { return n.here(this) && n.measure(this, 14) ? n.measure(this, 15) - 1 : parseInt(this.getAttribute('height'), 10) || natural(this, 1); }
   set height(v) { this.setAttribute('height', v >>> 0); }
   get x() { return n.measure(this, 12); }
   get y() { return n.measure(this, 13); }
