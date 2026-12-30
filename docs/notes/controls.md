@@ -12,6 +12,9 @@ What controls look like and how large they are.
 - A `<fieldset>` is always a block or an inline block, whatever `display` asks for (`settle_display`), and the gap for its `<legend>` is cut out of the border over its whole height.
 - `cols`, `rows` and `size` that are 0 or no number mean the usual one (`count_asked`). A `document.NAME` that gives a list gives the same one every time.
 - The room beside the text of a `<select>` and for its arrow is part of what is in it, not padding (`list_room`), so a width holds it.
+- A `<select>` with `line-height: normal` has a line without the room between lines that its font asks for (`bare` in `layout.blood`).
+- What is disabled is painted half through, with colours measured on white, black and red (`OFF_EDGE`), whatever its accent.
+- The pixel above and below the parts of a date is that of `::-webkit-datetime-edit-fields-wrapper`, which Bootstrap takes away; of that and `::-webkit-datetime-edit` the padding, height and line height count (`fields_of` in `dial.blood`), and nothing of the parts themselves.
 - `field-sizing: content` makes a text field a control as wide as its text and a `<textarea>` a box with text in it. A `<select>` keeps the height it has otherwise, a few pixels more than Chromium's.
 - `control.blood`: what form controls show, how wide they are and their native look as Chromium's on Linux: text fields, buttons, lists, sliders, progress
   bars, meters, file and colour fields. Fields for dates are in `moment.blood`. A `<legend>` is placed by `place_legend` in `layout.blood`.

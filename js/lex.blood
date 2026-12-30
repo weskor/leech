@@ -14,14 +14,14 @@ pub struct Token {
     pub num: f64 = 0.0,
     /// Whether a template ends here, not at `${`.
     pub last: bool = false,
-    /// A template with an escape that means nothing, which only a tag may see.
+    /// A template with an escape that means nothing, which only a tag may see; a text or number written in the old octal way, which strict code may not have.
     pub odd: bool = false,
     pub line: u32 = 1,
     pub from: u64 = 0,
     pub to: u64 = 0,
     /// There is a new line before it.
     pub fresh: bool = false,
-    /// Written with an escape, so it is not a word of the language, or in the old octal way.
+    /// Written with an escape, so it is not a word of the language.
     pub escaped: bool = false,
 }
 
@@ -184,6 +184,7 @@ fn read_hex(src: [u8], mut l: Lexer, many: u64) -> Option<u32> {
 }
 
 fn read_number(src: [u8], mut l: Lexer, fresh: bool) -> Token {
+    let old: bool = false
     let from: u64 = l.at
     let kind: u8 = at_byte(src, from + 1) | 32
     let base: u32 = if src[from] != '0' { 10 } else if kind == 'x' { 16 } else if kind == 'o' { 8 } else if kind == 'b' { 2 } else { 10 }
@@ -203,7 +204,17 @@ fn read_number(src: [u8], mut l: Lexer, fresh: bool) -> Token {
         if digits.len() == 0 { return wrong(l, from, "a number without digits") }
         num = whole_number(digits.to_str() ?? "", base)
     } else {
-        if src[from] == '0' && (is_digit(at_byte(src, from + 1)) || at_byte(src, from + 1) == '_') { return wrong(l, from, "a number that starts with 0, as octal ones once did") }
+        if src[from] == '0' && (is_digit(at_byte(src, from + 1)) || at_byte(src, from + 1) == '_') {
+            let to: u64 = from
+            let v: f64 = 0.0
+            let eight: bool = true
+            while is_digit(at_byte(src, to)) { if src[to] >= '8' { eight = false }; v = v * 8.0 + (src[to] - 48).to_f64(); to += 1 }
+            let after: u8 = at_byte(src, to)
+            if !l.loose || after == '_' || after == 'n' || (eight || !(after == '.' || after | 32 == 'e')) && (is_start(after) || after == '\\') { return wrong(l, from, "a number that starts with 0, as octal ones once did") }
+            // With an 8 or 9 in it, it is a number like any other.
+            if eight { l.at = to; return Token { kind: .Num, num: v, odd: true, line: l.line, from, to, fresh } }
+            old = true
+        }
         if !take_digits(src, mut l, mut digits) { return wrong(l, from, "a `_` in a number that is not between digits") }
         if at_byte(src, l.at) == '.' {
             whole = false
@@ -228,7 +239,7 @@ fn read_number(src: [u8], mut l: Lexer, fresh: bool) -> Token {
     let after: u8 = at_byte(src, l.at)
     if is_start(after) || is_digit(after) || after == '\\' { return wrong(l, from, "a letter or digit right after a number") }
     if big { let text: str = digits.to_str() ?? "0"; let lead: str = match base { 16 => "0x", 8 => "0o", 2 => "0b", _ => "" }; return Token { kind: .Big, name: "$lead$text", line: l.line, from, to: l.at, fresh } }
-    Token { kind: .Num, num, line: l.line, from, to: l.at, fresh }
+    Token { kind: .Num, num, odd: old, line: l.line, from, to: l.at, fresh }
 }
 
 /// Digits with single `_`s between them.
@@ -272,8 +283,15 @@ fn read_escape(src: [u8], mut l: Lexer, mut out: Vec<u16>, mut old: bool) -> boo
         'n' => out.push(10), 't' => out.push(9), 'r' => out.push(13), 'b' => out.push(8), 'f' => out.push(12), 'v' => out.push(11),
         'x' => { let .Some(v) = read_hex(src, mut l, 2) else { return false }; out.push(v.to_u16()) },
         'u' => { let .Some(v) = read_code(src, mut l) else { return false }; push_char(mut out, v) },
-        '0' => { if is_digit(at_byte(src, l.at)) { old = true; return false }; out.push(0) },
-        '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => { old = true; return false },
+        '0' if !is_digit(at_byte(src, l.at)) => out.push(0),
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
+            old = true
+            if !l.loose { return false }
+            let v: u32 = c - 48
+            let most: u64 = l.at + (if v < 4 { 2 } else { 1 })
+            while c < 56 && l.at < most && at_byte(src, l.at) >= '0' && at_byte(src, l.at) < '8' { v = v * 8 + at_byte(src, l.at).to_u32() - 48; l.at += 1 }
+            out.push(if c >= 56 { c.to_u16() } else { v.to_u16() })
+        },
         _ => out.push(c.to_u16()),
     }
     true
@@ -306,7 +324,7 @@ fn read_quoted(src: [u8], mut l: Lexer, quote: u8, fresh: bool) -> Token {
         l.at += n
     }
     l.units = move units
-    Token { kind: .Text, escaped, line, from, to: l.at, fresh }
+    Token { kind: .Text, escaped, odd: old, line, from, to: l.at, fresh }
 }
 
 /// A piece of a template, from after its `` ` `` or `}` up to the next `${` or the end.
@@ -324,7 +342,7 @@ pub fn template_from(src: [u8], mut l: Lexer) -> Token {
         if b == '\\' {
             let begin: u64 = l.at
             l.at += 1
-            if !read_escape(src, mut l, mut units, mut old) { out.odd = true }
+            if !read_escape(src, mut l, mut units, mut old) || old { out.odd = true }
             push_raw(mut raw, src[begin..l.at])
             continue
         }

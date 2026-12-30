@@ -113,6 +113,7 @@ const typed = v => { v = String(v ?? ''); return /[^\x20-\x7e]/.test(v) ? '' : v
 const wholeAt = v => { if (v === undefined) return v; const x = +v, r = Math.round(x); return r !== r ? 0 : r - x === 0.5 && r % 2 ? r - 1 : r; };
 const blobOf = (bytes, type) => { const b = make(Blob.prototype); b[IN] = bytes; b[OF] = { type }; return b; };
 const fileOf = f => { const x = make(File.prototype); x[IN] = f[IN]; x[OF] = f[OF]; return x; };
+const ownTurn = () => isGone() ? null : new Promise(go => later(go));
 class Blob {
   constructor(parts = undefined, o = undefined) {
     if (parts !== undefined && (parts === null || (typeof parts !== 'object' && typeof parts !== 'function') || typeof parts[Symbol.iterator] !== 'function')) refuse('a `Blob` takes a list of parts');
@@ -125,9 +126,10 @@ class Blob {
     this[OF] = { type: typed(type) };
   }
   get size() { return this[IN].length; }
-  async arrayBuffer() { return this[IN].slice().buffer; }
-  async bytes() { return this[IN].slice(); }
-  async text() { return utfOf(this[IN]); }
+  // What is in one comes in a turn of its own, as from a file: never between a script and its `load`, where SystemJS looks for what the script said.
+  async arrayBuffer() { const b = this[IN]; await ownTurn(); return b.slice().buffer; }
+  async bytes() { const b = this[IN]; await ownTurn(); return b.slice(); }
+  async text() { const b = this[IN]; await ownTurn(); return utfOf(b); }
   slice(a, b, type) { return blobOf(this[IN].subarray(wholeAt(a), wholeAt(b)), type === undefined ? '' : typed(`${type}`)); }
   stream() { return streamOf(this[IN]); }
 }

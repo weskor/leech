@@ -79,3 +79,5 @@ Fonts, shaping, directions, lines, hyphens, and how letters get their place.
 - Text without a letter of any script, as a date in digits, is shaped as Latin (`set_scripts`), whatever the language, as in Chromium: fonts can kern digits under `DFLT` and not under `latn`. There is no test for it, as none of the fonts for tests has such rules.
 - With a negative `text-indent` words go on in the first line for as long as they end before the start of the block, also where the narrowest width is asked for (`Early` in `layout.blood`).
 - Which files of a font with `unicode-range` are asked for goes by the letters of the page (`Faced.letters`). Those of `content` are taken from the styles too (`letters_shown`), as Font Awesome has its icons in variables (`content: var(--fa)`); not from all variables in the sheet, as that would ask for every file.
+- A letter at the end of a line that ends in a word (`xx-` before `Txx`) is as wide as without the kerning for the next one (`Cell.snug`, `free_ends`), and has to fit so, as Chromium shapes the end of a line anew.
+- `text-rendering: optimizeSpeed` leaves out ligatures but not kerning (`Forms.hasty`), as measured in Chromium.

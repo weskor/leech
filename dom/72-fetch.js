@@ -68,7 +68,7 @@ function fetch(from) { const w = callsOf(this); return w ? w.fetch(...arguments)
 let fetches = null;
 const inFetch = () => fetches ??= makeFetch();
 lazily(inFetch, 'Headers Request Response');
-// later: n isUnaltered G refuse listed tagged also define OF IN WAIT LISTS ask waiting atHand bodyOf mimeOf asLatin bytesOf usv plainAddress address document isStream inStreams streamOf blobOf utfOf later AbortSignal joinSignals onAbort drop FormData URLSearchParams File URL
+// later: n ownTurn Blob isUnaltered G refuse listed tagged also define OF IN WAIT LISTS ask waiting atHand bodyOf mimeOf asLatin bytesOf usv plainAddress address document isStream inStreams streamOf blobOf utfOf later AbortSignal joinSignals onAbort drop FormData URLSearchParams File URL
 function makeFetch() {
   const TOKEN = /^[\w!#$%&'*+.^`|~-]+$/;
   const narrow = (v, what) => { v = `${v}`; if (/[^\0-\xff]/.test(v)) refuse(`${what} has a letter that takes more than a byte`); return v; };
@@ -123,14 +123,14 @@ function makeFetch() {
   function hold(b) {
     if (isStream(b)) { if (state(b).disturbed || state(b).reader) refuse('the stream was read already'); return [{ bytes: null, stream: b, spent: false }, null]; }
     const [bytes, type] = bodyOf(b);
-    return [bytes === null ? null : { bytes, stream: null, spent: false }, type];
+    return [bytes === null ? null : { bytes, stream: null, spent: false, far: b instanceof Blob }, type];
   }
   async function take(x) {
     const b = x?.[IN];
     if (b === undefined) refuse('Illegal invocation');
     if (isShut(b)) refuse('the body was read already');
     if (b === null) return new Uint8Array(0);
-    if (b.bytes !== null) { b.spent = true; if (b.stream) inStreams().spend(b.stream); return b.bytes; }
+    if (b.bytes !== null) { b.spent = true; if (b.stream) inStreams().spend(b.stream); if (b.far) await ownTurn(); return b.bytes; }
     const r = b.stream.getReader(), l = []; let size = 0;
     for (;;) { const { done, value } = await r.read(); if (done) break; if (!(value instanceof Uint8Array)) refuse('the stream of a body has to give bytes'); l.push(value); size += value.length; }
     const all = new Uint8Array(size); let at = 0; for (const p of l) { all.set(p, at); at += p.length; } return all;
@@ -138,7 +138,7 @@ function makeFetch() {
   // Another one with the same in it: both can be read.
   function split(x) {
     const b = x[IN]; if (isShut(b)) refuse('the body was read already');
-    if (b === null || b.bytes !== null) return b && { bytes: b.bytes, stream: null, spent: false };
+    if (b === null || b.bytes !== null) return b && { bytes: b.bytes, stream: null, spent: false, far: b.far };
     const [one, two] = b.stream.tee(); b.stream = one; return { bytes: null, stream: two, spent: false };
   }
   const typeOf = x => mimeOf(x[OF].headers[OF].all.get('content-type')?.join(', '));

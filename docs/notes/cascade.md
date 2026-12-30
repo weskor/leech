@@ -86,6 +86,7 @@ Reading CSS, matching, inheritance, custom properties, and what is kept from one
 - `z-index` and other plain numbers go up to 2,147,483,647 (`MAX_NUMBER`), as pages write that. An SVG that the server calls another kind of picture is lost (`is_mislabelled`), and a `<link>` is a sheet only when `stylesheet` is a word of its `rel`.
 - A page with over 3,000 rules may hold 30 million selectors against its elements (`MOST_TRIED`), then a report. One just under that can still take ten seconds.
 - `Page.apart` and `Cascade.apart` work every style out by itself, for tests only. `sturdy_tests.blood` holds shared styles against single ones, and pages changed by scripts against their own markup loaded afresh: sweep them with `--seeds --release` after changes in the cascade or in `dom/`.
+- A layer may be called `initial` or another word of that kind, as in Chromium, though not by the standard.
 - Which `@keyframes`, `@counter-style`, `@font-face` and the like of one name counts goes by layers too (`is_outranked`).
 - A state or pseudo-element with `-webkit-` that nobody knows makes the selector wrong, for `querySelector` too (`WEBKIT_STATES`, `PART_STATES` in `css.blood`).
 - `<font>` does nothing, on purpose, with a report: 4 of 1,161 saved pages have it with a face, a colour or a size.
