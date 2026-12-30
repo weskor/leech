@@ -3,7 +3,7 @@
 let tasks = null;
 const inTasks = () => tasks ??= makeTasks();
 lazily(inTasks, 'Scheduler TaskController TaskSignal TaskPriorityChangeEvent');
-define(G, 'scheduler', { get: () => inTasks().it, set(v) { define(G, 'scheduler', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+define(G, 'scheduler', { get: () => inTasks().it, set(v) { setOn(this, 'scheduler', v, true); }, enumerable: true, configurable: true });
 // What goes first among the tasks that wait is said by how urgent they are; `later` gives each its turn.
 // later: refuse bad define tagged handlers make later setTimeout clearTimeout trust Event EventTarget AbortSignal AbortController send abort onAbort joinSignals tidy WAIT OF n
 function makeTasks() {

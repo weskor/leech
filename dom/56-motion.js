@@ -6,7 +6,7 @@ kind('AnimationPlaybackEvent', 'Event', { currentTime: null, timelineTime: null 
 let motion = null;
 const inMotion = () => motion ??= makeMotion(), motionOn = () => motion;
 const MOTIONS = 'Animation CSSAnimation CSSTransition AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline ScrollTimeline ViewTimeline'.split(' ');
-for (const k of MOTIONS) define(G, k, { get() { return inMotion().classes[k]; }, set(value) { define(G, k, { value, writable: true, configurable: true }); }, configurable: true });
+for (const k of MOTIONS) define(G, k, { get() { return inMotion().classes[k]; }, set(value) { setOn(this, k, value, false); }, configurable: true });
 // All that moves on the page, or on one element and what is in it.
 function motionsOf(at, o) { n.settleMoves(); return motion ? motion.list(at, o) : []; }
 

@@ -137,7 +137,7 @@ function wanted(what, key, ...how) {
 let asks = 0;
 function atOnce(...how) { return wanted('an `XMLHttpRequest` that is waited for', `${++asks} ${how[0]}`, 'fetch', ...how); }
 // Takes away what only a window has, and gives what only a worker has.
-// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp lazily inLines fontSet
+// later: n G shown define tagged handlers make EventTarget navigator URL refuse bringScripts shutWorker sendUp lazily inLines fontSet setOn
 function workerMaker() {
   return h => {
   const gone = /^(HTML|SVG|CSS|MathML|XPath|XML(Doc|Ser)|on|inner|outer|screen|scroll|page|DOM(Impl|Par|Tok|StringM)|(Mouse|Pointer|Wheel|Drag|Keyboard|Input|Focus|Composition|Text|Touch|UI|PopState|HashChange|PageTransition|BeforeUnload|Submit|FormData|Toggle|Command|Storage|Transition|Animation|AnimationPlayback|MediaQueryList|Clipboard|Device\w+|ContentVis\w+|Navigat\w+|Track)Event$)/;
@@ -160,7 +160,7 @@ function workerMaker() {
   const said = (k, value) => define(G, k, { get: () => value, enumerable: true, configurable: true });
   said('location', place); said('navigator', nav); said('fonts', fontSet);
   define(G, 'self', { get: () => G, set() {}, enumerable: true, configurable: true });
-  define(G, 'name', { get: () => h.name, set(v) { define(G, 'name', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+  define(G, 'name', { get: () => h.name, set(v) { setOn(this, 'name', v, true); }, enumerable: true, configurable: true });
   const calls = { importScripts(...list) { bringScripts(list); }, close() { shutWorker(); } };
   if (h.shared) delete G.postMessage; else calls.postMessage = function postMessage(v, o) { sendUp(arguments.length, v, o); };
   for (const [k, f] of Object.entries(calls)) define(G, k, { value: f, writable: true, enumerable: true, configurable: true });

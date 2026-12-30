@@ -3,7 +3,7 @@
 let nav = null, full = false;
 const inNav = () => nav ??= makeNavigation();
 lazily(inNav, 'Navigation NavigationHistoryEntry NavigateEvent NavigationCurrentEntryChangeEvent NavigationDestination NavigationTransition NavigationActivation NavigationPrecommitController');
-define(G, 'navigation', { get: () => inNav().it, set(v) { define(G, 'navigation', { value: v, writable: true, configurable: true }); }, enumerable: true, configurable: true });
+define(G, 'navigation', { get: () => inNav().it, set(v) { setOn(this, 'navigation', v, false); }, enumerable: true, configurable: true });
 // What the functions below need, as they are read later and get copies of what is in the scope.
 const trail = { get at() { return at(); }, get full() { return full; }, get focused() { return focused; }, get leaves() { return leavings > 0; }, get off() { return isGone() || n.origin() === 'null' || me().blank; } };
 // Goes somewhere, unless a script that hears of it first keeps it from that. `o` has `how` (push, replace, traverse, reload), `url`, `same` (no other page is needed), `go`, which does it,

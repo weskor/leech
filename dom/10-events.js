@@ -268,7 +268,7 @@ function send(target, ev, act) {
 const OLDER = { animationend: 'webkitAnimationEnd', animationiteration: 'webkitAnimationIteration', animationstart: 'webkitAnimationStart', transitionend: 'webkitTransitionEnd' };
 const isHeard = type => n.heard(type) || (OLDER[type] !== undefined && n.heard(OLDER[type]));
 let hearing;
-define(G, 'event', { get() { return hearing; }, set(v) { define(G, 'event', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+define(G, 'event', { get() { return hearing; }, set(v) { setOn(this, 'event', v, true); }, enumerable: true, configurable: true });
 function hearAt(at, target, related, ev, capture, phase) {
   const s = ev[OF], all = at[HEARS], list = all && all[s.type];
   if (list) settleWritten(at, s.type, list);

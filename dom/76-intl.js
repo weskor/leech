@@ -4,7 +4,7 @@
 function Later(names, text) { return madeFrom(names, text); }
 let speech;
 const inWords = () => speech ??= makeSpeech();
-define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { define(G, 'Intl', { value, writable: true, configurable: true, enumerable: false }); }, configurable: true });
+define(G, 'Intl', { get() { return G.Intl = inWords().Intl; }, set(value) { setOn(this, 'Intl', value, false); }, configurable: true });
 {
   const same = String.prototype.localeCompare, num = Number.prototype.valueOf, big = BigInt.prototype.valueOf, time = Date.prototype.getTime;
   const list = { toLocaleString(l, o) { let s = ''; for (let i = 0; i < this.length; i++) s += (i ? ',' : '') + (this[i] ?? '').toLocaleString(l, o); return s; } };

@@ -104,6 +104,8 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
   Asked of Chromium: 158 lists in columns of one height and 60 balanced ones are the same, and of 73 wilder ones 14 have a balanced height that is a line off (28 December 2026).
   One case of those: when only the padding below the last line of an item does not fit, the item stays in its column while the height is looked for, and Chromium moves it on.
 - An item of a flex column with a ratio and a height may shrink to its ratio, and when nothing stretches it its width goes by the height it gets. `max-width` in percent is no limit where a flex box asks how wide its items want to be. Of 894 random columns with ratios 46 have an item off (299 before, 26 December 2026), those looked at by heights in percent of nothing.
+- `edge_wants` asks nothing for an edge of nothing: a track with a want of 0 is no longer one that nothing has asked anything of, and those are the first to get more from items over several tracks.
+- `height: stretch` of an item in a row whose box has no height goes by the line, whatever `align-items` says (`filled` in `flex_item`).
 - Lines past a `line-clamp` have their places, for scripts and for `scrollHeight`, by which pages see that a text was cut (`Frame.below`, and on live pages `Rare.past`); ranges still know only those that are seen.
 - A track of `auto-fit` that comes to nothing counts as a pixel when they are counted, so `repeat(auto-fit, minmax(0, 1fr))` has one for every item.
 - `margin-trim` works on blocks only, for `block`, `block-start` and `block-end`, as in Chromium: `Stack.trim`.

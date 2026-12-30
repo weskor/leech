@@ -241,17 +241,18 @@ class MutationObserver {
     if ((o.attributeOldValue || o.attributeFilter !== undefined) && !o.attributes || o.characterDataOldValue && !o.characterData) refuse('`observe` asks for more of something it does not look at');
     if (!o.childList && !o.attributes && !o.characterData) refuse('`observe` has to be told what to look at');
     const had = this[IN].find(x => x.at === at);
-    if (had) { had.o = o; if (this[SPACED]) this[SPACED] = this[SPACED].filter(x => x.of !== had); } else this[IN].push({ at, o });
+    if (had) { had.o = o; if (this[SPACED]) for (const [x, l] of this[SPACED]) this[SPACED].set(x, l.filter(e => e.of !== had)); } else this[IN].push({ at, o });
     if (!watchers.includes(this)) { watchers.push(this); lookOn(); }
   }
   disconnect() { this[IN] = []; this[LISTS] = []; this[SPACED] = null; const k = watchers.indexOf(this); if (k >= 0) { watchers.splice(k, 1); lookOn(); } }
   takeRecords() { const l = this[LISTS]; this[LISTS] = []; return l; }
 }
 let observersWait = false;
+const upwards = x => { const l = []; for (; x; x = x.parentNode) l.push(x); return l; };
 function record(kind, at, added, gone, prev, next, name, old) {
   let space = null;
   if (kind === 1) { const l = n.attrParts(at, name); space = l[1] || null; name = l[2]; }
-  let rec = null;
+  let rec = null, ups = null;
   for (const w of watchers) {
     let want = false, tell = false;
     for (const { at: from, o } of w[IN]) {
@@ -260,17 +261,22 @@ function record(kind, at, added, gone, prev, next, name, old) {
       want = true;
       if (kind === 1 ? o.attributeOldValue : o.characterDataOldValue) tell = true;
     }
-    // What was taken out of something that is watched stays so until its watcher has heard of that.
-    if (!want && w[SPACED]) for (const { at: from, o } of w[SPACED]) {
+    // What was taken out of something that is watched stays so until its watcher has heard of that. Those are kept by node, and only what is
+    // around the change is asked: a page may take out thousands in one go.
+    if (w[SPACED]) for (const from of ups ??= upwards(at)) for (const { o } of w[SPACED].get(from) ?? []) {
       if (kind === 0 ? !o.childList : kind === 1 ? !o.attributes || (o.attributeFilter && !o.attributeFilter.includes(name)) : !o.characterData) continue;
-      if (from !== at && !from.contains(at)) continue;
       want = true;
       if (kind === 1 ? o.attributeOldValue : o.characterDataOldValue) tell = true;
     }
     // Those are watched for what stands around them, and so is what is taken out of them.
-    if (kind === 0 && gone && gone.length) for (const list of [w[IN], w[SPACED]]) if (list) for (let i = 0, end = list.length; i < end; i++) {
-      const e = list[i], { at: from, o } = e;
-      if (o.subtree && (from === at || from.contains(at)) && (w[SPACED]?.length ?? 0) < 1000) { const all = w[SPACED] ??= []; for (const x of gone) all.push({ at: x, o, of: e.of ?? e }); soonTold(); }
+    if (kind === 0 && gone && gone.length) {
+      const all = w[IN].filter(e => e.o.subtree && (e.at === at || e.at.contains(at))).map(e => ({ o: e.o, of: e }));
+      if (w[SPACED]) for (const from of ups ??= upwards(at)) for (const e of w[SPACED].get(from) ?? []) if (!all.some(x => x.of === e.of)) all.push(e);
+      if (all.length) {
+        const kept = w[SPACED] ??= new Map();
+        for (const x of gone) { const l = kept.get(x); if (!l) kept.set(x, [...all]); else for (const e of all) if (!l.some(y => y.of === e.of)) l.push(e); }
+        soonTold();
+      }
     }
     if (!want) continue;
     const o = { type: ['childList', 'attributes', 'characterData'][kind], target: at, addedNodes: fixed(added || []), removedNodes: fixed(gone || []), previousSibling: prev, nextSibling: next, attributeName: name, attributeNamespace: space, oldValue: tell ? old : null };

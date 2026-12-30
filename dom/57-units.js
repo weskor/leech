@@ -3,7 +3,7 @@
 // The numbers among the typed values of CSS, as a timeline that goes by scrolling gives and takes them: with a unit, and sums of those. The other ones are in `58-typed.js`.
 let units = null;
 const inUnits = () => units ??= makeUnits();
-for (const k of 'CSSStyleValue CSSNumericValue CSSUnitValue CSSMathValue CSSMathSum CSSMathProduct CSSMathMin CSSMathMax CSSMathNegate CSSMathInvert CSSMathClamp CSSNumericArray'.split(' ')) define(G, k, { get() { return inUnits().classes[k]; }, set(value) { define(G, k, { value, writable: true, configurable: true }); }, configurable: true });
+for (const k of 'CSSStyleValue CSSNumericValue CSSUnitValue CSSMathValue CSSMathSum CSSMathProduct CSSMathMin CSSMathMax CSSMathNegate CSSMathInvert CSSMathClamp CSSNumericArray'.split(' ')) define(G, k, { get() { return inUnits().classes[k]; }, set(value) { setOn(this, k, value, false); }, configurable: true });
 for (const [k, u] of 'number percent em ex cap rex rcap rch ric ch ic rem lh rlh vw vh vi vb vmin vmax svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax cm mm Q in pt pc px deg grad rad turn s ms Hz kHz dpi dpcm dppx fr'.split(' ').map(k => [k, k])) define(CSS, k, { value(v) { return inUnits().made(+v, u.toLowerCase()); }, writable: true, enumerable: true, configurable: true });
 
 // later: G define make refuse listed tagged n bad

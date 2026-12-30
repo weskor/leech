@@ -687,7 +687,7 @@ const shown = {
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 n.openly(shown);
 n.hang(shown);
-for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get() { const C = inSecret()[k]; n.openly({ C }); return C; }, set(v) { define(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
+for (const [name, k] of [['SubtleCrypto', 1], ['CryptoKey', 2]]) define(G, name, { get() { const C = inSecret()[k]; n.openly({ C }); return C; }, set(v) { setOn(this, name, v, false); }, configurable: true });
 // Scrolls the window, to a place or by so much.
 function goWindow(x, y, how, by = false) {
   scrollWay(null, x, y, by, how);
@@ -710,7 +710,7 @@ define(G, 'window', { get: () => G, enumerable: true, configurable: true });
 G.scroll = G.scrollTo;
 S.calls.set(G, { timer, untimed, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, fetch, matchMedia, structuredClone, complain });
 hangFrames();
-for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => n.scrollX()], ['scrollY', () => n.scrollY()], ['pageXOffset', () => n.scrollX()], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { define(G, k, { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
+for (const [k, f] of [['innerWidth', () => n.windowSize()[0]], ['innerHeight', () => n.windowSize()[1]], ['outerWidth', () => n.windowSize()[0]], ['outerHeight', () => n.windowSize()[1]], ['scrollX', () => n.scrollX()], ['scrollY', () => n.scrollY()], ['pageXOffset', () => n.scrollX()], ['pageYOffset', () => n.scrollY()]]) define(G, k, { get: f, set(v) { setOn(this, k, v, true); }, enumerable: true, configurable: true });
 // Nothing is zoomed, so it is the window.
 class VisualViewport extends EventTarget {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); super(); }

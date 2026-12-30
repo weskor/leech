@@ -4,7 +4,7 @@
 let talk = null;
 const inSpeech = () => talk ??= makeTalk();
 lazily(inSpeech, 'SpeechSynthesis SpeechSynthesisUtterance SpeechSynthesisVoice SpeechSynthesisEvent SpeechSynthesisErrorEvent');
-n.pair(G, 'speechSynthesis', () => inSpeech().one, v => define(G, 'speechSynthesis', { value: v, writable: true, enumerable: true, configurable: true }));
+n.pair(G, 'speechSynthesis', () => inSpeech().one, function (v) { setOn(this, 'speechSynthesis', v, true); });
 function makeTalk() {
   const SAID = Symbol(), within = (v, lo, hi) => Math.fround(Math.min(hi, Math.max(lo, finite(v))));
   class SpeechSynthesisVoice { constructor() { refuse('Illegal constructor'); } }

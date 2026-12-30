@@ -3,7 +3,7 @@
 // What stands in a style as values with a type: `computedStyleMap()`, `attributeStyleMap`, `styleMap`, and the classes for words, transforms, pictures and what has a `var()` in it.
 let typedKinds = null;
 const inTyped = () => typedKinds ??= makeTyped();
-for (const k of 'CSSKeywordValue CSSUnparsedValue CSSVariableReferenceValue CSSImageValue CSSTransformValue CSSTransformComponent CSSTranslate CSSRotate CSSScale CSSSkew CSSSkewX CSSSkewY CSSPerspective CSSMatrixComponent StylePropertyMapReadOnly StylePropertyMap'.split(' ')) define(G, k, { get() { return inTyped().classes[k]; }, set(value) { define(G, k, { value, writable: true, configurable: true }); }, configurable: true });
+for (const k of 'CSSKeywordValue CSSUnparsedValue CSSVariableReferenceValue CSSImageValue CSSTransformValue CSSTransformComponent CSSTranslate CSSRotate CSSScale CSSSkew CSSSkewX CSSSkewY CSSPerspective CSSMatrixComponent StylePropertyMapReadOnly StylePropertyMap'.split(' ')) define(G, k, { get() { return inTyped().classes[k]; }, set(value) { setOn(this, k, value, false); }, configurable: true });
 const MAPPED = Symbol();
 const mapOf = (at, make) => at[MAPPED] ??= make();
 for (const C of [HTMLElement, SVGElement, MathMLElement]) define(C.prototype, 'attributeStyleMap', { get() { return mapOf(styleOf(this), () => inTyped().written(styleOf(this))); }, enumerable: true, configurable: true });

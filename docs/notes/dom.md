@@ -42,6 +42,7 @@
 - `element.style` leaves the attribute as it is written when a declaration is set to what it was (`same_decls` in `live_style.blood`), and nobody who watches hears of it.
 - `width` and `height` on pictures and frames are the number they start with (`side_said`), as `50px;` is 50; on an `<svg>` they are values as in a rule.
 - What stands on the classes of `dom/` can be listed, as `for .. in` over a `MutationObserver` has to give its methods: Angular wraps classes that way. `n.openly` does it for all that hang on the window; a class that is made later has to go through it too.
+- What hangs on the window as a getter until it is asked for has to be written with `setOn`: pages make objects with the window behind them and write `Request` there (`cross-fetch`), which must not touch the window.
 - Not there, and pages show it: `EyeDropper`, `Translator`, and columns in the stack of an error, only lines.
 - A script that is stopped says in which functions it was, up to ten.
 - A layout is charged for what it lays out, not for what it takes over (`laid` in `live_page.blood`), or scripts that measure often are stopped for work nobody did.

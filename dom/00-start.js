@@ -13,6 +13,13 @@ function madeFrom(takes, text) { return unasked(() => new makesCode(takes, text)
 const HEARS = hidden('hears'), LISTS = hidden('lists'), STOP = hidden('stop'), NOW = hidden('now'), QUIET = hidden('quiet'), PATH = hidden('path'), OF = hidden('of'), SPACED = hidden('spaced'), FACE = hidden('face'), VALID = hidden('valid'), OVER = hidden('over'), SLOT = hidden('slot'), IN = hidden('in'), WAIT = hidden('wait'), MAKES = hidden('makes'), SIZED = hidden('sized');
 OWN_KEYS;
 const make = Object.create, define = Object.defineProperty;
+// For what hangs on the window as a getter until somebody asks: writing it makes it a value, and says whether it was the window's own that was
+// written. An object made with the window behind it gets one of its own, and the window keeps what it had.
+function setOn(at, name, value, enumerable) {
+  const own = at === undefined || at === null || Object.prototype.hasOwnProperty.call(at, name);
+  define(own ? G : at, name, { value, writable: true, enumerable: enumerable || !own, configurable: true });
+  return own;
+}
 
 // ── calling scripts ──
 

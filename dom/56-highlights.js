@@ -4,7 +4,7 @@
 function lazily(load, names) {
   names = names.split(' ');
   const put = (k, v) => define(G, k, { value: v, writable: true, configurable: true }), take = k => { const all = load(); n.openly(Object.fromEntries(names.map(x => [x, all[x]]))); for (const x of names) if (!waits.has(x)) continue; else { waits.delete(x); put(x, all[x]); } return all[k]; }, waits = new Set(names);
-  for (const k of names) n.pair(G, k, () => take(k), v => { waits.delete(k); put(k, v); }, true);
+  for (const k of names) n.pair(G, k, () => take(k), function (v) { if (setOn(this, k, v, false)) waits.delete(k); }, true);
 }
 let glows = null;
 const inGlow = () => glows ??= makeGlows();

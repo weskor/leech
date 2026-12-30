@@ -86,7 +86,7 @@ function setCookie(s) {
 let cookieJar = null;
 const inCookies = () => cookieJar ??= makeCookies();
 lazily(inCookies, 'CookieStore CookieChangeEvent');
-define(G, 'cookieStore', { get: () => inCookies().it, set(v) { define(G, 'cookieStore', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+define(G, 'cookieStore', { get: () => inCookies().it, set(v) { setOn(this, 'cookieStore', v, true); }, enumerable: true, configurable: true });
 // later: n S refuse bad tagged handlers later Event EventTarget URL document cookieFrom jarPlace seesCookie hostUnder cookiesOf putCookie cookieSize wrongPrefix ODD_COOKIE WAIT OF
 function makeCookies() {
   const options = o => { if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') refuse('this takes an object with options'); return o ?? {}; };
