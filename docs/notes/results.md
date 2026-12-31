@@ -244,3 +244,5 @@ Large pages take some 7 KB per element: one of 20,000, half of its rows with a s
 
 Of 179 saved sites that are right on the desktop, laid out again at 390×844 (31 December 2026): 158 were right at once. After the causes were mended 9 more of the 21 others are, tried by hand one group at a time; the 158 were not all run again. Left are, among others, dialogs that come at another moment, a font with a damaged kerning table, and pages of which too few boxes stood still to compare.
 9,000 pages from a seed (80000 on): 143 differ (build 401).
+The same 179 sites at 1920×1080 (31 December 2026, build 402): 162 right at once. What was looked at of the other 17 is mostly pictures that load late, and files that were not saved for that width.
+1,500 pages each of random tables, form controls and inline text (seed 50000, 31 December 2026), pages with a box off before and after that day's work: tables 102 and 85, forms 86 and 82, inline text 115 and 112. Much of what is left is the inside of `<input type=file>` and empty `<sup>` and `<sub>`.

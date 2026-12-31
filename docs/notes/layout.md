@@ -157,3 +157,8 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
 - `getClientRects()` of an inline element with blocks in it (`torn_rects`) always has a piece before, between and after them, empty or not; `position: relative` on the block does not move its line.
 - Baselines: an empty box with `overflow` other than `visible` has a last baseline, its lower edge, and no first one; a `<button>` keeps that of its text whatever its `overflow` (`past_scrolled`).
 - An inline element that draws nothing itself has no box of its own in Chromium: around only one with `position: relative` it is where that has moved to (`keeps_no_box`). Around more, `getClientRects()` gives one rectangle for each part there and one for a line here.
+- Rows and groups of a table without a single cell get a place all the same (`table_bare`): below each other, as wide as the table, without gaps. Of a height the table is told they get equal parts, a head or foot without rows none.
+- A cell with a `height` leaves its `min-height` and `max-height` aside (`cell_asks`).
+- What is out of the flow or floats between a block and text belongs to the line of that text, also when it comes first (`wrap_runs`).
+- What was inline and is out of the flow has the place text would have. In a line `align-self` and `justify-self` move it back by a part of its own size; on its own in a block they do nothing.
+- The space before a `<wbr>` that ends the text vanishes (`drop_chances`); before a written U+200B it stays, as in Chromium.
