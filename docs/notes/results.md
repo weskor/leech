@@ -258,3 +258,5 @@ The mouse and the keys on small pages by seed, sent to both as someone would (cl
 Of the 19 left, some go by chance or by when files come (carleton, citizenm, swatch), and katowice is a page in quirks mode. The others were not all looked into.
 The two lists of known sites are as before: 61 of 69 and 66 of 68. The test bench, 31,535 files: 95.25% with a program shortly before the last mends (95.26% before the round); after them only the areas that had become worse were run again, and none is.
 Of 50 small cases of scroll anchoring 47 end at the same place as in Chromium.
+
+31 December 2026, every element with every property (`elx.py`, see measuring.md): 790 of 14,652 cells differ (5.4%), where it was 810 of 12,876 (6.3%) before. The number of cells grew as those of an element that is wrong without any property are left out: from ten kinds of elements to two, dates and ruby. Largest causes left: `text-emphasis`, vertical text, masks and outlines on parts of drawings, and `contain: size` on controls. `html/rendering` of the test suite went from 86.17 to 86.74%.

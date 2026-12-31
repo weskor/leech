@@ -49,3 +49,5 @@ and each difference made smaller until nothing can be left out. 9,000 pages take
 `--hide-scrollbars`, as bars take no room here. Of 4,500 pages of up to 7 elements 350 differed at first, and of 9,000 others 151 after the first day of mending.
 Left out on purpose: `writing-mode`, `contain` and `<details>` as a flex box or grid.
 Reading the rule in Chromium's source once a family of differences is known is quicker than guessing it from numbers.
+
+**Every element with every property.** `elx.py` (not in the repository yet) puts 74 kinds of elements against some 215 values of properties, each in a cell of its own of 160 by 100, and counts the cells with more than 12 pixels that differ by more than 70 from Chromium's. It takes under half a minute and shows what no page does.

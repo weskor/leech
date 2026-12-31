@@ -84,3 +84,4 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - `backdrop-filter` sees no further than the nearest box with an effect, a `will-change` for one (`Rests.walls`), a `backdrop-filter` or a `view-transition-name` (`walls_backdrop`). One on `<html>` does nothing.
 - A point in space is brought to where it is on each box (`pick_sheet` in `depth.blood`), so `elementFromPoint` and the pointer are right there.
 - How far text reaches (`ink_own`) counts `text-indent` too, as a box that seems to hold all of its text cuts nothing off.
+- A font that does not lean by itself is leaned by a quarter for every `oblique` angle above nothing, and not at all below it, as in Chromium. Lines under text end at whole pixels, dots of up to 3 pixels keep their distance, and a wave goes by the thickness before rounding.

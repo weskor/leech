@@ -25,3 +25,5 @@ What controls look like and how large they are.
   `navigator.userActivation`). Suggestions from a `<datalist>` are reported.
 - A button by `<input>` whose `white-space` lets lines wrap is laid out as a `<button>` (`replaced` in `layout.blood`), all others in one line.
 - The text of a field of one line, the hint too, is cut off where the padding starts, but only to the sides (`cut_there`). Chromium keeps 15 pixels more free in fields for numbers and searches, for buttons that most sites hide; we do not read `::-webkit-search-cancel-button`, and leave that out.
+- A box shadow takes the look of the browser away from text fields and dates, but not from buttons and lists (`is_native`). A checkbox or radio button is as large as fits in its box and stands in the middle; its corners are 2 pixels at any size. The numbers of ticks, knobs and grips are those of `native_theme_base.cc` and `scrollable_area_painter.cc`.
+- The text of a closed list ends before its arrow (`cut_chosen`).
