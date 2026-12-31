@@ -51,3 +51,5 @@ Left out on purpose: `writing-mode`, `contain` and `<details>` as a flex box or 
 Reading the rule in Chromium's source once a family of differences is known is quicker than guessing it from numbers.
 
 **Every element with every property.** `elx.py` (not in the repository yet) puts 74 kinds of elements against some 215 values of properties, each in a cell of its own of 160 by 100, and counts the cells with more than 12 pixels that differ by more than 70 from Chromium's. It takes under half a minute and shows what no page does.
+
+**Random small trees.** `elr.py` (not in the repository yet) makes trees of a few of those elements with several properties each by seed, compares them in the same cells, and cuts what differs down to the least markup that still does. 2,000 trees take a few seconds, so it is what to run after every change in the layout or the painter.

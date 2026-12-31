@@ -261,4 +261,11 @@ Of 50 small cases of scroll anchoring 47 end at the same place as in Chromium.
 
 31 December 2026, every element with every property (`elx.py`, see measuring.md): 790 of 14,652 cells differ (5.4%), where it was 810 of 12,876 (6.3%) before. The number of cells grew as those of an element that is wrong without any property are left out: from ten kinds of elements to two, dates and ruby. Largest causes left: `text-emphasis`, vertical text, masks and outlines on parts of drawings, and `contain: size` on controls. `html/rendering` of the test suite went from 86.17 to 86.74%.
 
+Later that day, with `text-emphasis` in: 688 of 14,652 (4.7%). After dates, ticks, the room of search fields, outlines and gradient masks in drawings, the wave, and pictures that end at whole pixels: 519 of 14,874 (3.5%); of the elements without any property only `ruby` still differs. Vertical text (91 cells) is the largest cause left. Areas against the version of that morning: css-fonts 93.05 to 93.30%, css-backgrounds 97.13 to 97.35%, html/rendering 86.17 to 86.74%, css-pseudo 90.81 to 90.23% (`marker-content-024`, marks above letters in columns); css-text-decor, css-masking, css-ui and svg the same.
+
+And after `::first-letter` with the properties Chromium lets it have, the room of number fields, long words in `<textarea>`, open lists, bars with padding and columns of tables: 457 of 14,874 (3.1%).
+
+31 December 2026, random small trees (`elr.py`, seeds 3 to 6, 2,000 each): 287 of 8,000 differ (3.6%). Seeds 4 and 5 had 86 and 79 of 2,000 before the order of outlines, the dark controls, what is disabled, and the heights of fieldsets were mended; they have 75 and 60 now. The grid of every element with every property: 440 of 14,874 (3.0%).
+The areas of the test bench that this touches, against the program of a day before: `css-backgrounds` 97.13 to 97.57%, `css-flexbox` 98.44 to 98.53%, `css-ui` 98.73 to 98.84%, `css-color-adjust` 73.34 to 78.34%, `html/rendering` 86.17 to 86.74%; `css-grid`, `css-text`, `css-lists` and `css-position` the same, `css-pseudo` 90.81 to 90.23% by one test (`marker-content-024`). The known sites are as before: 61 of 69 and 66 of 68.
+
 The same grid later that day, with `text-emphasis`, `contain: size` on controls and cells for what is taken out of a row: 4.7% differ. `css-contain` 96.81 to 97.03%, `css-fonts` 93.05 to 93.30%.
