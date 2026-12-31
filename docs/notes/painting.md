@@ -4,6 +4,7 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 
 - An inline element with an effect (`filter`, `mask`, `clip-path`, `opacity`, `mix-blend-mode`, `z-index` ..) is drawn as one thing over all its lines, out of the block that holds them: `paint_apart` in `clip.blood`, `drawn_by` in `paint.blood`.
   So is one that is only `position: relative` (`stands_off`): it comes over absolute boxes before it, but what is lifted inside it is sorted with the context around, not with the element.
+  Blocks taken out of such an element go up with it (`goes_up`). The outline of a stacking context lies under what is lifted in it.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
   to the pixel). Those through the text go over the letters. `-webkit-text-stroke` is there too. `:in-range`, `:out-of-range` and `:default` are worked out from the page; a number field
   without limits is in neither range, as the standard says, where Chromium has it in range.
@@ -67,6 +68,7 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - The sides of a border (`border_side`) meet along the line from the outer corner to the inner one. Sides of one colour are drawn as one, and where two colours share a pixel their shares add up to one, so nothing shines through. Of 480 random boxes with four different sides 82
   are off, those looked at by a few pixels or by where dashes start.
 - Text is painted line by line, in each line first the boxes of its inline elements (`parts_shown`, `paint_piece`), so a line lies over the one before it. A line with a box that can reach back over the text before it (`leans_back`) is painted box by box (`paint_leaning`).
+- Lines under text go by the `visibility` of the text, not of the element that asks for them (`seen_in`).
 - `z-index` counts for boxes with a `position` and for items of flex boxes and grids only. `contain: paint` cuts off as `overflow: clip` does. `contain: style` keeps counters, quotation marks and the numbers of lists to itself (`Made.from`, also for containers and `content-visibility`).
 - `layers.blood`: the pictures of `background` and `mask`, layer by layer: `origin`, `clip`, `space`, `round`, `fixed`, and for masks `mode` and `composite`.
   `image-set()` is settled by `from_set` in `style.blood`, for one pixel of the screen per pixel of the page.

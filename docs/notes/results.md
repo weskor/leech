@@ -275,3 +275,6 @@ The areas of the test bench against the same older program: `css-break` 92.94 to
 
 Later that day, random small trees of seeds 50 to 53, 2,500 each: 360 of 10,000 differed, 345 after the order of positioned elements in lines, clamps, ticks, lines between columns, `overflow` on tables and pictures that stretch were mended; the grid of every element with every property 437 of 14,874 (2.9%). `css-position`, `css-overflow`, `css-tables`, `css-multicol`, `css-gaps`, `css-inline`, `compositing` and `CSS2/zindex` and `/positioning` are as before, the known sites too (61 of 69, 66 of 68).
 3,000 links with `position: relative` in one paragraph take 99 instead of 92 ms to draw, as each is now drawn by itself.
+
+Random small trees whose boxes lie over each other (`elo.py`, 31 December 2026, seeds 60 to 63, 2,500 each): 384 of 10,000 differed with the program of that afternoon, 353 after positioned elements in lines were put in order, 308 after blocks in them, outlines of contexts, hidden underlines and margins below zero. The trees of `elr.py` with the same seeds: 328, 316, 311. Every element with every property: 435 of 14,874 (2.9%).
+`CSS2` 99.33 to 99.45% (7 better, none worse); 11 other areas of layout and text as after the last round; known sites 61 of 69 and 66 of 68.

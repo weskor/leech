@@ -769,6 +769,14 @@ priv fn line_ends_of(f: Flow, home: u32, k: u32) -> Option<[Rect; 2]> {
     out
 }
 
+/// Whether an inline element has a piece on a line.
+@inline(never)
+priv fn on_line(f: Flow, id: u32) -> bool {
+    let home: u32 = f.frames[id.to_u64()].up
+    while home != NO_NODE && f.frames[home.to_u64()].what == .Inline { home = f.frames[home.to_u64()].up }
+    home != NO_NODE && line_ends_of(f, home, id) is .Some(_)
+}
+
 /// The same for an inline element that is whole, once it is over more than one line.
 @inline(never)
 priv fn ends_in_lines(f: Flow, id: u32, ox: f64, oy: f64) -> Option<Part> {
@@ -2663,6 +2671,8 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if early.on || dent.by < 0.0 { hi = std.f64.max(hi, lo) }
     // Where a line ends inside a piece of text, as before a space that goes, what is left of it is rounded up too (`snap_pieces`).
     hi = up64(std.f64.max(hi, line + kept + aside[0] + aside[1]))
+    // Margins below zero can make the whole line shorter than its longest word, which Chromium allows only for those at the start of an element.
+    if hi < lo && !starts_back(f.frames[i].cells) { hi = up64(lo) }
     // What cannot be broken is no narrower than that.
     (if hi - lo < 1.0 / 64.0 { hi } else { lo }, hi)
 }
@@ -4059,6 +4069,16 @@ priv fn pretty_part(mut cells: Vec<Cell>, mut rows: Vec<(u64, u64)>, words: Vec<
     for k in 0..made.len() { rows.push(made[made.len() - 1 - k]) }
 }
 
+/// Whether an element in these lines starts with a margin below zero.
+priv fn starts_back(cells: Vec<Cell>) -> bool { for c in cells { if c.kind == .Open && c.w < 0.0 { return true } }; false }
+
+/// How much room the ends of elements right behind a box in a line give back, by margins below zero. With text they don't, as in Chromium.
+priv fn drawn_back(cells: Vec<Cell>, from: u64) -> f64 {
+    let (i, w): (u64, f64) = (from, 0.0)
+    while i < cells.len() && cells[i].kind == .Close { w += cells[i].w; i += 1 }
+    std.f64.min(0.0, w)
+}
+
 /// Where the line that starts at `start` ends, with `taken` already in use on it. A float beside it takes `beside`, which counts for tabs.
 priv fn next_line(mut cells: Vec<Cell>, start: u64, wide: f64, taken: f64, anywhere: bool, tail: u64, beside: f64 = 0.0, even: bool = false) -> u64 {
     let x: f64 = taken
@@ -4099,7 +4119,7 @@ priv fn next_line(mut cells: Vec<Cell>, start: u64, wide: f64, taken: f64, anywh
         } else {
             let last: bool = i >= tail || (c.kind is .Open | .Close && only_edges(cells, i))
             // A letter counts as near to the space after it as the font has it, but not in lines that are made as wide as the box, as in Chromium.
-            let near: f64 = if !even && c.kind == .Glyph && i + 1 < tail && i + 1 < cells.len() && cells[i + 1].kind == .Space && cells[i + 1].kept != 3 { cells[i + 1].dx } else { 0.0 }
+            let near: f64 = if !even && c.kind == .Glyph && i + 1 < tail && i + 1 < cells.len() && cells[i + 1].kind == .Space && cells[i + 1].kept != 3 { cells[i + 1].dx } else if c.kind == .Atom { drawn_back(cells, i + 1) } else { 0.0 }
             if (!closes || held == 0.0 || last) && (!last || (c.kind != .Open && fresh == 0)) && x - (if closes { held } else { 0.0 }) + c.w + near > wide + HAIR && (c.w != 0.0 || !closes) && (best > start || (anywhere && broken > start)) { return if best > start { best } else { broken } }
             if !closes && !last { held = 0.0 }
         }
@@ -5196,6 +5216,7 @@ priv fn flex_item(d: Dom, mut f: Flow, id: u32, k: u32, row: bool, cw: f64, ch: 
         // A field or closed list that is told a width shrinks to what it would be by itself, one with a part of a width to nothing.
         if replaced { least = if !(f.frames[k.to_u64()].control() is "text" | "select" | "range" | "bar") { within(open, lo_w, hi_w) } else if f.frames[k.to_u64()].control() == "bar" { extra } else if !may_vanish(f, k) { within(open, lo_w, hi_w) } else if px_of(f.look(k).width, .None) is .Some(_) { let z: Edges = edges(f.look(k), cw); within(std.f64.min(open, own_width(d, f, k) + z.l + z.r), lo_w, hi_w) } else { extra } }
         // An item shrinks to what is in it, also when it asks for a width.
+        else if shows && alone(f.look(k)) && f.look(k).width != .Auto && !replaced && !is_table(f, k) { let (a, _): (f64, f64) = bare_spans(f, k); least = std.f64.max(a + m.l + m.r, shaped ?? 0.0) }
         else if shows && !alone(f.look(k)) && f.look(k).width != .Auto { let (a, _) = inner_spans(d, mut f, k); least = std.f64.max(a + m.l + m.r, shaped ?? 0.0) }
         // A picture whose file is not there, with a shape by its attributes or by `aspect-ratio`, does not shrink below the width it asks for, as in Chromium.
         if asks && own is .Some(w) && has_no_file(d, f, k) { least = std.f64.max(least, within(w, lo_w, hi_w)) }
@@ -5405,7 +5426,9 @@ priv fn settle_one(d: Dom, mut f: Flow, id: u32, ox: f64, oy: f64, mut block: Pa
     if f.frames[i].what == .Inline && f.frames[i].hold() is .None && holds_out(f.look(id)) && berth_of(f, id) is .None { if ends_in_lines(f, id, ox, oy) is .Some(p) { f.frames[i].set_hold(.Some(p)) } }
     let s: view Style = f.look(id)
     if keeps_in(f, id, false) {
-        block = if f.frames[i].hold() is .Some(p) { p } else { Part { frame: id, x: x + s.border[3], y: y + s.border[0], w: f.frames[i].w - s.border[3] - s.border[1], h: f.frames[i].h - s.border[0] - s.border[2], first: true, last: true } }
+        // An inline element without anything on a line has no place there, but is moved all the same.
+        let (dx, dy): (f64, f64) = if f.frames[i].what == .Inline && f.frames[i].hold() is .None && s.position == "relative" && !on_line(f, id) { shift_of(f, id) } else { (0.0, 0.0) }
+        block = if f.frames[i].hold() is .Some(p) { p } else { Part { frame: id, x: x + dx + s.border[3], y: y + dy + s.border[0], w: f.frames[i].w - s.border[3] - s.border[1], h: f.frames[i].h - s.border[0] - s.border[2], first: true, last: true } }
         // In a fieldset it starts below the legend.
         if f.frames[i].legend() != NO_NODE { block.y += f.frames[i].drop(); block.h -= f.frames[i].drop() }
     }
