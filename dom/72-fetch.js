@@ -240,7 +240,8 @@ function makeFetch() {
       if (over) { no(over.reason); return; }
       if (q.mode === 'same-origin' && !/^(data|blob):/.test(url) && new URL(url).origin !== n.origin()) refuse(`\`${url}\` is of another site`);
       let id = 0, ended = false;
-      const fail = () => no(new TypeError(`\`${url}\` could not be fetched`));
+      // Pages show or compare the words of Chromium, so which file it was is told apart from them.
+      const fail = () => { n.say('error', `\`${url}\` could not be fetched`); no(new TypeError('Failed to fetch')); };
       const stop = () => { if (ended) return; ended = true; if (waiting.delete(id)) n.unask(id); no(stops.find(s => s.aborted).reason); };
       for (const s of stops) onAbort(s, stop);
       const done = (status, headers, body, at, words) => {

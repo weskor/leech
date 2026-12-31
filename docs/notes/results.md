@@ -241,3 +241,6 @@ kept memory level. Tried on Linux x86-64 only; the WebAssembly host is not part 
 A live page with a click, a `fetch` and its answer ran in WebAssembly too, tried by hand on 25 December 2026. To start one takes 10 ms and 24 MB natively, reading the fonts included. In Node loading a page takes some 60 ms, as V8 makes its code meanwhile.
 Every kind of box tried reaches the 512 levels of a page in WebAssembly, with its 1 MB of stack. V8 also counts calls: nested tables need about 800 KB of its stack.
 Large pages take some 7 KB per element: one of 20,000, half of its rows with a style of their own, takes 148 MB (260 before `Style` had parts, 26 December 2026).
+
+Of 179 saved sites that are right on the desktop, laid out again at 390×844 (31 December 2026): 158 were right at once. After the causes were mended 9 more of the 21 others are, tried by hand one group at a time; the 158 were not all run again. Left are, among others, dialogs that come at another moment, a font with a damaged kerning table, and pages of which too few boxes stood still to compare.
+9,000 pages from a seed (80000 on): 143 differ (build 401).

@@ -259,7 +259,7 @@ class Element extends Node {
   scroll(...to) { return this.scrollTo(...to); }
   scrollBy(...by) { return isScroller(this) ? G.scrollBy(...by) : moved(() => { const [x, y, how] = scrollGoal(by, 0, 0); scrollOwn(this, this.scrollLeft + x, this.scrollTop + y, true, how); }); }
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
-  scrollIntoViewIfNeeded(mid = true) { const r = this.getBoundingClientRect(); if (r.top < 0 || r.bottom > G.innerHeight || r.left < 0 || r.right > G.innerWidth) intoView(this, { block: mid ? 'center' : 'nearest', inline: mid ? 'center' : 'nearest' }); }
+  scrollIntoViewIfNeeded(mid = true) { intoView(this, mid ? NEEDED : { block: 'nearest', inline: 'nearest' }); }
   checkVisibility(o) {
     if (!n.here(this) || !n.rect(this) || n.isSkipped(this, !!o?.contentVisibilityAuto)) return false;
     if ((o?.visibilityProperty || o?.checkVisibilityCSS) && n.measure(this, 6) !== 1) return false;
