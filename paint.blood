@@ -26,6 +26,9 @@ priv struct Painter {
     priv wait: Vec<u32> = [],
     /// Whether a block that was drawn has an outline, which comes after all else of what it is drawn with.
     priv rims: bool = false,
+    /// Lines under text are put in this path instead of on the canvas, when there is one, and only between these two.
+    priv trail: Vec<svg.PathBuf> = [],
+    priv within: Option<(f64, f64)> = .None,
     priv words: Words,
     /// The background of the page, while it waits for the layer of the root.
     priv ground: Option<Ground> = .None,
@@ -918,7 +921,7 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     if apart { std.mem.swap(mut p.cv, mut ground) }
     let along: bool = s.ground.len() > 0 && s.ground[0].back.holds.len() > 0 && s.ground[0].back.holds[(std.num.max(s.count_back(), 1) - 1) % s.ground[0].back.holds.len()] == "local" && scrolls(f, id)
     if clip == "border-area" { if s.background.a > 0.0 { let was: svg.Canvas = fresh(mut p); std.mem.swap(mut p.cv, mut was); fill(mut p, clip_of(boxes, clip), s.background); std.mem.swap(mut p.cv, mut was); keep_border(mut p, d, mut f, id, boxes, move was) } }
-    else if s.background.a > 0.0 { fill(mut p, if clip == "text" { text_path(p, f, id) } else if along { clip_along(boxes, boxes_along(f, id, boxes), clip) } else { clip_of(boxes, clip) }, s.background) }
+    else if s.background.a > 0.0 { fill(mut p, if clip == "text" { text_path(p, d, mut f, id) } else if along { clip_along(boxes, boxes_along(f, id, boxes), clip) } else { clip_of(boxes, clip) }, s.background) }
     if long.w != box.w { boxes.long = .Some(three_boxes(boxes_for(s, long, s.border, Corners {}))) }
     backdrop(mut p, d, mut f, id, s, boxes, .None)
     if apart {
@@ -1198,6 +1201,106 @@ priv fn focus_ring(mut p: Painter, s: Style, r: Rect, whole: bool) {
     fill(mut p, ring_of(grown(r, far), edge, grown(r, far - 2.0 * k), within), ink)
 }
 
+/// The same around several boxes at once.
+@inline(never)
+priv fn focus_around(mut p: Painter, s: Style, all: Vec<Rect>) {
+    let k: f64 = std.f64.max(1.0, s.text.zoom)
+    let far: f64 = s.outline_offset() + k
+    let (black, white): (Color, Color) = (Color { r: 0.0627, g: 0.0627, b: 0.0627 }, Color { r: 1.0, g: 1.0, b: 1.0 })
+    ring_around(mut p, all, far + k, far, [4.0 * k, 3.0 * k], if s.text.dark { black } else { white })
+    ring_around(mut p, all, far, far - 2.0 * k, [3.0 * k, k], ink_color(s.outline_color(), s.text.color))
+}
+
+/// A line around boxes as if they were one: between `near` and `far` from their edges. `bend` is how round it is at the outside and the inside.
+@inline(never)
+priv fn ring_around(mut p: Painter, own: Vec<Rect>, far: f64, near: f64, bend: [f64; 2], color: Color) {
+    let (outer, inner): (svg.PathBuf, svg.PathBuf) = (svg.path_buf_new(64), svg.path_buf_new(64))
+    let all: Rect = grown(set_off_by(own[0], near), far - near)
+    for r in own {
+        let within: Rect = set_off_by(r, near)
+        let past: Rect = grown(within, far - near)
+        all = around_both(all, past)
+        add_box(mut outer, past, fitted(Corners { x: [bend[0], bend[0], bend[0], bend[0]], y: [bend[0], bend[0], bend[0], bend[0]] }, past))
+        add_box(mut inner, within, fitted(Corners { x: [bend[1], bend[1], bend[1], bend[1]], y: [bend[1], bend[1], bend[1], bend[1]] }, within))
+    }
+    // Pieces whose outlines touch become one.
+    for n in 1..own.len() {
+        let (up, low): (Rect, Rect) = (set_off_by(own[n - 1], near), set_off_by(own[n], near))
+        let left: f64 = std.f64.max(up.x, low.x)
+        let right: f64 = std.f64.min(up.x + up.w, low.x + low.w)
+        if right > left && low.y > up.y + up.h && low.y - (far - near) <= up.y + up.h + (far - near) { add_box(mut inner, Rect { x: left, y: up.y, w: right - left, h: low.y + low.h - up.y }, Corners {}) }
+    }
+    let a: Area = reach_of(p, all)
+    if no_area(a) { return }
+    let (past, within): (svg.Canvas, svg.Canvas) = (mask_of(mut p, outer), mask_of(mut p, inner))
+    let c: u32 = packed(color)
+    for j in a.y0..a.y1 { for i in a.x0..a.x1 { let m: u32 = px_at(past, i, j) >> 24; let n: u32 = 255 - (px_at(within, i, j) >> 24); if m > 0 && n > 0 { px_put(mut p.cv, i, j, over(px_at(p.cv, i, j), dim(dim(c, m), n))) } } }
+    hand_back(mut p, move past, a)
+    hand_back(mut p, move within, a)
+}
+
+/// The same boxes with fewer pieces: without those that lie in another, and with those that make up a larger box as one.
+priv fn merged(move list: Vec<Rect>) -> Vec<Rect> {
+    let all: Vec<Rect> = move list
+    if all.len() > 100 { return all }
+    let i: u64 = 0
+    while i < all.len() {
+        let k: u64 = 0
+        let again: bool = false
+        while k < all.len() {
+            if k == i { k += 1; continue }
+            let (a, b): (Rect, Rect) = (all[i], all[k])
+            let tall: bool = a.x == b.x && a.w == b.w && a.y <= b.y + b.h && b.y <= a.y + a.h
+            let wide: bool = a.y == b.y && a.h == b.h && a.x <= b.x + b.w && b.x <= a.x + a.w
+            let holds: bool = b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h
+            if tall || wide || holds { all[i] = around_both(a, b); all[k] = all[all.len() - 1]; if i == all.len() - 1 { i = k }; all.truncate(all.len() - 1); again = true } else { k += 1 }
+        }
+        if again { i = 0 } else { i += 1 }
+    }
+    all
+}
+
+/// What is in block `id` and goes past `r`: blocks, things in lines and letters, but not what is out of the flow or in a box that cuts it off.
+priv fn sticks_out(f: Flow, id: u32, r: Rect, mut out: Vec<Rect>) {
+    let one: view Frame = f.frames[id.to_u64()]
+    if !(f.look(id).overflow[0] is "visible") || out.len() > 60 { return }
+    for l in one.lines {
+        let n: u64 = l.from
+        while n < l.to {
+            let c: Cell = one.cells[n]
+            if c.kind != .Glyph { n += 1; continue }
+            let (from, to): (f64, f64) = (c.x, c.x + c.w)
+            while n < l.to && one.cells[n].frame == c.frame { if one.cells[n].kind == .Glyph { from = std.f64.min(from, one.cells[n].x); to = std.f64.max(to, one.cells[n].x + one.cells[n].w) }; n += 1 }
+            let (up, low, _) = font_reach(f, f.frames[c.frame.to_u64()].style)
+            add_past(snapped(Rect { x: one.x + from, y: one.y + c.y - up, w: to - from, h: up + low }), r, mut out)
+        }
+    }
+    for k in one.kids { sticks_in(f, k, r, mut out) }
+}
+
+priv fn sticks_in(f: Flow, k: u32, r: Rect, mut out: Vec<Rect>) {
+    let one: view Frame = f.frames[k.to_u64()]
+    if one.out || one.what == .Text { return }
+    if one.what == .Inline { for q in one.kids { sticks_in(f, q, r, mut out) }; return }
+    add_past(snapped(frame_rect(f, k)), r, mut out)
+    if !one.replaced { sticks_out(f, k, r, mut out) }
+}
+
+priv fn add_past(one: Rect, r: Rect, mut out: Vec<Rect>) { if one.w > 0.0 && one.h > 0.0 && (one.x < r.x || one.y < r.y || one.x + one.w > r.x + r.w || one.y + one.h > r.y + r.h) { out.push(one) } }
+
+/// What stands in inline element `id`: pictures and the like, floats, and the pieces of elements in it.
+priv fn held_in_line(f: Flow, id: u32, home: Rect, parts: Vec<Part>, mut out: Vec<Rect>) {
+    for k in f.frames[id.to_u64()].kids {
+        let one: view Frame = f.frames[k.to_u64()]
+        if one.out || out.len() > 60 { continue }
+        if one.what == .Inline {
+            // One inside only when it is moved.
+            if f.look(k).position != "static" { for z in parts { if z.frame == k && z.w > 0.0 { out.push(snapped(Rect { x: home.x + z.x, y: home.y + z.y, w: z.w, h: z.h })) } } }
+            held_in_line(f, k, home, parts, mut out)
+        } else if one.what == .Atom || one.what == .Block && floats(f, k) { let r: Rect = snapped(frame_rect(f, k)); if r.w > 0.0 && r.h > 0.0 { out.push(r) } }
+    }
+}
+
 /// Whether there is an outline at all. That of the browser itself has a width of its own.
 fn has_outline(s: Style) -> bool { s.outline_style() != "none" && (s.outline > 0.0 || s.outline_style() == "auto") }
 
@@ -1213,7 +1316,14 @@ priv fn set_off_by(r: Rect, far: f64) -> Rect {
 priv fn outline(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect) {
     if !has_outline(s) || s.text.visibility != "visible" { return }
     if !(s.outline_style() is "solid" | "auto") { styled_outline(mut p, d, mut f, id, s, r); return }
-    if s.outline_style() == "auto" { if r.w <= 0.0 || r.h <= 0.0 { return }; focus_ring(mut p, s, r, is_radio(d, f, id, s)); return }
+    if s.outline_style() == "auto" {
+        if r.w <= 0.0 || r.h <= 0.0 { return }
+        // It goes around what sticks out as well.
+        let all: Vec<Rect> = [r]
+        if !f.frames[id.to_u64()].replaced { sticks_out(f, id, r, mut all) }
+        if all.len() > 1 { focus_around(mut p, s, merged(move all)) } else { focus_ring(mut p, s, r, is_radio(d, f, id, s)) }
+        return
+    }
     let round: Corners = corners(s, r)
     if is_radio(d, f, id, s) { round = round_of(r) }
     let within: Rect = set_off_by(r, s.outline_offset())
@@ -1442,14 +1552,17 @@ priv fn leans(f: Flow, c: Cell, s: Style) -> f64 {
 }
 
 /// The outline of all text in a frame, back in the page's own coordinates, for `background-clip: text`.
-priv fn text_path(p: Painter, f: Flow, id: u32) -> svg.PathBuf {
+priv fn text_path(p: Painter, d: Dom, mut f: Flow, id: u32) -> svg.PathBuf {
     let out: svg.PathBuf = svg.path_buf_new(256)
     let flat: Painter = Painter { cv: svg.Canvas { width: 0, height: 0, pixels: [] }, sc: svg.raster_scratch_new(1, 1), spare: [], art: new_art(1, 1), kept: [], words: p.words, marks: [], cut: p.cut, tf: svg.tf_identity(), w: 0, h: 0 }
     let home: u32 = id
     // The text of an inline box is kept by the block around it.
     while f.frames[home.to_u64()].what == .Inline && f.frames[home.to_u64()].up != NO_NODE { home = f.frames[home.to_u64()].up }
     trace_text(mut flat, f, home, if home == id { NO_NODE } else { id }, mut out)
-    out
+    // The lines under it and through it belong to it.
+    flat.trail = [move out]
+    trace_marks(mut flat, d, mut f, home, if home == id { NO_NODE } else { id })
+    flat.trail.pop() ?? svg.path_buf_new(1)
 }
 
 priv fn trace_text(mut p: Painter, f: Flow, id: u32, only: u32, mut out: svg.PathBuf) {
@@ -1460,6 +1573,7 @@ priv fn trace_text(mut p: Painter, f: Flow, id: u32, only: u32, mut out: svg.Pat
         while k != only && k != id && k != NO_NODE { k = f.frames[k.to_u64()].up }
         if only != NO_NODE && k != only { continue }
         let s: view Style = f.look(c.frame)
+        if s.text.visibility != "visible" { continue }
         if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, one.x + c.x, one.y + c.y, s.text.size, leans(f, c, s), Color {}) is .Some(at) { trace_stamp(p.art.stamps[0].all[at.0], at.1, at.2, mut out); continue } }
         add_glyph(p, f, c, one.x + c.x, one.y + c.y, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut out)
     }
@@ -1473,7 +1587,40 @@ priv fn trace_text(mut p: Painter, f: Flow, id: u32, only: u32, mut out: svg.Pat
         if !s.text.rtl { for c in cells { left -= c.w } }
         for c in cells { add_glyph(p, f, c, left + c.x, base, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut out) }
     }
-    for k in one.kids { if f.frames[k.to_u64()].what is .Block | .Atom && only == NO_NODE { trace_text(mut p, f, k, NO_NODE, mut out) } }
+    for k in f.frames[(if only == NO_NODE { id } else { only }).to_u64()].kids { trace_in(mut p, f, k, mut out) }
+}
+
+/// The text of what stands in lines, also in inline elements, whose own text is there already.
+priv fn trace_in(mut p: Painter, f: Flow, k: u32, mut out: svg.PathBuf) {
+    if f.frames[k.to_u64()].what is .Block | .Atom { trace_text(mut p, f, k, NO_NODE, mut out) }
+    else if f.frames[k.to_u64()].what == .Inline { for q in f.frames[k.to_u64()].kids { trace_in(mut p, f, q, mut out) } }
+}
+
+/// The same for the lines under, over and through text.
+priv fn trace_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, only: u32) {
+    let i: u64 = id.to_u64()
+    if f.frames[i].lines.len() > 0 {
+        let cells: Vec<Cell> = std.mem.take(mut f.frames[i].cells)
+        let parts: Vec<Part> = std.mem.take(mut f.frames[i].parts)
+        let lines: Vec<LineBox> = std.mem.take(mut f.frames[i].lines)
+        for k in 0..lines.len() {
+            p.within = .None
+            if only != NO_NODE {
+                for q in parts { if q.row == k && q.frame == only { p.within = .Some((f.frames[i].x + q.x, f.frames[i].x + q.x + q.w)) } }
+                if p.within is .None { continue }
+            }
+            for through in [false, true] { paint_line_marks(mut p, d, mut f, id, cells, parts, lines[k], k, (0, parts.len()), through, id, false) }
+        }
+        p.within = .None
+        f.frames[i].cells = move cells
+        f.frames[i].parts = move parts
+        f.frames[i].lines = move lines
+    }
+    marks_within(mut p, d, mut f, if only == NO_NODE { id } else { only })
+}
+
+priv fn marks_within(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
+    for k in f.frames[id.to_u64()].kids.clone() { if f.frames[k.to_u64()].what is .Block | .Atom { trace_marks(mut p, d, mut f, k, NO_NODE) } else if f.frames[k.to_u64()].what == .Inline { marks_within(mut p, d, mut f, k) } }
 }
 
 /// The colour letters are filled with.
@@ -1620,8 +1767,8 @@ priv fn paint_lines(mut p: Painter, d: Dom, mut f: Flow, home: u32, me: u32) {
         let begun: u64 = next
         let leans: bool = false
         while next < shown.len() && parts[shown[next].k].row <= k { if leans_back(f, parts[shown[next].k].frame) && (next > begun || begins_at(cells, lines[k], parts[shown[next].k].frame) > lines[k].from) { leans = true }; next += 1 }
-        if !leans || p.words == .Picked { for one in shown[begun..next] { paint_piece(mut p, d, mut f, home, cells, parts[one.k], one) } }
-        if line_passed(p, f, home, lines[k]) { if leans && p.words != .Picked { for one in shown[begun..next] { paint_piece(mut p, d, mut f, home, cells, parts[one.k], one) } }; continue }
+        if !leans || p.words == .Picked { for one in shown[begun..next] { paint_piece(mut p, d, mut f, home, cells, parts, lines[k], parts[one.k], one) } }
+        if line_passed(p, f, home, lines[k]) { if leans && p.words != .Picked { for one in shown[begun..next] { paint_piece(mut p, d, mut f, home, cells, parts, lines[k], parts[one.k], one) } }; continue }
         if p.words == .Picked { pick_line(mut p, d, mut f, home, cells, lines[k], me, apart); continue }
         if leans { paint_leaning(mut p, d, mut f, home, cells, parts, lines[k], k, (rows[k - first], rows[k - first + 1]), shown[begun..next].to_vec(), me, apart) }
         else { paint_line_marks(mut p, d, mut f, home, cells, parts, lines[k], k, (rows[k - first], rows[k - first + 1]), false, me, apart) }
@@ -1662,7 +1809,7 @@ priv fn paint_leaning(mut p: Painter, d: Dom, mut f: Flow, home: u32, cells: Vec
                 if n < end { if !lifted(f, cells[n].frame) && (!apart || drawn_by(f, cells[n].frame, home) == me) { paint_box(mut p, d, mut f, cells[n].frame, false) }; n += 1 }
             }
         }
-        if i < shown.len() { paint_piece(mut p, d, mut f, home, cells, parts[shown[i].k], shown[i]) }
+        if i < shown.len() { paint_piece(mut p, d, mut f, home, cells, parts, whole, parts[shown[i].k], shown[i]) }
     }
 }
 
@@ -1789,16 +1936,16 @@ priv fn stood_by(f: Flow, id: u32) -> u32 { let k: u32 = f.frames[id.to_u64()].s
 
 /// One piece of the box of an inline element, behind its text.
 @inline(never)
-priv fn paint_piece(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, q: Part, one: PieceOf) {
+priv fn paint_piece(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cell>, parts: Vec<Part>, line: LineBox, q: Part, one: PieceOf) {
     let i: u64 = id.to_u64()
     let s: Style = settled_style(f, q.frame)
     let at: Rect = snapped(Rect { x: f.frames[i].x + q.x, y: f.frames[i].y + q.y, w: q.w, h: q.h })
     let long: Rect = if s.repeats || one.whole == q.w || s.count_back() == 0 { at } else { Rect { x: at.x - one.before, w: one.whole, ..at } }
-    // For `text` its letters are found through the frame, which has to have its cells for a moment.
+    // For `text` its letters are found through the frame, which has to have its cells and this one line for a moment.
     let text: bool = s.ground.len() > 0 && s.ground[0].back.clips.contains("text")
-    if text { f.frames[i].cells = cells.clone() }
+    if text { f.frames[i].cells = cells.clone(); f.frames[i].lines = [line]; f.frames[i].parts = [Part { row: 0, ..z } for z in parts if z.row == q.row] }
     decorate(mut p, d, mut f, q.frame, s, at, long, q.first, q.last)
-    if text { f.frames[i].cells.clear() }
+    if text { f.frames[i].cells.clear(); f.frames[i].lines.clear(); f.frames[i].parts.clear() }
 }
 
 /// Whether a box can lie over the text before it in its line.
@@ -1818,35 +1965,16 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
         if apart && drawn_by(f, q.frame, id) != me { continue }
         let own: Vec<Rect> = [snapped(Rect { x: x + z.x, y: y + z.y, w: z.w, h: z.h }) for z in parts if z.frame == q.frame]
         let s: Style = settled_style(f, q.frame)
+        let more: Vec<Rect> = []
+        if has_outline(s) { held_in_line(f, q.frame, Rect { x, y, w: 0.0, h: 0.0 }, parts, mut more) }
+        if more.len() > 0 { for z in more { own.push(z) }; own = merged(move own) }
         let color: Color = ink_color(s.outline_color(), s.text.color)
         if s.outline_style() != "auto" { s.open_ring(); s.ring[0].outline_color = .Is(color) }
         if own.len() == 1 { outline(mut p, d, mut f, q.frame, s, own[0]); continue }
         if !has_outline(s) || s.text.visibility != "visible" { continue }
         if !(s.outline_style() is "solid" | "auto") { report(mut f, d, q.frame, "`outline-style: ${s.outline_style()}` is drawn as `solid`") }
-        let all: Rect = grown(set_off_by(own[0], s.outline_offset()), s.outline)
-        let outer: svg.PathBuf = svg.path_buf_new(64)
-        let inner: svg.PathBuf = svg.path_buf_new(64)
-        for r in own {
-            let within: Rect = set_off_by(r, s.outline_offset())
-            all = around_both(all, grown(within, s.outline))
-            add_box(mut outer, grown(within, s.outline), Corners {})
-            add_box(mut inner, within, Corners {})
-        }
-        // Pieces whose outlines touch become one.
-        for n in 1..own.len() {
-            let (up, low): (Rect, Rect) = (set_off_by(own[n - 1], s.outline_offset()), set_off_by(own[n], s.outline_offset()))
-            let left: f64 = std.f64.max(up.x, low.x)
-            let right: f64 = std.f64.min(up.x + up.w, low.x + low.w)
-            if right > left && low.y > up.y + up.h && low.y - s.outline <= up.y + up.h + s.outline { add_box(mut inner, Rect { x: left, y: up.y, w: right - left, h: low.y + low.h - up.y }, Corners {}) }
-        }
-        let a: Area = reach_of(p, all)
-        if no_area(a) { continue }
-        let far: svg.Canvas = mask_of(mut p, outer)
-        let near: svg.Canvas = mask_of(mut p, inner)
-        let c: u32 = packed(color)
-        for j in a.y0..a.y1 { for i in a.x0..a.x1 { let m: u32 = px_at(far, i, j) >> 24; let n: u32 = 255 - (px_at(near, i, j) >> 24); if m > 0 && n > 0 { px_put(mut p.cv, i, j, over(px_at(p.cv, i, j), dim(dim(c, m), n))) } } }
-        hand_back(mut p, move far, a)
-        hand_back(mut p, move near, a)
+        if s.outline_style() == "auto" { focus_around(mut p, s, own); continue }
+        ring_around(mut p, own, s.outline_offset() + s.outline, s.outline_offset(), [0.0, 0.0], color)
     }
 }
 
@@ -1884,6 +2012,7 @@ priv fn paint_line_marks(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Ve
 
 /// The lines of element `k` where there is text between `x0` and `x1`.
 priv fn underline_at(mut p: Painter, d: Dom, mut f: Flow, k: u32, home: u32, cells: Vec<Cell>, line: LineBox, through: bool, seen: Vec<InkRun>, x0: f64, x1: f64, starts: bool, ends: bool) {
+    let (x0, x1): (f64, f64) = match p.within { .Some(t) => (std.f64.max(x0, t.0), std.f64.min(x1, t.1)), .None => (x0, x1) }
     let (x, y): (f64, f64) = (f.frames[home.to_u64()].x, f.frames[home.to_u64()].y)
     // `text-decoration-inset`: how much shorter it is, or longer, where the element itself starts and ends.
     let less: [f64; 2] = [0.0, 0.0]
@@ -1923,7 +2052,7 @@ priv fn goes_around(f: Flow, id: u32, around: u32) -> bool {
 }
 
 /// Whether any of `r` can be on the canvas.
-priv fn near_canvas(p: Painter, r: Rect) -> bool { let b: Rect = bounds(p.tf, r); b.x < p.w.to_f64() && b.y < p.h.to_f64() && b.x + b.w > 0.0 && b.y + b.h > 0.0 }
+priv fn near_canvas(p: Painter, r: Rect) -> bool { if p.trail.len() > 0 { return true }; let b: Rect = bounds(p.tf, r); b.x < p.w.to_f64() && b.y < p.h.to_f64() && b.x + b.w > 0.0 && b.y + b.h > 0.0 }
 
 /// The baseline of text in element `from`, `y` down in block `id`, as a whole pixel of the page. Chromium rounds in two steps: where the
 /// inline box or line starts that the text is in, and how far down in that it stands.
@@ -2160,7 +2289,9 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
             }
             at = std.f64.max(at, to)
         }
-        if !(shape is "solid" | "double") { let line: svg.PathBuf = drawn_line(shape, if shape == "wavy" { x0 } else { std.f64.floor(x0) }, if shape == "wavy" { x1 } else { std.f64.floor(x1) }, y, if shape == "wavy" { raw } else { thick }, if kind == "line-through" { 0.0 } else { next }); fill_within(mut p, line, all, Rect { x: x0 - 1.0, y: y - high * 2.0, w: x1 - x0 + 2.0, h: high * 5.0 }, color, s.text.shadows); continue }
+        if !(shape is "solid" | "double") { let line: svg.PathBuf = drawn_line(shape, if shape == "wavy" { x0 } else { std.f64.floor(x0) }, if shape == "wavy" { x1 } else { std.f64.floor(x1) }, y, if shape == "wavy" { raw } else { thick }, if kind == "line-through" { 0.0 } else { next }); if p.trail.len() > 0 { for _ in 0..2 { for c in line.cmds { p.trail[0].cmds.push(c) } }; continue }; fill_within(mut p, line, all, Rect { x: x0 - 1.0, y: y - high * 2.0, w: x1 - x0 + 2.0, h: high * 5.0 }, color, s.text.shadows); continue }
+        // Twice, so that letters whose outline runs the other way make no holes in it.
+        if p.trail.len() > 0 { for _ in 0..2 { for c in all.cmds { p.trail[0].cmds.push(c) } }; continue }
         if s.text.shadows.len() > 0 { let there: svg.PathBuf = all.clone(); bend(mut there, 0, p.tf); for k in 0..s.text.shadows.len() { cast_text(mut p, there, s.text.shadows[s.text.shadows.len() - 1 - k], 1.0) } }
         fill(mut p, all, color)
     }
@@ -2302,8 +2433,9 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.styles[one.mark().to_u64()]
     let (up, _, _) = font_reach(f, one.mark())
-    let base: f64 = std.f64.round(one.y + (if one.told.first > NO_BASE { one.told.first } else { up }))
-    let beside: f64 = pushed_by_floats(f, id)
+    let (first, top): (f64, f64) = first_piece(f, id)
+    let base: f64 = std.f64.round(top + (if one.told.first > NO_BASE { one.told.first } else { up }))
+    let beside: f64 = pushed_by_floats(f, id) + first - one.x
     if one.mark_text() != "" {
         let cells: Vec<Cell> = []
         let wide: f64 = 0.0
@@ -2324,6 +2456,14 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
     if s.text.list_type != "circle" { fill(mut p, box_path(r, round), ink_of_text(s)); return }
     let ring: svg.PathBuf = ring_of(grown(r, 0.5), widened(round, 0.5), grown(r, -0.5), widened(round, -0.5))
     fill(mut p, ring, ink_of_text(s))
+}
+
+/// Where a box starts: in columns that is its first piece, not the box around all of them.
+priv fn first_piece(f: Flow, id: u32) -> (f64, f64) {
+    let one: view Frame = f.frames[id.to_u64()]
+    if one.pieces() == 0 || f.pieces[one.pieces().to_u64() - 1].list.len() == 0 { return (one.x, one.y) }
+    let q: Slice = f.pieces[one.pieces().to_u64() - 1].list[0]
+    (one.x + q.x, one.y + q.y)
 }
 
 /// How far floats push the first line of an item in, and its marker with that.
