@@ -41,3 +41,11 @@ corner gradients on boxes that are not square; SVG icons vanish when `currentCol
 ellipsis or line clamp; no backdrop blur; grayscale; blur cut off; `::first-letter`; select and
 placeholder not drawn; inline badge radius. What it got right: separate crates for dom, html, paint
 and net, providers supplied by the host, a very fast cold start.
+
+## Pages made from a seed
+
+The fastest way to find what differs, since 31 December 2026: small pages with random displays, sizes and contents that sites use, every box held against Chromium,
+and each difference made smaller until nothing can be left out. 9,000 pages take under a minute, and a round of 40 sites half an hour. Run Chromium with
+`--hide-scrollbars`, as bars take no room here. Of 4,500 pages of up to 7 elements 350 differed at first, and of 9,000 others 151 after the first day of mending.
+Left out on purpose: `writing-mode`, `contain` and `<details>` as a flex box or grid.
+Reading the rule in Chromium's source once a family of differences is known is quicker than guessing it from numbers.
