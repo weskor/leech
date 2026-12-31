@@ -85,3 +85,4 @@ Fonts, shaping, directions, lines, hyphens, and how letters get their place.
 - `text-rendering: optimizeSpeed` leaves out ligatures but not kerning (`Forms.hasty`), as measured in Chromium.
 - `avar` of version 2 also moves an axis by where the others stand (`bend_together`).
 - A font whose `descender` is a positive number, by a mistake in it, goes as far below the line as that says, as in Chromium.
+- Marks of `text-emphasis` (`stress` in the code) are half as large as the text, rounded. They do not make a line higher but push it down (`stress_room`), after the room above the letters of an em, the padding and the margins above the block are used up (`free_over`). A marker of a list pushes once more. The rules are those of `ruby_utils.cc` and `inline_layout_algorithm.cc`. Not done: a legend that stands in the way, and marks on lines of buttons with a `<br>`.

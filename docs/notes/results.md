@@ -260,3 +260,5 @@ The two lists of known sites are as before: 61 of 69 and 66 of 68. The test benc
 Of 50 small cases of scroll anchoring 47 end at the same place as in Chromium.
 
 31 December 2026, every element with every property (`elx.py`, see measuring.md): 790 of 14,652 cells differ (5.4%), where it was 810 of 12,876 (6.3%) before. The number of cells grew as those of an element that is wrong without any property are left out: from ten kinds of elements to two, dates and ruby. Largest causes left: `text-emphasis`, vertical text, masks and outlines on parts of drawings, and `contain: size` on controls. `html/rendering` of the test suite went from 86.17 to 86.74%.
+
+The same grid later that day, with `text-emphasis`, `contain: size` on controls and cells for what is taken out of a row: 4.7% differ. `css-contain` 96.81 to 97.03%, `css-fonts` 93.05 to 93.30%.

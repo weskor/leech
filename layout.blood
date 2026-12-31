@@ -121,6 +121,8 @@ pub struct Cell {
     pub level: u8 = 0,
     /// Goes with the cell before it.
     pub tied: bool = false,
+    /// No mark of `text-emphasis` stands over it.
+    pub unstressed: bool = false,
     /// Whether a word may be broken here when it does not fit: 1, or 2 when that counts for how narrow a box can be.
     pub loose: u8 = 0,
     /// For a soft hyphen: how wide the hyphen is that shows where a line ends here. Below 0 for all else, and below -1 for what
@@ -250,6 +252,8 @@ pub struct Flow {
     over: bool = false,
     /// Some font is for part of the letters only, so the first font of a style need not be the first to look in.
     parted: bool = false,
+    /// Some text has marks over its letters (`text-emphasis`).
+    stressed: bool = false,
     /// How many pixels lines went down along shapes to find room.
     slid: u32 = 0,
     /// Some item of a list has a marker that goes further up or down than the line it stands beside.
@@ -503,6 +507,7 @@ priv fn loosen(mut s: Style) {
 // ── frames ──────────────────────────────────────────────────────────────────────────────────
 
 priv fn add_style(mut f: Flow, move s: Style) -> u32 {
+    if s.text.stress() != 0 { f.stressed = true }
     let face: u32 = face_for(f.fonts, s.text)
     if s.text.adjust()[0] != 0.0 && s.text.grown == 1.0 && f.fonts.len() > 0 { let one: Type = type_at(f.fonts, face.to_u64()); let k: f64 = adjusted(one, one.advance(one.glyph('0')), s.text.adjust()); s.text.regrow(k) }
     f.faces.push(face)
@@ -1672,6 +1677,81 @@ priv fn find_glyph(f: Flow, style: u32, c: u32) -> (u32, u64) {
     (face, 0)
 }
 
+/// How much of the height of text of this style its letters leave free above and below, in whole pixels: what is outside of an em.
+priv fn spare_reach(f: Flow, style: u32, font: u32) -> (f64, f64) {
+    if f.fonts.len() == 0 { return (0.0, 0.0) }
+    let (a, b, _) = font_reach(f, style)
+    let (up, down): (f64, f64) = em_reach(f, font, f.styles[style.to_u64()].text.size)
+    (std.f64.floor(std.f64.max(0.0, a - up)), std.f64.floor(std.f64.max(0.0, b - down)))
+}
+/// How an em stands around the baseline of a font.
+priv fn em_reach(f: Flow, font: u32, size: f64) -> (f64, f64) {
+    let one: Type = type_at(f.fonts, font.to_u64())
+    let all: f64 = one.own.ascent + one.own.descent
+    let up: f64 = if all > 0.0 { size * one.own.ascent / all } else { size }
+    (up, size - up)
+}
+
+/// How large the marks of `text-emphasis` are over text of this size.
+priv fn stress_size(size: f64) -> f64 { std.f64.round(size / 2.0) }
+
+/// Whether nothing of the margins or floats around a block comes into it.
+priv fn keeps_margins(f: Flow, id: u32) -> bool {
+    let s: view Style = f.look(id)
+    let one: view Frame = f.frames[id.to_u64()]
+    one.out || one.what == .Atom || s.float != "none" || !(s.overflow[0] is "visible" | "clip") || !(s.display is "block" | "list-item" | "inline") || one.up == NO_NODE || !(f.look(one.up).display is "block" | "list-item" | "inline" | "flow-root" | "inline-block" | "table-cell" | "table-caption")
+}
+
+/// What marks over the first line of a block can use above it: its padding, and where there is no border the margins that come together there.
+priv fn free_over(f: Flow, id: u32, e: Edges) -> f64 {
+    let s: view Style = f.look(id)
+    if f.frames[id.to_u64()].control() == "area" { return 0.0 }
+    let pad: f64 = e.t - s.border[0]
+    if s.border[0] > 0.0 || keeps_margins(f, id) { return pad }
+    let gap: f64 = 0.0
+    let at: u32 = id
+    loop {
+        gap = std.f64.max(gap, px_or(f.look(at).margin[0], 0.0, 0.0))
+        let up: u32 = f.frames[at.to_u64()].up
+        if up == NO_NODE { break }
+        let last: Option<u32> = .None
+        for k in f.frames[up.to_u64()].kids { if k == at { break }; if !f.frames[k.to_u64()].out && f.look(k).float == "none" { last = .Some(k) } }
+        // The block around what is in a fieldset has the padding of that.
+        if f.frames[at.to_u64()].node == NO_NODE && f.look(up).padding[0] != ZERO && last is .Some(k) && f.frames[up.to_u64()].fieldset { return pad + px_or(f.look(up).padding[0], 0.0, 0.0) }
+        if last is .Some(k) { gap = std.f64.max(gap, px_or(f.look(k).margin[2], 0.0, 0.0)); break }
+        if f.look(up).border[0] > 0.0 || px_or(f.look(up).padding[0], 0.0, 0.0) > 0.0 || keeps_margins(f, up) { break }
+        at = up
+    }
+    pad + gap
+}
+
+/// Marks over or under the letters of a line that stands from 0 to `up` and `down`: how far they stick out above and below it, or else, below 0, what is free there.
+@inline(never)
+priv fn stress_room(f: Flow, id: u32, cells: Vec<Cell>, from: u64, to: u64, up: f64, down: f64, lifts: Vec<(u32, f64)>) -> (f64, f64) {
+    let (top, end, high): (f64, f64, f64) = (up, up, up + down)
+    let (over, under): (bool, bool) = (false, false)
+    let seen: (u32, u32) = (NO_NODE, 0)
+    for i in from..to {
+        let c: Cell = cells[i]
+        if !(c.kind is .Glyph | .Space) || (c.frame, c.font) == seen { continue }
+        seen = (c.frame, c.font)
+        let s: view Style = f.look(c.frame)
+        let own: u32 = f.frames[c.frame.to_u64()].style
+        let (a, b, _) = font_reach(f, own)
+        let (x, y): (f64, f64) = spare_reach(f, own, c.font)
+        let line: f64 = up - raised(f, c.frame, id, lifts)
+        let (t, u): (f64, f64) = (line - a + x, line + b - y)
+        if s.text.stress() != 0 { if s.text.stress_low() { u += stress_size(s.text.size); under = true } else { t -= stress_size(s.text.size); over = true } }
+        top = std.f64.min(top, t)
+        end = std.f64.max(end, u)
+    }
+    let size: f64 = f.look(id).text.size
+    if end - top < size { let half: f64 = std.f64.max(0.0, (high - size) / 2.0); top = half; end = high - half }
+    if !over { top = std.f64.max(top, 0.0) }
+    if !under { end = std.f64.min(end, high) }
+    (-top, end - high)
+}
+
 /// Whole pixels above and below the baseline, as Chromium rounds them.
 priv fn font_reach(f: Flow, style: u32) -> (f64, f64, f64) {
     let size: f64 = f.styles[style.to_u64()].text.size
@@ -2227,9 +2307,10 @@ priv fn own_width(d: Dom, f: Flow, id: u32) -> f64 {
         // One that is made to fit its numbers has room for the arrows beside them.
         return std.f64.ceil(letter * count + std.f64.max(0.0, std.f64.round(widest) - letter) - 0.01) + (if fits is .Some(_) { 15.0 * f.look(id).text.zoom } else { 0.0 })
     }
+    if one.control() is "date" | "push" && ((f.look(id).holds & 1) != 0 || is_skipped(f.look(id))) { return 0.0 }
     if one.control() == "date" { return one.longest() }
     if one.control() == "select" {
-        if (f.look(id).holds & 1) != 0 { return list_room(f.look(id)) * 5.0 }
+        if (f.look(id).holds & 1) != 0 || is_skipped(f.look(id)) { return list_room(f.look(id)) * 5.0 }
         let wide: f64 = 0.0
         for c in one.cells { wide += c.w }
         if f.look(id).field() != "content" { wide = std.f64.ceil(std.f64.max(wide, one.longest())) }
@@ -3135,8 +3216,11 @@ priv fn is_contained(s: Style) -> bool { s.holds != 0 || s.container() != "norma
 priv fn lay_sort(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     let out: Flowed = lay_by_kind(d, mut f, id, at)
     let s: view Style = f.look(id)
-    // An empty list still has the height of a line.
-    if ((s.holds & 1) != 0 && !(f.frames[id.to_u64()].replaced && (f.frames[id.to_u64()].control() == "" || f.frames[id.to_u64()].control() == "select" && s.appearance() != "none"))) || s.container() == "size" || is_skipped(s) { out.h = bare_height(f, id) - f.frames[id.to_u64()].drop() }
+    // Fields, ticks and lists that are shut have their height all the same.
+    let kind: str = f.frames[id.to_u64()].control().to_owned()
+    let keeps: bool = f.frames[id.to_u64()].replaced && (kind is "text" | "area" | "tick" || kind == "select" && s.appearance() != "none")
+    let sized: bool = (s.holds & 1) != 0 && !(f.frames[id.to_u64()].replaced && kind == "")
+    if (sized || is_skipped(s)) && !keeps || s.container() == "size" { out.h = bare_height(f, id) - f.frames[id.to_u64()].drop() }
     if (s.holds & 4) != 0 { out.first = NO_BASE; out.last = NO_BASE }
     out
 }
@@ -3164,7 +3248,7 @@ priv fn round_off(mut f: Flow, id: u32, w: f64, h: Option<f64>, room: Room, at: 
     let e: Edges = at.e
     let got: Flowed = f.frames[i].told
     // The marker of a list item stands on a line, also when there is nothing else on it.
-    if f.frames[i].mark() != NO_NODE && got.first <= NO_BASE { let (a, b) = line_reach(f, f.frames[i].style); a = std.f64.max(a, mark_reach(f, id)); got.h = std.f64.max(got.h, a + b); got.first = e.t + a; got.last = got.first; got.through = false }
+    if f.frames[i].mark() != NO_NODE && got.first <= NO_BASE && !holds_size(f.look(id)) { let (a, b) = line_reach(f, f.frames[i].style); a = std.f64.max(a, mark_reach(f, id)); got.h = std.f64.max(got.h, a + b); got.first = e.t + a; got.last = got.first; got.through = false }
     let whole: f64 = got.h + e.t + e.b
     let high: f64 = h ?? within(whole, room.lo, room.hi)
     if h is .None && f.look(id).count_sums() > 0 {
@@ -3271,6 +3355,11 @@ priv fn lay_own(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     // Limits make that height as well, but those on a button only when they make it higher.
     let given: Option<f64> = ch
     if ch is .None {
+        if kind == "push" && f.look(id).text.stress() != 0 && !f.look(id).text.stress_low() {
+            let k: u32 = f.frames[id.to_u64()].style
+            let (free, _) = spare_reach(f, k, f.faces[k.to_u64()])
+            up += std.f64.max(0.0, stress_size(f.look(id).text.size) - free - (e.t - f.look(id).border[0]))
+        }
         let own: f64 = up + down + e.t + e.b
         let held: f64 = within(own, at.lo, at.hi)
         if held > own + 0.001 || held < own - 0.001 && kind is "text" | "date" { given = .Some(std.f64.max(0.0, held - e.t - e.b)) }
@@ -4127,6 +4216,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
     let y: f64 = e.t
     // What `text-box-trim` takes off at the top, and at the bottom of the last line.
     let lift: f64 = 0.0
+    // How far marks over letters pushed lines down, and what is free under the last line, below 0 when marks stick out there.
+    let (pushed, spare): (f64, f64) = (0.0, 0.0)
     let cut: f64 = 0.0
     let clamp: u64 = if f.frames[me].limit() > 0 { f.frames[me].limit() } else if f.look(id).clamps { f.look(id).clamp() } else { 0 }
     // More follows this block, as `line-clamp` was on a box around it.
@@ -4159,7 +4250,7 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         let wide: f64 = indent.at(cells, rows[r].0)
         for i in from..to { if i < end || cells[i].kind is .Open | .Close { wide += cells[i].w } }
         let (left_room, right_room): (f64, f64) = if among { (near[r].l, near[r].r) } else { (0.0, 0.0) }
-        if among { y = e.t + near[r].y - lift }
+        if among { y = e.t + near[r].y - lift + pushed }
         let bare: u64 = bare_from(cells, end, to)
         let forced: bool = false
         for i in end..to { if cells[i].kind == .Newline { forced = true } }
@@ -4183,6 +4274,19 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         if r == 0 && trims(f, id, 0) { let (a, _) = trimmed_reach(f, line_look(f, id, true)); lift = up - a; y -= lift }
         if trims(f, id, 1) { let (_, b) = trimmed_reach(f, line_look(f, id, r == 0)); cut = down - b }
         for i in from..to { if cells[i].kind == .Atom { f.frames[cells[i].frame.to_u64()].set_line_ends([up, down]) } }
+        let low: f64 = 0.0
+        if f.stressed {
+            // Marks take what room is free over the line, and push it down for the rest.
+            if r == 0 { spare = free_over(f, id, e) }
+            let (over, under): (f64, f64) = stress_room(f, id, cells, from, to, up, down, lifts)
+            let by: f64 = if over > 0.0 { std.f64.max(0.0, over - std.f64.max(0.0, spare)) } else if spare < 0.0 { -std.f64.min(-over, -spare) } else { 0.0 }
+            // The marker of an item has a line of its own, which lines up with this one.
+            if r == 0 && f.frames[me].mark() != NO_NODE && f.styles[f.frames[me].mark().to_u64()].text.stress() != 0 { let k: u32 = f.frames[me].mark(); let (free, _) = spare_reach(f, k, f.faces[k.to_u64()]); by += std.f64.max(0.0, stress_size(f.styles[k.to_u64()].text.size) - free) }
+            pushed += by
+            y += by
+            low = std.f64.max(0.0, under)
+            spare = -under
+        }
         let base: f64 = y + up
         let x: f64 = e.l + shift + left_room + indent.at(cells, rows[r].0)
         if both {
@@ -4208,7 +4312,8 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             hollow = r > 0 && r + 1 == rows.len() && hollow_rest(cells, from)
             let high: f64 = if hollow { 0.0 } else { up + down }
             place_loose(mut f, id, cells, from, end, to, side, cw, y, high)
-            y += high
+            y += high + low
+            pushed += low
             continue
         }
         let begin: f64 = x
@@ -4271,8 +4376,10 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
         hollow = r > 0 && r + 1 == rows.len() && hollow_rest(cells, from)
         let high: f64 = if hollow { 0.0 } else { up + down }
         place_loose(mut f, id, cells, from, end, to, side, cw, y, high)
-        y += high
+        y += high + low
+        pushed += low
     }
+    if f.stressed && spare < 0.0 { y -= std.f64.min(px_or(f.look(id).padding[2], cw, 0.0), -spare) }
     if hollow { for i in 0..parts.len() { if parts[i].row + 1 == rows.len() { parts[i].y = lines[lines.len() - 1].y; parts[i].h = 0.0 } } }
     // Nothing is left of an inline box on a line where it is empty, if it goes on elsewhere.
     let full: Map<u32, bool> = Map.new()

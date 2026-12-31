@@ -27,3 +27,4 @@ What controls look like and how large they are.
 - The text of a field of one line, the hint too, is cut off where the padding starts, but only to the sides (`cut_there`). Chromium keeps 15 pixels more free in fields for numbers and searches, for buttons that most sites hide; we do not read `::-webkit-search-cancel-button`, and leave that out.
 - A box shadow takes the look of the browser away from text fields and dates, but not from buttons and lists (`is_native`). A checkbox or radio button is as large as fits in its box and stands in the middle; its corners are 2 pixels at any size. The numbers of ticks, knobs and grips are those of `native_theme_base.cc` and `scrollable_area_painter.cc`.
 - The text of a closed list ends before its arrow (`cut_chosen`).
+- With `contain: size` or `content-visibility: hidden` fields, ticks and closed lists keep the height of their text, buttons and dates do not, as in Chromium (`lay_sort`).
