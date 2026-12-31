@@ -45,3 +45,5 @@ What a page asks for, and in which order scripts, sheets, fonts and pictures com
   sites show the year or how long ago something was, and take what the server wrote for a mistake when that differs.
 - `load` of a sheet or picture that stands behind a script that holds up the page waits for that script (`readFar` in `dom/90-window.js`).
 - A sheet by `<link rel=preload as=style onload="this.rel='stylesheet'">`, as WP Rocket makes of all sheets, is there before `DOMContentLoaded`, as in Chromium when the file is quick: `start` of the page waits for it with `whenStyled`. Until then, and while the timers of the page run before `load`, `holds` keeps `atEnd` from going on, whoever calls it.
+- Sheets that a script puts in while files of further scripts are still to be read are there before `DOMContentLoaded` (`midway`), as in Chromium, where reading on takes longer than they do: deloitte.com measures its header then.
+- What `load` waits for may not be wanted any more, as a film that a script stops before it was asked for: `owing` has the windows that wait, and `ask_files` looks again (duke.edu).

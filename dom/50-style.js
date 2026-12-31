@@ -7,7 +7,8 @@ class CSSStyleDeclaration {
   get length() { return n.styleNames(this).length; }
   get parentRule() { return this[OF]?.[MAKES] ?? null; }
   item(k) { return n.styleNames(this)[k >>> 0] ?? ''; }
-  getPropertyValue(k) { return n.styleGet(this, cased(k)); }
+  // jQuery asks for `boxSizing`, which is no name here: that needs no layout.
+  getPropertyValue(k) { const low = cased(k); return low !== k && !(low in this) ? '' : n.styleGet(this, low); }
   getPropertyPriority(k) { return n.styleLoud(this, cased(k)); }
   setProperty(k, v, loud = '') { n.styleSet(this, cased(k), v === null ? '' : String(v), String(loud).toLowerCase() === 'important'); }
   removeProperty(k) { k = cased(k); const old = n.styleGet(this, k); n.styleSet(this, k, '', false); return old; }

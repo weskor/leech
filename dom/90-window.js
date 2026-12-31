@@ -500,12 +500,12 @@ function readFar(x, go) {
   if (!y || !y.isConnected || !(y.compareDocumentPosition(x) & 4)) return go();
   coming.add(x); behindOf.set(x, y); whenRead(x, () => { coming.delete(x); readFar(x, go); atEnd(); });
 }
-function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if ((x.localName === 'iframe' || x.localName === 'link') && !n.here(x)) { files.delete(x); continue; } const s = own ? waitsIn(sheetOf(x)) ? 0 : lacksImport(sheetOf(x)) ? 2 : 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && x.localName !== 'image' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; if (x.localName === 'iframe' && S.tree) { const w = tree().of(n.frameOf(x)); if (w) w.loads = false; } x[WAIT] = s === 1 ? 'load' : 'error'; readFar(x, () => { coming.delete(x); fire(x, x[WAIT]); }); } if (unstyled) unstyled(); atEnd(); }
+function lookAtFiles() { for (const x of files.keys()) { const own = x.localName === 'style'; if ((x.localName === 'iframe' || x.localName === 'link') && !n.here(x)) { files.delete(x); continue; } const s = own ? waitsIn(sheetOf(x)) ? 0 : lacksImport(sheetOf(x)) ? 2 : 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && x.localName !== 'image' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; if (x.localName === 'iframe' && S.tree) { const w = tree().of(n.frameOf(x)); if (w) w.loads = false; } x[WAIT] = s === 1 ? 'load' : 'error'; readFar(x, () => { coming.delete(x); if (x.localName === 'iframe') tellLoaded(x); else fire(x, x[WAIT]); }); } if (unstyled) unstyled(); atEnd(); }
 // A script waits for the sheets that stand before it, and one that runs at the end for all of them.
 let unstyled = null;
-function whenStyled(x, go) {
+function whenStyled(x, go, early = null) {
   const holding = f => f.localName === 'link' && n.here(f) && (!x || f.compareDocumentPosition(x) & 4) && (!f.media || matchMedia(f.media).matches);
-  const look = () => { for (const [f, added] of files) if (!added && holding(f)) return; unstyled = null; go(); };
+  const look = () => { for (const [f, added] of files) if ((!added || early?.has(f)) && holding(f)) return; unstyled = null; go(); };
   unstyled = look; look();
 }
 // Files come many at a time: one look for all of them.
@@ -608,6 +608,8 @@ function begin(still) {
   // A frame starts when the scripts before it are done, as if the page were still being read.
   const inner = unread.size ? n.find(document, 'script, iframe').filter(x => x.localName === 'iframe' || first.includes(x)) : [];
   const framed = to => { while (inner.length && inner[0] !== to) { const x = inner.shift(); if (unread.delete(x) && n.here(x)) frameCame(x); } inner.shift(); if (!to) unread.clear(); };
+  // Sheets that scripts put in while files of further scripts were still to be read: those are there before `DOMContentLoaded` in a browser.
+  const midway = new Set();
   // One after the other without anything in between, as long as all is there.
   const run = (l, end) => {
     for (let more = true; more;) {
@@ -616,6 +618,7 @@ function begin(still) {
       const x = l.shift();
       if (l === first) { framed(x); n.readsTo(x ?? null); if (framesAwait) meetExpected(x ?? null); }
       if (!x) return end();
+      if (l === first && files.size && x.hasAttribute('src')) for (const [f, added] of files) if (added && f.localName === 'link') midway.add(f);
       if (dropped.has(x)) { readPast(x); more = true; continue; }
       whenStyled(l === after ? null : x, () => { if (l === first) readTo(x); start(x, () => { readPast(x); runAhead(() => { if (here) more = true; else run(l, end); }); }); });
       here = false;
@@ -626,7 +629,31 @@ function begin(still) {
   seekExpected();
   run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => quickFirst(() => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); })); // A sheet that came by `preload` and is put to use in its `load` is there before scripts and handlers that wait for the end of the page, as it was read long ago. WP Rocket does that with all sheets.
     // The end of the page is not looked for before that.
-    if (turns) { holds++; later(() => whenStyled(null, () => { holds--; go(); })); } else go(); });
+    if (turns || [...midway].some(f => files.has(f))) { holds++; later(() => whenStyled(null, () => { holds--; go(); }, midway)); } else go(); });
+}
+
+// `window.find`: picks the next place behind the selection, or before it, that has this text. Only text that is shown counts, and none goes over the edge of a block.
+function findText(what, exact, back, around) {
+  if (what === '' || !document.body) return false;
+  const same = t => (exact ? t : t.toLowerCase()).replace(/[\s\xa0]/g, ' '), runs = [], all = document.createTreeWalker(document.body, 4);
+  let run = null, held = null;
+  for (let t = all.nextNode(); t; t = all.nextNode()) {
+    const up = t.parentElement; if (!up || /^(script|style|noscript|template|textarea|title)$/.test(up.localName) || !up.checkVisibility({ visibilityProperty: true })) continue;
+    let b = up; while (b !== document.body && b.parentElement && getComputedStyle(b).display === 'inline') b = b.parentElement;
+    if (b !== held) { held = b; run = { text: '', of: [] }; runs.push(run); }
+    run.of.push([run.text.length, t]); run.text += same(t.data);
+  }
+  const need = same(what), hits = [];
+  for (const { text, of } of runs) for (let k = text.indexOf(need); k >= 0; k = text.indexOf(need, k + 1)) {
+    const place = (at, end) => { const [from, t] = of.findLast(o => end ? o[0] < at : o[0] <= at); return [t, at - from]; }, r = document.createRange();
+    r.setStart(...place(k, false)); r.setEnd(...place(k + need.length, true)); hits.push(r);
+  }
+  const was = selection.rangeCount ? selection.getRangeAt(0) : null;
+  let hit = !was ? hits.at(back ? -1 : 0) : back ? hits.findLast(r => r.compareBoundaryPoints(3, was) <= 0 && r.compareBoundaryPoints(1, was) <= 0 && r.compareBoundaryPoints(2, was) < 0) : hits.find(r => was.comparePoint(r.startContainer, r.startOffset) > 0 || (r.startContainer === was.endContainer && r.startOffset === was.endOffset));
+  if (!hit && around) hit = hits.at(back ? -1 : 0);
+  if (!hit) return false;
+  selection.removeAllRanges(); selection.addRange(hit); hit.startContainer.parentElement.scrollIntoView({ block: 'nearest' });
+  return true;
 }
 
 // ── what hangs on the window ──
@@ -700,7 +727,8 @@ define(G, 'self', { get: function self() { if (this !== undefined && this !== nu
 n.hang({
   clientInformation: navigator, frames: G, history, navigator, screen, performance, crypto, console, customElements: ownRegistry, status: '', origin: '', originAgentCluster: true, isSecureContext: true, crossOriginIsolated: false, devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   setTimeout, setInterval, clearTimeout, clearInterval, requestAnimationFrame, cancelAnimationFrame, requestIdleCallback, cancelIdleCallback, structuredClone, createImageBitmap, fetch, getComputedStyle, matchMedia,
-  getSelection: () => selection, atob: function atob(s) { if (!arguments.length) refuse('`atob` takes a text'); const b = n.fromBase64(`${s}`.replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
+  getSelection: () => selection, find(what = '', exact = false, back = false, around = false) { return findText(`${what}`, !!exact, !!back, !!around); },
+  atob: function atob(s) { if (!arguments.length) refuse('`atob` takes a text'); const b = n.fromBase64(`${s}`.replace(/[\t\n\f\r ]/g, '')); if (!b) bad('this is not base64', 'InvalidCharacterError'); let t = ''; for (const c of b) t += String.fromCharCode(c); return t; },
   btoa: function btoa(s) { if (!arguments.length) refuse('`btoa` takes a text'); s = `${s}`; const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) bad('a character that is not a byte', 'InvalidCharacterError'); b[i] = c; } return n.toBase64(b); },
   alert(s = '') { if (n.isBarred('allow-modals')) return; n.say('alert', String(s)); }, confirm(s = '') { if (n.isBarred('allow-modals')) return false; n.say('confirm', String(s)); return false; }, prompt(s = '') { if (n.isBarred('allow-modals')) return null; n.say('prompt', String(s)); return null; }, print() { n.say('print', ''); }, open(to = '', name = '_blank', wishes = '') { return openWindow(String(to), String(name), String(wishes), n.firstFrame()); }, close() { if (!isGone()) closeWindow(n.thisFrame()); }, stop() { stopAll(); }, focus() { if (n.thisFrame() > 0) takeKeys(); }, blur() {}, moveTo() {}, resizeTo() {},
   scrollTo(...to) { return moved(() => goWindow(...scrollGoal(to, n.scrollX(), n.scrollY()))); },

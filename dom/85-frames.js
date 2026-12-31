@@ -2,6 +2,9 @@
 
 // Windows go by numbers, 0 is that of the page itself. `live_frames.blood` tells what each of them has to itself.
 const GOES = hidden('goes');
+// Whether it is being told that its page came. A page that is written anew meanwhile tells nothing when it is done, or a handler that writes one would be asked for ever.
+const TOLD = hidden('told'), HUSH = hidden('hush');
+function tellLoaded(x) { if (x[HUSH]) { x[HUSH] = false; return; } x[TOLD] = true; try { fire(x, 'load'); } finally { x[TOLD] = false; } }
 const isWindow = x => x !== null && typeof x === 'object' && (x === G || n.isWindow(x) || outsides().has(x));
 
 // What scripts here see of window `w`: the window itself, or when it is of another origin only what anybody may use of it.
@@ -83,7 +86,7 @@ function frameCame(x) {
   // Where it was when somebody was here before.
   if (own.back) { own.back = false; const p = tree().now(own); if (p.slot.key !== undefined || !isBlank(p.url)) { goFrame(x, p.url, 'traverse', '', null, -1, { to: p }); return; } }
   // An empty page is there at once, and so is its `load`.
-  if (s === null && (src === '' || isBlank(src))) { if (src !== '') blankAt(w, src); if (x.hasAttribute('onload')) { coming.add(x); later(() => frameLoaded(x)); } else fire(x, 'load'); return; }
+  if (s === null && (src === '' || isBlank(src))) { if (src !== '') blankAt(w, src); if (x.hasAttribute('onload')) { coming.add(x); later(() => frameLoaded(x)); } else tellLoaded(x); return; }
   loadFrame(x);
 }
 // An empty page can have an address that says more, as `about:blank#a`.
@@ -93,7 +96,7 @@ const saysAt = to => { n.setAddress(to); };
 function refersTo() { return n.referring(); }
 // What that comes to at `to`. An empty page is told as one of the same site.
 const toldAt = (who, to) => n.referrerFor(who[0], who[1], /^about:/i.test(to) ? who[0] : to);
-function frameWent(x) { const w = n.frameOf(x); comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; if (w >= 0) { n.closeFrame(w); tree().drop(w); goesFar.delete(w); } later(atEnd); }
+function frameWent(x) { x[HUSH] = false; const w = n.frameOf(x); comesNow(x); coming.delete(x); x[GOES] = (x[GOES] ?? 0) + 1; if (w >= 0) { n.closeFrame(w); tree().drop(w); goesFar.delete(w); } later(atEnd); }
 function loadFrame(x) {
   const src = x.getAttribute('src')?.trim() ?? '';
   const to = x.hasAttribute('srcdoc') ? 'about:srcdoc' : src === '' ? 'about:blank' : address(src) ?? 'about:blank';
@@ -121,6 +124,7 @@ function goFrame(x, to, how = 'get', body = '', kind = null, from = -1, o = null
   comesNow(x);
   const own = x[WIN] === undefined, w = winOf(x), me = tree().of(w);
   if (!me) return;
+  x[HUSH] = false;
   if (how !== 'traverse' && how !== 'reload') how = how === 'replace' || me.blank || o?.instead ? 'replace' : 'push';
   let turn = x[GOES] = (x[GOES] ?? 0) + 1; const still = () => x[GOES] === turn && winOf(x) >= 0 && tree().of(winOf(x)) === me;
   if (/^javascript:/i.test(to)) { later(() => { if (still()) { const s = n.tellFrame(winOf(x), 'runAddress', to); if (typeof s === 'string') fillFrame(x, s, tree().now(me).url, from, 'replace', o); else if (own && (!loaded || turn === 1)) frameLoaded(x); } }); return; }
@@ -175,7 +179,7 @@ function markupOf(headers, body, url) {
   return ['', ''];
 }
 // What the frames themselves say to the page around them, by their element, and windows that were opened to the page itself, by their number.
-function frameLoaded(x) { x = holderOf(x); if (x[WIN] !== undefined) return; coming.delete(x); if (n.frameOf(x) >= 0) fire(x, 'load'); atEnd(); }
+function frameLoaded(x) { x = holderOf(x); if (x[WIN] !== undefined) return; coming.delete(x); if (n.frameOf(x) >= 0) tellLoaded(x); atEnd(); }
 function frameGoes(x, to, how, body, kind, from, o) { goFrame(holderOf(x), to, how, body, kind, from, o); }
 function frameStops(x) { x = holderOf(x); x[GOES] = (x[GOES] ?? 0) + 1; if (coming.delete(x) | (x[WIN] === undefined && files.delete(x))) later(atEnd); }
 function frameFocus(x) { if (typeof x !== 'number' && focused !== x) focusOn(x, false, WAIT, true); }
@@ -417,7 +421,7 @@ function runWaiting() {
 }
 function closePage() { if (opened === null || docShut) return; putPage(true); docShut = true; runWaiting(); }
 function endPage() { setState('interactive'); fire(document, 'DOMContentLoaded', { bubbles: true }); later(atEnd); }
-function frameOpened(x) { x = holderOf(x); if (x[WIN] !== undefined) return; x[GOES] = (x[GOES] ?? 0) + 1; coming.add(x); }
+function frameOpened(x) { x = holderOf(x); if (x[WIN] !== undefined) return; if (x[TOLD]) x[HUSH] = true; x[GOES] = (x[GOES] ?? 0) + 1; coming.add(x); }
 
 // ── messages ──
 
