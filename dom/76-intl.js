@@ -49,7 +49,7 @@ function makeSpeech() {
   const hantOf = t => /^zh-(Hant(-TW)?|TW)$/.test(t), spoken = s => Object.hasOwn(LANGS, s) || Object.hasOwn(TONGUES, s);
   for (const L of [GB, ...Object.values(LANGS)]) L.of = L;
   // What a region does otherwise than its language, and only that. `coin`: `point` for money. `euro`: the euro goes as in Ireland. `below`: `money` below nothing. `dates`, in digits: by default, with two digits
-  // each, without the year, as `dateStyle: 'short'` and as `'medium'`. `apart`: what stands behind a long name of a day, `short` one likewise. `clock`: what stands behind hours, minutes and seconds.
+  // each, without the year, as `dateStyle: 'short'` and as `'medium'`. `apart`: what stands behind a long name of a day, `short` one likewise. `said`: `join` for short months, `dayed` with a day of the week. `clock`: what stands behind hours, minutes and seconds.
   const K = '4:3:K 7:6:M 10:9:B 13:12:T', am = { half: true, big: K, near: ', ' }, swiss = { point: ".'", percent: '-#%', money: 'c~#', below: 'c-#' }, ES = { point: '.,', two: false, percent: '-#%', money: '-c~#', big: '4:3:~K 7:6:~M 11:9:~mil~M 13:12:~B', half: true, halves: 'a.m. p.m.', signs: 'EUR USD GBP CAD AUD NZD INR MXN' };
   const REGIONS = {
     'de-LU': {}, 'de-BE': {}, 'de-CH': { ...swiss, signs: 'USD$ EUR GBP£ AUDAU$' }, 'de-LI': { ...swiss, below: '-c~#', signs: 'USD$ EUR GBP£ AUDAU$' },
@@ -62,7 +62,9 @@ function makeSpeech() {
     'en-AU': { ...am, signs: 'AUD$ EUR USD GBP CAD NZD INR MXN', short: 'Jan Feb Mar Apr May June July Aug Sept Oct Nov Dec', apart: ' ', dates: 'dd/MM/y|dd/MM/y|d/M|d/M/yy' }, 'en-NZ': { ...am, signs: 'USDUS$ NZD$ AUDA$', dates: 'd/MM/y|dd/MM/y|d/M|dd/MM/y' },
     'en-SG': { ...am, signs: 'USDUS$ SGD$ AUDA$', dates: 'dd/MM/y|dd/MM/y|dd/MM|d/M/yy' }, 'en-IN': { ...am, signs: 'AUDA$', lakh: true, big: '4:3:K 6:5:L 8:7:Cr 13:12:LCr', dates: 'd/M/y|dd/MM/y|dd/MM|dd/MM/yy' },
     'en-001': am, 'en-DE': { point: ',.', coin: '.,', percent: '-#~%', big: K, near: ', ' }, 'en-NL': { point: ',.', coin: '.,', big: K, near: ', ' }, 'en-AT': { point: ',.', percent: '-#~%', money: '-c~#', big: K, near: ', ' },
-    'es-419': ES, 'es-MX': { ...ES, signs: ES.signs + '$', money: '-c#', big: '4:3:~k 7:6:~M 11:9:~mil~M 13:12:~B', sept: undefined, dates: 'd/M/y|dd/MM/y|d/M|dd/MM/yy' }, 'es-US': { ...ES, signs: ES.signs.replace('USD', 'USD$'), money: '-c#', dates: 'd/M/y|dd/MM/y|d/M|d/M/y' },
+    'es-419': ES, 'es-MX': { ...ES, signs: ES.signs + '$', money: '-c#', big: '4:3:~k 7:6:~M 11:9:~mil~M 13:12:~B', sept: undefined, dayed: es.join, near: ' ', dates: 'd/M/y|dd/MM/y|d/M|dd/MM/yy' }, 'es-US': { ...ES, signs: ES.signs.replace('USD', 'USD$'), dayed: es.join, money: '-c#', dates: 'd/M/y|dd/MM/y|d/M|d/M/y' },
+    'es-AR': { ...ES, point: ',.', signs: ES.signs.replace('USD', 'USDUS$') + ' ARS$', halves: es.halves, said: es.join }, 'es-CO': { ...ES, point: ',.', signs: ES.signs.replace('USD', 'USDUS$') + ' COP$', halves: es.halves, said: es.join, dates: 'd/M/y|dd/MM/y|d/M|d/MM/yy|d/MM/y' },
+    'es-CL': { ...ES, point: ',.', money: '-c#', below: 'c-#', signs: ES.signs.replace('USD', 'USDUS$') + ' CLP$', halves: es.halves, dates: 'dd-MM-y|dd-MM-y|dd-MM|dd-MM-yy|dd-MM-y' }, 'es-PE': { ...ES, signs: ES.signs + ' PENS/', short: 'ene. feb. mar. abr. may. jun. jul. ago. set. oct. nov. dic.', halves: es.halves, dates: 'd/M/y|dd/MM/y|d/M|d/MM/yy' },
     'pt-PT': { digits: true, point: ',~', two: true, money: '-#~c', big: '4:3:~mil 7:6:~M 10:9:~mM 13:12:~Bi', dates: 'dd/MM/y|dd/MM/y|dd/MM|dd/MM/yy|dd/MM/y' }, 'nl-BE': { dates: 'd/M/y|dd/MM/y|d/M|d/MM/y' },
   };
   const regionOf = tag => Object.hasOwn(REGIONS, tag) ? heard[tag] ??= { ...(tag.startsWith('en') && tag !== 'en-CA' ? GB : LANGS[tag.slice(0, 2)]), ...REGIONS[tag] } : undefined;
@@ -251,7 +253,7 @@ function makeSpeech() {
       if (show === 'narrowSymbol') s.mark = L.dp && (signIn(L.narrow ?? '', code) ?? signIn(tongueSigns(), code)) || (signIn(NARROW, code) ?? s.mark?.replace(/^(?!R)[A-Z]+(?=[$¥])|(?<=[$£])[A-Z]+$/, ''));
       if (show === 'code' || !s.mark) s.mark = code;
       if (show === 'name') { n.missing(`the name of \`${code}\``); s.plus = s.less = '-#u'; s.names = [' ' + code, ' ' + code]; }
-      else if (/c#/.test(L.money) && /[^\p{S}]$/u.test(s.mark)) { s.plus = s.plus.replace('c', 'c~'); s.less = s.less.replace('c', 'c~'); }
+      else if (/c#/.test(L.money) && /[^\p{S}]$/u.test(s.mark)) { s.plus = s.plus.replace('c', 'c~'); if (!L.below) s.less = s.less.replace('c', 'c~'); }
     }
     if (style === 'unit') { if (!unit) refuse('which unit?'); s.unit = unit; s.unitDisplay = wide; s.plus = s.less = '-#u'; s.names = measured(L, unit, wide, tag); }
     if (style === 'percent' || unit === 'percent' && wide !== 'long' && style === 'unit') s.plus = s.less = L.percent ?? (L.of === de || L.of === fr || L.of === es ? '-#~%' : '-#%');
@@ -414,7 +416,7 @@ function makeSpeech() {
     const D = ['day', d], M = ['month', m, d || y], Y = ['year', y], W = ['weekday', w, d || minute];
     let out = [];
     if (m === 'short' && d && L.digits && !dateStyle) out = y ? [D, '/', ['month', TWO], '/', Y] : [D, '/', ['month', TWO]];
-    else if (m && m !== N && m !== TWO) { const [a, b] = m !== 'long' && L.brief || L.join || []; out = L.of === US ? [M, ...d ? [' ', D] : [], ...y ? [d ? ', ' : ' ', Y] : []] : [...d ? [D, a] : [], M, ...y ? [b, Y] : []]; }
+    else if (m && m !== N && m !== TWO) { const [a, b] = m !== 'long' && (!dateStyle && (w && L.dayed || (y || L.dates) && L.said) || L.brief) || L.join || []; out = L.of === US ? [M, ...d ? [' ', D] : [], ...y ? [d ? ', ' : ' ', Y] : []] : [...d ? [D, a] : [], M, ...y ? [b, Y] : []]; }
     else if (m && d && L.dates) { const all = L.dates.split('|'); out = (!y ? all[2] : dateStyle === 'medium' ? all[4] : dateStyle ? all[3] : d === TWO || m === TWO ? all[1] : all[0]).match(/([a-zA-Z])\1*|[^a-zA-Z]+/g).map(p => p[0] === 'y' ? ['year', p[1] || y === TWO && !dateStyle ? TWO : N] : p[0] === 'M' ? ['month', p[1] ? TWO : N] : p[0] === 'd' ? ['day', p[1] ? TWO : N] : p); }
     else if (m) {
       if (L.of === es && !(d && y)) { M[1] = N; D[1] = d && N; }
