@@ -323,7 +323,7 @@ function makeMotion() {
       if (!s.fin.over) { if (sync) finishNow(s); else if (!s.asked) { s.asked = true; queueMicrotask(() => { s.asked = false; if (stateOf(s) === 'finished' && !s.fin.over) finishNow(s); }); } }
     } else if (s.fin.over) s.fin = promise();
   }
-  function finishNow(s) { if (s.fin.over) return; s.fin.over = true; s.fin.ok(s.me); if (s.clock) queue.push([s.start === null || lineOf(s) ? time : Math.min(time, s.rate === 0 ? time : s.start + (s.rate > 0 ? endOf(s) : 0) / s.rate), s, 0, () => fire(s.me, 'finish', { currentTime: outOf(s, nowOf(s)), timelineTime: outOf(s, timeOf(s)) }, kinds.AnimationPlaybackEvent)]); }
+  function finishNow(s) { if (s.fin.over) return; s.fin.over = true; s.fin.ok(s.me); const told = { currentTime: outOf(s, nowOf(s)), timelineTime: outOf(s, timeOf(s)) }; if (s.clock) queue.push([s.start === null || lineOf(s) ? time : Math.min(time, s.rate === 0 ? time : s.start + (s.rate > 0 ? endOf(s) : 0) / s.rate), s, 0, () => fire(s.me, 'finish', told, kinds.AnimationPlaybackEvent)]); }
   // A step that waited for the next frame is taken.
   function begin(s) {
     const time = timeOf(s), line = lineOf(s); let at;

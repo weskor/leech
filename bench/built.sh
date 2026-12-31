@@ -20,3 +20,7 @@ for page in bench/pages/*.html bench/more/*.html; do draw "$page" & pages="$page
 # Text in both directions has nothing to report.
 ./fleam check bench/more/directions.html 1200 900 bench/fonts
 for job in $pages; do wait "$job"; done
+# On the command line files take time to come: with none, Vue passes over their `load`.
+came=bench/out/came; rm -rf "$came"; mkdir "$came"; echo 'p { color: red }' > "$came/a.css"; echo 'run document.title' > "$came/steps"
+printf '%s' "<!doctype html><title>none</title><script>const at = Date.now(), x = document.createElement('link'); x.rel = 'stylesheet'; x.href = 'a.css'; x.onload = () => document.title = Date.now() > at ? 'later' : 'at once'; document.head.append(x)</script>" > "$came/page.html"
+said=$(./fleam live "$came/page.html" 300 200 bench/fonts "$came/steps"); [ "$said" = later ] || { echo "a file came $said"; exit 1; }

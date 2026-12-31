@@ -36,3 +36,4 @@ Shapes, gradients, clips, masks, markers, text and filters in drawings.
   report. Of a `<switch>` the first kid is drawn that asks for nothing missing; its language is English.
 - `strike.blood`: which part of a drawing stands at a point, for `elementFromPoint`, the pointer and `:hover`: the drawing is gone through with `Drawing.aim` on a canvas of one pixel, and `Art.hit` is the last part that holds the point, by `pointer-events`. What a `<use>` shows counts as the `<use>`.
   `clip-path` counts there and on boxes of the page (`is_clipped_here`). The same parts as in Chromium at 3,503 of 3,570 points of a page with shapes, text, clips and turned drawings; the others lie in letters of another font and at the last half pixel of a box (27 December 2026).
+- Text in a drawing is styled as it is painted, after the fonts of the page were chosen. So `take_flow` looks at the first 300 texts in drawings itself (`drawn_texts`) when the page has fonts of its own.
