@@ -18,6 +18,52 @@ priv fn stood(s: Style, knot: u32) -> Stood {
     Stood { knot, sizes: move list, position: s.position.clone(), moves: s.moves() }
 }
 
+/// A box that a transition or an animation moved, by its `transform` or by its insets. Chromium notes that a style like that changed until
+/// the box is laid out again, and holds on to nothing in it as long. Here it counts as laid out again when it has another size, or no `transform` any more.
+@derive(Copy, Eq)
+struct Swayed { size: [f64; 2], inset: bool, going: bool }
+
+/// Notes that something moves element `k` for a while, by the names of the properties, or nothing any more when there are none.
+fn note_swayed(mut l: Live, k: u32, names: Vec<str>) {
+    let (turn, inset): (bool, bool) = (false, false)
+    for x in names { if x is "transform" | "translate" | "rotate" | "scale" { turn = true } else if x is "top" | "left" | "right" | "bottom" { inset = true } }
+    if !turn && !inset { if names.len() == 0 { if l.page.swayed.get_cloned(k) is .Some(x) { l.page.swayed.insert(k, Swayed { size: [-1.0, -1.0], going: false, ..x }) } }; return }
+    put_swayed(mut l, k, !turn, true)
+}
+
+/// The same for a value that a script writes over another one.
+fn note_moved(mut l: Live, k: u32, name: str, value: str) {
+    if value == "" || value == "none" || value == "auto" { return }
+    let inset: bool = name is "top" | "left" | "right" | "bottom"
+    if !inset && !(name is "transform" | "translate" | "rotate" | "scale") { return }
+    let id: u32 = frame_for(l, k)
+    if id == NO_NODE { return }
+    let had: bool = match l.page.flow { .Some(f) => if inset { f.look(id).position == "relative" } else { f.look(id).turn.len() > 0 }, .None => false }
+    if had { put_swayed(mut l, k, inset, false) }
+}
+
+/// How large it is gets known when the layout it stands in is let go (`size_swayed`), so that it does not matter whether there is one now.
+priv fn put_swayed(mut l: Live, k: u32, inset: bool, going: bool) { l.page.swayed.insert(k, Swayed { size: [-1.0, -1.0], inset, going }) }
+
+fn size_swayed(mut all: Map<u32, Swayed>, f: Flow, ids: Vec<u32>) {
+    let open: bool = false
+    for k in all.keys() { if all.get_cloned(k) is .Some(x) { if x.size[0] < 0.0 { open = true; break } } }
+    if !open { return }
+    for i in 0..f.frames.len() {
+        if !(f.frames[i].what is .Block | .Atom) { continue }
+        let k: u32 = knot_of(f, ids, i.to_u32())
+        if k == NO_NODE { continue }
+        if all.get_cloned(k) is .Some(x) { if x.size[0] < 0.0 { let r: Rect = frame_rect(f, i.to_u32()); all.insert(k, Swayed { size: [r.w, r.h], ..x }) } }
+    }
+}
+
+priv fn still_swayed(f: Flow, id: u32, all: Map<u32, Swayed>, knot: u32) -> bool {
+    let .Some(x) = all.get_cloned(knot) else { return false }
+    let s: view Style = f.look(id)
+    let r: Rect = frame_rect(f, id)
+    x.going || (if x.inset { s.position == "relative" } else { s.turn.len() > 0 }) && (x.size[0] < 0.0 || x.size == [r.w, r.h])
+}
+
 @derive(Copy, Eq)
 priv enum Grasp { No, Whole, Part, Inside }
 
@@ -152,16 +198,16 @@ priv fn judged_as(f: Flow, k: u32, box: u32, at: Sight) -> Grasp {
     let r: Rect = frame_rect(f, k)
     if r.w <= 0.0 || r.h <= 0.0 { return if clips(s) { .No } else { .Inside } }
     if r.y >= at.end || r.x >= at.side || r.x + r.w <= at.x || (r.y + r.h <= at.y && lowest(f, k, false, 0) <= at.y) { return .No }
-    if (r.y >= at.y && r.y + r.h <= at.end) || s.overflow[1] is "auto" | "scroll" { return .Whole }
+    if r.y >= at.y && r.y + r.h <= at.end { return .Whole }
     .Part
 }
 
 /// How far what was held on to moved since, or nothing.
-fn moved_since(f: Flow, g: Grip, to: Vec<u32>, ids: Vec<u32>, frame_of: Vec<u32>, from: f64) -> f64 {
+fn moved_since(f: Flow, g: Grip, to: Vec<u32>, ids: Vec<u32>, frame_of: Vec<u32>, from: f64, swayed: Map<u32, Swayed>) -> f64 {
     let node: u32 = NO_NODE
     for z in g.way {
         let id: u32 = if z.knot.to_u64() < to.len() && to[z.knot.to_u64()] != NO_NODE { frame_of[to[z.knot.to_u64()].to_u64()] } else { NO_NODE }
-        if id == NO_NODE || f.look(id).adrift() || stood(f.look(id), z.knot) != z { return 0.0 }
+        if id == NO_NODE || f.look(id).adrift() || stood(f.look(id), z.knot) != z || still_swayed(f, id, swayed, z.knot) { return 0.0 }
         if z.knot == g.node { node = id }
     }
     if node == NO_NODE && g.node.to_u64() < to.len() && to[g.node.to_u64()] != NO_NODE {

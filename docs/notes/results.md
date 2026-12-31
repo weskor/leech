@@ -254,6 +254,7 @@ Small pages by seed on which scripts do one to five random things (focus, clicks
 
 The mouse and the keys on small pages by seed, sent to both as someone would (clicks, double clicks, dragging, typing, Tab, arrows, with shift; events, focus, fields and what is picked compared; 31 December 2026): 189 of 240 pages differed, and 34 of 240 others after the causes were mended. Left are mostly presses on empty places next to lists and pictures, buttons that are off, and how often a scroll that glides says `scroll`.
 
-31 December 2026, after opening a menu and scrolling 1,200 pixels on 180 saved sites, 1200 by 900: 157 of 177 right (3 more have films and are not counted). Of the 25 that were wrong before this round 6 are right now.
-Of the 20 left, some go by chance or by when files come (carleton, citizenm, swatch), and katowice is a page in quirks mode. The others were not all looked into.
+31 December 2026, after opening a menu and scrolling to 1,200 pixels on 180 saved sites, 1200 by 900, with Chromium's side recorded anew: 158 of 177 right (2 have films, and `tromso` does not finish in Chromium).
+Of the 19 left, some go by chance or by when files come (carleton, citizenm, swatch), and katowice is a page in quirks mode. The others were not all looked into.
 The two lists of known sites are as before: 61 of 69 and 66 of 68. The test bench, 31,535 files: 95.25% with a program shortly before the last mends (95.26% before the round); after them only the areas that had become worse were run again, and none is.
+Of 50 small cases of scroll anchoring 47 end at the same place as in Chromium.
