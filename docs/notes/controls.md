@@ -24,3 +24,4 @@ What controls look like and how large they are.
 - `moment.blood` (what a field for dates shows, and its width), `live_card.blood` (what opens: a page of its own drawn over the window, one for all windows, `Card.pane`), `dom/84-dates.js` (typing in the parts, calendar, clock, colours). What is half typed is in `Doc.parts`. Scripts may open one only after someone did something (`spendAct`, `isActing`,
   `navigator.userActivation`). Suggestions from a `<datalist>` are reported.
 - A button by `<input>` whose `white-space` lets lines wrap is laid out as a `<button>` (`replaced` in `layout.blood`), all others in one line.
+- The text of a field of one line, the hint too, is cut off where the padding starts, but only to the sides (`cut_there`). Chromium keeps 15 pixels more free in fields for numbers and searches, for buttons that most sites hide; we do not read `::-webkit-search-cancel-button`, and leave that out.

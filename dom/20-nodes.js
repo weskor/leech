@@ -187,7 +187,7 @@ const bare = C => listed(C).prototype;
 class Element extends Node {
   get customElementRegistry() { return regOf(this); }
   get namespaceURI() { return this[SPACED] ?? SPACES[n.spaceOf(this)]; }
-  get prefix() { const s = n.spaceOf(this) ? this.nodeName : '', k = s.indexOf(':'); return k > 0 ? s.slice(0, k) : null; }
+  get prefix() { if (!n.spaceOf(this)) return null; const s = this.nodeName, k = s.length - this.localName.length; return k > 0 ? s.slice(0, k - 1) : null; }
   get currentCSSZoom() { return n.zoomOf(this); }
   get className() { return n.className(this); }
   set className(v) { n.setClassName(this, String(v)); }
@@ -304,7 +304,7 @@ const scrollPlace = at => at ? [n.scrolled(at, 0), n.scrolled(at, 1)] : [n.scrol
 const putAt = (at, x, y, by, way) => at ? n.scrollBox(at, x, y, by, way) : n.scrollTo(x, y, by, way);
 function scrollHeard(at, ended) {
   slid = true;
-  later(() => { for (const type of ended ? ['scroll', 'scrollend'] : ['scroll']) if (at) fire(at, type); else fire(document, type, { bubbles: true }); });
+  later(() => { if (slid) restOver(); for (const type of ended ? ['scroll', 'scrollend'] : ['scroll']) if (at) fire(at, type); else fire(document, type, { bubbles: true }); });
   if (!at && !lookers.size) return;
   soonFrame();
 }

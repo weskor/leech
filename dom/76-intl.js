@@ -686,7 +686,8 @@ function makeSpeech() {
       if (!CODES[type].test(code)) wrong(`\`${code}\` is no ${type}`);
       const at = s.asks.split('-')[0], script = /-[a-z]{4}\b/.test(s.asks);
       if (type === 'language' && at !== 'en' && !script && code.toLowerCase() === at && callsItself(at)) return callsItself(at);
-      if (type === 'region' && !brief && !script && s.asks.split('-')[1] === code.toLowerCase() && (name = placedItself(at, code.toUpperCase()))) return name;
+      const land = s.asks.split('-')[1];
+      if (type === 'region' && !brief && !script && (land === code.toLowerCase() || (at === 'zh' ? !land && code.toUpperCase() === 'CN' : at !== 'en')) && (name = placedItself(at, code.toUpperCase()))) return name;
       if (!brief && !script && (type === 'region' || type === 'language') && (name = nameElsewhere(at, type, code))) {
         if (!NAMED_ALIKE.test(s.asks)) n.missing(`\`Intl.DisplayNames\` in \`${s.asks}\`, other than in \`${at}\`,`);
         return name;

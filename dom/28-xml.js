@@ -75,8 +75,8 @@ function nameIn(space, name, attr) {
   return space;
 }
 // One of HTML that was made with a prefix, which is all it takes from that.
-function withPrefix(x, prefix) { const name = `${prefix}:${x.localName}`, shown = () => x.ownerDocument.contentType === 'text/html' ? name.toUpperCase() : name; define(x, 'prefix', { value: prefix, configurable: true }); for (const k of ['nodeName', 'tagName']) define(x, k, { get: shown, configurable: true }); return x; }
-const elementIn = (space, name) => { const k = SPACES.indexOf(space || null); const x = n.element(name, k < 0 ? 3 : k); if (k < 0) x[SPACED] = space; return x; };
+function withPrefix(x, prefix) { const name = `${prefix}:${x.localName}`, shown = () => x.ownerDocument.contentType === 'text/html' && !n.spaceOf(x) ? name.toUpperCase() : name; define(x, 'prefix', { value: prefix, configurable: true }); for (const k of ['nodeName', 'tagName']) define(x, k, { get: shown, configurable: true }); return x; }
+const elementIn = (space, name) => { const k = SPACES.indexOf(space || null); const x = n.element(name, k < 0 ? 3 : k); if (k < 0) x[SPACED] = space; else if (k > 0 && name.includes(':')) withPrefix(x, name.slice(0, name.indexOf(':'))); return x; };
 
 const escaped = (s, more) => s.replace(more ? /[&<>"\n\t\r]/g : /[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\n': '&#xA;', '\t': '&#x9;', '\r': '&#xD;' })[c]);
 const NO_KIDS = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;

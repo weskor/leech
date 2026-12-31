@@ -157,7 +157,7 @@ function meetExpected(next) {
   n.giveBack(held);
 }
 function soonFrame() { looks = true; }
-let lastFrame = -100, lastSeen = -1, revealed = false;
+let underStale = false, shownLast = -1, lastFrame = -100, lastSeen = -1, revealed = false;
 
 // Everything that is due now, and when there is something again: -1 for never.
 let restful = 0;
@@ -198,7 +198,9 @@ function turn() {
   // The same sum as below, or by its rounding the frame is due and never comes.
   if (wants && t0 >= lastFrame + 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
-    if (slid) restOver();
+    // Also when the last frame showed something else than the one before. No frame comes for that alone, as in Chromium.
+    if (slid || (underStale && last.here)) restOver();
+    underStale = seen !== shownLast; shownLast = seen;
     if (reveals) { revealed = true; fire(G, 'pagereveal', {}, kinds.PageRevealEvent); }
     if (motion) motion.step(t0);
     if (swings >= 0) smil.step(t0);
