@@ -299,6 +299,8 @@ class Selection {
   // A range that is not on the page selects nothing.
   [NOW]() { return this[OF] && n.here(this[OF].startContainer) ? this[OF] : null; }
   [STOP](r, back = false) { this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
+  // A field has the focus: for the page the caret stands where that is, which nobody is told of.
+  [STOOD](x) { let y = x; for (let q; n.isShadow(q = n.root(y, false));) y = q.host; const up = y.parentNode; if (!up || n.root(y, true) !== document) return; const r = new Range(); r.setStart(up, [...n.kids(up)].indexOf(y)); r.collapse(true); this[OF] = r; this[IN] = false; toldPick = [up, r.startOffset, up, r.startOffset]; }
   getRangeAt(k) { if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
   addRange(r) { if (!(r instanceof Range)) refuse('`addRange` takes a range'); if (!this[NOW]() && n.root(r.startContainer, true) === document) this[STOP](r); }
   removeRange(r) { if (!(r instanceof Range)) refuse('`removeRange` takes a range'); if (this[OF] !== r) bad('that range is not selected', 'NotFoundError'); this.removeAllRanges(); }
@@ -313,7 +315,7 @@ class Selection {
   containsNode(x, part = false) { const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
   getComposedRanges() { const r = this[NOW](); return r ? [new StaticRange(r)] : []; }
   modify(alter, way, by) { if (this[NOW]()) edits().modify(String(alter), way, by); }
-  toString() { if (focused && n.canType(focused)) return focused.value.slice(...caretOf(focused)); const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
+  toString() { if (isField(focused)) return focused.value.slice(...caretOf(focused)); const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
 }
 Selection.prototype.empty = Selection.prototype.removeAllRanges; Selection.prototype.setPosition = Selection.prototype.collapse;
 listed(Selection);

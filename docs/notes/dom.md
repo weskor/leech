@@ -157,5 +157,11 @@
 - Seed 201 of `changes that ask for no layout` in `dab_tests` fails, about text in a drawing; it did before that.
 - After something was scrolled, a mouse at rest is over what is there now from the next frame on (`restOver`), with `mouseover` and the like but no `mousemove`; not with a button down, and not after a tap. A layout that moves things under it does not do this yet, as it does in Chromium.
 - Who has the focus and is taken out, hidden or switched off hears `blur` and `focusout` (`lostFocus`). Chromium says so right before an element is taken out; here it is said right after, on the way it would have gone by then (`STOOD` in `wayOf`), so a handler sees it without its parent.
-- `canFocus` is what a click and Tab give the focus. A script can also give it to an open dialog, a film with controls and a box that scrolls (`canTake`); Tab goes to such a box only when nothing in it takes the focus, and a click never does.
+- `canFocus` is what a click and Tab give the focus. A script can also give it to an open dialog, a film with controls and a box that scrolls (`canTake`); Tab goes to such a box only when nothing in it takes the focus. A click gives it to an open dialog too, but not to a film or a box that scrolls.
 - `selectionchange` of a field comes when it gets the focus and was not the last one that had it (`lastField`), when `value` moves the caret, and before `select`. `select()` gives the focus.
+- `picked` is what a script picks in a field and always says `select`; `pickBy` is what someone picks by hand, which only says so when there are letters in it, and for the pointer after the click (`toPointer`, `byPointer`).
+- Tab goes on from `startAt`: what was clicked, or had the focus last. Past the last one the focus is let go and `App.key` answers false, so that a host can go on to its own controls.
+- A `<select>` that stands open keeps in `listRuns` where a run of options began and what was on before it. When its options are no longer as it left them a script was there, and it starts anew.
+- While a field has the focus, and after, the selection of the page is an empty one right before that field (`selection[STOOD]`); nobody is told.
+- `besideBox` finds the place beside a control or a picture for a press that is not on a letter: `placeAt` knows of texts only.
+- Text that is picked has one line end before a `<p>` and two after it whatever its margins, and a control or picture counts as something said (`shown_text` with `only`); `innerText` goes by its own rule.

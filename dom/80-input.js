@@ -5,7 +5,8 @@ let actedAt = -1e9, everActed = false;
 const hasActed = () => everActed;
 const isActing = () => n.clock() - actedAt < 5000;
 function spendAct() { if (!isActing()) bad('only what someone does can open this', 'NotAllowedError'); actedAt = -1e9; }
-let focused = null, backwards = false, byKeys = true;
+// `startAt`: where Tab goes on from when nothing has the focus: what had it last, or was clicked.
+let focused = null, startAt = null, backwards = false, byKeys = true;
 const topmost = [];
 const drop = (l, x) => { const k = l.indexOf(x); if (k >= 0) l.splice(k, 1); };
 const FIELDS = { input: 1, select: 1, textarea: 1, button: 1 };
@@ -53,15 +54,16 @@ function focusOn(x, keys, o, always) {
   if (old === x) return;
   if (nav) nav.focused = true;
   if (old) { changedLast(old); if (n.menu() === old) n.closeMenu(); if (dater && picksFrom(old)) { if (dater.isOpen() === old) dater.close(); if (isDated(old)) dater.leave(old); } if (n.canType(old) && old.localName === 'input') n.showCaret(old, 0); }
-  focused = x;
+  focused = x; if (x) startAt = x;
   stoodIn = []; for (let at = x?.parentNode; at; at = at.parentNode ?? at.host) stoodIn.push(at);
   // Someone may be in the page of a frame, or go there.
   if (o !== WAIT && x) { const w = x.localName === 'iframe' ? n.frameOf(x) : -1; if (w >= 0 && n.isNear(w)) n.tellFrame(w, 'takeKeys'); else takeKeys(); }
   if (focused !== x) return;
-  if (x && n.edited(x) && !n.canType(x)) { const r = selection[NOW](); if (!r || !x.contains(r.startContainer)) selection.collapse(x, 0); }
+  if (x && n.edited(x) && !n.canType(x)) { const r = selection[NOW](); if (!r || !x.contains(r.startContainer)) { let t = x; while (t.firstChild && !isText(t)) t = t.firstChild; if (isText(t) && /[^ \t\r\n\f]/.test(t.data)) selection.collapse(t, t.data.search(/[^ \t\r\n\f]/)); else selection.collapse(x, 0); } }
+  if (isField(x)) selection[STOOD](x);
   if (isDated(x)) dates().come(x, backwards);
-  else if (x && n.canType(x) && lastField !== x) { lastField = x; pickedSoon(x); }
-  lit(old, false); lit(x, true, x?.localName === 'iframe' ? false : o?.focusVisible ?? (keys || byKeys || (x && (n.canType(x) || n.edited(x)))));
+  else if (isField(x) && lastField !== x) { lastField = x; pickedSoon(x); }
+  lit(old, false); lit(x, true, x?.localName === 'iframe' ? false : o?.focusVisible ?? (keys || byKeys || (x && (isField(x) || n.edited(x) || standsOpen(x)))));
   if (old) { fire(old, 'blur', { composed: true, relatedTarget: x, view: G }, FocusEvent); if (focused === x) fire(old, 'focusout', { bubbles: true, composed: true, relatedTarget: x, view: G }, FocusEvent); }
   if (x && focused === x) { fire(x, 'focus', { composed: true, relatedTarget: old, view: G }, FocusEvent); if (focused === x) fire(x, 'focusin', { bubbles: true, composed: true, relatedTarget: old, view: G }, FocusEvent); }
 }
@@ -100,6 +102,8 @@ function startAction(way) {
     if (tag === 'input') {
       const t = n.type(at);
       if (t === 'hidden') continue;
+      // A field for text does nothing with it: a button around it does.
+      if (isField(at) && at.closest('button, a[href], summary')) continue;
       // Whoever hears of the click may make another kind of it.
       const after = ev => {
         const t = n.type(at);
@@ -117,7 +121,12 @@ function startAction(way) {
     };
     if ((tag === 'a' || tag === 'area') && at.hasAttribute('href')) return ev => { if (!ev.defaultPrevented) follow(at, ev); };
     if (tag === 'summary' && at.parentNode?.localName === 'details' && firstSummary(at.parentNode) === at) return ev => { if (!ev.defaultPrevented) at.parentNode.open = !at.parentNode.open; };
-    if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(isBusy)) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) { focusOn(to, false); send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G }))); } }; }
+    if (tag === 'label') { const to = at.control; if (!to || way.includes(to)) continue; const inside = way.slice(0, way.indexOf(at)); if (inside.some(isBusy)) return null; return ev => { if (!ev.defaultPrevented && !n.off(to)) {
+      // Whoever picks some of its text by dragging does not mean the control, and with two clicks it is not given the focus.
+      const some = ev.isTrusted && ev.detail > 0 && !selection.isCollapsed && at.contains(selection.anchorNode);
+      if (some && ev.detail === 1) return;
+      if (!some) focusOn(to, false);
+       send(to, trust(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: ev.detail }))); } }; }
   }
   return null;
 }
@@ -145,6 +154,7 @@ function mouse(at, type, o, C = MouseEvent) { if (C === MouseEvent || WHOLE.test
 const POINTER = { pointerId: 1, pointerType: 'mouse', isPrimary: true };
 // Tells of the pointer, but for a tap, of which that is told already.
 const tellPointer = (at, type, o) => tap ? true : mouse(at, type, o, PointerEvent);
+const isMute = x => x.localName !== 'fieldset' && n.off(x.localName === 'option' ? x.closest('select') ?? x : x);
 const upFrom = x => { const l = []; for (let at = x; at; at = at.nodeType === 11 ? at.host : at.assignedSlot ?? at.parentNode) if (at.nodeType === 1) l.push(at); return l; };
 const stillThere = way => way.find(y => n.here(y)) ?? document.documentElement;
 // What a pointer leaves and what it comes to: `was` is what it was over, the innermost first. Of what is gone from the page nothing is told, but it comes anew to what is there in its place.
@@ -187,6 +197,12 @@ function pointer(kind, x, y, button, mods) {
   if (was && !holders.get(1).at && kind === 'up') hover(n.at(x, y) ?? document.documentElement, { clientX: x, clientY: y, screenX: x, screenY: y, buttons: last.buttons, button, ...modsOf(mods) });
 }
 function byPointer(kind, x, y, button, mods) {
+  const field = kind === 'up' && button === 0 && presses[0]?.field;
+  toPointer(kind, x, y, button, mods);
+  // What was picked in a field is told of after the click.
+  if (field && field === focused && isField(field)) { const [a, b] = caretOf(field); if (a !== b) fire(field, 'select', { bubbles: true }); }
+}
+function toPointer(kind, x, y, button, mods) {
   const m = modsOf(mods), bit = [1, 4, 2][button] ?? 0;
   const o = { clientX: x, clientY: y, screenX: x, screenY: y, movementX: kind === 'move' && last.x >= 0 ? Math.floor(x) - Math.floor(last.x) : 0, movementY: kind === 'move' && last.x >= 0 ? Math.floor(y) - Math.floor(last.y) : 0, ...m };
   last = { here: kind !== 'leave' && !tap, x, y, buttons: kind === 'down' ? last.buttons | bit : kind === 'up' ? last.buttons & ~bit : last.buttons, mods: m };
@@ -210,7 +226,7 @@ function byPointer(kind, x, y, button, mods) {
   if (kind === 'enter') return;
   const way = upFrom(found);
   let at = found;
-  if (kind === 'move') { tellPointer(at, 'pointermove', { ...o, ...POINTER, button: -1 }); at = stillThere(way); if (!tap?.quiet && !mute) mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && n.here(pressed.field)) { const k = n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { picked(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
+  if (kind === 'move') { tellPointer(at, 'pointermove', { ...o, ...POINTER, button: -1 }); at = stillThere(way); if (!tap?.quiet && !mute) mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed?.list && last.buttons & 1) dragOption(pressed.list, at); else if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && n.here(pressed.field)) { const r = pressed.field.getBoundingClientRect(), k = y < r.top ? 0 : y > r.bottom ? pressed.field.value.length : n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { pickBy(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
   if (kind === 'down') {
     if (at.localName !== 'iframe') takeKeys();
     pressedLast = at;
@@ -221,30 +237,32 @@ function byPointer(kind, x, y, button, mods) {
     // With the left button down another one is a press of its own.
     const one = presses[button] = { at, count: again, button }, main = button === 0 || !(last.buttons & 1);
     if (main) { pressed = one; for (const y of upFrom(at)) n.setBit(y, 2, true); }
-    if (goes ? !n.off(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) { if (button === 2) askMenu(at, { ...o, button }); return; }
-    const to = upFrom(found).find(z => canFocus(z) || (n.shadowOf(z) && n.shade(n.shadowOf(z), 1)));
-    const label = !to && found.closest?.('label')?.control;
-    if (!label) focusOn(to ?? null, false);
+    if (goes ? !isMute(at) && !mouse(at, 'mousedown', { ...o, button, detail: again }) : true) { if (button === 2) askMenu(at, { ...o, button }); return; }
+    const had = focused, kept = lastField, to = upFrom(found).find(z => canFocus(z) || (z.localName === 'dialog' && z.open) || (n.shadowOf(z) && n.shade(n.shadowOf(z), 1)));
+    startAt = found;
+    if (button === 0 && to?.localName === 'input' && n.type(to) === 'range') drag(to, x, true);
+    focusOn(to ?? null, false);
     if (button === 2) askMenu(n.here(at) ? at : document.documentElement, { ...o, button });
     if (button !== 0) return;
     if (to && opensList(to)) { n.openMenu(to); return; }
     if (isDated(to)) { dates().press(to, x); return; }
+    if (standsOpen(to)) { const o = found.closest('option'); if (o && !n.off(to) && pressed) { pressed.list = to; pressOption(to, o, m); } return; }
     // What is picked stays so until it is clear that it is not to be dragged.
     const grab = pressed && again === 1 && !m.shiftKey ? grabAt(found, x, y) : null;
     if (grab) { grab.x = x; grab.y = y; pressed.grab = grab; if (grab.sort === 'field' || grab.sort === 'text') { pressed.pick = { found, to, x, y }; return; } }
-    if (to && pressed) { pressed.field = to; putCaret(to, x, y, again); }
-    if (!to || !FIELDS[to.localName]) pickFrom(found, x, y, again, m.shiftKey); else picking = null;
-    if (to && to.localName === 'input' && n.type(to) === 'range') drag(to, x);
+    if (to && pressed) { pressed.field = to; putCaret(to, x, y, again, had === to || (!!to && kept === to)); }
+    if (!to || !FIELDS[to.localName]) pickFrom(found, x, y, again, m.shiftKey, had); else picking = null;
     return;
   }
   const p = presses[button];
   presses[button] = undefined;
-  if (p?.pick && p.pick.x === x && p.pick.y === y) { const { found, to } = p.pick; if (to && n.here(to)) putCaret(to, x, y, 1); if (n.here(found) && (!to || !FIELDS[to.localName])) pickFrom(found, x, y, 1, false); }
+  if (p?.pick && p.pick.x === x && p.pick.y === y) { const { found, to } = p.pick; if (to && n.here(to)) putCaret(to, x, y, 1); if (n.here(found) && (!to || !FIELDS[to.localName])) { if (n.edited(found)) pickFrom(found, x, y, 1, false, null, true); else selection.removeAllRanges(); } }
   if (pressed === p) { pressed = null; picking = null; }
   if (p) for (const z of upFrom(p.at)) n.setBit(z, 2, false);
   tellPointer(at, last.buttons ? 'pointermove' : 'pointerup', { ...o, ...POINTER, button });
   at = stillThere(way);
-  if (!n.off(at) && !tap?.quiet && !mute) mouse(at, 'mouseup', { ...o, button, detail: p ? p.count : 1 });
+  if (!isMute(at) && !tap?.quiet && !mute) mouse(at, 'mouseup', { ...o, button, detail: p ? p.count : 1 });
+  if (p?.list && upFrom(found).includes(p.list)) toldList(p.list);
   if (!last.buttons) mute = false;
   const holder = isHeld(1);
   if (!tap && !last.buttons) { holders.get(1).wants = null; settleHold(1, { ...o, ...POINTER, button }); }
@@ -258,14 +276,16 @@ function byPointer(kind, x, y, button, mods) {
   if (button === 0) { mouse(both, 'click', { ...o, ...(tap ?? POINTER), button, detail: p.count }, PointerEvent); if (p.count === 2) mouse(both, 'dblclick', { ...o, button, detail: 2 }); }
   else { mouse(both, 'auxclick', { ...o, ...POINTER, button, detail: p.count }, PointerEvent); }
 }
-function drag(at, x) { const f = pressed && pressed.at; if (!f || f.localName !== 'input' || n.type(f) !== 'range' || n.off(f)) return; const r = f.getBoundingClientRect(), lo = +f.min || 0, hi = f.max === '' ? 100 : +f.max, was = f.value; if (!typedAt.has(f)) typedAt.set(f, was); f.value = String(lo + (hi - lo) * Math.min(1, Math.max(0, (x - r.left - 8) / Math.max(1, r.width - 16)))); if (f.value !== was) fire(f, 'input', { bubbles: true, composed: true }); }
+// `first`: at the press, which does nothing on the thumb itself.
+function drag(at, x, first) { const f = pressed && pressed.at; if (!f || f.localName !== 'input' || n.type(f) !== 'range' || n.off(f)) return; const r = f.getBoundingClientRect(), lo = +f.min || 0, hi = f.max === '' ? 100 : +f.max, was = f.value; if (first && Math.abs(x - r.left - 8 - (was - lo) / (hi - lo || 1) * (r.width - 16)) <= 8) return; if (!typedAt.has(f)) typedAt.set(f, was); f.value = String(lo + (hi - lo) * Math.min(1, Math.max(0, (x - r.left - 8) / Math.max(1, r.width - 16)))); if (f.value !== was) fire(f, 'input', { bubbles: true, composed: true }); }
 // ── what is picked with the pointer, and copied ──
 
 const LETTER = /[\p{L}\p{M}\p{N}_]/u;
-// The word around a place: the letters there, or else the run of spaces or signs.
+// The word at a place: the letters after it, or the run of spaces or signs there; at the end what is before it.
 function wordAt(v, k) {
-  const kind = c => c === undefined ? 0 : LETTER.test(c) ? 1 : /\s/.test(c) ? 2 : 3, sort = kind(v[k]) === 1 || !k ? kind(v[k]) : kind(v[k - 1]) === 1 ? 1 : kind(v[k]) || kind(v[k - 1]);
+  const kind = c => c === undefined ? 0 : LETTER.test(c) ? 1 : /\s/.test(c) ? 2 : 3, sort = kind(v[k]) || kind(v[k - 1]);
   let a = k, b = k;
+  if (v[k] === '\n') return [k, k + 1];
   while (a > 0 && kind(v[a - 1]) === sort) a--;
   while (b < v.length && kind(v[b]) === sort) b++;
   return [a, b];
@@ -273,36 +293,93 @@ function wordAt(v, k) {
 const isBlock = x => x.nodeType === 1 && !/^(inline|contents|none)/.test(getComputedStyle(x).display);
 // Where picking starts: at the letter under the pointer, with its word or its whole block at the second and third press.
 let picking = null;
-function pickFrom(at, x, y, count, on) {
+// `quiet` is for a press on what was picked, which only leaves the caret there.
+function pickFrom(at, x, y, count, on, had, quiet) {
   picking = null;
-  if (at.closest?.('button, select, input, textarea, summary, label') && !n.edited(at)) return;
+  if (at.closest?.('button, select, input, textarea') && !n.edited(at)) return;
+  if (at.localName === 'img') return;
   // Something that can be dragged goes along with the pointer, and what cannot be picked leaves alone what is.
   if (pressed?.grab && !pressed.pick || n.unpicked(at)) return;
   let within = at; while (within && !(within.nodeType === 1 && n.edited(within))) within = within.parentNode;
-  const host = within && edits().hostOf(within), p = host ? n.placeIn(host, x, y) ?? [host, 0] : n.placeAt(x, y, true);
+  const host = within && edits().hostOf(within), p = host ? n.placeIn(host, x, y) ?? [host, 0] : besideBox(besideList(n.placeAt(x, y, true), x), at, x, y);
   line.upper = !!p?.[2];
   if (host) edits().forget();
   if (!p) { selection.removeAllRanges(); return; }
-  if (!fire(p[0], 'selectstart', { bubbles: true, cancelable: true })) return;
+  if (!quiet && !fire(isText(p[0]) && isOnText(p[0], x, y) ? p[0] : at, 'selectstart', { bubbles: true, cancelable: true })) return;
   const [node, k] = p;
-  if (on && selection.rangeCount) { selection.extend(node, k); picking = { ends: [[selection.anchorNode, selection.anchorOffset]], host }; return; }
+  if (on && selection.rangeCount && !isField(had) && (!host || had && host.contains(had))) { selection.extend(node, k); picking = { ends: [[selection.anchorNode, selection.anchorOffset]], host }; return; }
+  if (count === 2 && isText(node) && k === node.length && !node.nextSibling) {
+    // Past the last letter of a block it is the end of that, or the last word when nothing comes after it.
+    const l = shownParts(), next = l[l.indexOf(node) + 1];
+    if (host) selection.collapse(node, k); else if (next) selection.setBaseAndExtent(node, k, next.parentNode, 0); else { const [a, b] = wordAt(node.data, k); selection.setBaseAndExtent(node, a, node, b); }
+    return;
+  }
   if (count === 2 && isText(node)) { const [a, b] = wordAt(node.data, k); selection.setBaseAndExtent(node, a, node, b); picking = { ends: [[node, a], [node, b]], words: true, host }; return; }
   if (count >= 3) { let b = isText(node) ? node.parentNode : node; while (b !== host && b.parentNode && b.parentNode.nodeType === 1 && !isBlock(b)) b = b.parentNode; selection.selectAllChildren(b); return; }
   selection.collapse(node, k); line.upper = !!p[2];
   picking = { ends: [[node, k]], host };
 }
+// Nothing is picked within a list: the place is before or after it.
+function besideList(p, x) {
+  const s = p && (p[0].nodeType === 1 ? p[0] : p[0].parentNode)?.closest?.('select');
+  if (!s) return p;
+  const r = s.getBoundingClientRect();
+  return [s.parentNode, [...s.parentNode.childNodes].indexOf(s) + +(x > r.left + r.width / 2)];
+}
+const BOXES = 'input, select, textarea, img, video, canvas, iframe, button';
+// The place in a line where a control or a picture may be nearer than the letters.
+function besideBox(p, at, x, y) {
+  if (at?.matches?.(BOXES)) at = at.parentNode;
+  if (at?.nodeType !== 1 || (p && isText(p[0]) && isOnText(p[0], x, y))) return p;
+  const l = [...at.querySelectorAll(BOXES)].filter(b => !b.parentNode.closest('button') && !n.edited(b.parentNode)).map(b => [b, b.getBoundingClientRect()]).filter(b => b[1].width);
+  if (!l.length) return p;
+  if (p && !at.contains(p[0])) p = null;
+  // Those in the line the point is in; without any, and no letters either, the nearest one.
+  let row = l.filter(b => y >= b[1].top && y < b[1].bottom), best = Infinity, got = p;
+  if (!row.length) { if (p) return p; const far = b => Math.max(b[1].top - y, y - b[1].bottom, 0), least = Math.min(...l.map(far)); row = l.filter(b => far(b) === least); }
+  const top = Math.min(...row.map(b => b[1].top)), end = Math.max(...row.map(b => b[1].bottom));
+  if (p && isText(p[0])) { const r = caretIn(p[0], p[1]); if (r && r.bottom > top && r.top < end) best = Math.abs(x - r.left); }
+  for (const [b, r] of l) {
+    const far = Math.max(r.left - x, x - r.right, 0);
+    if (r.bottom <= top || r.top >= end || far >= best) continue;
+    const after = !(b.localName === 'button' && n.off(b)) && (y >= end || y >= top && x > r.left + r.width / 2), i = [...b.parentNode.childNodes].indexOf(b) + +after;
+    best = far; got = [b.parentNode, i];
+    if (b.localName === 'button') { let t = b; while (t && !isText(t)) t = after ? t.lastChild : t.firstChild; if (t) got = [t, after ? t.length : 0]; }
+  }
+  return got;
+}
+function isOnText(t, x, y) { const r = document.createRange(); r.selectNodeContents(t); return [...r.getClientRects()].some(b => x >= b.left && x < b.right && y >= b.top && y < b.bottom); }
 function pickTo(x, y) {
   x = Math.min(Math.max(x, 0), G.innerWidth - 1); y = Math.min(Math.max(y, 0), G.innerHeight - 1);
-  const p = picking.host ? n.here(picking.host) ? n.placeIn(picking.host, x, y) : null : n.placeAt(x, y, true);
+  const p = picking.host ? n.here(picking.host) ? n.placeIn(picking.host, x, y) : null : besideBox(besideList(n.placeAt(x, y, true), x), n.at(x, y), x, y);
   if (!p || !n.here(picking.ends[0][0])) return;
   let [node, k] = p; const [a, b = a] = picking.ends, back = compare(node, k, a[0], a[1]) < 0, from = back ? b : a;
   if (picking.words && isText(node)) { const w = wordAt(node.data, k); k = back ? w[0] : w[1]; }
   if (selection.focusNode !== node || selection.focusOffset !== k || selection.anchorNode !== from[0] || selection.anchorOffset !== from[1]) selection.setBaseAndExtent(from[0], from[1], node, k);
 }
-function pickAll() { const at = focused; if (isDated(at)) return; if (at && n.canType(at)) picked(at, 0, at.value.length); else { const h = at && n.edited(at) ? edits().hostOf(at) : null; if (h) edits().pickAll(h); else selection.selectAllChildren(document.body ?? document.documentElement); } }
+function pickAll() { const at = focused; if (isDated(at)) return; if (isField(at)) allOf(at); else { const h = at && n.edited(at) ? edits().hostOf(at) : null; if (h) edits().pickAll(h); else pickPage(); } }
+function allOf(at) { if (fire(at, 'selectstart', { bubbles: true, cancelable: true })) pickBy(at, 0, at.value.length); }
+// The texts, controls and pictures there are to see, in their order.
+function shownParts() {
+  const l = [];
+  const go = x => { for (const y of x.childNodes) if (isText(y)) { if (/[^ \t\r\n\f]/.test(y.data) && n.measure(x, 6)) l.push(y); } else if (y.nodeType === 1) { if (/^(input|select|textarea|img|video|canvas|iframe|object|embed|audio|svg)$/.test(y.localName)) { if (n.measure(y, 6)) l.push(y); } else go(y); } };
+  go(document.body ?? document.documentElement);
+  return l;
+}
+// All of the page, from the first thing to see to the last.
+function pickPage() {
+  const top = document.body ?? document.documentElement, l = shownParts();
+  if (!fire(top, 'selectstart', { bubbles: true, cancelable: true })) return;
+  if (!l.length) { selection.selectAllChildren(top); return; }
+  const a = l[0], b = l.at(-1), at = x => [...x.parentNode.childNodes].indexOf(x);
+  const from = isText(a) ? [a, a.data.search(/[^ \t\r\n\f]/)] : [a.parentNode, at(a)], to = isText(b) ? [b, b.data.replace(/[ \t\r\n\f]+$/, '').length] : [b.parentNode, at(b) + 1];
+  // What can be edited is not gone into from outside.
+  const inside = p => { const x = isText(p[0]) ? p[0].parentNode : p[0]; return n.edited(x) ? edits().hostOf(x) : null; };
+  const h = inside(from); if (h && h !== inside(to)) selection.removeAllRanges(); else if (h !== inside(to)) selection.collapse(...from); else selection.setBaseAndExtent(...from, ...to);
+}
 // Hands what is picked to the host, unless a script has something else to hand over. False when there is nothing.
 function copyOut(cut) {
-  const at = focused && n.canType(focused) ? focused : null, to = at ?? (selection.rangeCount ? selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentNode : document.body), all = new DataTransfer();
+  const at = isField(focused) ? focused : null, to = at ?? (selection.rangeCount ? selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentNode : document.body), all = new DataTransfer();
   if (!to) return false;
   const [a, b] = at ? caretOf(at) : [0, 0], goes = fire(to, cut ? 'cut' : 'copy', { bubbles: true, cancelable: true, composed: true, clipboardData: all }, kinds.ClipboardEvent);
   const s = !goes ? all.getData('text/plain') : at ? n.type(at) === 'password' ? '' : at.value.slice(a, b) : selection.toString(), html = !goes ? all.getData('text/html') : at || selection.isCollapsed ? '' : pickedMarkup();
@@ -337,8 +414,52 @@ function optionBy(at, i, k, text) {
   return next >= 0 ? next : l.findIndex(starts);
 }
 let sought = '', soughtAt = -1e9;
+// A `<select>` that shows its options in the page. `from` is where a run of them was begun, `to` where it goes to, `kept` what was on then, `on` what the run becomes,
+// `told` what was on when the page was last told, and `now` what this left behind: when that is no longer so, a script has been there.
+const standsOpen = x => x?.localName === 'select' && (x.multiple || x.size > 1), listRuns = new WeakMap(), ticksOf = at => n.options(at).map(x => +x.selected).join('');
+function runOf(at) { let r = listRuns.get(at); const now = ticksOf(at); if (!r || r.now !== now) { r = { from: null, to: null, kept: now, on: true, told: now, now }; listRuns.set(at, r); } return r; }
+function setRun(at, r, alone) {
+  const l = n.options(at), i = l.indexOf(r.from), j = l.indexOf(r.to), a = Math.min(i, j), b = Math.max(i, j);
+  if (!at.multiple) { if (at.selectedIndex !== j) at.selectedIndex = j; }
+  else l.forEach((x, k) => { if (n.off(x)) return; const on = k >= a && k <= b ? r.on : !alone && r.kept[k] === '1'; if (x.selected !== on) x.selected = on; });
+  r.now = ticksOf(at);
+}
+function pressOption(at, o, m) {
+  const r = runOf(at), one = at.multiple && (m.ctrlKey || m.metaKey) && !m.shiftKey, more = at.multiple && m.shiftKey;
+  r.told = r.now;
+  if (n.off(o)) return;
+  r.on = !(one && o.selected);
+  if (more && !r.from) r.from = n.options(at).find(x => x.selected) ?? null;
+  if (!more || !r.from) { r.from = o; r.kept = r.now; }
+  r.to = o; setRun(at, r, !one);
+}
+function dragOption(at, x) {
+  const o = x.closest?.('option'), r = listRuns.get(at);
+  if (!o || !r?.from || o === r.to || n.off(o) || !n.options(at).includes(o)) return;
+  r.to = o; if (!at.multiple) r.from = o;
+  setRun(at, r, false);
+}
+function toldList(at) { const r = listRuns.get(at), now = ticksOf(at); if (!r || r.told === now) return; r.told = now; fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); }
+function listKey(at, k, m, text) {
+  const l = n.options(at), good = x => !n.off(x) && !x.hidden, r = runOf(at), page = Math.max(1, (at.size || 4) - 1);
+  if ((m.ctrlKey || m.metaKey) && k.toLowerCase() === 'a') { if (!at.multiple) return true; r.told = r.now; r.from = l[0]; r.to = l.at(-1); r.on = true; setRun(at, r, true); toldList(at); return true; }
+  const last = r.to ? l.indexOf(r.to) : l.findLastIndex(x => x.selected), top = r.to ? last : l.findIndex(x => x.selected);
+  let i = -1;
+  if (k === 'ArrowDown') i = l.findIndex((x, j) => j > last && good(x)); else if (k === 'ArrowUp') i = l.findLastIndex((x, j) => (top < 0 || j < top) && good(x));
+  else if (k === 'PageDown') { i = l.findIndex((x, j) => j >= last + page && good(x)); if (i < 0) i = l.findLastIndex(good); } else if (k === 'PageUp') { i = top < 0 ? -1 : l.findLastIndex((x, j) => j <= top - page && good(x)); if (i < 0) i = l.findIndex(good); }
+  else if (k === 'Home') i = l.findIndex(good); else if (k === 'End') i = l.findLastIndex(good);
+  else if (text && k !== ' ') { i = optionBy(at, top, k, true); if (i < 0) return true; } else return false;
+  if (i < 0) return true;
+  r.told = r.now; r.on = true; r.to = l[i];
+  const more = at.multiple && m.shiftKey && !text;
+  if (!more || !r.from) { r.from = l[i]; r.kept = '0'.repeat(l.length); }
+  setRun(at, r, !more);
+  const a = l[i].getBoundingClientRect(), b = at.getBoundingClientRect();
+  if (a.top < b.top) at.scrollTop -= b.top - a.top; else if (a.bottom > b.bottom) at.scrollTop += a.bottom - b.bottom;
+  toldList(at); return true;
+}
 // Anything but these keys puts someone at the start of the line below.
-function putCaret(at, x, y, count) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return picked(at, 0, v.length); if (count === 2) { const [a, b] = wordAt(v, k); return picked(at, a, b); } if (last.mods.shiftKey) { const [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? b : a; picked(at, Math.min(from, k), Math.max(from, k), k < from ? 'backward' : 'forward'); pressed.from = from; return; } picked(at, k, k); pressed.from = k; }
+function putCaret(at, x, y, count, had) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return pickBy(at, 0, v.length); if (count === 2) { const [a, b] = wordAt(v, k); return pickBy(at, a, b); } if (last.mods.shiftKey && had) { const [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? b : a; pickBy(at, Math.min(from, k), Math.max(from, k), k < from ? 'backward' : 'forward'); pressed.from = from; return; } pickBy(at, k, k); pressed.from = k; }
 // `quiet` is when a frame in here had nothing left to scroll, `fixed` when this page does not scroll by hand.
 function wheel(x, y, dx, dy, mods, quiet, fixed) {
   if (n.menu()) { if (n.menuAt(x, y)) { n.menuWheel(dy); return true; } n.closeMenu(); }
@@ -373,7 +494,7 @@ function key(kind, k, code, mods, repeat) {
     else { const l = n.options(list), to = optionBy(list, l.indexOf(n.menuLit()), k, [...k].length === 1 && !m.ctrlKey && !m.metaKey); if (to >= 0) n.menuLit(l[to], true); return true; }
   }
   if (dater?.isOpen() && kind !== 'up') { dater.cardKey(k, m); return true; }
-  if (kind === 'up') { const goes = fire(at, 'keyup', o, KeyboardEvent); if (goes && k === ' ' && isButton(at) && pressed === at) at.click(); pressed = null; return goes; }
+  if (kind === 'up') { const goes = fire(at, 'keyup', o, KeyboardEvent); if (goes && k === ' ' && isButton(at) && pressed === at && !(at.localName === 'input' && n.type(at) === 'radio' && at.checked)) at.click(); pressed = null; return goes; }
   if (!fire(at, 'keydown', o, KeyboardEvent)) return false;
   const text = k.length === 1 || [...k].length === 1, plain = !m.ctrlKey && !m.metaKey && !m.altKey;
   if ((text || k === 'Enter') && plain && !fire(at, 'keypress', { ...o, charCode: k === 'Enter' ? 13 : k.codePointAt(0), keyCode: k === 'Enter' ? 13 : k.codePointAt(0) }, KeyboardEvent)) return false;
@@ -384,19 +505,19 @@ const isButton = x => x.localName === 'button' || x.localName === 'summary' || (
 const line = { column: null, upper: false };
 function doKey(at, k, m, text) {
   if (!/^(Arrow(Up|Down)|Page.*)$/.test(k)) line.column = null;
-  const tag = at.localName, types = n.canType(at), type = tag === 'input' ? n.type(at) : tag;
+  const tag = at.localName, types = n.canType(at) || (isField(at) && !n.off(at)), type = tag === 'input' ? n.type(at) : tag;
   if (k === 'ContextMenu' || (k === 'F10' && m.shiftKey)) { menuByKey(at, m); return true; }
   if (type !== tag && isDated(at) && dates().key(at, k, m, text)) return true;
-  if (k === 'Tab') { backwards = m.shiftKey; nextFocus(m.shiftKey); backwards = false; return true; }
+  if (k === 'Tab') { backwards = m.shiftKey; const to = nextFocus(m.shiftKey); backwards = false; return to; }
   if (k === 'Escape') return closeTop();
   if (types && (tag === 'textarea' || TEXTS[type] || type === 'number')) {
     if (k === 'Delete' && m.shiftKey && !m.ctrlKey) return copyOut(true);
     if (m.ctrlKey || m.metaKey) {
       const key = k.toLowerCase(), v = at.value, [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? a : b, other = from === a ? b : a;
-      if (key === 'a') { at.select(); return true; }
+      if (key === 'a') { allOf(at); return true; }
       if (key === 'c' || key === 'x') return copyOut(key === 'x');
       if (key === 'z' || key === 'y') { edits().turnBack(key === 'y' || m.shiftKey); return true; }
-      if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Home' || k === 'End') { const to = k === 'Home' ? 0 : k === 'End' ? v.length : n.wordFrom(v, from, k === 'ArrowLeft'); m.shiftKey ? picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : picked(at, to, to); n.showCaret(at, to); return true; }
+      if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Home' || k === 'End') { const to = k === 'Home' ? 0 : k === 'End' ? v.length : n.wordFrom(v, from, k === 'ArrowLeft'); m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to); n.showCaret(at, to); return true; }
       if ((k === 'Backspace' || k === 'Delete') && !at.readOnly) { const to = a === b ? n.wordFrom(v, a, k === 'Backspace') : b, from = a; type_in(at, '', a !== b ? k === 'Delete' ? 'deleteContentForward' : 'deleteContentBackward' : k === 'Delete' ? 'deleteWordForward' : 'deleteWordBackward', false, [Math.min(from, to), Math.max(from, to)]); return true; }
       return false;
     }
@@ -406,33 +527,42 @@ function doKey(at, k, m, text) {
       case 'Enter': if (tag === 'textarea') { type_in(at, '\n', 'insertLineBreak'); return true; } break;
       case 'Backspace': if (a !== b) type_in(at, '', 'deleteContentBackward'); else { const w = a && [...new Intl_segments(v.slice(0, a))].at(-1).length; type_in(at, '', 'deleteContentBackward', false, [a - w, a]); } return true;
       case 'Delete': if (a !== b) type_in(at, '', 'deleteContentForward'); else type_in(at, '', 'deleteContentForward', false, [b, b + (b < v.length ? [...new Intl_segments(v.slice(b))][0].length : 0)]); return true;
-      case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = (at[QUIET] || 'none') === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else picked(at, to, to); n.showCaret(at, to); return true; }
+      case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = (at[QUIET] || 'none') === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else pickBy(at, to, to); n.showCaret(at, to); return true; }
       case 'PageUp': case 'PageDown': {
         if (tag !== 'textarea') break;
         const back = (at[QUIET] || 'none') === 'backward', other = back ? b : a, lines = Math.max(1, Math.floor(at.clientHeight * 0.875 / (parseFloat(getComputedStyle(at).lineHeight) || parseFloat(getComputedStyle(at).fontSize) * 1.2)));
         let to = back ? a : b;
         for (let i = 0; i < lines; i++) { const [k2, x, end] = n.lineMove(at, to, k === 'PageUp' ? -1 : 1, line.column, line.upper); line.column = x; line.upper = end; if (k2 === to) break; to = k2; }
-        m.shiftKey ? picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : picked(at, to, to);
+        m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to);
         n.showCaret(at, to, line.upper); return true;
       }
       case 'Home': case 'End': case 'ArrowUp': case 'ArrowDown': {
         if (/^A/.test(k) && tag !== 'textarea') { if (type === 'number') break; }
         const back = (at[QUIET] || 'none') === 'backward', from = back ? a : b, other = back ? b : a, [to, x, end] = n.lineMove(at, from, { Home: -2, End: 2, ArrowUp: -1, ArrowDown: 1 }[k], line.column, line.upper || (a !== b && !back));
         if (/^A/.test(k)) line.column = x;
-        m.shiftKey ? picked(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : picked(at, to, to);
+        m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to);
         line.upper = end; n.showCaret(at, to, end); return true;
       }
     }
   }
-  if ((type === 'number' || type === 'range') && !at.readOnly) { const by = { ArrowUp: 1, ArrowDown: -1, ArrowRight: type === 'range' ? 1 : 0, ArrowLeft: type === 'range' ? -1 : 0 }[k]; if (by) { const was = at.value; stepBy(at, by); if (at.value !== was && type === 'number') { const now = at.value; n.setValue(at, was); if (!fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertReplacementText', data: now }, InputEvent) || focused !== at) return true; n.setValue(at, now); at[IN] = true; n.showCaret(at, now.length, now.length); } if (at.value !== was) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } return true; } }
+  if (type === 'range' && /^(Home|End|Page(Up|Down))$/.test(k)) {
+    const was = at.value, lo = +at.min || 0, hi = at.max === '' ? 100 : +at.max, far = Math.max((hi - lo) / 10, +at.step || 1);
+    at.value = String(k === 'Home' ? lo : k === 'End' ? hi : +was + (k === 'PageUp' ? far : -far));
+    if (at.value !== was) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); }
+    return true;
+  }
+  if ((type === 'number' || type === 'range') && !at.readOnly) { const by = { ArrowUp: 1, ArrowDown: -1, ArrowRight: type === 'range' ? 1 : 0, ArrowLeft: type === 'range' ? -1 : 0 }[k]; if (by) { const was = at.value; stepBy(at, by); if (at.value !== was && type === 'number') { const now = at.value; n.setValue(at, was); if (!fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: now }, InputEvent) || focused !== at) return true; n.setValue(at, now); at[IN] = true; n.showCaret(at, now.length, now.length); } if (at.value !== was) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } return true; } }
   if (type === 'radio' && /^Arrow/.test(k)) { const g = n.group(at).filter(x => !n.off(x)), i = g.indexOf(at), to = g[(i + (k === 'ArrowUp' || k === 'ArrowLeft' ? g.length - 1 : 1)) % g.length]; if (to && to !== at) { focusOn(to, true); to.click(); } return true; }
-  if (tag === 'select' && !at.multiple) { if (opensList(at) && ((k === ' ' && n.clock() - soughtAt > 1000) || k === 'F4' || (m.altKey && (k === 'ArrowDown' || k === 'ArrowUp')))) { n.openMenu(at); return true; } const i = at.selectedIndex, to = optionBy(at, i, k, text); if (to >= 0 && to !== i) choose(at, to); return to >= 0; }
+  if (standsOpen(at) && listKey(at, k, m, text)) return true;
+  if (tag === 'select' && !standsOpen(at)) { if (opensList(at) && ((k === ' ' && n.clock() - soughtAt > 1000) || k === 'F4' || (m.altKey && (k === 'ArrowDown' || k === 'ArrowUp')))) { n.openMenu(at); return true; } const i = at.selectedIndex, to = optionBy(at, i, k, text); if (to >= 0 && to !== i) choose(at, to); return to >= 0; }
+  // The first step of picking with the keys says so.
+  if (!types && m.shiftKey && MOVES[k] && selection.rangeCount && selection.isCollapsed && n.edited(at) && !fire(selection.anchorNode, 'selectstart', { bubbles: true, cancelable: true })) return true;
   const host = !types && n.edited(at) ? edits().hostOf(selection[NOW]() && at.contains(selection.anchorNode) ? selection.anchorNode : at) ?? edits().hostOf(at) : null;
   if (host && !((m.ctrlKey || m.metaKey) && /^[acx]$/i.test(k)) && edits().key(host, k, m, text)) return true;
   if (host && text) return false;
   if (k === 'Enter') {
     if (tag === 'a' || isButton(at) && type !== 'checkbox' && type !== 'radio') { at.click(); return true; }
-    if (tag === 'input') { const f = n.form(at); changedLast(at); if (types) typedAt.set(at, at.value); if (f) { const by = n.controls(f).find(x => (x.localName === 'button' && x.type === 'submit') || (x.localName === 'input' && ['submit', 'image'].includes(n.type(x)))); if (by) { if (!n.off(by)) by.click(); } else if (n.controls(f).filter(x => x.localName === 'input' && (TEXTS[n.type(x)] || n.type(x) === 'number' || isDated(x))).length < 2) submitForm(f, null); return true; } }
+    if (tag === 'input' || standsOpen(at)) { if (isField(at) && !at.readOnly && !fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertLineBreak', data: null }, InputEvent)) return true; const f = n.form(at); changedLast(at); if (types) typedAt.set(at, at.value); if (f) { const by = n.controls(f).find(x => (x.localName === 'button' && x.type === 'submit') || (x.localName === 'input' && ['submit', 'image'].includes(n.type(x)))); if (by) { if (!n.off(by)) by.click(); } else if (n.controls(f).filter(x => x.localName === 'input' && (isField(x) || isDated(x))).length === 1 && (isField(at) || isDated(at))) submitForm(f, null); return true; } }
     return false;
   }
   if (k === ' ' && isButton(at)) { pressed = at; return true; }
@@ -448,9 +578,13 @@ class Intl_segments { constructor(s) { this.s = s; } *[Symbol.iterator]() { let 
 // `span`: from where to where it goes in place of what is there, when that is not what is picked.
 function type_in(at, s, how, quiet, span) {
   if (isDated(at)) { dates().take(at, s, how === 'insertText'); return; }
-  if (!typedAt.has(at)) typedAt.set(at, at.value);
+  if (!typedAt.has(at) && !at.readOnly) typedAt.set(at, at.value);
+  if (at.readOnly && how !== 'insertText') return;
   const o = { bubbles: true, composed: true, inputType: how, data: how === 'insertText' || how === 'insertFromPaste' || how === 'insertFromDrop' ? s : null };
   if (!quiet && !fire(at, 'beforeinput', { ...o, cancelable: true }, InputEvent)) return;
+  if (at.readOnly) return;
+  if (at.localName === 'input' && n.type(at) === 'number' && s) { s = s.replace(/[^\d.,eE+-]/g, ''); if (!s) return; }
+  aimless(at);
   const v = at.value, was = n.caret(at) ?? [v.length, v.length], [a, b] = span ?? was, most = parseInt(at.getAttribute('maxlength'), 10);
   if (most >= 0) s = s.slice(0, Math.max(0, most - (v.length - (b - a))));
   if (at.localName !== 'textarea') s = s.replace(/[\r\n]/g, '');
@@ -465,22 +599,28 @@ function choose(at, k) { at.selectedIndex = k; fire(at, 'input', { bubbles: true
 function text(s) { const at = focused; if (!at) return false; if (n.canType(at)) { type_in(at, s, 'insertText'); return true; } const host = n.edited(at) && selection[NOW]() ? edits().hostOf(at.contains(selection.anchorNode) ? selection.anchorNode : at) : null; if (!host) return false; edits().type(host, s.replace(/\r\n?/g, '\n')); return true; }
 // Of radio buttons that belong together Tab goes to one: the one that is on, or else the first. From one of them it goes on past the others.
 function inTurn(x, back) {
-  const g = n.group(x).filter(y => !n.off(y)), on = g.find(y => y.checked), first = on ?? g[0];
+  const g = n.group(x).filter(y => !n.off(y)), on = g.find(y => y.checked), first = on ?? (back ? g.at(-1) : g[0]);
   return first ? x === first && !(focused && !on && g.includes(focused)) : true;
 }
 const holdsFocusable = x => { for (const y of n.kidElements(x)) if ((canFocus(y) && n.measure(y, 6)) || holdsFocusable(y)) return true; return false; };
 function nextFocus(back) {
   const modal = topmost.findLast(x => n.bit(x, 64)), from = modal ?? document, list = [];
-  const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if ((canFocus(x) || (t === null && rollsOver(x) && x !== document.documentElement && x !== document.body && canTake(x) && !holdsFocusable(x))) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && (x === focused || !(x.localName === 'input' && n.type(x) === 'radio') || inTurn(x, back))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
+  let mark = -1;
+  const go = r => { for (const x of n.kidElements(r)) { if (x === startAt) mark = list.length; const t = x.getAttribute('tabindex'); if ((canFocus(x) || (t === null && rollsOver(x) && x !== document.documentElement && x !== document.body && canTake(x) && !holdsFocusable(x))) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && (x === focused || !(x.localName === 'input' && n.type(x) === 'radio') || inTurn(x, back))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
   go(from);
   const order = list.map((x, i) => [Math.max(0, parseInt(x.getAttribute('tabindex'), 10) || 0) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);
   const i = order.indexOf(focused);
-  // Past the last one in a frame comes what is after the frame.
-  if (isInner() && (back ? i <= 0 && (i === 0 || !order.length) : i === order.length - 1)) { if (focused) focusOn(null, true); n.tellHolder(n.thisFrame(), 'tabOn', back); return; }
-  if (!order.length) return;
-  const to = order[i < 0 ? (back ? order.length - 1 : 0) : (i + (back ? order.length - 1 : 1)) % order.length];
-  if (to.localName === 'iframe' && n.frameOf(to) >= 0) { focused = to; n.tellFrame(n.frameOf(to), 'tabIn', back); return; }
+  // From what was only clicked, or let go of the focus, it goes on in the order of the page.
+  const to = i >= 0 ? order[back ? i - 1 : i + 1] : mark < 0 ? (back ? null : order[0]) : back ? list[mark - 1] : list[mark + (list[mark] === startAt ? 1 : 0)];
+  if (!to) {
+    // Past the last one in a frame comes what is after the frame, and past the last one of the page what the host has.
+    focusOn(null, true); startAt = null;
+    if (isInner()) { n.tellHolder(n.thisFrame(), 'tabOn', back); return true; }
+    return false;
+  }
+  if (to.localName === 'iframe' && n.frameOf(to) >= 0) { focused = to; n.tellFrame(n.frameOf(to), 'tabIn', back); return true; }
   focusSeen(to, null, true);
-  if (to.localName === 'input' && TEXTS[n.type(to)]) n.setCaret(to, 0, to.value.length);
+  if (to.localName === 'input' && isField(to)) { n.setCaret(to, 0, to.value.length); if (to.value && focused === to) fire(to, 'select', { bubbles: true }); }
   intoView(to, { block: 'nearest' });
+  return true;
 }

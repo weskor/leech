@@ -225,7 +225,7 @@ function makeEditor() {
     while (a > 0 && SPACE.test(s[a - 1])) a--;
     while (b < s.length && SPACE.test(s[b])) b++;
     if (a === b) return to;
-    const before = a ? null : beside(t, 0, block, true), edge = !a && (!before || isBr(before) || (isText(before) && /[ \t\n\r\f]$/.test(before.data)));
+    const edge = !a;
     const now = s.slice(a, b).replace(/[ \t\n\r\f\u00a0]+/g, (w, at) => {
       const first = !at && edge, last = a + at + w.length === s.length;
       return w.length === 1 ? first || last ? '\u00a0' : ' ' : [...w].map((_, i) => i % 2 && !(last && i === w.length - 1) ? ' ' : '\u00a0').join('');

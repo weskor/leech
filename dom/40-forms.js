@@ -133,7 +133,7 @@ const aimless = at => { if (at[QUIET] !== undefined) at[QUIET] = 'none'; };
 // The text may have become shorter since.
 const caretOf = at => { const [a, b] = n.caret(at) ?? [0, 0], len = b ? at.value.length : 0; return [Math.min(a, len), Math.min(b, len)]; };
 // What is picked in a field from here on; it says so when that is something else than before.
-function picked(at, a, b, way) {
+function picked(at, a, b, way, hand) {
   const len = at.value.length, was = caretOf(at), how = at[QUIET] || 'none';
   b = Math.min(b, len); a = Math.min(a, b);
   way = way === 'forward' || way === 'backward' ? way : 'none';
@@ -141,8 +141,12 @@ function picked(at, a, b, way) {
   n.setCaret(at, a, b); n.redraw(); line.upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
   pickedSoon(at);
-  later(() => fire(at, 'select', { bubbles: true }));
+  if (!hand) later(() => fire(at, 'select', { bubbles: true })); else if (a !== b && !pressed) fire(at, 'select', { bubbles: true });
 }
+// The same by hand: only what has letters in it is told, for the pointer not before it is up.
+const pickBy = (at, a, b, way) => picked(at, a, b, way, true);
+// A field with a caret, also one that cannot be changed.
+const isField = x => !!x && (x.localName === 'textarea' || (x.localName === 'input' && (!!TEXTS[n.type(x)] || n.type(x) === 'number')));
 const pickedIn = new Set();
 function pickedSoon(at) { if (pickedIn.has(at)) return; pickedIn.add(at); later(() => { pickedIn.delete(at); fire(at, 'selectionchange', { bubbles: true }); }); }
 const typedIn = bare(Typed);
