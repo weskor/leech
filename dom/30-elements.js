@@ -64,7 +64,7 @@ class HTMLElement extends Element {
   get popover() { let v = this.getAttribute('popover'); return v === null ? null : (v = lowered(v)) === '' ? 'auto' : v === 'auto' || v === 'hint' ? v : 'manual'; }
   set popover(v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); }
   // One that is clicked while it hears of a click is not clicked again.
-  click() { if (n.off(this) || clicking.has(this)) return; clicking.add(this); try { send(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 })); } finally { clicking.delete(this); } }
+  click() { if ((n.off(this) && this.localName !== 'fieldset') || clicking.has(this)) return; clicking.add(this); try { send(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: 0, pointerId: -1 })); } finally { clicking.delete(this); } }
   focus(o) { if (this.localName === 'label' && (Number.isNaN(wholeIn(this.getAttribute('tabindex'))) || !n.measure(this, 6))) { const to = this.control; if (to) focusSeen(to, o); return; } focusSeen(this, o); }
   blur() { if (focused === this) focusOn(null, false); }
   attachInternals() { const d = this[MAKES]; if (!d || d.tag) bad('only elements of a page\'s own have internals', 'NotSupportedError'); if (d.noInternals) bad('the class of this element wants no internals', 'NotSupportedError'); if (this[FACE]) bad('the internals were given out already', 'NotSupportedError'); return new ElementInternals(WAIT, this); }
@@ -118,7 +118,7 @@ function reflect(C, text) {
   for (const word of text.split(' ')) {
     const at = word.search(SIGNS), prop = at < 0 ? word : word.slice(0, at), how = at < 0 ? '' : word[at], rest = at < 0 ? '' : word.slice(at + 1), attr = ATTRS[prop] || prop.toLowerCase();
     let get, set;
-    if (how === '?') { get = function () { return this.hasAttribute(attr); }; set = function (v) { this.toggleAttribute(attr, !!v); }; }
+    if (how === '?') { get = function () { return this.hasAttribute(attr); }; set = function (v) { if (v) this.setAttribute(attr, ''); else this.removeAttribute(attr); }; }
     else if (how === '#') [get, set] = numbered(attr, rest);
     else if (how === '@') { get = function () { const v = this.getAttribute(attr); return v === null ? '' : (S.stray ? URL.parse(v, this.baseURI)?.href : address(v)) ?? v; }; }
     else if (how === '=' || WORDS[prop]) {
@@ -271,7 +271,7 @@ element('Slot', 'slot', 'name', class extends HTMLElement {
   assignedElements(o) { return this.assignedNodes(o).filter(x => x.nodeType === 1); }
   assign(...list) { for (const x of list) if (!isNode(x) || (x.nodeType !== 1 && x.nodeType !== 3)) refuse('`assign` takes elements and texts'); const now = [...new Set(list)]; for (const x of this[OF] ?? []) if (!now.includes(x)) { n.putIn(x, null); x[SLOT] = undefined; } const left = new Set(); for (const x of now) { if (x[SLOT] && x[SLOT] !== this) { left.add(n.root(x[SLOT], false)); x[SLOT][OF] = x[SLOT][OF].filter(y => y !== x); } x[SLOT] = this; n.putIn(x, this); } this[OF] = now; for (const r of left.add(n.root(this, false))) if (n.isShadow(r)) lookAtSlots(r); }
 });
-element('Details', 'details', 'name', class extends HTMLElement { get open() { return this.hasAttribute('open'); } set open(v) { this.toggleAttribute('open', !!v); } });
+element('Details', 'details', 'name', class extends HTMLElement { get open() { return this.hasAttribute('open'); } set open(v) { if (v) this.setAttribute('open', ''); else this.removeAttribute('open'); } });
 element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get returnValue() { return this[OF] ?? ''; }
   set returnValue(v) { this[OF] = String(v); }

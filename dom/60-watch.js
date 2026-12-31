@@ -307,7 +307,7 @@ function changed(came, went, set, changes) {
     if (changes[i] === 0) for (const x of changes[i + 3] ?? []) if (x.nodeType === 1) for (const k of [x, ...n.tagged(x, 'slot')]) if (k.localName === 'slot') slotGone(k);
   }
   for (const x of went) if (x.localName === 'iframe') frameWent(x); else if (films && (x[OF] && x instanceof HTMLMediaElement || x.localName === 'track')) films.went(x);
-  for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x); else if (x.localName === 'details') seenOpen.delete(x);
+  for (const x of went) if (x.localName === 'style' || x.localName === 'link') sheets.delete(x);
   for (const x of went) { if (focused === x && (!staysOpen || !n.here(x))) lostFocus(); if (!staysOpen || !n.here(x)) leftPage(x); react(x, 'disconnectedCallback'); }
   // Only what was taken up with nothing around it counts as standing by itself.
   if (S.nulls) { const all = new Set(came); for (const x of came) if (x.nodeType === 1 && !all.has(x.parentNode)) adoptRegs(x, true); }
@@ -449,7 +449,7 @@ class IntersectionObserver {
     const pack = o.pack ??= [[...this[IN].keys()], [...this[IN].values()]], zero = [0, 0, 0, 0];
     for (const i of n.sights(pack[0], pack[1], root, [...(o.more.length ? o.more : [...zero, ...zero]), +boxed, ...(edge ? [edge.x, edge.y, edge.width, edge.height] : zero), ...margin.map(m => m[0]), ...margin.map(m => +m[1]), ...steps])) {
       const at = pack[0][i], was = pack[1][i];
-      const got = n.here(at) ? n.uncut(at, root, ...o.more) : null, wx = got?.[4], wy = got?.[5], [bx, by, bw, bh] = got ? got.slice(8) : [0, 0, 0, 0];
+      const got = n.here(at) && !n.isSkipped(at, true) ? n.uncut(at, root, ...o.more) : null, wx = got?.[4], wy = got?.[5], [bx, by, bw, bh] = got ? got.slice(8) : [0, 0, 0, 0];
       let r = null, part = 0, meets = false, cut = null;
       if (got) {
         const [vx, vy, vw, vh, , , ww, wh] = got, near = boxed || ww > 0;

@@ -164,3 +164,4 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
 - The space before a `<wbr>` that ends the text vanishes (`drop_chances`); before a written U+200B it stays, as in Chromium.
 - What a box or the page can be scrolled to leaves out boxes without an area, and, in one that scrolls, those that lie whole before its start; but one straight in the box, in the flow, counts by its place there without `position: relative` or a transform (`reach_from`, `page_ends`). The height of the page is rounded, not up.
 - `<body>` gives its `overflow` to the window only while `<html>` has none (`page_overflow`), so a kept `<body>` is made anew when that changes (`take_over`). `said_overflow` has what both say themselves, for `getComputedStyle`.
+- An element with `contenteditable` of its own that has nothing for a line gets an empty one (`add_kids`, `makes_line`), as long as no block is in it.

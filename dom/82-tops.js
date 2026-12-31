@@ -152,6 +152,7 @@ function closeDialog(d, v) {
   if (!d.open) return;
   soonToggle(d, 'open', 'closed');
   const modal = n.bit(d, 64), back = d[WAIT], inside = focused && holdsFlat(d, focused);
+  if (inside && !(back && n.here(back))) lostFocus();
   d.open = false;
   if (modal) letDown(d); else d[WAIT] = null;
   if (v !== undefined) d[OF] = String(v);
@@ -189,7 +190,7 @@ function pressedOutside(down, up, x, y) {
 }
 
 // Who has the focus and is not shown any more loses it, once per picture.
-function fixFocus() { if (focused && !(isShown(focused) && (canFocus(focused) || focused.localName === 'dialog' || focused.hasAttribute('popover')) && !shutOut(focused))) { const x = focused; lostFocus(); } }
+function fixFocus() { if (focused && !(isShown(focused) && (canTake(focused) || focused.localName === 'dialog' || focused.hasAttribute('popover')) && !shutOut(focused))) lostFocus(); }
 
 // ── details ──
 
@@ -202,8 +203,9 @@ function detailsChanged(x, open) {
 }
 function detailsCame(x) {
   if (!x.open) return;
-  seenOpen.add(x);
-  if (!onlyOne(x)) soonToggle(x, 'closed', 'open');
+  // One that is only put in another place said so before.
+  const had = seenOpen.has(x); seenOpen.add(x);
+  if (!onlyOne(x) && !had) soonToggle(x, 'closed', 'open');
 }
 // Closes `x` when another one of its name was open before it.
 function onlyOne(x) {

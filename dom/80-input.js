@@ -21,6 +21,9 @@ function canFocus(x) {
   if (n.isSkipped(x, false)) return false;
   return !!FIELDS[tag] || x.hasAttribute('tabindex') || ((tag === 'a' || tag === 'area') && x.hasAttribute('href')) || (tag === 'a' && !!x.ownerSVGElement && x.hasAttribute('xlink:href')) || (tag === 'summary' && isSummary(x)) || (x.hasAttribute('contenteditable') && n.edited(x)) || tag === 'iframe';
 }
+// What a script can give the focus besides those, and Tab too when nothing in it takes it, but a click does not.
+function rollsOver(x) { if (x.scrollHeight <= x.clientHeight && x.scrollWidth <= x.clientWidth) return false; const c = getComputedStyle(x), goes = v => v === 'auto' || v === 'scroll'; return goes(c.overflowY) && x.scrollHeight > x.clientHeight || goes(c.overflowX) && x.scrollWidth > x.clientWidth; }
+function canTake(x) { return canFocus(x) || (x?.nodeType === 1 && n.here(x) && x !== document.documentElement && x !== document.body && !n.isSkipped(x, false) && ((x.localName === 'dialog' && x.open) || (x.localName === 'video' && x.hasAttribute('controls')) || rollsOver(x))); }
 let litAround = [], litHosts = [];
 // A part of a drawing has no box of its own: it is there when the drawing is and nothing from it up to that is taken out.
 function isShownPart(x) { if (getComputedStyle(x).visibility !== 'visible') return false; let y = x; for (; y.ownerSVGElement; y = y.parentElement ?? y.parentNode.host) if (getComputedStyle(y).display === 'none') return false; return isShown(y); }
@@ -44,18 +47,20 @@ function focusOn(x, keys, o, always) {
     // A host that hands the focus on never has it itself, and nothing changes when nothing in it takes it.
     const s = !always && n.shadowOf(x);
     if (s && n.shade(s, 1)) { if (focused && holdsFlat(x, focused)) return; x = firstFocus(x, true) ?? firstFocus(x, false); if (!x) return false; }
-    if (!(always || canFocus(x)) || !isShown(x) || shutOut(x)) return false;
+    if (!(always || canTake(x)) || !isShown(x) || shutOut(x)) return false;
   }
   const old = focused;
   if (old === x) return;
   if (nav) nav.focused = true;
   if (old) { changedLast(old); if (n.menu() === old) n.closeMenu(); if (dater && picksFrom(old)) { if (dater.isOpen() === old) dater.close(); if (isDated(old)) dater.leave(old); } if (n.canType(old) && old.localName === 'input') n.showCaret(old, 0); }
   focused = x;
+  stoodIn = []; for (let at = x?.parentNode; at; at = at.parentNode ?? at.host) stoodIn.push(at);
   // Someone may be in the page of a frame, or go there.
   if (o !== WAIT && x) { const w = x.localName === 'iframe' ? n.frameOf(x) : -1; if (w >= 0 && n.isNear(w)) n.tellFrame(w, 'takeKeys'); else takeKeys(); }
   if (focused !== x) return;
   if (x && n.edited(x) && !n.canType(x)) { const r = selection[NOW](); if (!r || !x.contains(r.startContainer)) selection.collapse(x, 0); }
   if (isDated(x)) dates().come(x, backwards);
+  else if (x && n.canType(x) && lastField !== x) { lastField = x; pickedSoon(x); }
   lit(old, false); lit(x, true, x?.localName === 'iframe' ? false : o?.focusVisible ?? (keys || byKeys || (x && (n.canType(x) || n.edited(x)))));
   if (old) { fire(old, 'blur', { composed: true, relatedTarget: x, view: G }, FocusEvent); if (focused === x) fire(old, 'focusout', { bubbles: true, composed: true, relatedTarget: x, view: G }, FocusEvent); }
   if (x && focused === x) { fire(x, 'focus', { composed: true, relatedTarget: old, view: G }, FocusEvent); if (focused === x) fire(x, 'focusin', { bubbles: true, composed: true, relatedTarget: old, view: G }, FocusEvent); }
@@ -71,7 +76,14 @@ function pickedNow() {
   n.pickNow(r.startContainer, r.startOffset, r.endContainer, r.endOffset, false, line.upper);
 }
 function focusSeen(x, o, keys = false) { if (focused === x) return; focusOn(x, keys, o); if (focused === x && x && !o?.preventScroll) intoView(x, NEEDED); }
-function lostFocus() { const x = focused; focused = null; lit(x, false); }
+// What has the focus is gone or cannot have it any more. One that was taken out hears of it as if it still stood where it was: `stoodIn` has what was around it.
+let lastField = null, stoodIn = [];
+function lostFocus() {
+  const x = focused, o = { composed: true, relatedTarget: null, view: G }, up = n.here(x) ? null : stoodIn.find(y => n.here(y)), top = up ? n.root(x, false) : null;
+  focused = null; lit(x, false);
+  if (top) top[STOOD] = up;
+  try { changedLast(x); fire(x, 'blur', o, FocusEvent); fire(x, 'focusout', { ...o, bubbles: true }, FocusEvent); } finally { if (top) delete top[STOOD]; }
+}
 // A field that someone typed in says so when it is left.
 const typedAt = new WeakMap();
 function changedLast(x) { if (typedAt.has(x)) { const was = typedAt.get(x); typedAt.delete(x); if (x.value !== was) n.setBit(x, 2048, true); if (x.value !== was) fire(x, 'change', { bubbles: true }); } }
@@ -334,7 +346,7 @@ function wheel(x, y, dx, dy, mods, quiet, fixed) {
   const at = n.at(x, y) ?? document.documentElement;
   if (!at) return true;
   if (!quiet && !mouse(at, 'wheel', { clientX: x, clientY: y, deltaX: dx, deltaY: dy, ...modsOf(mods) }, kinds.WheelEvent)) return true;
-  for (const z of upFrom(at)) if (!isScroller(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true, 'instant'); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
+  for (const z of upFrom(at)) if (!rollsOver(z) && z !== document.body && n.measure(z, 7)) { const a = n.scrolled(z, 1), b = n.scrolled(z, 0); scrollBox(z, b + dx, a + dy, true, 'instant'); if (n.scrolled(z, 1) !== a || n.scrolled(z, 0) !== b) return true; }
   if (fixed) return false;
   const was = [G.scrollX, G.scrollY];
   G.scrollBy({ left: dx, top: dy, behavior: 'instant' });
@@ -456,9 +468,10 @@ function inTurn(x, back) {
   const g = n.group(x).filter(y => !n.off(y)), on = g.find(y => y.checked), first = on ?? g[0];
   return first ? x === first && !(focused && !on && g.includes(focused)) : true;
 }
+const holdsFocusable = x => { for (const y of n.kidElements(x)) if ((canFocus(y) && n.measure(y, 6)) || holdsFocusable(y)) return true; return false; };
 function nextFocus(back) {
   const modal = topmost.findLast(x => n.bit(x, 64)), from = modal ?? document, list = [];
-  const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if (canFocus(x) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && (x === focused || !(x.localName === 'input' && n.type(x) === 'radio') || inTurn(x, back))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
+  const go = r => { for (const x of n.kidElements(r)) { const t = x.getAttribute('tabindex'); if ((canFocus(x) || (t === null && rollsOver(x) && x !== document.documentElement && x !== document.body && canTake(x) && !holdsFocusable(x))) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && (x === focused || !(x.localName === 'input' && n.type(x) === 'radio') || inTurn(x, back))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
   go(from);
   const order = list.map((x, i) => [Math.max(0, parseInt(x.getAttribute('tabindex'), 10) || 0) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);
   const i = order.indexOf(focused);

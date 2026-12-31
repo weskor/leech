@@ -124,7 +124,7 @@ class Typed {
     if (how === 'select') { from = a; to = end; } else if (how === 'start') from = to = a; else if (how === 'end') from = to = end; else { from = from > b ? from + by : from > a ? a : from; to = to > b ? to + by : to > a ? end : to; }
     picked(this, from, to);
   }
-  select() { if (this.localName === 'input' && !canPick(this)) { if (modeOf(n.type(this)) === 3) return; return; } picked(this, 0, this.value.length); }
+  select() { if (focused !== this) focusOn(this, false); if (this.localName === 'input' && !canPick(this)) { if (modeOf(n.type(this)) === 3) return; return; } picked(this, 0, this.value.length); }
 }
 define(Typed.prototype, 'textLength', { get() { return this.value.length; }, configurable: true, enumerable: true });
 const PICKS = new Set(['text', 'search', 'url', 'tel', 'password']);
@@ -140,8 +140,8 @@ function picked(at, a, b, way) {
   if (way === 'none') aimless(at); else at[QUIET] = way;
   n.setCaret(at, a, b); n.redraw(); line.upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
-  later(() => fire(at, 'select', { bubbles: true }));
   pickedSoon(at);
+  later(() => fire(at, 'select', { bubbles: true }));
 }
 const pickedIn = new Set();
 function pickedSoon(at) { if (pickedIn.has(at)) return; pickedIn.add(at); later(() => { pickedIn.delete(at); fire(at, 'selectionchange', { bubbles: true }); }); }
@@ -202,7 +202,7 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
     const old = this.value;
     n.setValue(this, v);
     if (dater && isDated(this)) dater.forget(this);
-    if (old !== v) { n.setCaret(this, v.length, v.length); aimless(this); }
+    if (old !== v) { const [a, b] = caretOf(this); n.setCaret(this, v.length, v.length); aimless(this); if (n.here(this) && (a !== v.length || b !== v.length)) pickedSoon(this); }
   }
   get checked() { return n.ticked(this); }
   set checked(v) { tick(this, !!v); }
@@ -304,7 +304,7 @@ const byRef = (at, name) => {
 element('TextArea', 'textarea', 'cols#~20 dirName disabled? maxLength#! minLength#! name placeholder readOnly? required? rows#~2 wrap', class extends HTMLElement {
   get type() { return 'textarea'; }
   get value() { return n.value(this).replace(/\r\n?/g, '\n'); }
-  set value(v) { v = v === null ? '' : String(v).replace(/\r\n?/g, '\n'); const old = this.value; n.setValue(this, v); if (old !== v) { n.setCaret(this, v.length, v.length); aimless(this); } }
+  set value(v) { v = v === null ? '' : String(v).replace(/\r\n?/g, '\n'); const old = this.value; n.setValue(this, v); if (old !== v) { const [a, b] = caretOf(this); n.setCaret(this, v.length, v.length); aimless(this); if (n.here(this) && (a !== v.length || b !== v.length)) pickedSoon(this); } }
   get defaultValue() { return ownText(this); }
   set defaultValue(v) { this.textContent = v; }
 });

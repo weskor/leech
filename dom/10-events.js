@@ -209,6 +209,7 @@ function seenAs(x, at) { while (isNode(x)) { const r = n.root(x, false); if (!n.
 
 // Everything an event comes by, from the inside out. `aims` says for each what the target is seen from there, or nothing where that is
 // the same as further in, and `related` the same for the other element. An event that would tell nothing about either stops there.
+const STOOD = Symbol();
 function wayOf(target, ev) {
   // `source` of a popover goes the same way, but whoever is asked for hears of it also when it looks like the source from there.
   const list = [target], from = isNode(ev[OF].source), other = ev[OF].relatedTarget ?? (from ? ev[OF].source : null);
@@ -217,14 +218,15 @@ function wayOf(target, ev) {
   const aims = [target], others = [related], doors = [0], s = ev[OF];
   if (isNode(target)) {
     const home = n.root(target, false);
-    let at = target, aim = target;
+    let at = target, aim = target, past = false;
     for (;;) {
       let up, door = 0;
       if (n.isShadow(at)) { if (at === home && !s.composed) break; up = at.host; }
       else { up = at.parentNode; if (up && up.nodeType === 1 && n.shadowOf(up)) { const s = slotOf(at); if (s) { up = s; if (n.isClosed(n.root(s, false))) door = 2; } } }
+      if (!up && at[STOOD]) { up = at[STOOD]; past = true; }
       if (!up) { if (at === document && s.type !== 'load') { list.push(G); aims.push(null); others.push(other && seenAs(other, G)); doors.push(0); } break; }
       if (other) related = seenAs(other, up);
-      if (within(up, n.root(aim, false))) aims.push(null);
+      if (past || within(up, n.root(aim, false))) aims.push(null);
       else if (up === related) break;
       else aims.push(aim = up);
       if (n.isShadow(up) && n.isClosed(up)) door |= 1;
