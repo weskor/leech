@@ -296,11 +296,14 @@ const isScroller = x => x === document.documentElement;
 const scrolledOwn = (at, k) => { const v = n.scrolled(at, k); return v && v / n.zoomOf(at); };
 const scrollOwn = (at, x, y, by, how) => { const z = n.zoomOf(at); scrollBox(at, x === null ? null : x * z, y === null ? null : y * z, by, how); };
 function scrollBox(at, x, y, by, how) { scrollWay(at, x ?? n.scrolled(at, 0), y ?? n.scrolled(at, 1), !!by, how); }
+// Something was scrolled since the last frame, so another thing may be under the mouse.
+let slid = false;
 // Where a box, or the window for `null`, is scrolled to, and how it is moved without anyone hearing of it.
 const scrollPlace = at => at ? [n.scrolled(at, 0), n.scrolled(at, 1)] : [n.scrollX(), n.scrollY()];
 // `way` says that it is on its way there, so that nothing snaps yet.
 const putAt = (at, x, y, by, way) => at ? n.scrollBox(at, x, y, by, way) : n.scrollTo(x, y, by, way);
 function scrollHeard(at, ended) {
+  slid = true;
   later(() => { for (const type of ended ? ['scroll', 'scrollend'] : ['scroll']) if (at) fire(at, type); else fire(document, type, { bubbles: true }); });
   if (!at && !lookers.size) return;
   soonFrame();

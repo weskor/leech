@@ -246,3 +246,5 @@ Of 179 saved sites that are right on the desktop, laid out again at 390×844 (31
 9,000 pages from a seed (80000 on): 143 differ (build 401).
 The same 179 sites at 1920×1080 (31 December 2026, build 402): 162 right at once. What was looked at of the other 17 is mostly pictures that load late, and files that were not saved for that width.
 1,500 pages each of random tables, form controls and inline text (seed 50000, 31 December 2026), pages with a box off before and after that day's work: tables 102 and 85, forms 86 and 82, inline text 115 and 112. Much of what is left is the inside of `<input type=file>` and empty `<sup>` and `<sub>`.
+
+178 of the same saved sites with a menu opened, closed, and the page scrolled by 1200 (31 December 2026): 136 right at once. After the causes were mended 13 of the 42 others are; the 136 were not run again. Left are mostly pictures that load late, dialogs at another moment, and `kawasaki`, where holding on to what is in view moves the page and in Chromium does not.

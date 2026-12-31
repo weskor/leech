@@ -125,7 +125,7 @@ function follow(a, ev) {
 // What was pressed is nothing any more, so that no click comes of it.
 function unpress() { presses = []; pressed = null; }
 // `mute`: the page refused the press as a pointer, so it gets none as a mouse until the button is up.
-let over = [], mute = false, presses = [], pressed = null, lastClick = null, last = { x: -1, y: -1, buttons: 0, mods: {} };
+let over = [], mute = false, presses = [], pressed = null, lastClick = null, last = { here: false, x: -1, y: -1, buttons: 0, mods: {} };
 const modsOf = k => ({ ctrlKey: !!(k & 1), shiftKey: !!(k & 2), altKey: !!(k & 4), metaKey: !!(k & 8) });
 // Only events of the pointer itself have parts of a pixel.
 const WHOLE = /^(click|auxclick|contextmenu)$/;
@@ -160,6 +160,13 @@ function hover(x, o, between) {
   between?.();
   if (c && !tap?.quiet) boundary(c, { ...o, button: 0 }, 'mouse', MouseEvent);
 }
+// After something was scrolled a mouse at rest is over what is there now, as if it had moved, but nobody hears of a move. Not with a button down.
+function restOver() {
+  slid = false;
+  if (!last.here || last.buttons || isHeld(1) || n.menu()) return;
+  const { x, y, mods } = last;
+  hover(n.at(x, y) ?? document.documentElement, { clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0, ...mods });
+}
 // `kind` is `move`, `down`, `up` or `leave`, `button` 0 to 2 as in `MouseEvent`, `mods` 1 for control, 2 shift, 4 alt, 8 meta.
 function pointer(kind, x, y, button, mods) {
   const was = holders.get(1).at;
@@ -170,7 +177,7 @@ function pointer(kind, x, y, button, mods) {
 function byPointer(kind, x, y, button, mods) {
   const m = modsOf(mods), bit = [1, 4, 2][button] ?? 0;
   const o = { clientX: x, clientY: y, screenX: x, screenY: y, movementX: kind === 'move' && last.x >= 0 ? Math.floor(x) - Math.floor(last.x) : 0, movementY: kind === 'move' && last.x >= 0 ? Math.floor(y) - Math.floor(last.y) : 0, ...m };
-  last = { x, y, buttons: kind === 'down' ? last.buttons | bit : kind === 'up' ? last.buttons & ~bit : last.buttons, mods: m };
+  last = { here: kind !== 'leave' && !tap, x, y, buttons: kind === 'down' ? last.buttons | bit : kind === 'up' ? last.buttons & ~bit : last.buttons, mods: m };
   o.buttons = last.buttons;
   if (kind === 'leave') { hover(null, o); return; }
   byKeys = false;
@@ -344,6 +351,8 @@ function key(kind, k, code, mods, repeat) {
   const at = focused ?? document.body ?? document.documentElement, m = modsOf(mods);
   if (!at) return false;
   const o = { key: k, code: code || (/^[a-z]$/i.test(k) ? 'Key' + k.toUpperCase() : /^\d$/.test(k) ? 'Digit' + k : k === ' ' ? 'Space' : k), keyCode: codeOf(k), which: codeOf(k), repeat, bubbles: true, cancelable: true, composed: true, view: G, ...m };
+  // From the first key on it shows where the focus is, also when that came by the mouse.
+  if (focused && kind === 'down' && !m.ctrlKey && !m.altKey && !m.metaKey && !/^(Shift|Control|Alt|Meta|CapsLock)$/.test(k)) n.setBit(focused, 8, true);
   byKeys = true; if (k !== 'Escape') { actedAt = n.clock(); everActed = true; }
   const list = n.menu();
   if (list && kind !== 'up') {

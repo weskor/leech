@@ -3,7 +3,7 @@
 From markup to the tree, shadow trees, names for screen readers, encodings.
 
 - `html.blood`: tokenizer with source lines. Knows all 2,231 names of characters, the rare ones from `entity_data.blood` (`python3 bench/entities.py FILE > entity_data.blood`); the oldest names count without a `;` too (`is_oldest`), and `&#146;` and the like go by windows-1252, as in browsers. A page without a doctype is
-  drawn by today's rules, with a report, and attributes such as `bgcolor` are left alone.
+  drawn by today's rules, with a report, and attributes such as `hspace` are left alone.
 - `tree.blood`: the tree by the steps of the HTML standard: marks that go on in the next block, what stands wrong in a table, templates. A page always
   gets its `<html>`, `<head>` and `<body>`. Nesting stops at 512, as in Chromium, with a report; what a table needs is opened past that (`need`).
   `<script>` and `<style>` are in the tree without their text. Of 10,000 random pages 37 trees differ from Chromium's, those looked at by HTML inside an SVG or formula.

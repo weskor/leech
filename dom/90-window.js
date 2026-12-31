@@ -194,10 +194,11 @@ function turn() {
   if (!autoDone && state !== 'loading' && n.focusAsks()) flushAutofocus();
   for (const x of n.shifted() ?? []) later(() => fire(x, 'scroll', { bubbles: x === document }));
   meetActs();
-  const seen = n.seen(), swings = swingsAt(), reveals = !revealed && state !== 'loading' && n.heard('pagereveal'), wants = !held && !framesAwait && (frames.length > 0 || reveals || stirs(t0) || (swings >= 0 && swings <= t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
+  const seen = n.seen(), swings = swingsAt(), reveals = !revealed && state !== 'loading' && n.heard('pagereveal'), wants = !held && !framesAwait && (frames.length > 0 || (slid && last.here) || reveals || stirs(t0) || (swings >= 0 && swings <= t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
   // The same sum as below, or by its rounding the frame is due and never comes.
   if (wants && t0 >= lastFrame + 16) {
     lastFrame = t0; looks = false; lastSeen = seen;
+    if (slid) restOver();
     if (reveals) { revealed = true; fire(G, 'pagereveal', {}, kinds.PageRevealEvent); }
     if (motion) motion.step(t0);
     if (swings >= 0) smil.step(t0);

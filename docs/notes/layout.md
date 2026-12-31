@@ -162,3 +162,5 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
 - What is out of the flow or floats between a block and text belongs to the line of that text, also when it comes first (`wrap_runs`).
 - What was inline and is out of the flow has the place text would have. In a line `align-self` and `justify-self` move it back by a part of its own size; on its own in a block they do nothing.
 - The space before a `<wbr>` that ends the text vanishes (`drop_chances`); before a written U+200B it stays, as in Chromium.
+- What a box or the page can be scrolled to leaves out boxes without an area, and, in one that scrolls, those that lie whole before its start; but one straight in the box, in the flow, counts by its place there without `position: relative` or a transform (`reach_from`, `page_ends`). The height of the page is rounded, not up.
+- `<body>` gives its `overflow` to the window only while `<html>` has none (`page_overflow`), so a kept `<body>` is made anew when that changes (`take_over`). `said_overflow` has what both say themselves, for `getComputedStyle`.
