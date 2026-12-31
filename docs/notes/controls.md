@@ -3,6 +3,7 @@
 What controls look like and how large they are.
 
 - A text field that is told a height has the line its font asks for, whatever `line-height` says, as in Chromium, also when that height comes to nothing. After a `<br>` at the end of a block an inline box is flat, and the last baseline is that of the line before.
+- Outlines and shadows of a tick go by its own shape, not by `border-radius` (`native_round`). It stands on its edge, not on its margin, for every `vertical-align` that counts from the baseline.
 - A `<select>` always has `overflow: clip` (browser sheet), as in Chromium, so what a page says there does not move its line. The one row of a flex box with `contain: size` is as thick as that box is high (`flex_begin`), and a lost picture whose height comes from its ratio is no lower than its `contain-intrinsic-size`.
 - `opacity` on `::placeholder` goes in the colour of its text, as that is all there is of it. `sendBeacon` is `no-cors` unless what is sent has a kind that needs to be asked for first.
 - `dial.blood`: the picture in a field for dates and times, dressed by `::-webkit-calendar-picker-indicator` (`Dial`). Its size goes into the width and height of the field, and where a press opens the calendar is where it stands (`dial_seen`). In the browser sheet a gradient of `#010203` stands for the browser's own picture: any other background is drawn as it is.

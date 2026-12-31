@@ -3,6 +3,7 @@
 Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only what changed.
 
 - An inline element with an effect (`filter`, `mask`, `clip-path`, `opacity`, `mix-blend-mode`, `z-index` ..) is drawn as one thing over all its lines, out of the block that holds them: `paint_apart` in `clip.blood`, `drawn_by` in `paint.blood`.
+  So is one that is only `position: relative` (`stands_off`): it comes over absolute boxes before it, but what is lifted inside it is sorted with the context around, not with the element.
 - Lines under, over and through text are in `paint.blood`: every `text-decoration-style`, with the thickness and place of Chromium at 24 sizes of text (solid ones
   to the pixel). Those through the text go over the letters. `-webkit-text-stroke` is there too. `:in-range`, `:out-of-range` and `:default` are worked out from the page; a number field
   without limits is in neither range, as the standard says, where Chromium has it in range.
