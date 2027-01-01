@@ -209,7 +209,8 @@ function turn() {
     inFrame = [];
     if (motion) motion.again();
     if (focused) fixFocus();
-    if (lookers.size) { n.remember(); tellSizes(); for (const x of [...lookers]) x[NOW](); }
+    // Not in a frame right at the start, sooner than any browser has one: what is at hand may not be on the page yet.
+    if (lookers.size && t0 < 16) looks = true; else if (lookers.size) { n.remember(); tellSizes(); for (const x of [...lookers]) x[NOW](); }
     if (swaps) { swaps.frame(); checkpoint(); }
   }
   // One that asks for the next waits a little, or no time would ever go by.

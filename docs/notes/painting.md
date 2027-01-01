@@ -98,3 +98,4 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - The outline around several boxes is one polygon (`rims_of`), moved inwards by the width of the line; a corner that turns inwards is as round as the other side of the line.
 - An underline of an element stays where that element is when text in it is moved by `position: relative`; a line over or through the text goes along.
 - A background with one side `auto` takes that from the size of the box before it went to whole pixels (`rounded_off`), as Chromium does. An SVG fills the whole pixels it gets, a little stretched, and is not fitted in with room beside it (`picture_pixels`).
+- The line under a link goes on in the table that is put around a cell in it (`keeps_out` in `paint.blood`), not in an `inline-table` the page asks for. A `::before` with `display: inline-table` gets it too, which Chromium does not do.
