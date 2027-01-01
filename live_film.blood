@@ -1,0 +1,168 @@
+/// Films that play: each `<video>` that was started has a player of its own. Its bytes come in parts as it goes on, and pictures are unpacked only for a drawing.
+namespace fleam
+
+/// How much is asked for at a time, and how much of a film is kept at most before what was shown is let go.
+priv const FILM_PART: u64 = 2_000_000
+priv const FILM_KEPT: u64 = 24_000_000
+/// How many pictures one drawing unpacks at most to catch up.
+priv const MOST_CAUGHT: u64 = 300
+
+struct Film {
+    pane: u16, node: u32, name: str, url: str, reel: fleam.h264.Reel, turn: u8 = 1,
+    /// When each picture is shown, in that order.
+    times: Vec<f64> = [],
+    /// The bytes that are there, from which one on, whether more were asked for, and whether the film has no more behind them.
+    from: u64 = 0, data: Vec<u8> = [], errand: u32 = 0, ended: bool = false,
+    player: fleam.h264.Player, next: u64 = 0,
+    /// The time in the film at the moment `since` of the clock, and how fast it goes; 0 when it stands still.
+    at: f64 = 0.0, since: f64 = 0.0, rate: f64 = 0.0,
+    /// The picture that should be seen, by its number in `times`, the one that is in `cv`, and the last that the page was drawn for.
+    shows: i64 = -1, told: i64 = -1, cv: svg.Canvas = svg.Canvas { width: 0, height: 0, pixels: [] },
+}
+
+priv fn Film.time(me: Film, now: f64) -> f64 { me.at + std.f64.max(now - me.since, 0.0) / 1000.0 * me.rate }
+/// The last picture that is to be shown at that time.
+priv fn Film.picture_at(me: Film, t: f64) -> u64 {
+    let (low, high): (u64, u64) = (0, me.times.len())
+    while high - low > 1 { let mid: u64 = (low + high) / 2; if me.times[mid] <= t + 1e-6 { low = mid } else { high = mid } }
+    low
+}
+/// The key picture to start from for that time.
+priv fn Film.key_before(me: Film, t: f64) -> u64 {
+    let best: u64 = 0
+    for i in 0..me.reel.shots.len() { if me.reel.shots[i].key { if me.reel.shots[i].time > t + 1e-6 { break }; best = i } }
+    best
+}
+priv fn Film.has(me: Film, i: u64) -> bool { let s: fleam.h264.Sample = me.reel.shots[i]; s.offset >= me.from && s.offset + s.size <= me.from + me.data.len() }
+/// Whether all is there to show this time.
+priv fn Film.ready(me: Film, t: f64) -> bool {
+    let want: f64 = me.times[me.picture_at(t)]
+    for i in me.key_before(t)..me.reel.shots.len() { if !me.has(i) { return false }; if me.reel.shots[i].time >= want - 1e-6 { return true } }
+    true
+}
+
+/// Unpacks as far as the picture that should be seen.
+priv fn Film.catch_up(mut me: Film) {
+    if me.told == me.shows || me.shows < 0 { return }
+    let want: f64 = me.times[me.shows.to_u64()]
+    let key: u64 = me.key_before(want)
+    if me.told < 0 || me.shows < me.told || key > me.next { me.player.restart(); me.next = key }
+    for _ in 0..MOST_CAUGHT {
+        while me.player.take() is .Some(shot) {
+            if shot.time < want - 1e-6 && shot.time >= 0.0 { continue }
+            let (w, h): (u64, u64) = (shot.width, shot.height)
+            let px: Vec<u8> = fleam.h264.to_rgba(shot, shown_colour(me.reel.colour))
+            if w > 0 && h > 0 && px.len() == w * h * 4 { let cv: svg.Canvas = svg.Canvas { width: w, height: h, pixels: move px }; me.cv = if me.turn == 1 { move cv } else { upright(cv, me.turn) } }
+            me.told = me.shows
+            return
+        }
+        if me.next >= me.reel.shots.len() { me.player.flush(); if me.next > me.reel.shots.len() { me.told = me.shows; return }; me.next += 1; continue }
+        if !me.has(me.next) { return }
+        let s: fleam.h264.Sample = me.reel.shots[me.next]
+        let _ = try me.player.feed(me.data[s.offset - me.from..s.offset - me.from + s.size], s.time)
+        me.next += 1
+    }
+}
+
+/// Asks for the part that is wanted next, unless one is on its way.
+priv fn fetch_film(mut l: Live, i: u64) {
+    if l.reels_on[i].errand != 0 || l.reels_on[i].reel.shots.len() == 0 { return }
+    let t: f64 = l.reels_on[i].time(l.now)
+    let key: u64 = l.reels_on[i].key_before(t)
+    let start: u64 = l.reels_on[i].reel.shots[key].offset
+    let end: u64 = l.reels_on[i].from + l.reels_on[i].data.len()
+    if start < l.reels_on[i].from || start > end { l.reels_on[i].from = start; l.reels_on[i].data = []; l.reels_on[i].ended = false; end = start }
+    if l.reels_on[i].ended { return }
+    // Five seconds ahead are enough.
+    let far: bool = true
+    for k in key..l.reels_on[i].reel.shots.len() { if l.reels_on[i].reel.shots[k].time > t + 5.0 { break }; if !l.reels_on[i].has(k) { far = false; break } }
+    if far { return }
+    if l.reels_on[i].data.len() > FILM_KEPT && start > l.reels_on[i].from { let cut: u64 = start - l.reels_on[i].from; l.reels_on[i].data = l.reels_on[i].data[cut..].to_vec(); l.reels_on[i].from = start }
+    let url: str = l.reels_on[i].url.clone()
+    l.reels_on[i].errand = errand(mut l, "file", url, "GET", "range: bytes=$end-${end + FILM_PART - 1}", [])
+}
+
+/// Whether an answer was a part of a film; then it is put behind what is there.
+fn film_part_came(mut l: Live, id: u32, status: u32, body: Vec<u8>) -> bool {
+    for i in 0..l.reels_on.len() {
+        if l.reels_on[i].errand != id { continue }
+        l.reels_on[i].errand = 0
+        let end: u64 = l.reels_on[i].from + l.reels_on[i].data.len()
+        if status == 200 { l.reels_on[i].from = 0; l.reels_on[i].data = body.clone(); l.reels_on[i].ended = true }
+        else if status == 206 { for b in body { l.reels_on[i].data.push(b) }; if body.len() < FILM_PART { l.reels_on[i].ended = true } }
+        else { l.reels_on[i].ended = true }
+        return true
+    }
+    false
+}
+
+/// Moves the films on: whether one shows another picture, and when the next one will.
+fn turn_films(mut l: Live) -> (bool, f64) {
+    let (news, next): (bool, f64) = (false, -1.0)
+    for i in 0..l.reels_on.len() {
+        if l.reels_on[i].times.len() == 0 { continue }
+        fetch_film(mut l, i)
+        let t: f64 = l.reels_on[i].time(l.now)
+        let k: u64 = l.reels_on[i].picture_at(t)
+        if l.reels_on[i].ready(t) && l.reels_on[i].shows != k.to_i64() { l.reels_on[i].shows = k.to_i64(); news = true }
+        let rate: f64 = l.reels_on[i].rate
+        if rate > 0.0 && k + 1 < l.reels_on[i].times.len() { let due: f64 = l.now + std.f64.max((l.reels_on[i].times[k + 1] - t) / rate * 1000.0, 1.0); if next < 0.0 || due < next { next = due } }
+    }
+    (news, next)
+}
+
+/// Starts, stops or moves a film: the element, its file, the time in seconds and how fast it goes, 0 to stand still. Whether that can be shown now;
+/// `null` for a film that cannot be played.
+/// app: .filmRun
+fn app_film_run(mut e: fleam.js.Engine<Live>, c: fleam.js.Call) -> fleam.js.Val fails { fleam.js.Halt } {
+    let k: u32 = node_arg(mut e, e.arg(c, 0))?
+    let name: str = resolved(e.host.page.dom.base, text_arg(mut e, e.arg(c, 1))?.trim().clone())
+    let (at, rate): (f64, f64) = (num_at(mut e, c, 2)?, num_at(mut e, c, 3)?)
+    let i: u64 = 0
+    while i < e.host.reels_on.len() && !(e.host.reels_on[i].node == k && e.host.reels_on[i].pane == e.host.pane) { i += 1 }
+    if i < e.host.reels_on.len() && e.host.reels_on[i].name != name { let _ = try e.host.reels_on.remove(i); i = e.host.reels_on.len() }
+    if i == e.host.reels_on.len() {
+        let .Some((reel, turn)) = reel_named(e.host.page, name) else { return .Null }
+        let times: Vec<f64> = [s.time for s in reel.shots]
+        fleam.js.arrange(mut times) { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let player: fleam.h264.Player = fleam.h264.Player.new(reel)
+        let data: Vec<u8> = if is_data(name) { data_bytes(name) ?? [] } else { [] }
+        let whole: bool = data.len() > 0
+        let url: str = match read_url(name, .Some(e.host.near())) { .Some(u) => u.text(), .None => name.clone() }
+        e.host.reels_on.push(Film { pane: e.host.pane, node: k, name, url, reel: move reel, turn, times: move times, data: move data, ended: whole, player: move player })
+    }
+    e.host.reels_on[i].at = at
+    e.host.reels_on[i].since = e.host.now
+    e.host.reels_on[i].rate = rate
+    fetch_film(mut e.host, i)
+    .Bool(e.host.reels_on[i].ready(at))
+}
+
+/// Hangs the pictures of films that play in their boxes while the page is drawn.
+fn hang_films(mut l: Live) -> Vec<(u64, u32, u32)> {
+    let hung: Vec<(u64, u32, u32)> = []
+    if l.reels_on.len() == 0 { return move hung }
+    for i in 0..l.reels_on.len() { if l.reels_on[i].pane == l.pane && frame_for(l, l.reels_on[i].node) != NO_NODE { l.reels_on[i].catch_up() } }
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return move hung }
+    for i in 0..l.reels_on.len() {
+        let id: u32 = frame_for(l, l.reels_on[i].node)
+        if id == NO_NODE || l.reels_on[i].pane != l.pane || l.reels_on[i].cv.width == 0 { continue }
+        let (w, h): (f64, f64) = (l.reels_on[i].cv.width.to_f64(), l.reels_on[i].cv.height.to_f64())
+        hung.push((i, id, f.frames[id.to_u64()].shows))
+        f.frames[id.to_u64()].shows = f.pictures.len().to_u32()
+        f.pictures.push(Picture { name: "film", w, h, ratio: w / h, raw: .Some(std.mem.replace(mut l.reels_on[i].cv, svg.Canvas { width: 0, height: 0, pixels: [] })) })
+    }
+    l.page.flow = .Some(move f)
+    move hung
+}
+fn take_films(mut l: Live, hung: Vec<(u64, u32, u32)>) {
+    if hung.len() == 0 { return }
+    let .Some(f) = move std.mem.replace(mut l.page.flow, .None) else { return }
+    for (i, id, was) in hung {
+        let at: u64 = f.frames[id.to_u64()].shows.to_u64()
+        f.frames[id.to_u64()].shows = was
+        if move std.mem.replace(mut f.pictures[at].raw, .None) is .Some(cv) { l.reels_on[i].cv = move cv }
+    }
+    f.pictures.truncate(f.pictures.len() - hung.len())
+    l.page.flow = .Some(move f)
+}

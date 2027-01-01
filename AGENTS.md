@@ -39,7 +39,7 @@ To find what is known of a file, function or property: `grep -rn NAME docs/notes
 | Transitions, animations | `between` `moves` `along` `motion` `swap` `dom/56-motion.js` | [motion](docs/notes/motion.md) |
 | Form controls | `control` `gauge` `moment` `dial` | [controls](docs/notes/controls.md) |
 | Files, order of scripts, lazy pictures | `files` `source` `dom/90-window.js` | [loading](docs/notes/loading.md) |
-| What scripts see | `live*` `pick` `dab` `url` `dom/*.js` | [dom](docs/notes/dom.md) |
+| What scripts see | `live*` (films that play: `live_film`) `pick` `dab` `url` `dom/*.js` | [dom](docs/notes/dom.md) |
 | Frames, popups, history, workers | `live_frames` `live_workers` `within` `dom/57-*.js` | [windows](docs/notes/windows.md) |
 | JavaScript and WebAssembly engines | `js/` `wasm/` | [js-engine](docs/notes/js-engine.md) |
 | `Page`, command line, C | `page` `open` `web` `main` `cabi/` `tune/` | [hosts](docs/notes/hosts.md) |

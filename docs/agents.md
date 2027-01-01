@@ -64,7 +64,7 @@ Exit 1 when there is something to say. `FONTS` is a folder with fonts; the scrip
 
 ## What to know
 
-- Modern pages only: today's CSS and JavaScript. Films load and show their first picture (H.264 only) but are not played, no sound, no WebGL. Some sites keep out whatever is not a well-known browser.
+- Modern pages only: today's CSS and JavaScript. Films play without sound, and only H.264 in MP4, no WebGL. Some sites keep out whatever is not a well-known browser.
 - `fleam open` runs what the page brings, in a machine of its own without files. A page from the web gets nothing from this machine or
   its network, and only reads other sites that allow it. Cookies go to the site they are from only, when it is asked by its own pages or someone goes there.
   So a site that needs them on another address (`credentials: "include"`) does not get them. Not guarded yet: scripts can read the pixels of pictures and the

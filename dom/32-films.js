@@ -1,14 +1,14 @@
-// ── films, which are loaded but not played, and sound, which is not even loaded ──
+// ── films, which are played when they are in H.264, and sound, which is not even loaded ──
 
 // Pages choose a file, hear how large and how long the film is and that it could be played, and read the lines under it: that part is as in browsers.
-// Whoever wants it played is refused, as by a browser that does not let films begin by themselves. Read when a page first has a film.
+// One that is not muted begins only after someone did something on the page, as in browsers; its sound is not heard. Others than H.264 are refused. Read when a page first has a film.
 let films = null;
 const inFilms = () => films ??= makeFilms();
 lazily(inFilms, 'TimeRanges MediaError TextTrackCue VTTCue TextTrackCueList TextTrack TextTrackList');
 kind('TrackEvent', 'Event', { track: null });
 // The page hears `load` only once its films know what they can play.
 function holdLoad(by) { holds += by; if (holds === 0) later(atEnd); }
-// later: unasked n refuse bad later fire define listed tagged handlers make kinds document address askFile lowered finite documentOf holdLoad matchMedia hidden OF WAIT EventTarget DOMException HTMLElement HTMLMediaElement TextDecoder URL queueMicrotask setTimeout
+// later: unasked n refuse bad later fire define listed tagged handlers make kinds document address askFile lowered finite documentOf holdLoad matchMedia hidden OF WAIT EventTarget DOMException HTMLElement HTMLMediaElement TextDecoder URL queueMicrotask setTimeout hasActed
 function makeFilms() {
   const usual = { subtitles: 1, captions: 1, descriptions: 1, chapters: 1, metadata: 1 }, isFilm = x => x instanceof HTMLMediaElement, of = x => x[OF] ??= {}, isSource = x => x.localName === 'source' && x instanceof HTMLElement;
   class TimeRanges {
@@ -25,10 +25,42 @@ function makeFilms() {
   // What was still to be said of a file is forgotten once another one is looked for.
   const task = (x, f) => { const t = of(x).turn; later(() => { if (of(x).turn === t) f(); }); };
   const refused = (x, why = 'NotSupportedError') => { const f = of(x), l = f.plays ?? []; f.plays = []; for (const p of l) p.no(new DOMException('nothing is played here', why)); };
+  const loud = x => !x.muted && x.volume > 0 && !hasActed();
+  // ── playing ──
+
+  // What the engine shows goes by the same clock (`live_film.blood`): both are told where it starts, when and how fast.
+  const timeOf = x => { const f = of(x); return f.on ? Math.min(f.lasts, f.start + Math.max(n.clock() - f.since, 0) / 1000 * (f.rate ?? 1)) : f.start ?? 0; };
+  const halt = x => { const f = of(x); f.start = timeOf(x); f.most = Math.max(f.most ?? 0, f.start); f.on = false; f.beat = (f.beat ?? 0) + 1; n.filmRun(x, f.name, f.start, 0); };
+  // Goes on as soon as the bytes are there. `said` is what the page hears then.
+  function run(x, ...said) {
+    const f = of(x), beat = f.beat = (f.beat ?? 0) + 1;
+    const begin = () => {
+      if (f.beat !== beat || f.paused) return;
+      const got = n.filmRun(x, f.name, f.start, 0);
+      if (got === false) { setTimeout(begin, 20); return; }
+      f.seeks = false;
+      for (const type of said) task(x, () => { if (type === 'playing') { if (f.beat !== beat) return; fire(x, type); const l = f.plays ?? []; f.plays = []; for (const p of l) p.ok(); } else fire(x, type); });
+      f.on = true; f.since = n.clock(); n.filmRun(x, f.name, f.start, f.rate ?? 1); f.told = f.since;
+      pulse(x, beat);
+    };
+    begin();
+  }
+  // `timeupdate` four times a second, and the end.
+  function pulse(x, beat) {
+    const f = of(x), rate = f.rate ?? 1, left = rate > 0 ? (f.lasts - timeOf(x)) / rate * 1000 : Infinity;
+    setTimeout(() => {
+      if (f.beat !== beat || !f.on) return;
+      if (timeOf(x) < f.lasts - 1e-6) { fire(x, 'timeupdate'); if (f.beat === beat) pulse(x, beat); return; }
+      halt(x); f.start = f.lasts;
+      if (x.loop) { f.start = 0; f.seeks = true; for (const type of ['seeking', 'waiting', 'timeupdate', 'seeked']) task(x, () => fire(x, type)); return run(x, 'canplay', 'playing', 'canplaythrough'); }
+      fire(x, 'timeupdate'); f.paused = true;
+      task(x, () => fire(x, 'pause')); task(x, () => fire(x, 'ended'));
+    }, Math.max(Math.min(250, left), 1));
+  }
   const settled = x => { const f = of(x); if (f.holds) { f.holds = false; holdLoad(-1); } };
   function choose(x) {
     const f = of(x);
-    f.turn = (f.turn ?? 0) + 1; f.net = 3; f.last = null; f.idle = false; if (f.ready) { f.ready = 0; f.size = null; f.lasts = NaN; f.start = 0; }
+    f.turn = (f.turn ?? 0) + 1; f.net = 3; f.last = null; f.idle = false; if (f.ready) { f.ready = 0; f.size = null; f.lasts = NaN; f.start = 0; f.on = false; f.beat = (f.beat ?? 0) + 1; f.most = 0; f.seeks = false; }
     if (!f.holds && n.here(x) && document.readyState !== 'complete') { f.holds = true; holdLoad(1); }
     const t = f.turn;
     queueMicrotask(() => {
@@ -59,7 +91,7 @@ function makeFilms() {
   }
   function open(x, src, url, lost) {
     const f = of(x), t = f.turn;
-    n.missing('films and sound');
+    f.name = src;
     if (x.localName !== 'video') return lost();
     if (x.loading === 'lazy') settled(x);
     const look = () => {
@@ -84,24 +116,34 @@ function makeFilms() {
   // The events of a film that came, in the order of Chromium.
   function there(x, [w, h], lasts) {
     const f = of(x), say = (...l) => { for (const type of l) task(x, () => fire(x, type)); };
-    task(x, () => { f.size = [w, h]; f.lasts = lasts; f.ready = 1; f.lost = null; fire(x, 'durationchange'); });
+    task(x, () => { f.size = [w, h]; f.lasts = lasts; f.ready = 1; f.start ??= 0; f.lost = null; fire(x, 'durationchange'); });
     say('resize', 'loadedmetadata');
     task(x, () => { f.ready = 4; f.net = 1; fire(x, 'progress'); });
     say('suspend', 'loadeddata');
     task(x, () => settled(x));
-    say('canplay', 'canplaythrough');
-    task(x, () => { if (!f.plays?.length) return; f.paused = true; fire(x, 'pause'); refused(x, 'NotAllowedError'); });
+    say('canplay');
+    task(x, () => {
+      const asked = (f.plays?.length ?? 0) > 0;
+      if (!asked && !(x.autoplay && (f.paused ?? true) && !loud(x))) { fire(x, 'canplaythrough'); return; }
+      const can = n.filmRun(x, f.name, f.start ?? 0, 0) !== null;
+      if (!can) n.missing('films other than H.264 in MP4');
+      if (asked) { if (can) { run(x, 'playing', 'canplaythrough'); return; } fire(x, 'canplaythrough'); f.paused = true; fire(x, 'pause'); refused(x, 'NotAllowedError'); return; }
+      fire(x, 'canplaythrough');
+      if (can) { f.paused = false; fire(x, 'play'); run(x, 'playing'); }
+    });
   }
-  function seek(x) {
-    const f = of(x);
-    f.start = Math.min(Math.max(f.start, 0), f.lasts);
-    for (const type of ['seeking', 'timeupdate', 'seeked']) task(x, () => fire(x, type));
+  function seek(x, to) {
+    const f = of(x), on = f.on;
+    if (on) halt(x);
+    f.start = Math.min(Math.max(to, 0), f.lasts);
+    for (const type of on ? ['seeking', 'waiting', 'timeupdate', 'seeked'] : ['seeking', 'timeupdate', 'seeked']) task(x, () => fire(x, type));
+    if (on) { f.seeks = true; run(x, 'canplay', 'playing', 'canplaythrough'); } else n.filmRun(x, f.name, f.start, 0);
   }
   // A page that tries the same file again at every `error` would go on for ever.
   function fail(x, url) {
     const f = of(x), end = () => { f.error = new MediaError(WAIT); f.net = 3; refused(x); fire(x, 'error'); settled(x); };
     f.idle = false; f.tries = url && url === f.lost ? (f.tries ?? 0) + 1 : 0; f.lost = url;
-    if (url) n.missing('films and sound');
+    if (url && x.localName !== 'video') n.missing('sound');
     if (f.tries > 2) { const t = f.turn; settled(x); setTimeout(() => { if (f.turn === t) end(); }, 100); } else task(x, end);
   }
   function tryNext(x, s) {
@@ -127,9 +169,20 @@ function makeFilms() {
   }
   function play(x) {
     const f = of(x);
-    n.missing('films and sound');
     if (f.error) return Promise.reject(new DOMException('nothing is played here', 'NotSupportedError'));
-    if (f.ready) return Promise.reject(new DOMException('films are not played here', 'NotAllowedError'));
+    if (loud(x)) return Promise.reject(new DOMException('with its sound a film begins only after someone did something here', 'NotAllowedError'));
+    if (f.ready) {
+      if (n.filmRun(x, f.name, timeOf(x), f.on ? f.rate ?? 1 : 0) === null) { n.missing('films other than H.264 in MP4'); return Promise.reject(new DOMException('this film is not played here', 'NotAllowedError')); }
+      if (!x.muted) n.missing('the sound of films');
+      if (!(f.paused ?? true)) return f.on ? Promise.resolve() : new Promise((ok, no) => { (f.plays ??= []).push({ ok, no }); });
+      const p = new Promise((ok, no) => { (f.plays ??= []).push({ ok, no }); }), again = f.start >= f.lasts;
+      f.paused = false;
+      if (again) { f.start = 0; f.seeks = true; task(x, () => fire(x, 'seeking')); }
+      task(x, () => fire(x, 'play'));
+      if (again) for (const type of ['waiting', 'timeupdate', 'seeked']) task(x, () => fire(x, type));
+      if (again) run(x, 'canplay', 'playing', 'canplaythrough'); else run(x, 'playing');
+      return p;
+    }
     const p = new Promise((ok, no) => { (f.plays ??= []).push({ ok, no }); });
     const idle = f.net && f.idle;
     if (!f.net) choose(x); else if (idle) { f.idle = false; f.net = 2; }
@@ -143,6 +196,7 @@ function makeFilms() {
     if (!f.net) choose(x);
     if (f.paused ?? true) return;
     f.paused = true;
+    if (f.on) halt(x); else f.beat = (f.beat ?? 0) + 1;
     const l = f.plays ?? []; f.plays = [];
     later(() => { fire(x, 'timeupdate'); fire(x, 'pause'); for (const p of l) p.no(new DOMException('it was stopped before it began', 'AbortError')); });
   }
@@ -345,9 +399,9 @@ function makeFilms() {
 
   for (const C of [TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList]) { listed(C); tagged(C); }
   return {
-    TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList, play, pause, load, came, went, read, can, seek,
+    TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList, play, pause, load, came, went, read, can, seek, timeOf, paced: (x, v) => { const f = of(x); halt(x); f.rate = v; f.on = true; f.since = n.clock(); n.filmRun(x, f.name, f.start, v); pulse(x, f.beat); },
     look: () => { for (const f of [...waiting]) f(); },
-    stretches: x => new TimeRanges(WAIT, x ? of(x).lasts : 0), trackOf: x => x[OF] ??= new TextTrack(WAIT, x), stateOf: x => x.track[LINES].state,
+    stretches: (x, played) => new TimeRanges(WAIT, played ? Math.max(of(x).most ?? 0, of(x).on ? timeOf(x) : 0) : of(x).lasts), trackOf: x => x[OF] ??= new TextTrack(WAIT, x), stateOf: x => x.track[LINES].state,
     tracksIn: film => { const l = of(film).tracks ??= new TextTrackList(WAIT, film); return numbered(l, () => tracksOf(l)); },
     add(film, kind, label, language) {
       kind = String(kind); if (!Object.hasOwn(usual, kind)) refuse(`\`${kind}\` is no kind of lines`);
