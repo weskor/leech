@@ -439,9 +439,11 @@ priv fn column_want(d: Dom, mut f: Flow, at: Placed, tracks: Vec<Track>, gap: f6
         else if s.min_width() != .Auto { least = outer(s, px_or(s.min_width(), 0.0, 0.0), e.l + e.r) + e.ml + e.mr }
         else if scrolls || bends && at.c1 - at.c0 > 1 { least = e.l + e.r + e.ml + e.mr }
     }
+    // Nor does a picture over several tracks of which one is `fr`.
+    if f.frames[at.id.to_u64()].replaced && gives && f.look(at.id).width == .Auto { let e: Edges = edges(f.look(at.id), 0.0); least = std.f64.min(least, e.l + e.r + e.ml + e.mr) }
     // A row that stretches a box with a ratio makes it wider too, though not more than it needs when it lies over several tracks of which one is `fr`.
     let tall: f64 = f.frames[at.id.to_u64()].tall()
-    if tall >= 0.0 { let e: Edges = edges(f.look(at.id), 0.0); let (a, b) = width_limits(f, at.id, 0.0); if asks_part(f.look(at.id).max_width()) { b = HUGE }; lo = within(if f.frames[at.id.to_u64()].replaced { open_width(d, f, at.id, 0.0, .None, .Some(tall), 0.0) } else { wide_of(f, at.id, 0.0, tall) }, a, b) + e.ml + e.mr; hi = lo; least = if gives || f.frames[at.id.to_u64()].replaced && asks_part(f.look(at.id).width) { e.l + e.r + e.ml + e.mr } else { lo } }
+    if tall >= 0.0 { let e: Edges = edges(f.look(at.id), 0.0); let (a, b) = width_limits(f, at.id, 0.0); if asks_part(f.look(at.id).max_width()) { b = HUGE }; lo = within(if f.frames[at.id.to_u64()].replaced { open_width(d, f, at.id, 0.0, .None, .Some(tall), 0.0) } else { wide_of(f, at.id, 0.0, tall) }, a, b) + e.ml + e.mr; hi = lo; if f.frames[at.id.to_u64()].replaced && asks_part(f.look(at.id).max_width()) { lo = e.l + e.r + e.ml + e.mr }; least = if is_length(f.look(at.id).min_width()) && !f.frames[at.id.to_u64()].replaced { std.f64.min(lo, std.f64.max(outer(f.look(at.id), px_or(f.look(at.id).min_width(), 0.0, 0.0), e.l + e.r), if shapes_edges(f.look(at.id)) { wide_of(f, at.id, 0.0, e.t + e.b) } else { 0.0 }) + e.ml + e.mr) } else if gives || f.frames[at.id.to_u64()].replaced && asks_part(f.look(at.id).width) { e.l + e.r + e.ml + e.mr } else { lo } }
     Want { from: at.c0, to: at.c1, lo, hi, least }
 }
 
@@ -492,21 +494,70 @@ priv fn forget_spans(mut f: Flow, id: u32) {
 
 @inline(never)
 priv fn grid_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
-    let q: Rows = open_columns(d, mut f, id)
+    let (q, rows) = open_columns(d, mut f, id)
     let wants: Vec<Want> = column_wants(d, mut f, id, q.placed, q.tracks, q.col_gap)
+    // What gets its width from its row is asked again once that has a height.
+    if q.placed.any(|p| in_rows(f, p.id) is .None && (goes_by_row(d, f, id, p.id) || by_row_inside(f, id, p.id))) {
+        // The narrowest goes by the rows that the narrowest columns give, the widest by those of the widest.
+        let (lo, _) = sum_columns(q, wants_by_rows(d, mut f, id, q, wants, rows, true))
+        let (_, hi) = sum_columns(q, wants_by_rows(d, mut f, id, q, wants, rows, false))
+        return (std.f64.min(lo, hi), hi)
+    }
     sum_columns(q, wants)
 }
 
+@inline(never)
+priv fn wants_by_rows(d: Dom, mut f: Flow, id: u32, q: Rows, wants: Vec<Want>, rows: Vec<Track>, least: bool) -> Vec<Want> {
+    let high: Option<f64> = height_inside(f, id)
+    let g: Rows = Rows { placed: q.placed.clone(), cols: size_tracks(q.tracks, wants, .None, q.col_gap, false, least), col_gap: q.col_gap, row_gap: gap_in(f, id, 0, high ?? 0.0), tracks: rows.clone(), high }
+    let asked: Vec<Want> = []
+    row_wants(d, mut f, id, g, mut asked)
+    let sizes: Vec<f64> = size_tracks(g.tracks, asked, high, g.row_gap, f.look(id).align_content() is "normal" | "stretch", false)
+    let _ = stretch_shapes(d, mut f, id, g.placed, sizes, g.row_gap)
+    let along: Vec<u32> = give_rows(mut f, id, g.placed, sizes, g.row_gap)
+    let out: Vec<Want> = column_wants(d, mut f, id, q.placed, q.tracks, q.col_gap)
+    take_rows(mut f, along)
+    for p in g.placed { f.frames[p.id.to_u64()].set_tall(-1.0) }
+    // The items were laid out on trial: nothing around them is as it was laid out before (`is_known`).
+    let up: u32 = id
+    while up != NO_NODE { f.frames[up.to_u64()].asked_w = -1.0; up = f.frames[up.to_u64()].up }
+    out
+}
+
+/// Whether an item is stretched by its row and holds something that gets its width from that.
+priv fn by_row_inside(f: Flow, id: u32, k: u32) -> bool {
+    if f.frames[k.to_u64()].given is .Some(_) { return false }
+    if asks_part(f.look(k).height) { return !f.frames[k.to_u64()].replaced && (shapes_kid(f, k) || row_hangs(f, k, 0)) }
+    (leans_on(f, k) || hangs(f, k, 0)) && align_of(f, id, k) == "stretch"
+}
+
+/// Tells such items how high they will be, for as long as their width is asked; `take_rows` takes that back.
+@inline(never)
+priv fn give_rows(mut f: Flow, id: u32, placed: Vec<Placed>, rows: Vec<f64>, gap: f64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for p in placed.view_of() {
+        let at: Placed = p
+        if !by_row_inside(f, id, at.id) { continue }
+        let own: Edges = edges(f.look(at.id), 0.0)
+        f.frames[at.id.to_u64()].given = .Some((if asks_part(f.look(at.id).height) { high_in_row(f, at.id, sum_of(rows, at.r0, at.r1, gap)) } else { stretched_in(f.look(at.id), own, sum_of(rows, at.r0, at.r1, gap)) }) - own.t - own.b)
+        forget_hung(mut f, at.id, 0)
+        out.push(at.id)
+    }
+    out
+}
+
+priv fn take_rows(mut f: Flow, along: Vec<u32>) { for k in along { f.frames[k.to_u64()].given = .None; forget_hung(mut f, k, 0) } }
+
 /// The columns of a grid whose width is not known yet.
 @inline(never)
-priv fn open_columns(d: Dom, mut f: Flow, id: u32) -> Rows {
+priv fn open_columns(d: Dom, mut f: Flow, id: u32) -> (Rows, Vec<Track>) {
     let (ids, _) = grid_kids(f, id)
     let gap: f64 = gap_in(f, id, 1, 0.0)
     let placed: Vec<Placed> = []
     let plan: Columns = plan_columns(f, id, ids, .None, gap, height_inside(f, id), mut placed)
     give_names(mut f, id, placed, plan)
     if f.frames[id.to_u64()].count_given_rows() == 0 { tell_rows(d, mut f, id, placed, plan.rows, height_inside(f, id)) }
-    Rows { placed: move placed, cols: [], col_gap: gap, row_gap: 0.0, tracks: plan.cols.clone() }
+    (Rows { placed: move placed, cols: [], col_gap: gap, row_gap: 0.0, tracks: plan.cols.clone() }, plan.rows.clone())
 }
 
 /// How wide and high a grid is without anything in it.
@@ -866,9 +917,13 @@ priv fn grid_rows(d: Dom, mut f: Flow, id: u32, mut g: GridWork, wants: Vec<Want
     let given: Vec<f64> = f.frames[id.to_u64()].given_rows()
     g.own_rows = given.len() == 0
     if g.own_rows { size_rows(mut g, wants) } else { while given.len() < g.plan.rows.len() { given.push(0.0) }; g.rows = move given }
-    if !g.own_rows || !stretch_shapes(d, mut f, id, g.q.placed, g.rows, g.q.row_gap) { return false }
+    if !g.own_rows { return false }
+    let along: Vec<u32> = if g.col_tracks.any(|t| by_content(t.min) || by_content(t.max)) { give_rows(mut f, id, g.q.placed, g.rows, g.q.row_gap) } else { [] }
+    if !stretch_shapes(d, mut f, id, g.q.placed, g.rows, g.q.row_gap) && along.len() == 0 { return false }
     size_columns(d, mut f, id, mut g)
-    true
+    take_rows(mut f, along)
+    // The rows stay as they are, as in Chromium.
+    false
 }
 
 /// Settles the rows and says where the tracks start.
