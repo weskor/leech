@@ -283,3 +283,5 @@ A day later (1 January 2027) the same seeds gave 275 of 10,000 for `elo.py` and 
 The whole of web-platform-tests as we run it: 95.25 to 95.32% since the program of 31 December in the afternoon (29 better, 3 worse, of which one is mended since; `position-change-heuristic-display-none-to-abspos-change` and `marker-content-024` stay).
 
 Order of painting, 1 January 2027, later: with layers of positioned inline elements, `backface-visibility`, outlines and underlines as in Chromium `elo.py` gave 245 (seeds 60 to 63), 226 (80 to 83) and 244 (100 to 103, 280 before) of 10,000 each; `elr.py` 292, 278 and 275.
+With the order inside see-through elements and indents in `<details>` after that: `elo.py` 244 (seeds 60 to 63), 238 (100 to 103) and 214 (120 to 123, looked at for the first time); `elr.py` 290, 273 and 296. Every element with every property: 434 of 14,874.
+2,000 positioned links with a block in them take 78 ms to draw, 73 before they were one layer.

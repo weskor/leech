@@ -51,7 +51,7 @@ priv fn goes_up(f: Flow, id: u32) -> bool {
 priv fn step_of(f: Flow, id: u32) -> i64 {
     let s: view Style = f.look(id)
     let z: i64 = if s.position != "static" || in_items(f, id) || f.frames[id.to_u64()].node == NO_NODE || lifted_with(f, id) { s.z() ?? 0 } else { 0 }
-    if z != 0 || !s.one_sided() || s.position != "static" || is_context(f, id) || goes_up(f, id) { return if z < 0 { z * 2 } else { z * 2 + 1 } }
+    if z != 0 || !s.one_sided() || !only_back(f, id) { return if z < 0 { z * 2 } else { z * 2 + 1 } }
     // In another lifted box it comes after that one.
     let up: u32 = above(f, id)
     while up != NO_NODE && !is_context(f, up) { if lifted(f, up) { return step_of(f, up) }; up = above(f, up) }
@@ -67,6 +67,32 @@ priv fn stands_alone(f: Flow, id: u32) -> bool { let w: What = f.frames[id.to_u6
 /// An item of a flex box or a grid, which is drawn whole where the text around it is, as an inline block.
 priv fn is_item(f: Flow, id: u32) -> bool { f.frames[id.to_u64()].what == .Block && in_items(f, id) }
 
+/// What is only lifted as it shows no back comes right after the lifted box it is in, before what is positioned there.
+priv fn backs_first(f: Flow, move list: Vec<(i64, u32)>) -> Vec<(i64, u32)> {
+    let all: Vec<(i64, u32)> = move list
+    let any: bool = false
+    for t in all.view_of() { if f.look(t.1).one_sided() && only_back(f, t.1) { any = true; break } }
+    if !any { return all }
+    let inside: Map<u32, Vec<(i64, u32)>> = Map.new()
+    let rest: Vec<(i64, u32)> = []
+    for t in all {
+        if t.0 != 0 && f.look(t.1).one_sided() && only_back(f, t.1) {
+            let up: u32 = above(f, t.1)
+            while up != NO_NODE && !is_context(f, up) && (!lifted(f, up) || f.look(up).one_sided() && only_back(f, up)) { up = above(f, up) }
+            let had: Vec<(i64, u32)> = inside.remove(up) ?? []
+            had.push(t)
+            inside.insert(up, move had)
+        } else { rest.push(t) }
+    }
+    let out: Vec<(i64, u32)> = []
+    for t in rest { out.push(t); for x in inside.remove(t.1) ?? [] { out.push(x) } }
+    inside.for_each { _, more => for x in more { out.push(x) } }
+    out
+}
+
+/// Whether nothing but `backface-visibility` lifts a box.
+priv fn only_back(f: Flow, id: u32) -> bool { f.look(id).position == "static" && !is_context(f, id) && !goes_up(f, id) }
+
 /// Everything lifted within a context that is not in another one, in the order it is drawn in.
 @inline(never)
 priv fn raised_in(f: Flow, id: u32) -> Vec<(i64, u32)> {
@@ -75,7 +101,7 @@ priv fn raised_in(f: Flow, id: u32) -> Vec<(i64, u32)> {
     if all.len() < 2 { return all }
     let order: Vec<u64> = [i for i in 0..all.len()]
     fleam.js.arrange(mut order) { (a: u64, b: u64) -> Ordering => if all[a].0 == all[b].0 { a.cmp(b) } else { all[a].0.cmp(all[b].0) } }
-    [all[i] for i in order]
+    backs_first(f, [all[i] for i in order])
 }
 
 /// Whether a box is an item of a flex box or a grid, where `z-index` counts without a `position`.
@@ -92,7 +118,7 @@ priv fn raised_seen(p: Painter, f: Flow, id: u32) -> Vec<(i64, u32)> {
     if all.len() < 2 { return all }
     let order: Vec<u64> = [i for i in 0..all.len()]
     fleam.js.arrange(mut order) { (a: u64, b: u64) -> Ordering => if all[a].0 == all[b].0 { a.cmp(b) } else { all[a].0.cmp(all[b].0) } }
-    [all[i] for i in order]
+    backs_first(f, [all[i] for i in order])
 }
 
 /// `collect` for the rows of the page from `top` to `low`.
@@ -218,16 +244,24 @@ priv fn is_cut_short(f: Flow, id: u32) -> bool {
 
 /// What is lifted in a context, below its text or over it.
 priv fn paint_lifts(mut p: Painter, d: Dom, mut f: Flow, raised: Vec<(i64, u32)>, below: bool) {
-    let begun: Vec<u32> = []
-    for n in 0..raised.len() {
-        let (z, k): (i64, u32) = raised[n]
+    // The blocks in every positioned inline element, by that and the place they are drawn at.
+    let blocks: Map<(u32, i64), Vec<u32>> = Map.new()
+    for t in raised.view_of() {
+        let (z, k): (i64, u32) = t
+        if (z < 0) != below || !draws_in_halves(f, k) { continue }
+        let by: u32 = torn_by(f, k)
+        if by == NO_NODE { continue }
+        let all: Vec<u32> = blocks.remove((by, z)) ?? []
+        all.push(k)
+        blocks.insert((by, z), move all)
+    }
+    let some: bool = blocks.len() > 0
+    for t in raised.view_of() {
+        let (z, k): (i64, u32) = t
         if (z < 0) != below { continue }
         // The blocks in a positioned inline element and its lines are one layer: first all backgrounds of the blocks, then the text.
-        let by: u32 = torn_by(f, k)
-        if by != NO_NODE && !begun.contains(by) {
-            begun.push(by)
-            for m in n..raised.len() { let (y, x): (i64, u32) = raised[m]; if y == z && draws_in_halves(f, x) && torn_by(f, x) == by { p.half = 1; paint_raised(mut p, d, mut f, x); p.half = 0 } }
-        }
+        let by: u32 = if some { torn_by(f, k) } else { NO_NODE }
+        if by != NO_NODE { for x in blocks.remove((by, z)) ?? [] { p.half = 1; paint_raised(mut p, d, mut f, x); p.half = 0 } }
         if by != NO_NODE && draws_in_halves(f, k) { p.half = 2 }
         paint_raised(mut p, d, mut f, k)
         p.half = 0

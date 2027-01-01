@@ -93,6 +93,7 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - How far text reaches (`ink_own`) counts `text-indent` too, as a box that seems to hold all of its text cuts nothing off.
 - A font that does not lean by itself is leaned by a quarter for `italic` and `oblique 14deg`, a font of the page also for more, and no font for less or the other way, as in Chromium (`leans`). A picture in a background that is not repeated starts and ends at whole pixels, so 22.5 high can be 23. Lines under text end at whole pixels, dots of up to 3 pixels keep their distance, and a wave goes by the thickness before rounding.
 - The pieces and blocks of a positioned inline element are one layer: `paint_lifts` draws the backgrounds of the blocks first (`Painter.half`), then lines and blocks in order.
-- `backface-visibility: hidden` lifts a box as in Chromium: over the text around it, under what is positioned (`step_of`), and within the lifted box it is in.
+- `backface-visibility: hidden` lifts a box as in Chromium: over the text around it, under what is positioned (`step_of`), and within the lifted box it is in right after that one (`backs_first`).
+- A block in an inline element that is a context (`opacity`, `z-index`) has its own `z-index` only within that: `part_off` gives it that of the element.
 - The outline around several boxes is one polygon (`rims_of`), moved inwards by the width of the line; a corner that turns inwards is as round as the other side of the line.
 - An underline of an element stays where that element is when text in it is moved by `position: relative`; a line over or through the text goes along.
