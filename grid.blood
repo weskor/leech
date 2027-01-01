@@ -5,9 +5,9 @@ namespace fleam
 @derive(Copy)
 priv struct Placed { priv id: u32, priv r0: u64 = 0, priv r1: u64 = 0, priv c0: u64 = 0, priv c1: u64 = 0 }
 
-/// The least and the most an item wants from the tracks it covers.
+/// The least and the most an item wants from the tracks it covers. With `side` 1 or 2 it is the near or far edge of a subgrid over those (`settle_edges`). A `soft` one makes tracks larger, but does not say how large they may be at most.
 @derive(Copy)
-priv struct Want { priv from: u64, priv to: u64, priv lo: f64, priv hi: f64, priv least: f64, priv up: f64 = NO_BASE, priv down: f64 = NO_BASE }
+priv struct Want { priv from: u64, priv to: u64, priv lo: f64, priv hi: f64, priv least: f64, priv up: f64 = NO_BASE, priv down: f64 = NO_BASE, priv side: u8 = 0, priv soft: bool = false }
 
 /// More tracks than any page has; past these, lines are pulled back in.
 priv const MAX_COLUMNS: u64 = 1_000
@@ -194,7 +194,8 @@ priv fn size_tracks(tracks: Vec<Track>, wants: Vec<Want>, room: Option<f64>, gap
         for z in at..end {
             let w: Want = wants[order[z]]
             let span: u64 = w.to - w.from
-            let have: f64 = gap * (span - 1).to_f64()
+            // An edge is shared out without the gaps between its tracks.
+            let have: f64 = if w.soft { 0.0 } else { gap * (span - 1).to_f64() }
             let need: f64 = if round == 0 { w.least } else if round == 1 { w.lo } else { w.hi }
             // By how much each track counts, and how far it may go.
             let part: Vec<f64> = []
@@ -232,6 +233,7 @@ priv fn size_tracks(tracks: Vec<Track>, wants: Vec<Want>, room: Option<f64>, gap
             let takes: Vec<bool> = [open[i] && (round == 0 || list[i].max != .MinContent) for i in 0..n]
             for z in at..end {
                 let w: Want = wants[order[z]]
+                if w.soft { continue }
                 let reach: f64 = gap * (w.to - w.from - 1).to_f64()
                 let ends: f64 = 0.0
                 let first: bool = false
@@ -412,6 +414,7 @@ priv fn column_wants(d: Dom, mut f: Flow, id: u32, placed: Vec<Placed>, tracks: 
         let both: (f64, f64) = outer_spans(d, mut f, placed[n].id)
         out.push(column_want(d, mut f, placed[n], tracks, gap, both))
     }
+    settle_edges(mut out)
     out
 }
 
@@ -596,17 +599,35 @@ priv fn column_asks(d: Dom, mut f: Flow, id: u32, at: Placed, tracks: Vec<Track>
         let to: u64 = std.num.clamp(q.to, from + 1, n)
         if turned { let was: u64 = from; from = n - to; to = n - was }
         let more: f64 = (if from == 0 { sides.0 } else { half }) + (if to == n { sides.1 } else { half })
-        out.push(Want { from: at.c0 + from, to: at.c0 + to, lo: q.lo + more, hi: q.hi + more, least: q.least + more })
+        out.push(Want { from: at.c0 + from, to: at.c0 + to, lo: q.lo + more, hi: q.hi + more, least: q.least + more, soft: q.soft })
     }
     edge_wants(at.c0, at.c1, sides, mut out)
 }
 
-/// The first and the last track hold the edges of a subgrid, also with nothing in them.
+/// Notes the edges of a subgrid over the tracks from `from` to `to`. An edge of nothing asks for nothing: a track that no item has asked anything of is the first to get more from those over several.
 priv fn edge_wants(from: u64, to: u64, sides: (f64, f64), mut out: Vec<Want>) {
-    // An edge of nothing asks for nothing: a track that no item has asked anything of is the first to get more from those over several.
-    let (a, b): (f64, f64) = if to - from == 1 { (sides.0 + sides.1, 0.0) } else { sides }
-    if a != 0.0 { out.push(Want { from, to: from + 1, lo: a, hi: a, least: a }) }
-    if b != 0.0 { out.push(Want { from: to - 1, to, lo: b, hi: b, least: b }) }
+    for (v, side) in [(sides.0, 1u8), (sides.1, 2u8)] { if v != 0.0 { out.push(Want { from, to, lo: v, hi: v, least: v, side, soft: true }) } }
+}
+
+/// Where an item starts or ends the tracks are cut. The first of those pieces in a subgrid holds its near edge and the last its far one, as in Chromium; one piece holds both.
+priv fn settle_edges(mut out: Vec<Want>) {
+    if !out.any(|w| w.side != 0) { return }
+    let cuts: Vec<u64> = []
+    for w in out { cuts.push(w.from); cuts.push(w.to) }
+    let other: Vec<(u64, u64, f64)> = []
+    for k in 0..out.len() {
+        let w: Want = out[k]
+        if w.side == 0 { continue }
+        let (from, to): (u64, u64) = (w.from, w.to)
+        for c in cuts { if c > w.from && c < w.to { if w.side == 1 { to = std.num.min(to, c) } else { from = std.num.max(from, c) } } }
+        // Both edges on the same tracks are one want.
+        if w.side == 2 && from == w.from && k > 0 && out[k - 1].side == 0 && other.len() > 0 && other[other.len() - 1].0 == from && other[other.len() - 1].1 == to {
+            let v: f64 = w.lo + other[other.len() - 1].2
+            out[k - 1] = Want { from, to, lo: v, hi: v, least: v, soft: true }
+        }
+        if w.side == 1 { other.push((from, to, w.lo)) }
+        out[k] = Want { from, to, side: 0, ..w }
+    }
 }
 
 /// Tells the subgrids among the items what the lines they lie on are called, before anything in them is given a place.
@@ -698,7 +719,7 @@ priv fn subgrid_wants(d: Dom, mut f: Flow, at: Placed, w: f64, room: f64, row_ga
         let from: u64 = std.num.min(q.from, n - 1)
         let to: u64 = std.num.clamp(q.to, from + 1, n)
         let more: f64 = (if from == 0 { e.t + e.mt } else { half }) + (if to == n { e.b + e.mb } else { half })
-        out.push(Want { from: at.r0 + from, to: at.r0 + to, lo: q.lo + more, hi: q.hi + more, least: q.least + more })
+        out.push(Want { from: at.r0 + from, to: at.r0 + to, lo: q.lo + more, hi: q.hi + more, least: q.least + more, soft: q.soft })
     }
     edge_wants(at.r0, at.r1, (e.t + e.mt, e.b + e.mb), mut out)
 }
@@ -712,6 +733,7 @@ priv fn row_wants(d: Dom, mut f: Flow, id: u32, g: Rows, mut out: Vec<Want>) {
         if ask.id == NO_NODE { continue }
         row_want(mut f, id, g, n, ask.room.lo, if ask.h is .None { measure(d, mut f, ask.id, ask.w, ask.room) } else { lay(d, mut f, ask.id, ask.w, ask.h, ask.room) }, mut out)
     }
+    settle_edges(mut out)
     share_ups(mut out)
 }
 
