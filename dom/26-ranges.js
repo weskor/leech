@@ -107,11 +107,14 @@ Text.prototype.splitText = function splitText(at) {
   const d = this.data;
   if (at > d.length) bad('past the end of the text', 'IndexSizeError');
   const t = this.nodeType === 4 ? n.rawText(d.slice(at)) : n.text(d.slice(at)), up = this.parentNode;
+  // Who watches hears of the shorter text first, as in Chromium; ranges go by where they were before that.
+  const had = [];
+  if (up && follows.length) eachFollower(r => { if (r instanceof Range) { const o = r[OF]; had.push([o, o.a === this && o.i > at ? o.i - at : 0, o.b === this && o.j > at ? o.j - at : 0]); } });
+  replaceIn(this, at, d.length - at, '');
   if (up) {
     up.insertBefore(t, this.nextSibling);
-    if (follows.length) { const k = placeOf(this); eachFollower(r => { if (r instanceof Range) { const o = r[OF]; if (o.a === this && o.i > at) { o.a = t; o.i -= at; } if (o.b === this && o.j > at) { o.b = t; o.j -= at; } if (o.a === up && o.i === k + 1) o.i++; if (o.b === up && o.j === k + 1) o.j++; } }); }
+    if (had.length) { const k = placeOf(this); for (const [o, i, j] of had) { if (i) { o.a = t; o.i = i; } if (j) { o.b = t; o.j = j; } if (o.a === up && o.i === k + 1) o.i++; if (o.b === up && o.j === k + 1) o.j++; } }
   }
-  replaceIn(this, at, d.length - at, '');
   return t;
 };
 Node.prototype.normalize = function normalize() {

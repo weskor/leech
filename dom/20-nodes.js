@@ -168,7 +168,12 @@ class Parents {
   get children() { return asKept(this, 'children', () => n.kidElements(this)); }
   append(...list) { this.appendChild(together(list)); }
   prepend(...list) { const x = together(list); this.insertBefore(x, this.firstChild); }
-  replaceChildren(...list) { n.fill(this, list.length ? together(list) : null); }
+  replaceChildren(...list) {
+    const x = list.length ? together(list) : null;
+    // One that stands elsewhere leaves there first, and who watches hears of that.
+    if (x?.parentNode && x.parentNode !== this && !x.contains(this)) x.parentNode.removeChild(x);
+    n.fill(this, x);
+  }
   querySelectorAll(s) { if (!arguments.length) refuse('`querySelectorAll` takes a selector'); return fixed(n.find(this, String(s))); }
   moveBefore(x, before) { staysOpen = true; try { this.insertBefore(x, before); } finally { staysOpen = false; } }
 }
@@ -184,6 +189,11 @@ class Siblings {
 }
 const bare = C => listed(C).prototype;
 
+// Something was written over between two nodes: texts that stand together now become one.
+function joinTexts(prev, next) {
+  if (next?.nodeType === 3 && next.previousSibling?.nodeType === 3) { next.previousSibling.appendData(next.data); next.remove(); }
+  if (prev?.nodeType === 3 && prev.nextSibling?.nodeType === 3) { const y = prev.nextSibling; prev.appendData(y.data); y.remove(); }
+}
 class Element extends Node {
   get customElementRegistry() { return regOf(this); }
   get namespaceURI() { return this[SPACED] ?? SPACES[n.spaceOf(this)]; }
@@ -225,7 +235,7 @@ class Element extends Node {
   set innerHTML(s) { const to = innerOf(this); n.fill(to, readFor(this, s === null ? '' : String(s), false, false)); if (to === this) wokenIn(this); }
   // In a document of XML it is written as XML.
   get outerHTML() { return S.stray && isXml(this.ownerDocument) ? writeXml(this) : n.markup(this); }
-  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); up.replaceChild(readFor(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); }
+  set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); const prev = this.previousSibling, next = this.nextSibling; up.replaceChild(readFor(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); joinTexts(prev, next); }
   setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
   getHTML(o) { return htmlOf(this, o); }
   insertAdjacentElement(where, x) { if (x?.nodeType !== 1) refuse('`insertAdjacentElement` takes an element'); return beside(this, where, x) ? x : null; }

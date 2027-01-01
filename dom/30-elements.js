@@ -39,9 +39,7 @@ class HTMLElement extends Element {
     if (!up) bad('it stands in nothing', 'NoModificationAllowedError');
     const p = brokenText(s); if (!p.firstChild) p.appendChild(n.text(''));
     up.replaceChild(p, this);
-    // Texts that stand together now become one.
-    if (next?.nodeType === 3 && next.previousSibling?.nodeType === 3) { next.previousSibling.appendData(next.data); next.remove(); }
-    if (prev?.nodeType === 3 && prev.nextSibling?.nodeType === 3) { const y = prev.nextSibling; prev.appendData(y.data); y.remove(); }
+    joinTexts(prev, next);
   }
   get offsetWidth() { return n.measure(this, 8); }
   get offsetHeight() { return n.measure(this, 9); }
@@ -336,7 +334,12 @@ also([classes.HTMLTableElement], bare(class {
   createTBody() { const x = n.element('tbody', 0); this.insertBefore(x, rowsIn(this, 'tbody').at(-1)?.nextSibling ?? null); return x; }
   createCaption() { let x = this.caption; if (!x) this.insertBefore(x = n.element('caption', 0), this.firstChild); return x; }
   deleteTHead() { this.tHead?.remove(); } deleteTFoot() { this.tFoot?.remove(); } deleteCaption() { this.caption?.remove(); }
-  insertRow(k) { return newIn(this.tBodies.length ? this.tBodies[this.tBodies.length - 1] : this.rows.length ? this : this.createTBody(), [...this.rows], 'tr', k); }
+  insertRow(k = -1) {
+    if (k < -1 || k > this.rows.length) bad('no such place', 'IndexSizeError');
+    if (this.tBodies.length || this.rows.length) return newIn(this.tBodies.length ? this.tBodies[this.tBodies.length - 1] : this, [...this.rows], 'tr', k);
+    // The row stands in the new part before that goes into the table.
+    const b = n.element('tbody', 0), x = b.appendChild(n.element('tr', 0)); this.appendChild(b); return x;
+  }
   deleteRow(k) { goneIn([...this.rows], k); }
 }));
 also([classes.HTMLTableSectionElement], bare(class { get rows() { return asKept(this, 'rows', () => rowsIn(this, 'tr')); } insertRow(k) { return newIn(this, [...this.rows], 'tr', k); } deleteRow(k) { goneIn([...this.rows], k); } }));
