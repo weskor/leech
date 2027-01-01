@@ -25,6 +25,8 @@ priv struct Painter {
     priv base: u32 = 0,
     priv wait: Vec<u32> = [],
     /// Whether a block that was drawn has an outline, which comes after all else of what it is drawn with.
+    /// What the next box draws of itself: 1 for the backgrounds in it alone, 2 for all but those, 0 for everything.
+    priv half: u8 = 0,
     priv rims: bool = false,
     /// Lines under text are put in this path instead of on the canvas, when there is one, and only between these two.
     priv trail: Vec<svg.PathBuf> = [],
@@ -957,7 +959,7 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
 @inline(never)
 priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4]) {
     let node: u32 = f.frames[id.to_u64()].node
-    let in_table: bool = node != NO_NODE && d.nodes[node.to_u64()].tag is "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+    let in_table: bool = node != NO_NODE && d.nodes[node.to_u64()].tag is "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" && (s.display.starts_with("table") || s.display == "inline-table")
     let (out, inn): (Style, Style) = (s.clone(), s.clone())
     let (far, near, skip): ([f64; 4], [f64; 4], [f64; 4]) = (edge, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
     for k in 0..4 {
@@ -1206,28 +1208,26 @@ priv fn focus_around(mut p: Painter, s: Style, all: Vec<Rect>) {
     let k: f64 = std.f64.max(1.0, s.text.zoom)
     let far: f64 = s.outline_offset() + k
     let (black, white): (Color, Color) = (Color { r: 0.0627, g: 0.0627, b: 0.0627 }, Color { r: 1.0, g: 1.0, b: 1.0 })
-    ring_around(mut p, all, far + k, far, [4.0 * k, 3.0 * k], if s.text.dark { black } else { white })
-    ring_around(mut p, all, far, far - 2.0 * k, [3.0 * k, k], ink_color(s.outline_color(), s.text.color))
+    // Never less round than without a radius of its own.
+    let own: Corners = if is_bent(corners(s, all[0])) { Corners {} } else { widened(corners(s, all[0]), s.outline_offset()) }
+    let round: Corners = Corners {}
+    for i in 0..4 { round.x[i] = std.f64.max(own.x[i], 3.0 * k); round.y[i] = std.f64.max(own.y[i], 3.0 * k) }
+    let two: [f64; 4] = [2.0 * k, 2.0 * k, 2.0 * k, 2.0 * k]
+    ring_around(mut p, all, far + k, far, widened(round, k), round, if s.text.dark { black } else { white })
+    ring_around(mut p, all, far, far - 2.0 * k, round, shrunk(round, two), ink_color(s.outline_color(), s.text.color))
 }
 
-/// A line around boxes as if they were one: between `near` and `far` from their edges. `bend` is how round it is at the outside and the inside.
+/// A line around boxes as if they were one: between `near` and `far` from their edges. `past` is how round it is at the outside, `within` at the
+/// inside; where it turns inwards it is the other way around, as in Chromium.
 @inline(never)
-priv fn ring_around(mut p: Painter, own: Vec<Rect>, far: f64, near: f64, bend: [f64; 2], color: Color) {
+priv fn ring_around(mut p: Painter, own: Vec<Rect>, far: f64, near: f64, past: Corners, within: Corners, color: Color) {
     let (outer, inner): (svg.PathBuf, svg.PathBuf) = (svg.path_buf_new(64), svg.path_buf_new(64))
-    let all: Rect = grown(set_off_by(own[0], near), far - near)
-    for r in own {
-        let within: Rect = set_off_by(r, near)
-        let past: Rect = grown(within, far - near)
-        all = around_both(all, past)
-        add_box(mut outer, past, fitted(Corners { x: [bend[0], bend[0], bend[0], bend[0]], y: [bend[0], bend[0], bend[0], bend[0]] }, past))
-        add_box(mut inner, within, fitted(Corners { x: [bend[1], bend[1], bend[1], bend[1]], y: [bend[1], bend[1], bend[1], bend[1]] }, within))
-    }
-    // Pieces whose outlines touch become one.
-    for n in 1..own.len() {
-        let (up, low): (Rect, Rect) = (set_off_by(own[n - 1], near), set_off_by(own[n], near))
-        let left: f64 = std.f64.max(up.x, low.x)
-        let right: f64 = std.f64.min(up.x + up.w, low.x + low.w)
-        if right > left && low.y > up.y + up.h && low.y - (far - near) <= up.y + up.h + (far - near) { add_box(mut inner, Rect { x: left, y: up.y, w: right - left, h: low.y + low.h - up.y }, Corners {}) }
+    let boxes: Vec<Rect> = [grown(set_off_by(r, near), far - near) for r in own]
+    let all: Rect = boxes[0]
+    for r in boxes { all = around_both(all, r) }
+    for one in rims_of(boxes) {
+        add_rim(mut outer, one, past, within)
+        add_rim(mut inner, moved_in(one, far - near), within, past)
     }
     let a: Area = reach_of(p, all)
     if no_area(a) { return }
@@ -1236,6 +1236,105 @@ priv fn ring_around(mut p: Painter, own: Vec<Rect>, far: f64, near: f64, bend: [
     for j in a.y0..a.y1 { for i in a.x0..a.x1 { let m: u32 = px_at(past, i, j) >> 24; let n: u32 = 255 - (px_at(within, i, j) >> 24); if m > 0 && n > 0 { px_put(mut p.cv, i, j, over(px_at(p.cv, i, j), dim(dim(c, m), n))) } } }
     hand_back(mut p, move past, a)
     hand_back(mut p, move within, a)
+}
+
+/// The edges of boxes as if they were one: the corners of every line around them, with what is inside at the right hand.
+@inline(never)
+priv fn rims_of(boxes: Vec<Rect>) -> Vec<Vec<(f64, f64)>> {
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
+    for r in boxes { if r.w > 0.0 && r.h > 0.0 { xs.push(r.x); xs.push(r.x + r.w); ys.push(r.y); ys.push(r.y + r.h) } }
+    if xs.len() == 0 { return [] }
+    let (xs, ys): (Vec<f64>, Vec<f64>) = (each_once(move xs), each_once(move ys))
+    let (w, h): (u64, u64) = (xs.len(), ys.len())
+    // Which fields between those lines are covered, with an empty one all around.
+    let on: Vec<bool> = Vec.filled<bool>((w + 1) * (h + 1), false)
+    for r in boxes { if r.w > 0.0 && r.h > 0.0 { for j in 0..h { if ys[j] >= r.y && ys[j] < r.y + r.h { for i in 0..w { if xs[i] >= r.x && xs[i] < r.x + r.w { on[(j + 1) * (w + 1) + i + 1] = true } } } } } }
+    // From every crossing the edges that go right, down, left and up.
+    let ways: Vec<u8> = Vec.filled<u8>(w * h, 0)
+    for j in 0..h { for i in 0..w {
+        let (a, b, c, d): (bool, bool, bool, bool) = (on[j * (w + 1) + i], on[j * (w + 1) + i + 1], on[(j + 1) * (w + 1) + i], on[(j + 1) * (w + 1) + i + 1])
+        ways[j * w + i] = (if d && !b { 1 } else { 0 }) | (if c && !d { 2 } else { 0 }) | (if a && !c { 4 } else { 0 }) | (if b && !a { 8 } else { 0 })
+    } }
+    let out: Vec<Vec<(f64, f64)>> = []
+    for from in 0..w * h {
+        while ways[from] != 0 {
+            let line: Vec<(f64, f64)> = []
+            let (at, way): (u64, u64) = (from, 9)
+            loop {
+                // Where two of them meet it turns right first, so that boxes that only touch stay two.
+                let next: u64 = 9
+                for t in (if way == 9 { [0u64, 1u64, 2u64, 3u64] } else { [(way + 1) % 4, way, (way + 3) % 4, way] }) { if ways[at] & (1u8 << t.to_u8()) != 0 { next = t; break } }
+                if next == 9 { break }
+                ways[at] = ways[at] & ~(1u8 << next.to_u8())
+                if next != way { line.push((xs[at % w], ys[at / w])) }
+                way = next
+                at = match way { 0 => at + 1, 1 => at + w, 2 => at - 1, _ => at - w }
+            }
+            // It can start in the middle of an edge.
+            if line.len() > 2 {
+                let (z, a, b): ((f64, f64), (f64, f64), (f64, f64)) = (line[line.len() - 1], line[0], line[1])
+                if z.0 == a.0 && a.0 == b.0 || z.1 == a.1 && a.1 == b.1 { line = line[1..line.len()].to_vec() }
+            }
+            if line.len() >= 4 { out.push(move line) }
+        }
+    }
+    out
+}
+
+/// In order, every number once.
+priv fn each_once(move list: Vec<f64>) -> Vec<f64> {
+    let all: Vec<f64> = move list
+    fleam.js.arrange(mut all) { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<f64> = []
+    for x in all { if out.len() == 0 || out[out.len() - 1] != x { out.push(x) } }
+    out
+}
+
+priv fn side_sign(v: f64) -> f64 { if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 } }
+
+/// Such a line `by` further in.
+priv fn moved_in(line: Vec<(f64, f64)>, by: f64) -> Vec<(f64, f64)> {
+    let m: u64 = line.len()
+    let out: Vec<(f64, f64)> = []
+    for i in 0..m {
+        let (a, b, c): ((f64, f64), (f64, f64), (f64, f64)) = (line[(i + m - 1) % m], line[i], line[(i + 1) % m])
+        out.push((b.0 - by * (side_sign(b.1 - a.1) + side_sign(c.1 - b.1)), b.1 + by * (side_sign(b.0 - a.0) + side_sign(c.0 - b.0))))
+    }
+    out
+}
+
+/// Adds such a line to a path, as round as `out` where it turns outwards and as `back` where it turns inwards.
+@inline(never)
+priv fn add_rim(mut path: svg.PathBuf, line: Vec<(f64, f64)>, out: Corners, back: Corners) {
+    let m: u64 = line.len()
+    let round: Vec<(f64, f64)> = []
+    for i in 0..m {
+        let (a, b, c): ((f64, f64), (f64, f64), (f64, f64)) = (line[(i + m - 1) % m], line[i], line[(i + 1) % m])
+        let (x1, y1, x2, y2): (f64, f64, f64, f64) = (side_sign(b.0 - a.0), side_sign(b.1 - a.1), side_sign(c.0 - b.0), side_sign(c.1 - b.1))
+        let turn: f64 = x1 * y2 - y1 * x2
+        let k: u64 = if turn > 0.0 { if y2 > 0.0 { 1 } else if x2 < 0.0 { 2 } else if y2 < 0.0 { 3 } else { 0 } } else { if y1 > 0.0 { 3 } else if y1 < 0.0 { 1 } else if x1 > 0.0 { 2 } else { 0 } }
+        let from: Corners = if turn > 0.0 { out } else { back }
+        round.push(if turn == 0.0 || from.x[k] <= 0.0 || from.y[k] <= 0.0 { (0.0, 0.0) } else { (from.x[k], from.y[k]) })
+    }
+    // Two corners share what there is of the edge between them.
+    let ends: Vec<(f64, f64)> = []
+    for i in 0..m {
+        let (a, b): ((f64, f64), (f64, f64)) = (line[i], line[(i + 1) % m])
+        let long: f64 = (b.0 - a.0).abs() + (b.1 - a.1).abs()
+        let (s, e): (f64, f64) = if a.1 == b.1 { (round[i].0, round[(i + 1) % m].0) } else { (round[i].1, round[(i + 1) % m].1) }
+        if s + e > long { let by: f64 = long / (s + e); s = std.f64.floor(s * by); e = std.f64.floor(e * by) }
+        ends.push((s, e))
+    }
+    let bend: f64 = 0.44771525
+    for i in 0..m {
+        let (a, b, c): ((f64, f64), (f64, f64), (f64, f64)) = (line[(i + m - 1) % m], line[i], line[(i + 1) % m])
+        let (e, s): (f64, f64) = (ends[(i + m - 1) % m].1, ends[i].0)
+        let (x0, y0): (f64, f64) = (b.0 - e * side_sign(b.0 - a.0), b.1 - e * side_sign(b.1 - a.1))
+        let (x1, y1): (f64, f64) = (b.0 + s * side_sign(c.0 - b.0), b.1 + s * side_sign(c.1 - b.1))
+        if i == 0 { path.move_to(x0, y0) } else { path.line_to(x0, y0) }
+        if e > 0.0 || s > 0.0 { path.cubic_to(b.0 + (x0 - b.0) * bend, b.1 + (y0 - b.1) * bend, b.0 + (x1 - b.0) * bend, b.1 + (y1 - b.1) * bend, x1, y1) }
+    }
+    path.close()
 }
 
 /// The same boxes with fewer pieces: without those that lie in another, and with those that make up a larger box as one.
@@ -1830,7 +1929,7 @@ priv fn line_glows(mut p: Painter, f: Flow, home: u32, cells: Vec<Cell>, line: L
         if z.glow == NO_NODE { continue }
         let s: view Style = f.glows[z.glow.to_u64()]
         if s.decoration() == "none" { continue }
-        underline_as(mut p, f, home, z.text, s, cells, line, through, x, y, x + z.lo, x + z.hi)
+        underline_as(mut p, f, home, z.text, s, cells, line, 0.0, through, x, y, x + z.lo, x + z.hi)
     }
 }
 
@@ -1992,7 +2091,9 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
         if !has_outline(s) || s.text.visibility != "visible" { continue }
         if !(s.outline_style() is "solid" | "auto") { report(mut f, d, q.frame, "`outline-style: ${s.outline_style()}` is drawn as `solid`") }
         if s.outline_style() == "auto" { focus_around(mut p, s, own); continue }
-        ring_around(mut p, own, s.outline_offset() + s.outline, s.outline_offset(), [0.0, 0.0], color)
+        let round: Corners = if s.corners.len() == 0 { Corners {} } else { corners(s, own[0]) }
+        if is_bent(round) { round = Corners {} }
+        ring_around(mut p, own, s.outline_offset() + s.outline, s.outline_offset(), widened(round, s.outline_offset() + s.outline), widened(round, s.outline_offset()), color)
     }
 }
 
@@ -2041,6 +2142,16 @@ priv fn underline_at(mut p: Painter, d: Dom, mut f: Flow, k: u32, home: u32, cel
         if less[0] == 0.0 && less[1] == 0.0 { less = [0.0, 0.0] }
     }
     let (left, right): (f64, f64) = (x0 + less[0], x1 - less[1])
+    // A line under text that is moved by itself stays where the element is that has it; one over or through the text goes along.
+    let own: f64 = 0.0
+    if !through && k != home {
+        for t in seen { if t.down != 0.0 {
+            let (one, e): (f64, Edges) = (f.frames[home.to_u64()].w, pads(f, home))
+            let known: Map<u32, (f64, f64)> = Map.new()
+            own = far_moved(f, k, home, one - e.l - e.r, mut known).1
+            break
+        } }
+    }
     let (low, high): (f64, f64) = (1e30, -1e30)
     for t in seen { let (from, to): (f64, f64) = (std.f64.max(x0, x + t.from), std.f64.min(x1, x + t.to)); if to > from { low = std.f64.min(low, from); high = std.f64.max(high, to) } }
     for t in seen {
@@ -2051,7 +2162,7 @@ priv fn underline_at(mut p: Painter, d: Dom, mut f: Flow, k: u32, home: u32, cel
         if to <= from { continue }
         let at: LineBox = line
         at.base += t.down
-        underline(mut p, d, mut f, home, k, cells, at, through, x, y, from, to)
+        underline(mut p, d, mut f, home, k, cells, at, own - t.down, through, x, y, from, to)
     }
 }
 
@@ -2253,7 +2364,7 @@ priv fn marks_canvas(p: Painter, f: Flow, id: u32, x0: f64, x1: f64, base: f64, 
 }
 
 /// The line `text-decoration` puts under, over or through text, with gaps where letters cross it.
-priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, from: u32, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
+priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, from: u32, cells: Vec<Cell>, l: LineBox, back: f64, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
     let id: u32 = from
     if x1 <= x0 || !marks_canvas(p, f, id, x0, x1, oy + l.base, 0.0) { return }
     let s: Style = settled_style(f, id)
@@ -2261,11 +2372,11 @@ priv fn underline(mut p: Painter, d: Dom, mut f: Flow, home: u32, from: u32, cel
     let k: u32 = id
     while k != home && k != NO_NODE && f.frames[k.to_u64()].what == .Inline { k = f.frames[k.to_u64()].up }
     if k != home { s.text.size = f.look(home).text.size; id = home }
-    underline_as(mut p, f, home, id, s, cells, l, through, ox, oy, x0, x1)
+    underline_as(mut p, f, home, id, s, cells, l, back, through, ox, oy, x0, x1)
 }
 
 /// The same with the lines that style `s` asks for, under the text of `id`.
-priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cells: Vec<Cell>, l: LineBox, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
+priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cells: Vec<Cell>, l: LineBox, back: f64, through: bool, ox: f64, oy: f64, x0: f64, x1: f64) {
     // What the size of the text gives, and the whole pixels that are drawn of it.
     // A font made larger or smaller to fit another one does not count for these.
     let plain_size: f64 = s.text.size / s.text.grown
@@ -2281,7 +2392,7 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
     for kind in split_top(s.decoration(), ' ') {
         if (kind == "line-through") != through { continue }
         // The one under the text is rounded by itself, the others go along with the letters.
-        let base: f64 = if kind == "underline" { std.f64.round(oy + y) } else { settled(f, home, if inline { id } else { home }, l, y) }
+        let base: f64 = if kind == "underline" { std.f64.round(oy + y + back) } else { settled(f, home, if inline { id } else { home }, l, y) }
         let .Some(y) = line_top(s, kind, base, raw, up, below, dash) else { continue }
         if kind == "underline" && s.decoration_style() is "solid" | "double" { y = std.f64.round(y) }
         let gaps: Vec<(f64, f64)> = []

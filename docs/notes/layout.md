@@ -143,6 +143,7 @@ Blocks, flex, grid, tables, floats, columns, anchors, lists, scrolling, and what
 - A grid whose height comes from its ratio sizes its rows by that height and grows afterwards when they need more (`GridWork.grows`, `Inner.grows`); a flex row of one line with a ratio keeps that height unless an item is higher by itself (`lay_grown`). Of 360 random layouts with ratios 42 have a box off (98 before, 27 December 2026).
 - Before and after a block in an inline element its empty first or last piece counts when something else stands on that line (`shows_in_line`), as in Chromium.
 - What `<details>` holds is a box of its own as high as what is in it: a part of a height (`50%`) in it goes by nothing. White space in a table is nothing, but right behind a text, which only `display: contents` puts there, it stays.
+- Out of the flow after a line that is full, or after a `<br>` at the end, an inline box stands where `text-align` has an empty line begin.
 - A space without room ends the line, also when what follows is drawn back over it by a margin below zero (`comes_back`).
 - An inline element with a block in it is taken apart by `take_out` in `layout.blood`: pieces before and after, the block between them. `Frame.via` leads
   from such a block to the inline element, and `above` is the way up through it. `join_torn` gives the element the box around all of them.

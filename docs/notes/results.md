@@ -281,3 +281,5 @@ Random small trees whose boxes lie over each other (`elo.py`, 31 December 2026, 
 
 A day later (1 January 2027) the same seeds gave 275 of 10,000 for `elo.py` and 299 for `elr.py`; seeds 80 to 83, not looked at before the round began, went from 292 to 257 and from 289 to 284. Known sites as before.
 The whole of web-platform-tests as we run it: 95.25 to 95.32% since the program of 31 December in the afternoon (29 better, 3 worse, of which one is mended since; `position-change-heuristic-display-none-to-abspos-change` and `marker-content-024` stay).
+
+Order of painting, 1 January 2027, later: with layers of positioned inline elements, `backface-visibility`, outlines and underlines as in Chromium `elo.py` gave 245 (seeds 60 to 63), 226 (80 to 83) and 244 (100 to 103, 280 before) of 10,000 each; `elr.py` 292, 278 and 275.

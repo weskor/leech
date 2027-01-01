@@ -47,8 +47,19 @@ priv fn goes_up(f: Flow, id: u32) -> bool {
     false
 }
 
+/// The place of a lifted box among the others: by its `z-index`, and one that is only lifted as it shows no back comes before those without.
+priv fn step_of(f: Flow, id: u32) -> i64 {
+    let s: view Style = f.look(id)
+    let z: i64 = if s.position != "static" || in_items(f, id) || f.frames[id.to_u64()].node == NO_NODE || lifted_with(f, id) { s.z() ?? 0 } else { 0 }
+    if z != 0 || !s.one_sided() || s.position != "static" || is_context(f, id) || goes_up(f, id) { return if z < 0 { z * 2 } else { z * 2 + 1 } }
+    // In another lifted box it comes after that one.
+    let up: u32 = above(f, id)
+    while up != NO_NODE && !is_context(f, up) { if lifted(f, up) { return step_of(f, up) }; up = above(f, up) }
+    0
+}
+
 /// Drawn after the rest of the context it is in, by `z-index`.
-priv fn lifted(f: Flow, id: u32) -> bool { match f.frames[id.to_u64()].what { .Block | .Atom => f.look(id).position != "static" || is_context(f, id) || goes_up(f, id), .Inline => stands_off(f, id), _ => false } }
+priv fn lifted(f: Flow, id: u32) -> bool { match f.frames[id.to_u64()].what { .Block | .Atom => f.look(id).position != "static" || is_context(f, id) || f.look(id).one_sided() || goes_up(f, id), .Inline => stands_off(f, id), _ => false } }
 
 /// Drawn whole, in the place it has in the flow; but what is lifted inside it is not part of that.
 priv fn stands_alone(f: Flow, id: u32) -> bool { let w: What = f.frames[id.to_u64()].what; w == .Atom || (w == .Block && f.look(id).float != "none") }
@@ -89,14 +100,14 @@ priv fn collect_seen(f: Flow, id: u32, top: f64, low: f64, mut out: Vec<(i64, u3
     for k in f.frames[id.to_u64()].kids {
         let r: Extent = f.reach[k.to_u64()]
         if r.low < top || r.top > low { continue }
-        if lifted(f, k) { out.push((if f.look(k).position != "static" || in_items(f, k) || f.frames[k.to_u64()].node == NO_NODE || lifted_with(f, k) { f.look(k).z() ?? 0 } else { 0 }, k)) }
+        if lifted(f, k) { out.push((step_of(f, k), k)) }
         if !is_context(f, k) { collect_seen(f, k, top, low, mut out) }
     }
 }
 
 priv fn collect(f: Flow, id: u32, mut out: Vec<(i64, u32)>) {
     for k in f.frames[id.to_u64()].kids {
-        if lifted(f, k) { out.push((if f.look(k).position != "static" || in_items(f, k) || f.frames[k.to_u64()].node == NO_NODE || lifted_with(f, k) { f.look(k).z() ?? 0 } else { 0 }, k)) }
+        if lifted(f, k) { out.push((step_of(f, k), k)) }
         if !is_context(f, k) { collect(f, k, mut out) }
     }
 }
@@ -127,18 +138,27 @@ priv fn cut_by(f: Flow, k: u32, top: u32) -> Vec<u32> {
 priv fn paint_box(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     if f.frames[id.to_u64()].what == .Inline { paint_apart(mut p, d, mut f, id); return }
     let wait: Vec<u32> = std.mem.take(mut p.wait)
-    paint_edges(mut p, d, mut f, id, wait, true)
+    let half: u8 = std.mem.replace(mut p.half, 0)
+    if half != 2 { paint_edges(mut p, d, mut f, id, wait, true) }
+    if half == 1 {
+        let before: bool = p.rims
+        let c: Cut = cut_in(mut p, d, mut f, id)
+        if c.shown && !is_skipped(f.look(id)) { paint_backs(mut p, d, mut f, id) }
+        cut_out(mut p, c)
+        p.rims = before
+        return
+    }
     if is_skipped(f.look(id)) && !f.frames[id.to_u64()].replaced { paint_edges(mut p, d, mut f, id, wait, false); return }
     let raised: Vec<(i64, u32)> = if own { raised_seen(p, f, id) } else { [] }
     // What shares a space with it is drawn apart from it.
     if p.solo == id { raised = [t for t in raised.view_of() if !in_leaf(f, t.1, id)] }
-    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z < 0 { paint_raised(mut p, d, mut f, k) } }
+    paint_lifts(mut p, d, mut f, raised, true)
     let held: Vec<Cut> = if wait.len() > 0 { cuts_on(mut p, d, mut f, id, wait, true) } else { [] }
     let c: Cut = cut_in(mut p, d, mut f, id)
     if c.shown && shows(held) {
         let before: bool = std.mem.replace(mut p.rims, false)
-        paint_backs(mut p, d, mut f, id)
-        let rims: bool = p.rims
+        if half == 0 { paint_backs(mut p, d, mut f, id) }
+        let rims: bool = p.rims || half == 2
         paint_wholes(mut p, d, mut f, id)
         paint_fronts(mut p, d, mut f, id)
         if rims { paint_rims(mut p, d, mut f, id) }
@@ -149,7 +169,7 @@ priv fn paint_box(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool) {
     // Its outline goes under what is lifted in it, the grip it is sized by over that.
     let sized: bool = f.look(id).resize() != "none"
     if !sized { paint_edges(mut p, d, mut f, id, wait, false) }
-    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z >= 0 { paint_raised(mut p, d, mut f, k) } }
+    paint_lifts(mut p, d, mut f, raised, false)
     if sized { paint_edges(mut p, d, mut f, id, wait, false) }
 }
 
@@ -158,9 +178,9 @@ priv fn paint_apart(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let wait: Vec<u32> = std.mem.take(mut p.wait)
     let raised: Vec<(i64, u32)> = if is_context(f, id) { raised_seen(p, f, id) } else { [] }
     // Its own background goes over what has a negative `z-index`, unlike that of a block.
-    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z < 0 { paint_raised(mut p, d, mut f, k) } }
+    paint_lifts(mut p, d, mut f, raised, true)
     paint_apart_lines(mut p, d, mut f, id, wait)
-    for t in raised.view_of() { let (z, k): (i64, u32) = t; if z >= 0 { paint_raised(mut p, d, mut f, k) } }
+    paint_lifts(mut p, d, mut f, raised, false)
 }
 
 @inline(never)
@@ -194,6 +214,42 @@ priv fn is_cut_short(f: Flow, id: u32) -> bool {
     let one: view Frame = f.frames[home.to_u64()]
     for l in one.lines { if l.dots is .Some(_) { for n in l.from..l.to { if one.cells[n].frame == id && one.cells[n].kind == .Atom { return one.cells[n].gone } } } }
     false
+}
+
+/// What is lifted in a context, below its text or over it.
+priv fn paint_lifts(mut p: Painter, d: Dom, mut f: Flow, raised: Vec<(i64, u32)>, below: bool) {
+    let begun: Vec<u32> = []
+    for n in 0..raised.len() {
+        let (z, k): (i64, u32) = raised[n]
+        if (z < 0) != below { continue }
+        // The blocks in a positioned inline element and its lines are one layer: first all backgrounds of the blocks, then the text.
+        let by: u32 = torn_by(f, k)
+        if by != NO_NODE && !begun.contains(by) {
+            begun.push(by)
+            for m in n..raised.len() { let (y, x): (i64, u32) = raised[m]; if y == z && draws_in_halves(f, x) && torn_by(f, x) == by { p.half = 1; paint_raised(mut p, d, mut f, x); p.half = 0 } }
+        }
+        if by != NO_NODE && draws_in_halves(f, k) { p.half = 2 }
+        paint_raised(mut p, d, mut f, k)
+        p.half = 0
+    }
+}
+
+/// The positioned inline element that box `id` is a piece of, or a block in, when blocks take it apart.
+priv fn torn_by(f: Flow, id: u32) -> u32 {
+    let one: view Frame = f.frames[id.to_u64()]
+    if one.what == .Inline {
+        if one.share_of() != NO_NODE { return one.share_of() }
+        return if one.shares().len() > 0 { id } else { NO_NODE }
+    }
+    let v: u32 = one.via()
+    while v != NO_NODE && f.frames[v.to_u64()].what == .Inline { if f.look(v).position is "relative" | "sticky" { return own_of(f, v) }; v = f.frames[v.to_u64()].up }
+    NO_NODE
+}
+
+/// Whether a block is only lifted by the inline element around it, and nothing works on it as a whole.
+priv fn draws_in_halves(f: Flow, id: u32) -> bool {
+    let s: view Style = f.look(id)
+    f.frames[id.to_u64()].what == .Block && goes_up(f, id) && s.position == "static" && s.float == "none" && s.opacity == 1.0 && s.count_filters() == 0 && s.count_backdrop() == 0 && s.count_mask() == 0 && s.count_clip() == 0 && s.blend() == "normal" && s.marks == 0 && (s.holds & 12) == 0 && !moved(s)
 }
 
 /// A lifted box, cut off by what is between it and the context it is in.
