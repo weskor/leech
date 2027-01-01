@@ -51,6 +51,7 @@ seeds "damaged letters in colour" 0 2000 1
 seeds "damaged headers of films" 0 1000 1
 seeds "random bytes never stop a decoder" 0 3000 1
 seeds "that takes over" 0 200 4
+seeds "random boxes that a script" 0 600 2
 seeds "a style asked between layouts" 0 200 4
 seeds "a style that is asked for often is told" 0 200 2
 seeds "a new style that only paints" 0 300 2
