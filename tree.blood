@@ -42,6 +42,9 @@ struct Tree {
     ends: Vec<(u32, u64)> = [],
     /// For a part of a page, how many elements stay open whatever comes: those around it, and the one it goes into.
     floor: u64 = 0,
+    /// HTML stands in the drawing that a part of a page goes into, and the tag at hand is such.
+    html_in: bool = false,
+    html_now: bool = false,
     around: Vec<u32> = [],
 }
 
@@ -77,12 +80,16 @@ fn Tree.pop(mut t: Tree) { if t.open.len() > 1 { t.open.truncate(t.open.len() - 
 /// Whether what comes now is part of an SVG or a formula.
 fn Tree.drawn(t: Tree) -> bool { t.drawn_under(t.open.len()) }
 
+/// Closes the drawing before HTML that does not belong in it. One that a part of a page goes into stays open around that.
+priv fn Tree.leave_drawing(mut t: Tree) { while t.drawn() && t.open.len() > std.num.max(t.floor, 1) { t.pop() }; if t.drawn() { t.html_in = true; t.html_now = true } }
+
 /// Whether the innermost element is itself one of an SVG or a formula, also when what is in it is HTML.
 fn Tree.drawn_last(t: Tree) -> bool { t.drawn() || (t.among(t.last(), ["foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml"]) && t.drawn_under(t.open.len() - 1)) }
 
 priv fn Tree.drawn_under(t: Tree, open: u64) -> bool {
     let k: u64 = open
-    while k > 1 { k -= 1; let n: view Node = t.d.nodes[t.open[k].to_u64()]; if n.tag is "svg" | "math" { return true }; if n.tag is "foreignobject" | "desc" | "title" | "body" | "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml" { return false } }
+    if t.html_in && k == t.floor { return !t.html_now }
+    while k > 1 { k -= 1; let n: view Node = t.d.nodes[t.open[k].to_u64()]; if n.tag is "svg" | "math" { return true }; if t.html_in && one_of(NOT_DRAWN, n.tag) { return false }; if n.tag is "foreignobject" | "desc" | "title" | "body" | "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml" { return false } }
     false
 }
 
@@ -107,10 +114,13 @@ priv fn Tree.within(t: Tree) -> TablePart {
     .Body
 }
 
-/// Whether an element with this tag is open, near enough to be closed from here.
+/// Whether one of these is open that the part of a page which is being read opened itself, and on a whole page any.
+priv fn Tree.opened(t: Tree, list: [str]) -> bool { let k: u64 = t.open.len(); while k > std.num.max(t.floor, 1) { k -= 1; if t.among(t.open[k], list) { return true } }; false }
+
+/// Whether an element with this tag is open, near enough to be closed from here. What a part of a page goes into is not closed by it.
 priv fn Tree.reaches(t: Tree, tag: str, reach: FarUp) -> bool {
     let k: u64 = t.open.len()
-    while k > 1 {
+    while k > std.num.max(t.floor, 1) {
         k -= 1
         let n: view Node = t.d.nodes[t.open[k].to_u64()]
         if n.tag == tag { return true }
@@ -145,13 +155,14 @@ priv fn Tree.leave(mut t: Tree, tag: str, line: u32, why: str) { if t.d.odd.len(
 priv fn Tree.spot(t: Tree, under: u32) -> (u32, u32) {
     if !t.astray || !t.among(under, ["table", "tbody", "tfoot", "thead", "tr"]) { return (under, NO_NODE) }
     let k: u64 = t.open.len()
-    while k > 1 {
+    while k > std.num.max(t.floor, 1) {
         k -= 1
         let id: u32 = t.open[k]
         if t.has(id, "template") { return (id, NO_NODE) }
         if t.has(id, "table") { let up: u32 = t.d.nodes[id.to_u64()].parent; return if up == NO_NODE { (t.open[k - 1], NO_NODE) } else { (up, id) } }
     }
-    (t.html, NO_NODE)
+    // In a part of a page that goes into a table it stays there.
+    (if t.floor > 0 { t.around[t.floor - 1] } else { t.html }, NO_NODE)
 }
 
 /// Hangs a node that is nowhere in its place.
@@ -333,12 +344,13 @@ priv fn Tree.table_start(mut t: Tree, tag: str, attrs: Vec<Attr>, line: u32) -> 
             .Body => return .Body,
             .Cell | .Caption => {
                 if !part { return .Body }
+                if !t.opened(if now == .Cell { ["td", "th"] } else { ["caption", "caption"] }) { return .Out }
                 if now == .Cell { t.close_cell() } else { t.imply(""); t.close("caption"); t.forget_marks() }
             },
             .Group => {
                 if tag == "col" { return .Here }
                 if tag == "template" { return .Body }
-                if !t.has(t.last(), "colgroup") { return .Out }
+                if !t.has(t.last(), "colgroup") || !t.opened(["colgroup"]) { return .Out }
                 t.pop()
             },
             .Table | .Rows | .Row => {
@@ -347,11 +359,11 @@ priv fn Tree.table_start(mut t: Tree, tag: str, attrs: Vec<Attr>, line: u32) -> 
                     if now == .Rows { t.clear_to(ROW_GROUPS); t.need("tr", line) } else { t.clear_to(["table"]); t.need("tbody", line) }
                     continue
                 }
-                if part && now == .Row { t.clear_to(["tr"]); t.pop(); continue }
+                if part && now == .Row { if !t.opened(["tr"]) { return .Out }; t.clear_to(["tr"]); t.pop(); continue }
                 if tag == "tr" { if now == .Rows { t.clear_to(ROW_GROUPS); return .Here }; t.clear_to(["table"]); t.need("tbody", line); continue }
-                if part && now == .Rows { t.clear_to(ROW_GROUPS); t.pop(); continue }
+                if part && now == .Rows { if !t.opened(ROW_GROUPS) { return .Out }; t.clear_to(ROW_GROUPS); t.pop(); continue }
                 if part { t.clear_to(["table"]); if tag == "col" { t.need("colgroup", line); continue }; return .Here }
-                if tag == "table" { t.close("table"); continue }
+                if tag == "table" { if !t.opened(["table"]) { return .Out }; t.close("table"); continue }
                 if tag is "style" | "script" | "template" || (tag == "input" && lower(attr_in(attrs, "type")) == "hidden") { return .Here }
                 if tag == "form" { return if t.form == 0 && !t.in_template() { .Here } else { .Out } }
                 t.astray = true
@@ -363,8 +375,9 @@ priv fn Tree.table_start(mut t: Tree, tag: str, attrs: Vec<Attr>, line: u32) -> 
 
 /// The start of an element; answers with its node, or `NO_NODE` when it is left out. What only holds text is not left open.
 fn Tree.start(mut t: Tree, tag: str, move attrs: Vec<Attr>, line: u32, self_close: bool) -> u32 {
+    t.html_now = false
     let raw: bool = one_of(RAW_TAGS, tag) || (tag == "noscript" && t.whole && !t.still)
-    if !t.plain && t.drawn() && (one_of(NOT_DRAWN, tag) || (tag == "font" && (attr_in(attrs, "color") != "" || attr_in(attrs, "face") != "" || attr_in(attrs, "size") != ""))) { while t.drawn() { t.pop() } }
+    if !t.plain && t.drawn() && (one_of(NOT_DRAWN, tag) || (tag == "font" && (attr_in(attrs, "color") != "" || attr_in(attrs, "face") != "" || attr_in(attrs, "size") != ""))) { t.leave_drawing() }
     if t.plain || t.drawn() {
         let id: u32 = t.put(Node { tag: tag.clone(), classes: classes_of(attr_in(attrs, "class")), attrs: move attrs, line })
         if !self_close && !(raw && !(tag is "textarea" | "script" | "title")) { t.push(id) }
@@ -389,6 +402,7 @@ fn Tree.start(mut t: Tree, tag: str, move attrs: Vec<Attr>, line: u32, self_clos
             while k > 0 && t.marks[k - 1] != 0 && !t.has(t.marks[k - 1], "a") { k -= 1 }
             if k > 0 && t.marks[k - 1] != 0 { let old: u32 = t.marks[k - 1]; let _ = t.unmark("a"); t.marks.retain(|x| x != old); t.open.retain(|x| x != old) }
         }
+        if tag is "select" | "input" && t.floor > 0 && t.has(t.around[t.floor - 1], "select") { return NO_NODE }
         if tag is "select" | "input" && t.reaches("select", .Any) { t.close("select"); if tag == "select" { return NO_NODE } }
         if tag is "option" | "optgroup" | "hr" {
             if t.reaches("select", .Any) { t.imply(if tag == "option" { "optgroup" } else { "" }) } else if tag != "hr" && t.has(t.last(), "option") { t.pop() }
@@ -448,7 +462,7 @@ priv fn Tree.table_end(mut t: Tree, tag: str) -> bool {
             .Group => {
                 if tag == "col" { return true }
                 if tag == "template" { return false }
-                if !t.has(t.last(), "colgroup") { return true }
+                if !t.has(t.last(), "colgroup") || !t.opened(["colgroup"]) { return true }
                 t.pop()
                 if tag == "colgroup" { return true }
             },
@@ -473,11 +487,12 @@ priv fn Tree.table_end(mut t: Tree, tag: str) -> bool {
 }
 
 fn Tree.end(mut t: Tree, tag: str, line: u32) {
+    t.html_now = false
     t.skip_break = false
     if t.plain || t.drawn() {
-        if !t.plain && tag is "p" | "br" { while t.drawn() { t.pop() } } else {
+        if !t.plain && tag is "p" | "br" { t.leave_drawing() } else {
             let k: u64 = t.open.len()
-            while k > 1 {
+            while k > std.num.max(t.floor, 1) {
                 k -= 1
                 if t.has(t.open[k], tag) { t.open.truncate(k); return }
                 if !t.plain && t.among(t.open[k], ["svg", "math"]) { break }
@@ -485,7 +500,7 @@ fn Tree.end(mut t: Tree, tag: str, line: u32) {
             if t.plain { return }
         }
     }
-    if tag == "template" { if t.in_template() { t.close("template"); t.forget_marks() }; return }
+    if tag == "template" { if t.has_template && t.opened(["template"]) { t.close("template"); t.forget_marks() }; return }
     if t.body == 0 && !t.in_template() {
         if tag == "head" && t.head != 0 { t.past_head = true }
         if tag == "noscript" && t.has(t.last(), "noscript") { t.pop(); return }
@@ -518,7 +533,7 @@ fn Tree.end(mut t: Tree, tag: str, line: u32) {
         return
     }
     let k: u64 = t.open.len()
-    while k > 1 {
+    while k > std.num.max(t.floor, 1) {
         k -= 1
         if t.has(t.open[k], tag) { t.open.truncate(k); return }
         if t.among(t.open[k], SPECIAL_TAGS) { return }
@@ -526,6 +541,7 @@ fn Tree.end(mut t: Tree, tag: str, line: u32) {
 }
 
 fn Tree.text_here(mut t: Tree, s: str, line: u32) {
+    t.html_now = false
     let blank: bool = s.trim() == ""
     if t.plain || t.drawn() { t.put_text(s, line); return }
     if t.body == 0 && !t.in_template() {
@@ -541,7 +557,7 @@ fn Tree.text_here(mut t: Tree, s: str, line: u32) {
         return
     }
     if t.has_table {
-        if t.within() == .Group { if blank { t.put_text(s, line); return }; if !t.has(t.last(), "colgroup") { return }; t.pop() }
+        if t.within() == .Group { if blank { t.put_text(s, line); return }; if !t.has(t.last(), "colgroup") || !t.opened(["colgroup"]) { return }; t.pop() }
         if t.among(t.last(), ["table", "tbody", "tfoot", "thead", "tr"]) { if blank { t.put_text(s, line); return }; t.astray = true }
     }
     t.reopen()
