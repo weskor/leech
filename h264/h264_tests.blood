@@ -118,3 +118,58 @@ test "damaged films end with pictures or a reason" (seed: u64) {
     let (_, count, _): (u64, u64, str) = decoded(d)
     assert count <= 4000
 }
+
+/// As `to_rgba`, pixel by pixel.
+@overflow(wrap)
+priv fn slow_rgba(shot: Shot, colour: Colour) -> Vec<u8> {
+    let (w, h): (u64, u64) = (shot.width, shot.height)
+    if w == 0 || h == 0 { return [] }
+    let (cw, ch): (u64, u64) = ((w + 1) / 2, (h + 1) / 2)
+    if shot.y.len() < w * h || shot.u.len() < cw * ch || shot.v.len() < cw * ch { return [] }
+    let seven: bool = if colour.matrix == 1 { true } else if colour.matrix == 5 || colour.matrix == 6 { false } else { h >= 720 }
+    // Kr and Kb in 10000ths.
+    let (kr, kb): (f64, f64) = if colour.matrix == 9 || colour.matrix == 10 { (0.2627, 0.0593) } else if seven { (0.2126, 0.0722) } else { (0.299, 0.114) }
+    let kg: f64 = 1.0 - kr - kb
+    let (luma, chroma, black): (f64, f64, i32) = if colour.full { (1.0, 1.0, 0) } else { (255.0 / 219.0, 255.0 / 224.0, 16) }
+    let one: f64 = 65536.0
+    let ys: i32 = (luma * one + 0.5).to_i32()
+    let rv: i32 = (2.0 * (1.0 - kr) * chroma * one + 0.5).to_i32()
+    let bu: i32 = (2.0 * (1.0 - kb) * chroma * one + 0.5).to_i32()
+    let gu: i32 = (2.0 * (1.0 - kb) * kb / kg * chroma * one + 0.5).to_i32()
+    let gv: i32 = (2.0 * (1.0 - kr) * kr / kg * chroma * one + 0.5).to_i32()
+    let out: Vec<u8> = Vec.filled<u8>(w * h * 4, 255)
+    // A row of chroma as high as this row of luma, in 4ths, and then in between columns, in 8ths.
+    let us: Vec<i32> = Vec.filled<i32>(cw, 0)
+    let vs: Vec<i32> = Vec.filled<i32>(cw, 0)
+    for j in 0..h {
+        let near: u64 = j / 2
+        let far: u64 = if j & 1 == 0 { if near > 0 { near - 1 } else { 0 } } else if near + 1 < ch { near + 1 } else { near }
+        for i in 0..cw {
+            us[i] = 3 * shot.u[near * shot.uv_stride + i].to_i32() + shot.u[far * shot.uv_stride + i].to_i32()
+            vs[i] = 3 * shot.v[near * shot.uv_stride + i].to_i32() + shot.v[far * shot.uv_stride + i].to_i32()
+        }
+        let row: u64 = j * shot.y_stride
+        let to: u64 = j * w * 4
+        for i in 0..w {
+            let a: u64 = i / 2
+            let b: u64 = if i & 1 == 1 && a + 1 < cw { a + 1 } else { a }
+            let u: i32 = us[a] + us[b] - 1024
+            let v: i32 = vs[a] + vs[b] - 1024
+            let y: i32 = (shot.y[row + i].to_i32() - black) * ys * 8 + (1 << 18)
+            out[to + i * 4] = clip((y + rv * v) >> 19)
+            out[to + i * 4 + 1] = clip((y - gu * u - gv * v) >> 19)
+            out[to + i * 4 + 2] = clip((y + bu * u) >> 19)
+        }
+    }
+    out
+}
+
+test "eight pixels at a time come to the same as one by one" (seed: u64) {
+    let x: u64 = (seed * 104_729 + 11) % 2_147_483_648
+    let (w, h): (u64, u64) = (1 + seed % 37, 1 + seed / 3 % 9)
+    let (cw, ch): (u64, u64) = ((w + 1) / 2, (h + 1) / 2)
+    let planes: [Vec<u8>; 3] = [Vec.filled<u8>(w * h, 0), Vec.filled<u8>(cw * ch, 0), Vec.filled<u8>(cw * ch, 0)]
+    for k in 0..3 { for i in 0..planes[k].len() { x = (x * 1_103_515_245 + 12_345) % 2_147_483_648; planes[k][i] = ((x >> 12) & 255).to_u8() } }
+    let shot: Shot = Shot { width: w, height: h, y: planes[0].clone(), u: planes[1].clone(), v: planes[2].clone(), y_stride: w, uv_stride: cw }
+    for m in [1u64, 2, 6, 9] { for full in [false, true] { let c: Colour = Colour { matrix: m, full }; assert to_rgba(shot, c) == slow_rgba(shot, c) } }
+}

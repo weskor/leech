@@ -21,28 +21,52 @@ pub fn to_rgba(shot: Shot, colour: Colour) -> Vec<u8> {
     let gu: i32 = (2.0 * (1.0 - kb) * kb / kg * chroma * one + 0.5).to_i32()
     let gv: i32 = (2.0 * (1.0 - kr) * kr / kg * chroma * one + 0.5).to_i32()
     let out: Vec<u8> = Vec.filled<u8>(w * h * 4, 255)
-    // A row of chroma as high as this row of luma, in 4ths, and then in between columns, in 8ths.
-    let us: Vec<i32> = Vec.filled<i32>(cw, 0)
-    let vs: Vec<i32> = Vec.filled<i32>(cw, 0)
+    // A row of each, with room to read and write 8 at a time: light, and colour as high as this row of light, in 4ths, and then in
+    // between columns, in 8ths.
+    let (ls, us, vs): (Vec<i32>, Vec<i32>, Vec<i32>) = (Vec.filled<i32>(w + 8, 0), Vec.filled<i32>(w + 9, 0), Vec.filled<i32>(w + 9, 0))
+    let (half_u, half_v): (Vec<i32>, Vec<i32>) = (Vec.filled<i32>(cw + 1, 0), Vec.filled<i32>(cw + 1, 0))
     for j in 0..h {
         let near: u64 = j / 2
         let far: u64 = if j & 1 == 0 { if near > 0 { near - 1 } else { 0 } } else if near + 1 < ch { near + 1 } else { near }
-        for i in 0..cw {
-            us[i] = 3 * shot.u[near * shot.uv_stride + i].to_i32() + shot.u[far * shot.uv_stride + i].to_i32()
-            vs[i] = 3 * shot.v[near * shot.uv_stride + i].to_i32() + shot.v[far * shot.uv_stride + i].to_i32()
-        }
-        let row: u64 = j * shot.y_stride
-        let to: u64 = j * w * 4
-        for i in 0..w {
-            let a: u64 = i / 2
-            let b: u64 = if i & 1 == 1 && a + 1 < cw { a + 1 } else { a }
-            let u: i32 = us[a] + us[b] - 1024
-            let v: i32 = vs[a] + vs[b] - 1024
-            let y: i32 = (shot.y[row + i].to_i32() - black) * ys * 8 + (1 << 18)
-            out[to + i * 4] = clip((y + rv * v) >> 19)
-            out[to + i * 4 + 1] = clip((y - gu * u - gv * v) >> 19)
-            out[to + i * 4 + 2] = clip((y + bu * u) >> 19)
-        }
+        spread(mut us, mut half_u, shot.u.view_of()[near * shot.uv_stride..near * shot.uv_stride + cw], shot.u.view_of()[far * shot.uv_stride..far * shot.uv_stride + cw])
+        spread(mut vs, mut half_v, shot.v.view_of()[near * shot.uv_stride..near * shot.uv_stride + cw], shot.v.view_of()[far * shot.uv_stride..far * shot.uv_stride + cw])
+        let (row, light) = (shot.y.view_of()[j * shot.y_stride..j * shot.y_stride + w], ls.slice_mut(0, w))
+        for i in 0..w { light[i] = row[i].to_i32() - black }
+        mix(mut out, j * w * 4, w, ls, us, vs, [ys * 8, rv, gu, gv, bu])
     }
     out
+}
+
+/// A row of colour as wide as the light: three parts of the nearest row and one of the next, and in between two columns the mean.
+@inline(never) @overflow(wrap)
+priv fn spread(mut out: Vec<i32>, mut half: Vec<i32>, a: [u8], b: [u8]) {
+    let n: u64 = a.len
+    let (mid, far) = (half.slice_mut(0, n + 1), b[0..n])
+    for i in 0..n { mid[i] = 3 * a[i].to_i32() + far[i].to_i32() - 512 }
+    mid[n] = mid[n - 1]
+    let to = out.slice_mut(0, n * 2)
+    for i in 0..n { to[i * 2] = mid[i] * 2; to[i * 2 + 1] = mid[i] + mid[i + 1] }
+}
+
+/// A row of `n` pixels, 8 at a time, to the bytes from `at` on.
+@inline(never) @overflow(wrap)
+priv fn mix(mut out: Vec<u8>, at: u64, n: u64, ls: Vec<i32>, us: Vec<i32>, vs: Vec<i32>, k: [i32; 5]) {
+    let (none, most, round, down) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(255), std.simd.i32x8.splat(1 << 18), std.simd.i32x8.splat(19))
+    let (ky, rv, gu, gv, bu) = (std.simd.i32x8.splat(k[0]), std.simd.i32x8.splat(k[1]), std.simd.i32x8.splat(k[2]), std.simd.i32x8.splat(k[3]), std.simd.i32x8.splat(k[4]))
+    let (solid, eight, sixteen) = (std.simd.i32x8.splat(-16777216), std.simd.i32x8.splat(8), std.simd.i32x8.splat(16))
+    let to = out.slice_mut(at, at + n * 4)
+    let x: u64 = 0
+    while x < n {
+        let l = std.simd.i32x8.load_slice(ls, x) * ky + round
+        let (u, v) = (std.simd.i32x8.load_slice(us, x), std.simd.i32x8.load_slice(vs, x))
+        let r = std.simd.i32x8.min(std.simd.i32x8.max((l + rv * v) >> down, none), most)
+        let g = std.simd.i32x8.min(std.simd.i32x8.max((l - gu * u - gv * v) >> down, none), most)
+        let b = std.simd.i32x8.min(std.simd.i32x8.max((l + bu * u) >> down, none), most)
+        let all = solid + r + (g << eight) + (b << sixteen)
+        if x + 8 <= n { std.simd.i32x8.store(all, mut to, x * 4) } else {
+            let rest: [i32; 8] = std.simd.i32x8.to_array(all)
+            for i in 0..n - x { for j in 0..4 { to[(x + i) * 4 + j] = ((rest[i] >> (j * 8).to_i32()) & 255i32).to_u8() } }
+        }
+        x += 8
+    }
 }
