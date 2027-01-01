@@ -297,7 +297,7 @@ class HTMLMediaElement extends HTMLElement {
   get currentSrc() { return this[OF]?.src ?? ''; }
   get preload() { const v = this.getAttribute('preload'), s = v === null ? '' : lowered(v); return v === '' || s === 'auto' ? 'auto' : s === 'none' ? s : 'metadata'; } set preload(v) { this.setAttribute('preload', v); }
   get textTracks() { return inFilms().tracksIn(this); }
-  play() { return inFilms().play(this); } pause() { if (this[OF]) inFilms().pause(this); } load() { inFilms().load(this); } canPlayType(type) { if (!arguments.length) refuse('`canPlayType` takes a type'); return inFilms().can(String(type)); }
+  play() { return inFilms().play(this); } pause() { if (this[OF]) inFilms().pause(this); } load() { inFilms().load(this, true); } canPlayType(type) { if (!arguments.length) refuse('`canPlayType` takes a type'); return inFilms().can(String(type)); }
   addTextTrack(kind, label = '', language = '') { return inFilms().add(this, kind, label, language); }
 }
 steady(HTMLMediaElement, 'NETWORK_EMPTY NETWORK_IDLE NETWORK_LOADING NETWORK_NO_SOURCE'); steady(HTMLMediaElement, 'HAVE_NOTHING HAVE_METADATA HAVE_CURRENT_DATA HAVE_FUTURE_DATA HAVE_ENOUGH_DATA');

@@ -43,8 +43,8 @@ function makeFilms() {
       wanted(x, () => open(x, src, url, () => fail(x, url)));
     });
   }
-  // With `preload=none` a film waits until somebody wants to see it.
-  const wanted = (x, go) => { const f = of(x); if (x.preload !== 'none' || x.autoplay || f.plays?.length) return go(); f.idle = true; f.go = go; task(x, () => { f.net = 1; fire(x, 'suspend'); settled(x); }); };
+  // With `preload=none` a film waits until somebody wants to see it, or calls `load()`.
+  const wanted = (x, go) => { const f = of(x); if (x.preload !== 'none' || x.autoplay || f.plays?.length || f.asked) return go(); f.idle = true; n.film(x, ''); f.go = go; task(x, () => { f.net = 1; fire(x, 'suspend'); settled(x); }); };
   // ── what its file says ──
 
   // Those that wait for a file.
@@ -116,8 +116,9 @@ function makeFilms() {
     f.src = url;
     wanted(x, () => open(x, src, url, lost));
   }
-  function load(x) {
+  function load(x, asked = false) {
     const f = of(x), l = f.plays ?? [], was = f.net ?? 0;
+    f.asked = asked;
     f.turn = (f.turn ?? 0) + 1; f.plays = [];
     for (const p of l) p.no(new DOMException('another file was asked for', 'AbortError'));
     if (was !== 0) { task(x, () => fire(x, 'emptied')); f.net = 0; const t = f.turn; f.paused = true; f.error = null; f.rate = f.usualRate; choose(x); if (f.turn !== t) later(() => fire(x, 'emptied')); return; }

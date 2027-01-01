@@ -97,3 +97,4 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - A block in an inline element that is a context (`opacity`, `z-index`) has its own `z-index` only within that: `part_off` gives it that of the element.
 - The outline around several boxes is one polygon (`rims_of`), moved inwards by the width of the line; a corner that turns inwards is as round as the other side of the line.
 - An underline of an element stays where that element is when text in it is moved by `position: relative`; a line over or through the text goes along.
+- A background with one side `auto` takes that from the size of the box before it went to whole pixels (`rounded_off`), as Chromium does. An SVG fills the whole pixels it gets, a little stretched, and is not fitted in with room beside it (`picture_pixels`).
