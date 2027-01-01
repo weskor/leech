@@ -1,0 +1,280 @@
+/// Prediction from other pictures: samples between samples (8.4.2.2) and weights (8.4.2.3).
+namespace fleam.h264
+
+/// A prediction of up to 16 by 16 samples, 16 a row.
+struct Block { p: [u8; 256] = [0; 256] }
+
+/// Bytes behind each plane: the filters read and write 16 at a time, past the end of the last row.
+const SPARE: u64 = 32
+
+@inline @overflow(wrap)
+fn clip(v: i32) -> u8 { if (v & -256) != 0 { if v < 0 { 0 } else { 255 } } else { v.to_u8() } }
+
+@inline @overflow(wrap)
+priv fn six(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 { a + f - 5 * (b + e) + 20 * (c + d) }
+
+/// A copy of the part of a plane of `wide` by `high` that starts at (x, y), `w` by `h` into `out`, with what lies outside the plane
+/// taken from its edge.
+@inline(never) @overflow(wrap)
+priv fn beyond(plane: [u8], wide: u64, high: u64, x: i64, y: i64, w: u64, h: u64, mut out: [u8]) {
+    for j in 0..h {
+        let yy: i64 = y + j.to_i64()
+        let row: u64 = (if yy < 0 { 0 } else if yy >= high.to_i64() { high.to_i64() - 1 } else { yy }).to_u64() * wide
+        for i in 0..w {
+            let xx: i64 = x + i.to_i64()
+            let col: u64 = (if xx < 0 { 0 } else if xx >= wide.to_i64() { wide.to_i64() - 1 } else { xx }).to_u64()
+            out[j * 32 + i] = plane[row + col]
+        }
+    }
+}
+
+/// The luma prediction of `w` by `h` samples for a block at (x, y) with the vector `mv`, in quarters.
+@overflow(wrap)
+fn luma_from(plane: [u8], wide: u64, high: u64, x: i64, y: i64, mv: u32, w: u64, h: u64, mut out: Block) {
+    let (fx, fy): (u64, u64) = ((x_of(mv) & 3).to_u64(), (y_of(mv) & 3).to_u64())
+    let (x0, y0): (i64, i64) = (x + (x_of(mv) >> 2).to_i64(), y + (y_of(mv) >> 2).to_i64())
+    // Everything that the filters can reach: 2 before and 3 behind.
+    if x0 >= 2 && y0 >= 2 && x0 + w.to_i64() + 3 <= wide.to_i64() && y0 + h.to_i64() + 3 <= high.to_i64() {
+        between_luma(plane, (y0.to_u64() - 2) * wide + x0.to_u64() - 2, wide, fx, fy, w, h, mut out)
+    } else {
+        let edge: [u8; 672] = [0; 672]
+        beyond(plane, wide, high, x0 - 2, y0 - 2, w + 5, h + 5, mut edge)
+        between_luma(edge, 0, 32, fx, fy, w, h, mut out)
+    }
+}
+
+// The filters take 16 samples of a row at a time, whatever the block is wide: what is read and not wanted is not used.
+
+@inline @overflow(wrap)
+priv fn row16(s: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(s, at)) }
+
+/// The six-tap filter over 16 places, whose samples are `step` apart, around the place behind the third.
+@inline @overflow(wrap)
+priv fn tap16(s: [u8], at: u64, step: u64) -> simd<i16, 16> {
+    let (outer, middle, inner) = (row16(s, at) + row16(s, at + 5 * step), row16(s, at + step) + row16(s, at + 4 * step), row16(s, at + 2 * step) + row16(s, at + 3 * step))
+    outer - middle * std.simd.i16x16.splat(5) + inner * std.simd.i16x16.splat(20)
+}
+
+/// The low bytes of 16 numbers that are all from 0 to 255.
+@inline @overflow(wrap)
+priv fn pack16(v: simd<i16, 16>) -> simd<u8, 16> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.i16x16.store(v, mut t, 0)
+    let low: [u8; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 255, 255, 255, 255, 255, 255, 255, 255]
+    let high: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 2, 4, 6, 8, 10, 12, 14]
+    std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(t, 0), std.simd.u8x16.load_slice(low, 0)) | std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(t, 16), std.simd.u8x16.load_slice(high, 0))
+}
+
+/// A sample of one filter: rounded, and within a byte.
+@inline @overflow(wrap)
+priv fn half16(v: simd<i16, 16>) -> simd<u8, 16> {
+    let r = (v + std.simd.i16x16.splat(16)) >> std.simd.i16x16.splat(5)
+    pack16(std.simd.i16x16.min(std.simd.i16x16.max(r, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255)))
+}
+
+/// The means of 16 pairs, halves upwards.
+@inline @overflow(wrap)
+priv fn mean16(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.wrapping_sub(a | b, (a ^ b) >> std.simd.u8x16.splat(1)) }
+
+/// The second filter over 8 places of `mid`, the results of the first, whose rows or columns are `step` apart; the result is
+/// averaged with the half sample at `with`, if that is not nothing.
+@inline(never) @overflow(wrap)
+priv fn middle8(mid: [i16; 416], at: u64, step: u64, with: u64, mut out: [u8], to: u64) {
+    let outer = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(mid, at) + std.simd.i16x8.load_slice(mid, at + 5 * step))
+    let middle = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(mid, at + step) + std.simd.i16x8.load_slice(mid, at + 4 * step))
+    let inner = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(mid, at + 2 * step) + std.simd.i16x8.load_slice(mid, at + 3 * step))
+    let (none, most) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(255))
+    let sum = outer - middle * std.simd.i32x8.splat(5) + inner * std.simd.i32x8.splat(20) + std.simd.i32x8.splat(512)
+    let v = std.simd.i32x8.min(std.simd.i32x8.max(sum >> std.simd.i32x8.splat(10), none), most)
+    if with != NONE {
+        let h = (std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(mid, with)) + std.simd.i32x8.splat(16)) >> std.simd.i32x8.splat(5)
+        v = (v + std.simd.i32x8.min(std.simd.i32x8.max(h, none), most) + std.simd.i32x8.splat(1)) >> std.simd.i32x8.splat(1)
+    }
+    let t: [i32; 8] = std.simd.i32x8.to_array(v)
+    for i in 0..8u64 { out[to + i] = t[i].to_u8() }
+}
+
+/// The prediction from `s`, where the sample 2 above and 2 to the left of the block is at `from`, rows `stride` apart.
+@inline(never) @overflow(wrap)
+priv fn between_luma(s: [u8], from: u64, stride: u64, fx: u64, fy: u64, w: u64, h: u64, mut out: Block) {
+    let full: u64 = from + 2 * stride + 2
+    if fy == 0 {
+        for j in 0..h {
+            let row: u64 = full + j * stride
+            if fx == 0 {
+                std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(s, row), mut out.p, j * 16)
+            } else {
+                let half = half16(tap16(s, row - 2, 1))
+                std.simd.u8x16.store_slice(if fx == 2 { half } else { mean16(half, std.simd.u8x16.load_slice(s, row + (fx >> 1))) }, mut out.p, j * 16)
+            }
+        }
+        return
+    }
+    if fx == 0 {
+        for j in 0..h {
+            let row: u64 = full + j * stride
+            let half = half16(tap16(s, row - 2 * stride, stride))
+            std.simd.u8x16.store_slice(if fy == 2 { half } else { mean16(half, std.simd.u8x16.load_slice(s, row + (fy >> 1) * stride)) }, mut out.p, j * 16)
+        }
+        return
+    }
+    if fx == 2 || fy == 2 {
+        // The sample in the middle of four goes through both filters, without rounding between them.
+        let mid: [i16; 416] = [0; 416]
+        if fx == 2 {
+            for j in 0..h + 5 { std.simd.i16x16.store_slice(tap16(s, from + j * stride, 1), mut mid, j * 16) }
+            for j in 0..h {
+                for i in 0..(w + 7) / 8 {
+                    let at: u64 = j * 16 + i * 8
+                    middle8(mid, at, 16, if fy == 2 { NONE } else { at + 32 + (fy >> 1) * 16 }, mut out.p, at)
+                }
+            }
+        } else {
+            for j in 0..h {
+                let row: u64 = from + j * stride
+                std.simd.i16x16.store_slice(tap16(s, row, stride), mut mid, j * 24)
+                if w > 8 { std.simd.i16x16.store_slice(tap16(s, row + 8, stride), mut mid, j * 24 + 8) }
+            }
+            for j in 0..h {
+                for i in 0..(w + 7) / 8 {
+                    let at: u64 = j * 24 + i * 8
+                    middle8(mid, at, 1, at + 2 + (fx >> 1), mut out.p, j * 16 + i * 8)
+                }
+            }
+        }
+        return
+    }
+    // The corners: the mean of a sample between two in a row and one between two in a column.
+    for j in 0..h {
+        let across = half16(tap16(s, full + (j + (fy >> 1)) * stride - 2, 1))
+        let down = half16(tap16(s, full + j * stride + (fx >> 1) - 2 * stride, stride))
+        std.simd.u8x16.store_slice(mean16(across, down), mut out.p, j * 16)
+    }
+}
+
+/// The chroma prediction of `w` by `h` samples at (x, y), the vector in eighths.
+@overflow(wrap)
+fn chroma_from(plane: [u8], wide: u64, high: u64, x: i64, y: i64, mv: u32, w: u64, h: u64, mut out: Block) {
+    let (dx, dy): (u32, u32) = ((x_of(mv) & 7).to_u32(), (y_of(mv) & 7).to_u32())
+    let (x0, y0): (i64, i64) = (x + (x_of(mv) >> 3).to_i64(), y + (y_of(mv) >> 3).to_i64())
+    if x0 >= 0 && y0 >= 0 && x0 + w.to_i64() + 1 <= wide.to_i64() && y0 + h.to_i64() + 1 <= high.to_i64() {
+        between_chroma(plane, y0.to_u64() * wide + x0.to_u64(), wide, dx, dy, h, mut out)
+    } else {
+        let edge: [u8; 672] = [0; 672]
+        beyond(plane, wide, high, x0, y0, w + 1, h + 1, mut edge)
+        between_chroma(edge, 0, 32, dx, dy, h, mut out)
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn between_chroma(s: [u8], from: u64, stride: u64, dx: u32, dy: u32, h: u64, mut out: Block) {
+    let a = std.simd.i16x16.splat(((8 - dx) * (8 - dy)).to_i16())
+    let b = std.simd.i16x16.splat((dx * (8 - dy)).to_i16())
+    let c = std.simd.i16x16.splat(((8 - dx) * dy).to_i16())
+    let d = std.simd.i16x16.splat((dx * dy).to_i16())
+    for j in 0..h {
+        let row: u64 = from + j * stride
+        let sum = a * row16(s, row) + b * row16(s, row + 1) + c * row16(s, row + stride) + d * row16(s, row + stride + 1)
+        std.simd.u8x16.store_slice(pack16((sum + std.simd.i16x16.splat(32)) >> std.simd.i16x16.splat(6)), mut out.p, j * 16)
+    }
+}
+
+/// How the one or two predictions of a block are put together.
+@derive(Copy)
+struct Mix { w0: i32 = 1, w1: i32 = 1, o: i32 = 0, shift: u32 = 0, plain: bool = true }
+
+/// Puts the first `w` of 16 samples at `at`.
+@inline @overflow(wrap)
+priv fn lay(v: simd<u8, 16>, mut plane: [u8], at: u64, w: u64) {
+    if w == 16 { std.simd.u8x16.store_slice(v, mut plane, at); return }
+    let places: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let wanted = std.simd.u8x16.in_range(std.simd.u8x16.load_slice(places, 0), 0, (w - 1).to_u8())
+    std.simd.u8x16.store_slice(std.simd.u8x16.select(wanted, v, std.simd.u8x16.load_slice(plane, at)), mut plane, at)
+}
+
+@overflow(wrap)
+fn put_one(mut plane: [u8], at: u64, stride: u64, a: Block, w: u64, h: u64, m: Mix) {
+    for j in 0..h {
+        let row: u64 = at + j * stride
+        if m.plain {
+            lay(std.simd.u8x16.load_slice(a.p, j * 16), mut plane, row, w)
+        } else {
+            let round: i32 = if m.shift > 0 { 1i32 << (m.shift.to_i32() - 1) } else { 0 }
+            for i in 0..w { plane[row + i] = clip(((a.p[j * 16 + i].to_i32() * m.w0 + round) >> m.shift.to_i32()) + m.o) }
+        }
+    }
+}
+
+@overflow(wrap)
+fn put_two(mut plane: [u8], at: u64, stride: u64, a: Block, b: Block, w: u64, h: u64, m: Mix) {
+    for j in 0..h {
+        let row: u64 = at + j * stride
+        if m.plain {
+            lay(mean16(std.simd.u8x16.load_slice(a.p, j * 16), std.simd.u8x16.load_slice(b.p, j * 16)), mut plane, row, w)
+        } else {
+            let round: i32 = 1i32 << m.shift.to_i32()
+            for i in 0..w { plane[row + i] = clip(((a.p[j * 16 + i].to_i32() * m.w0 + b.p[j * 16 + i].to_i32() * m.w1 + round) >> (m.shift.to_i32() + 1)) + m.o) }
+        }
+    }
+}
+
+/// The weights for plane `p` of a block that is predicted from the references `r0` and `r1`; -1 for a list that is not used.
+@overflow(wrap)
+priv fn Dec.mix(d: Dec, p: u64, r0: i8, r1: i8) -> Mix {
+    if d.weighting == 1 {
+        let shift: u32 = (if p == 0 { d.denom_y } else { d.denom_c }).to_u32()
+        if r0 >= 0 && r1 >= 0 {
+            let a: Weight = d.weights[r0.to_u64() * 3 + p]
+            let b: Weight = d.weights[96 + r1.to_u64() * 3 + p]
+            return Mix { w0: a.w, w1: b.w, o: (a.o + b.o + 1) >> 1, shift: shift, plain: false }
+        }
+        let a: Weight = d.weights[if r0 >= 0 { r0.to_u64() * 3 + p } else { 96 + r1.to_u64() * 3 + p }]
+        return Mix { w0: a.w, o: a.o, shift: shift, plain: false }
+    }
+    if d.weighting == 2 && r0 >= 0 && r1 >= 0 {
+        let (a, b): (Ref, Ref) = (d.list0[r0.to_u64()], d.list1[r1.to_u64()])
+        if a.long || b.long || a.poc == b.poc { return Mix {} }
+        let w1: i64 = distance_scale(d.poc, a.poc, b.poc) >> 2
+        if w1 < -64 || w1 > 128 || w1 == 32 { return Mix {} }
+        return Mix { w0: (64 - w1).to_i32(), w1: w1.to_i32(), shift: 5, plain: false }
+    }
+    Mix {}
+}
+
+/// Predicts the part of the macroblock of `w` by `h` blocks of 4 at block (x, y), with the motion of its first block.
+@overflow(wrap)
+fn Dec.motion_block(mut d: Dec, pool: [Frame], x: u64, y: u64, w: u64, h: u64) {
+    let cell: u64 = 9 + x + 8 * y
+    let r0: i8 = d.mb.ref0[cell]
+    let r1: i8 = if d.kind == SLICE_B { d.mb.ref1[cell] } else { -1 }
+    let (wide, high): (u64, u64) = (d.mbw * 16, d.mbh * 16)
+    let (px, py): (i64, i64) = ((d.mb.x * 16 + x * 4).to_i64(), (d.mb.y * 16 + y * 4).to_i64())
+    let (cw, ch): (u64, u64) = (wide / 2, high / 2)
+    let (bw, bh): (u64, u64) = (w * 4, h * 4)
+    let at: u64 = py.to_u64() * wide + px.to_u64()
+    let cat: u64 = (py.to_u64() / 2) * cw + px.to_u64() / 2
+    let a: Block = Block {}
+    let b: Block = Block {}
+    for p in 0..(if d.gray { 1u64 } else { 3 }) {
+        let (pw, ph, sx, sy, n, m): (u64, u64, i64, i64, u64, u64) = if p == 0 { (wide, high, px, py, bw, bh) } else { (cw, ch, px / 2, py / 2, bw / 2, bh / 2) }
+        if r0 >= 0 {
+            let f: view Frame = pool[d.list0[r0.to_u64()].slot]
+            if p == 0 { luma_from(f.y, pw, ph, sx, sy, d.mb.mv0[cell], n, m, mut a) }
+            else if p == 1 { chroma_from(f.u, pw, ph, sx, sy, d.mb.mv0[cell], n, m, mut a) }
+            else { chroma_from(f.v, pw, ph, sx, sy, d.mb.mv0[cell], n, m, mut a) }
+        }
+        if r1 >= 0 {
+            let f: view Frame = pool[d.list1[r1.to_u64()].slot]
+            if p == 0 { luma_from(f.y, pw, ph, sx, sy, d.mb.mv1[cell], n, m, mut b) }
+            else if p == 1 { chroma_from(f.u, pw, ph, sx, sy, d.mb.mv1[cell], n, m, mut b) }
+            else { chroma_from(f.v, pw, ph, sx, sy, d.mb.mv1[cell], n, m, mut b) }
+        }
+        let mix: Mix = d.mix(p, r0, r1)
+        let both: bool = r0 >= 0 && r1 >= 0
+        let stride: u64 = if p == 0 { wide } else { cw }
+        let to: u64 = if p == 0 { at } else { cat }
+        if p == 0 { if both { put_two(mut d.frame.y, to, stride, a, b, n, m, mix) } else { put_one(mut d.frame.y, to, stride, if r0 >= 0 { a } else { b }, n, m, mix) } }
+        else if p == 1 { if both { put_two(mut d.frame.u, to, stride, a, b, n, m, mix) } else { put_one(mut d.frame.u, to, stride, if r0 >= 0 { a } else { b }, n, m, mix) } }
+        else { if both { put_two(mut d.frame.v, to, stride, a, b, n, m, mix) } else { put_one(mut d.frame.v, to, stride, if r0 >= 0 { a } else { b }, n, m, mix) } }
+    }
+}

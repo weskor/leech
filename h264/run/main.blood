@@ -1,0 +1,130 @@
+/// `fleam-h264 COMMAND FILE [COUNT]`, for the tests and for measuring:
+/// `info` tells what the file says; `cmp` decodes it and holds the planes against those that stand on standard input
+/// (`ffmpeg -i FILE -f rawvideo -pix_fmt yuv420p -`); `time` only tells how long decoding took; `first` the first key picture;
+/// `sum` prints a sum over all planes and their number, for the samples of the tests; `raw` writes the planes.
+namespace fleam.h264.run
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let a: Vec<str> = std.os.args()
+    if a.len() < 2 { std.sys.Stdio.write_out("fleam-h264 info|cmp|first|time|raw FILE [COUNT]\n")?; return }
+    let how: str = a[0].clone()
+    let most: u64 = if a.len() > 2 { std.num.parse_u64(a[2]) ?? 0 } else { 0 }
+    let file: Vec<u8> = std.sys.Fs.read(a[1])?
+    let reel: fleam.h264.Reel = try { fleam.h264.open(file)? } catch { fleam.h264.Refused { why, no_moov: _, later: _ } => {
+        std.sys.Stdio.write_out("refused: $why\n")?
+        return
+    } }
+    if how == "info" {
+        std.sys.Stdio.write_out("${reel.width} x ${reel.height}, turn ${reel.turn}, ${reel.seconds} s, ${reel.shots.len()} samples, matrix ${reel.colour.matrix} full ${reel.colour.full}\n")?
+        for i in 0..std.num.min(most, reel.shots.len()) {
+            let s: fleam.h264.Sample = reel.shots[i]
+            std.sys.Stdio.write_out("$i: at ${s.offset}, ${s.size} bytes, time ${s.time}, key ${s.key}\n")?
+        }
+        return
+    }
+    if how == "first" && most == 0 { most = 1 }
+    let tally: Tally = Tally { how: how.clone(), most: if most == 0 { 0xffff_ffff } else { most } }
+    let player: fleam.h264.Player = fleam.h264.Player.new(reel)
+    let why: str = ""
+    for i in 0..reel.shots.len() {
+        if tally.given >= tally.most { break }
+        let s: fleam.h264.Sample = reel.shots[i]
+        if how == "first" && !s.key { continue }
+        if s.offset >= file.len() { why = "the file ends before its samples"; break }
+        let to: u64 = std.num.min(file.len(), s.offset + s.size)
+        let from: u64 = std.perf.now_ns()
+        try { player.feed(file[s.offset..to], s.time)? } catch { fleam.h264.Refused { why: w, no_moov: _, later: _ } => { if why == "" { why = "sample $i: $w" } } }
+        tally.ns += std.perf.now_ns() - from
+        if how == "first" { player.flush() }
+        tally.take(mut player)?
+    }
+    if tally.given < tally.most {
+        player.flush()
+        tally.take(mut player)?
+    }
+    tally.end(why)?
+}
+
+struct Tally { how: str, most: u64, given: u64 = 0, ns: u64 = 0, differ: u64 = 0, first: str = "", data: std.bytes.Bytes = std.bytes.Bytes.new(), sum: u64 = 0xcbf29ce484222325 }
+
+/// Takes the pictures that are ready and deals with each.
+priv fn Tally.take(mut t: Tally, mut player: fleam.h264.Player) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        if t.given >= t.most { break }
+        let from: u64 = std.perf.now_ns()
+        let got: Option<fleam.h264.Shot> = player.take()
+        t.ns += std.perf.now_ns() - from
+        let .Some(shot) = move got else { break }
+        // What the edit list leaves out, ffmpeg does not give either; but the first key picture is asked for as it is.
+        if shot.time < 0.0 && t.how != "first" { continue() }
+        if t.how == "raw" {
+            std.sys.Stdio.write_out(shot.y)?
+            std.sys.Stdio.write_out(shot.u)?
+            std.sys.Stdio.write_out(shot.v)?
+        } else if t.how == "sum" {
+            t.sum = sum_of(sum_of(sum_of(t.sum, shot.y), shot.u), shot.v)
+        } else if t.how != "time" {
+            t.hold(shot)?
+        }
+        t.given += 1
+        continue()
+    }
+}
+
+/// Holds one picture against the next one on standard input.
+priv fn Tally.hold(mut t: Tally, shot: fleam.h264.Shot) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let (a, b, c): (u64, u64, u64) = (shot.y.len(), shot.u.len(), shot.v.len())
+    let want: u64 = a + b + c
+    while t.data.len() < want {
+        if std.sys.Stdio.read_in(mut t.data)? == 0 { break }
+    }
+    if t.data.len() < want {
+        if t.first == "" { t.first = "picture ${t.given}: the reference has no more" }
+        t.differ += 1
+        return
+    }
+    let d: [u8] = t.data.view_of()
+    let bad: str = differs(d[0..a], shot.y, shot.width, "y")
+    if bad == "" { bad = differs(d[a..a + b], shot.u, shot.uv_stride, "u") }
+    if bad == "" { bad = differs(d[a + b..want], shot.v, shot.uv_stride, "v") }
+    if bad != "" {
+        t.differ += 1
+        if t.first == "" { t.first = "picture ${t.given} (time ${shot.time}): $bad" }
+    }
+    t.data.consume(want)
+}
+
+@overflow(wrap)
+priv fn sum_of(from: u64, d: [u8]) -> u64 {
+    let h: u64 = from
+    for b in d { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// Where two planes first differ, going by macroblocks, and how many samples differ.
+priv fn differs(want: [u8], got: [u8], wide: u64, name: str) -> str {
+    let (count, at): (u64, u64) = (0, 0xffff_ffff_ffff)
+    let side: u64 = if name == "y" { 16 } else { 8 }
+    let across: u64 = (wide + side - 1) / side
+    let mb: u64 = 0xffff_ffff_ffff
+    for i in 0..got.len {
+        if want[i] == got[i] { continue }
+        count += 1
+        let m: u64 = (i / wide / side) * across + (i % wide) / side
+        if m < mb { mb = m; at = i }
+    }
+    if count == 0 { return "" }
+    "$name: $count samples, first in macroblock $mb (${mb % across}, ${mb / across}) at x ${at % wide} y ${at / wide}: ${got[at]} for ${want[at]}"
+}
+
+priv fn Tally.end(mut t: Tally, why: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if t.how == "raw" { if why != "" { std.sys.Stdio.eprintln("refused: $why") }; return }
+    if t.how == "sum" { std.sys.Stdio.write_out("${t.sum} ${t.given}\n")?; return }
+    // What the reference has beyond the pictures that came out.
+    let more: bool = false
+    if t.how != "time" && t.given < t.most {
+        more = t.data.len() > 0 || std.sys.Stdio.read_in(mut t.data)? > 0
+    }
+    let us: u64 = if t.given > 0 { t.ns / 1000 / t.given } else { 0 }
+    std.sys.Stdio.write_out("pictures ${t.given}, differ ${t.differ}, us/picture $us${if more { ", the reference has more" } else { "" }}${if why != "" { ", refused: " } else { "" }}$why${if t.first != "" { " | " } else { "" }}${t.first}\n")?
+}

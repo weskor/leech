@@ -1,0 +1,209 @@
+/// The sets of parameters that pictures go by (7.3.2.1, 7.3.2.2, annex E).
+namespace fleam.h264
+
+/// What the colours of a film mean, by the numbers of ITU-T H.273; each is 2 when the film does not tell.
+@derive(Copy, Eq, Show)
+pub struct Colour { pub matrix: u64 = 2, pub primaries: u64 = 2, pub transfer: u64 = 2, pub full: bool = false }
+
+/// How the numbers of a transform are weighed, in raster order: 6 lists of 16 and 2 of 64.
+struct Weights { w4: [u8; 96] = [16; 96], w8: [u8; 128] = [16; 128] }
+
+struct Sps {
+    ok: bool = false, profile: u64 = 0, level: u64 = 0, chroma: u64 = 1,
+    weights: Weights = Weights {}, has_matrix: bool = false,
+    log2_frame_num: u64 = 4, poc_type: u64 = 0, log2_poc_lsb: u64 = 4,
+    delta_always_zero: bool = false, offset_non_ref: i64 = 0, offset_bottom: i64 = 0, cycle: Vec<i64> = [],
+    ref_frames: u64 = 0, gaps: bool = false, mb_width: u64 = 0, mb_height: u64 = 0, frames_only: bool = true, mbaff: bool = false, inference8: bool = false,
+    /// What is cut off left, right, top and bottom, in pixels.
+    crop: [u64; 4] = [0; 4],
+    colour: Colour = Colour {}, has_colour: bool = false,
+    /// `max_dec_frame_buffering` and `max_num_reorder_frames`, when the film tells.
+    buffering: Option<u64> = .None, reorder: Option<u64> = .None,
+}
+
+struct Pps {
+    ok: bool = false, sps: u64 = 0, cabac: bool = false, bottom_order: bool = false, refs: [u64; 2] = [1, 1],
+    weighted: bool = false, bipred: u64 = 0, qp: i64 = 26, chroma_offset: [i64; 2] = [0; 2], deblock_control: bool = false,
+    constrained: bool = false, redundant: bool = false, transform8: bool = false, weights: Weights = Weights {},
+}
+
+/// The order of the numbers of a block of 4 by 4, and of 8 by 8, in a frame (8.5.6, 8.5.7).
+const ZIGZAG4: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+const ZIGZAG8: [u8; 64] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+/// Tables 7-3 and 7-4, in the order of the scan.
+priv const DEFAULT4_INTRA: [u8; 16] = [6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42]
+priv const DEFAULT4_INTER: [u8; 16] = [10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34]
+priv const DEFAULT8_INTRA: [u8; 64] = [6, 10, 10, 13, 11, 13, 16, 16, 16, 16, 18, 18, 18, 18, 18, 23, 23, 23, 23, 23, 23, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 27, 27, 27, 29, 29, 29, 29, 29, 29, 29, 31, 31, 31, 31, 31, 31, 33, 33, 33, 33, 33, 36, 36, 36, 36, 38, 38, 38, 40, 40, 42]
+priv const DEFAULT8_INTER: [u8; 64] = [9, 13, 13, 15, 13, 15, 17, 17, 17, 17, 19, 19, 19, 19, 19, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 30, 30, 30, 30, 32, 32, 32, 33, 33, 35]
+
+/// One list of 16 numbers from the bits: what it says, or the default when it says so (7.3.2.1.1.1). Numbers are in the order of the scan.
+@overflow(wrap)
+priv fn read_list(mut b: Bits, mut out: [u8], default: [u8]) {
+    let (last, next): (i64, i64) = (8, 8)
+    for j in 0..out.len {
+        if next != 0 {
+            next = (last + b.se() + 256) & 255
+            if j == 0 && next == 0 { for k in 0..out.len { out[k] = default[k] }; return }
+        }
+        out[j] = (if next == 0 { last } else { next }).to_u8()
+        last = out[j].to_i64()
+    }
+}
+
+/// The matrices of a set (7.4.2.1.1): `outer` are those of the sequence for those of a picture, which otherwise start from the defaults.
+priv fn read_weights(mut b: Bits, mut w: Weights, count: u64, outer: Option<Weights>) {
+    let list4: [u8; 96] = [16; 96]
+    let list8: [u8; 128] = [16; 128]
+    for i in 0..8u64 {
+        let present: bool = i < count && b.bit()
+        if i < 6 {
+            let default: [u8; 16] = if i < 3 { DEFAULT4_INTRA } else { DEFAULT4_INTER }
+            if present { read_list(mut b, mut list4[i * 16..i * 16 + 16], default) }
+            else if i == 0 || i == 3 {
+                // Fall back to the default, or to what the sequence has.
+                if outer is .Some(o) { for k in 0..16u64 { list4[i * 16 + k] = o.w4[i * 16 + ZIGZAG4[k].to_u64()] } }
+                else { for k in 0..16u64 { list4[i * 16 + k] = default[k] } }
+            } else { for k in 0..16u64 { list4[i * 16 + k] = list4[(i - 1) * 16 + k] } }
+        } else {
+            let j: u64 = i - 6
+            let default: [u8; 64] = if j == 0 { DEFAULT8_INTRA } else { DEFAULT8_INTER }
+            if present { read_list(mut b, mut list8[j * 64..j * 64 + 64], default) }
+            else if outer is .Some(o) { for k in 0..64u64 { list8[j * 64 + k] = o.w8[j * 64 + ZIGZAG8[k].to_u64()] } }
+            else { for k in 0..64u64 { list8[j * 64 + k] = default[k] } }
+        }
+    }
+    for i in 0..6u64 { for k in 0..16u64 { w.w4[i * 16 + ZIGZAG4[k].to_u64()] = list4[i * 16 + k] } }
+    for i in 0..2u64 { for k in 0..64u64 { w.w8[i * 64 + ZIGZAG8[k].to_u64()] = list8[i * 64 + k] } }
+}
+
+/// Profiles whose sets say what the chroma is like.
+priv fn is_high(profile: u64) -> bool {
+    match profile { 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135 => true, _ => false }
+}
+
+/// More macroblocks than level 5.2 allows.
+priv const MOST_MBS: u64 = 36864
+
+fn read_sps(mut b: Bits) -> (u64, Sps) fails { Refused } {
+    let s: Sps = Sps { ok: true }
+    s.profile = b.read(8)
+    let _ = b.read(8)
+    s.level = b.read(8)
+    let id: u64 = b.small(31)?
+    if is_high(s.profile) {
+        s.chroma = b.small(3)?
+        if s.chroma == 2 { fail Refused { why: "its chroma is 4:2:2, and only 4:2:0 is read" } }
+        if s.chroma == 3 { fail Refused { why: "its chroma is 4:4:4, and only 4:2:0 is read" } }
+        let (deep_y, deep_c): (u64, u64) = (b.ue(), b.ue())
+        if deep_y != 0 || deep_c != 0 { fail Refused { why: "it has more than 8 bits a sample" } }
+        if b.bit() { fail Refused { why: "it is coded without loss (transform bypass), which is not read" } }
+        s.has_matrix = b.bit()
+        if s.has_matrix { read_weights(mut b, mut s.weights, 8, .None) }
+    }
+    s.log2_frame_num = b.small(12)? + 4
+    s.poc_type = b.small(2)?
+    if s.poc_type == 0 { s.log2_poc_lsb = b.small(12)? + 4 }
+    else if s.poc_type == 1 {
+        s.delta_always_zero = b.bit()
+        s.offset_non_ref = b.se()
+        s.offset_bottom = b.se()
+        let n: u64 = b.small(255)?
+        for _ in 0..n { s.cycle.push(b.se()) }
+    }
+    s.ref_frames = b.small(16)?
+    s.gaps = b.bit()
+    s.mb_width = b.small(1055)? + 1
+    let map_units: u64 = b.small(1055)? + 1
+    s.frames_only = b.bit()
+    s.mb_height = if s.frames_only { map_units } else { map_units * 2 }
+    if !s.frames_only { s.mbaff = b.bit() }
+    if s.mbaff { fail Refused { why: "it is interlaced (MBAFF)" } }
+    if s.mb_width * s.mb_height > MOST_MBS { fail Refused { why: "its pictures are larger than level 5.2 allows" } }
+    s.inference8 = b.bit()
+    if b.bit() {
+        let (left, right, top, bottom): (u64, u64, u64, u64) = (b.ue(), b.ue(), b.ue(), b.ue())
+        let unit_x: u64 = if s.chroma == 0 { 1 } else { 2 }
+        let unit_y: u64 = (if s.chroma == 0 { 1u64 } else { 2 }) * (if s.frames_only { 1u64 } else { 2 })
+        if left > 16384 || right > 16384 || top > 16384 || bottom > 16384 || (left + right) * unit_x >= s.mb_width * 16 || (top + bottom) * unit_y >= s.mb_height * 16 {
+            fail Refused { why: "its cropping leaves nothing" }
+        }
+        s.crop = [left * unit_x, right * unit_x, top * unit_y, bottom * unit_y]
+    }
+    if b.over() { fail Refused { why: "a sequence parameter set is cut short" } }
+    if b.bit() { read_vui(mut b, mut s) }
+    (id, s)
+}
+
+/// Lengths of the buffers of a hypothetical decoder, which are only read over.
+priv fn read_hrd(mut b: Bits) {
+    let n: u64 = b.ue()
+    let _ = b.read(8)
+    if n > 31 { return }
+    for _ in 0..n + 1 { let _ = b.ue(); let _ = b.ue(); let _ = b.bit() }
+    let _ = b.read(20)
+}
+
+priv fn read_vui(mut b: Bits, mut s: Sps) {
+    if b.bit() { if b.read(8) == 255 { let _ = b.read(32) } }
+    if b.bit() { let _ = b.bit() }
+    let colour: Colour = Colour {}
+    let told: bool = false
+    if b.bit() {
+        let _ = b.read(3)
+        colour.full = b.bit()
+        told = true
+        if b.bit() { colour.primaries = b.read(8); colour.transfer = b.read(8); colour.matrix = b.read(8) }
+    }
+    if !b.over() { s.colour = colour; s.has_colour = told }
+    if b.bit() { let _ = b.ue(); let _ = b.ue() }
+    if b.bit() { let _ = b.read(32); let _ = b.read(32); let _ = b.bit() }
+    let nal: bool = b.bit()
+    if nal { read_hrd(mut b) }
+    let vcl: bool = b.bit()
+    if vcl { read_hrd(mut b) }
+    if nal || vcl { let _ = b.bit() }
+    let _ = b.bit()
+    if b.bit() {
+        let _ = b.bit()
+        for _ in 0..4 { let _ = b.ue() }
+        let reorder: u64 = b.ue()
+        let buffering: u64 = b.ue()
+        if !b.over() && buffering <= 16 && reorder <= buffering { s.reorder = .Some(reorder); s.buffering = .Some(buffering) }
+    }
+}
+
+/// A picture parameter set; its sequence set has to be there already, as the length of what stands in it goes by that.
+fn read_pps(mut b: Bits, sets: Vec<Sps>) -> (u64, Pps) fails { Refused } {
+    let p: Pps = Pps { ok: true }
+    let id: u64 = b.small(255)?
+    p.sps = b.small(31)?
+    if !sets[p.sps].ok { fail Refused { why: "a picture parameter set names a sequence that is not there" } }
+    p.cabac = b.bit()
+    p.bottom_order = b.bit()
+    if b.ue() != 0 { fail Refused { why: "it is cut into slice groups (FMO), which are not read" } }
+    p.refs = [b.small(31)? + 1, b.small(31)? + 1]
+    p.weighted = b.bit()
+    p.bipred = b.read(2)
+    p.qp = 26 + b.se()
+    let _ = b.se()
+    p.chroma_offset[0] = b.se()
+    p.chroma_offset[1] = p.chroma_offset[0]
+    p.deblock_control = b.bit()
+    p.constrained = b.bit()
+    p.redundant = b.bit()
+    p.weights = sets[p.sps].weights.clone()
+    if b.more() {
+        p.transform8 = b.bit()
+        if b.bit() {
+            let outer: Option<Weights> = if sets[p.sps].has_matrix { .Some(sets[p.sps].weights.clone()) } else { .None }
+            read_weights(mut b, mut p.weights, if p.transform8 { 8 } else { 6 }, outer)
+        }
+        p.chroma_offset[1] = b.se()
+    }
+    if p.qp < 0 || p.qp > 51 || p.chroma_offset[0] < -12 || p.chroma_offset[0] > 12 || p.chroma_offset[1] < -12 || p.chroma_offset[1] > 12 {
+        fail Refused { why: "a number in a picture parameter set is out of range" }
+    }
+    if b.over() { fail Refused { why: "a picture parameter set is cut short" } }
+    (id, p)
+}

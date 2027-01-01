@@ -1,0 +1,211 @@
+/// The decoded pictures that are kept (annex C): counting of their places in time (8.2.1), the lists of references (8.2.4),
+/// their marking (8.2.5) and the order in which they are given out.
+namespace fleam.h264
+
+/// What is known of a picture that is held, beside its samples.
+@derive(Copy)
+struct Slot {
+    short: bool = false, long: bool = false, waiting: bool = false, queued: bool = false,
+    frame_num: u64 = 0, long_idx: u64 = 0, poc: i64 = 0, time: f64 = 0.0, id: u32 = 0,
+}
+
+/// What counting goes by, from the pictures before.
+@derive(Copy)
+struct Counting { msb: i64 = 0, lsb: i64 = 0, offset: u64 = 0, frame_num: u64 = 0, ref_frame_num: u64 = 0, max_long: i64 = -1 }
+
+/// `PicOrderCnt` of the picture that `s` starts (8.2.1), and what the next one goes by.
+@overflow(wrap)
+fn order_of(q: Sps, s: Slice, mut n: Counting) -> (i64, i64) {
+    let max_fn: u64 = 1u64 << q.log2_frame_num
+    let offset: u64 = if s.idr { 0 } else if n.frame_num > s.frame_num { n.offset + max_fn } else { n.offset }
+    let (top, bottom, msb): (i64, i64, i64) = (0, 0, 0)
+    if q.poc_type == 0 {
+        let max: i64 = 1i64 << q.log2_poc_lsb.to_i64()
+        let (before_msb, before_lsb): (i64, i64) = if s.idr { (0, 0) } else { (n.msb, n.lsb) }
+        let lsb: i64 = s.poc_lsb.to_i64()
+        msb = if lsb < before_lsb && before_lsb - lsb >= max / 2 { before_msb + max } else if lsb > before_lsb && lsb - before_lsb > max / 2 { before_msb - max } else { before_msb }
+        top = msb + lsb
+        bottom = top + s.delta_bottom
+    } else if q.poc_type == 1 {
+        let len: u64 = q.cycle.len()
+        let number: u64 = if len != 0 { offset + s.frame_num } else { 0 }
+        if s.ref_idc == 0 && number > 0 { number -= 1 }
+        let expected: i64 = 0
+        if number > 0 {
+            let whole: i64 = 0
+            for v in q.cycle { whole += v }
+            expected = ((number - 1) / len).to_i64() * whole
+            for i in 0..(number - 1) % len + 1 { expected += q.cycle[i] }
+        }
+        if s.ref_idc == 0 { expected += q.offset_non_ref }
+        top = expected + s.delta[0]
+        bottom = top + q.offset_bottom + s.delta[1]
+    } else {
+        let v: i64 = if s.idr { 0 } else { (2 * (offset + s.frame_num)).to_i64() - (if s.ref_idc == 0 { 1 } else { 0 }) }
+        top = v
+        bottom = v
+    }
+    n.offset = offset
+    n.frame_num = s.frame_num
+    if s.ref_idc != 0 { n.msb = msb; n.lsb = top - msb }
+    (if top < bottom { top } else { bottom }, top)
+}
+
+/// `MaxDpbFrames` of a level (A.3.1): how many pictures of this size a decoder of it holds.
+fn level_frames(level: u64, mbs: u64) -> u64 {
+    let most: u64 = match level { 9 | 10 => 396, 11 => 900, 12 | 13 | 20 => 2376, 21 => 4752, 22 | 30 => 8100, 31 => 18000, 32 => 20480, 40 | 41 => 32768, 42 => 34816, 50 => 110400, 51 | 52 => 184320, _ => 696320 }
+    std.num.min(most / std.num.max(mbs, 1u64), 16u64)
+}
+
+/// `FrameNumWrap` of a held picture, seen from `now`.
+@overflow(wrap)
+fn pic_num(s: Slot, now: u64, max: u64) -> i64 { if s.frame_num > now { s.frame_num.to_i64() - max.to_i64() } else { s.frame_num.to_i64() } }
+
+/// Slot numbers sorted by their keys, least first.
+priv fn sorted(mut keyed: Vec<(i64, u64)>) -> Vec<u64> {
+    for i in 1..keyed.len() {
+        let j: u64 = i
+        while j > 0 && keyed[j - 1].0 > keyed[j].0 {
+            let (a, b): ((i64, u64), (i64, u64)) = (keyed[j - 1], keyed[j])
+            keyed[j - 1] = b
+            keyed[j] = a
+            j -= 1
+        }
+    }
+    let out: Vec<u64> = []
+    for k in keyed { out.push(k.1) }
+    out
+}
+
+/// The first lists of a P slice (8.2.4.2.1) or a B slice (8.2.4.2.4), as slot numbers.
+@overflow(wrap)
+fn first_lists(slots: [Slot], b: bool, now: u64, max: u64, poc: i64) -> (Vec<u64>, Vec<u64>) {
+    let long: Vec<(i64, u64)> = []
+    for i in 0..slots.len { if slots[i].long { long.push((slots[i].long_idx.to_i64(), i)) } }
+    let long: Vec<u64> = sorted(mut long)
+    if !b {
+        let short: Vec<(i64, u64)> = []
+        for i in 0..slots.len { if slots[i].short { short.push((-pic_num(slots[i], now, max), i)) } }
+        let list: Vec<u64> = sorted(mut short)
+        for s in long { list.push(s) }
+        return (list, [])
+    }
+    let (before, after): (Vec<(i64, u64)>, Vec<(i64, u64)>) = ([], [])
+    for i in 0..slots.len {
+        if !slots[i].short { continue }
+        if slots[i].poc <= poc { before.push((-slots[i].poc, i)) } else { after.push((slots[i].poc, i)) }
+    }
+    let (before, after): (Vec<u64>, Vec<u64>) = (sorted(mut before), sorted(mut after))
+    let list0: Vec<u64> = []
+    let list1: Vec<u64> = []
+    for s in before { list0.push(s) }
+    for s in after { list0.push(s) }
+    for s in after { list1.push(s) }
+    for s in before { list1.push(s) }
+    for s in long { list0.push(s); list1.push(s) }
+    if list1.len() > 1 {
+        let same: bool = true
+        for i in 0..list1.len() { if list0[i] != list1[i] { same = false; break } }
+        if same { let (a, c): (u64, u64) = (list1[0], list1[1]); list1[0] = c; list1[1] = a }
+    }
+    (list0, list1)
+}
+
+/// `ref_pic_list_modification` (8.2.4.3) on a list that is to have `count` entries.
+@overflow(wrap)
+fn reorder(mut list: Vec<u64>, count: u64, ops: Vec<Reorder>, slots: [Slot], now: u64, max: u64) {
+    if ops.is_empty() { list.truncate(count); return }
+    while list.len() < count + 1 { list.push(NONE) }
+    list.truncate(count + 1)
+    let predicted: i64 = now.to_i64()
+    let at: u64 = 0
+    let whole: i64 = max.to_i64()
+    for op in ops {
+        if at >= count { break }
+        let found: u64 = NONE
+        if op.kind < 2 {
+            let step: i64 = op.value.to_i64() + 1
+            let v: i64 = if op.kind == 0 { predicted - step } else { predicted + step }
+            if v < 0 { v += whole } else if v >= whole { v -= whole }
+            predicted = v
+            let want: i64 = if v > now.to_i64() { v - whole } else { v }
+            for i in 0..slots.len { if slots[i].short && pic_num(slots[i], now, max) == want { found = i; break } }
+        } else {
+            for i in 0..slots.len { if slots[i].long && slots[i].long_idx == op.value { found = i; break } }
+        }
+        if found == NONE { continue }
+        let c: u64 = count
+        while c > at { list[c] = list[c - 1]; c -= 1 }
+        list[at] = found
+        at += 1
+        let to: u64 = at
+        for i in at..count + 1 { if list[i] != found { list[to] = list[i]; to += 1 } }
+    }
+    list.truncate(count)
+}
+
+/// Takes the short-term picture with the least number from the ones kept as long as there are too many (8.2.5.3).
+@overflow(wrap)
+fn slide(mut slots: Vec<Slot>, most: u64, now: u64, max: u64) {
+    for _ in 0..slots.len() {
+        let (count, oldest): (u64, u64) = (0, NONE)
+        for i in 0..slots.len() {
+            if slots[i].short || slots[i].long { count += 1 }
+            if slots[i].short && (oldest == NONE || pic_num(slots[i], now, max) < pic_num(slots[oldest], now, max)) { oldest = i }
+        }
+        if count < std.num.max(most, 1u64) { return }
+        if oldest == NONE {
+            for i in 0..slots.len() { if slots[i].long { slots[i].long = false; break } }
+        } else { slots[oldest].short = false }
+    }
+}
+
+/// Marks the pictures as the slice header of the picture in `current` says (8.2.5). Says whether it reset the counting.
+@overflow(wrap)
+fn mark(mut slots: Vec<Slot>, current: u64, s: Slice, mut n: Counting, most: u64, max: u64) -> bool {
+    let now: u64 = s.frame_num
+    let long: bool = false
+    let index: u64 = 0
+    let reset: bool = false
+    if s.idr {
+        for i in 0..slots.len() { slots[i].short = false; slots[i].long = false }
+        long = s.long
+        n.max_long = if s.long { 0 } else { -1 }
+    } else if s.adaptive {
+        for m in s.ops {
+            let wanted: i64 = now.to_i64() - m.a.to_i64() - 1
+            if m.op == 1 {
+                for i in 0..slots.len() { if i != current && slots[i].short && pic_num(slots[i], now, max) == wanted { slots[i].short = false; break } }
+            } else if m.op == 2 {
+                for i in 0..slots.len() { if i != current && slots[i].long && slots[i].long_idx == m.a { slots[i].long = false } }
+            } else if m.op == 3 {
+                for i in 0..slots.len() {
+                    if i == current || !slots[i].short || pic_num(slots[i], now, max) != wanted { continue }
+                    for k in 0..slots.len() { if slots[k].long && slots[k].long_idx == m.b { slots[k].long = false } }
+                    slots[i].short = false
+                    slots[i].long = true
+                    slots[i].long_idx = m.b
+                    break
+                }
+            } else if m.op == 4 {
+                n.max_long = m.a.to_i64() - 1
+                for i in 0..slots.len() { if slots[i].long && slots[i].long_idx.to_i64() > n.max_long { slots[i].long = false } }
+            } else if m.op == 5 {
+                for i in 0..slots.len() { slots[i].short = false; slots[i].long = false }
+                n.max_long = -1
+                reset = true
+            } else if m.op == 6 {
+                for k in 0..slots.len() { if slots[k].long && slots[k].long_idx == m.b { slots[k].long = false } }
+                long = true
+                index = m.b
+            }
+        }
+        slide(mut slots, most, now, max)
+    } else {
+        slide(mut slots, most, now, max)
+    }
+    slots[current].short = !long
+    slots[current].long = long
+    slots[current].long_idx = index
+    reset
+}

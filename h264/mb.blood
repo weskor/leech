@@ -1,0 +1,527 @@
+/// One macroblock: read, predicted, and its numbers added (7.3.5, 8).
+namespace fleam.h264
+
+/// Of each kind of macroblock of a B slice with two parts: from which lists the first and the second are predicted.
+priv const TWO_PARTS: [(u8, u8); 9] = [(1, 1), (2, 2), (1, 2), (2, 1), (1, 3), (2, 3), (3, 1), (3, 2), (3, 3)]
+
+/// `QPc` for `qPI` of 30 and more (Table 8-15).
+priv const HIGH_QPC: [u8; 22] = [29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39]
+
+@overflow(wrap)
+fn chroma_qp(qp: i64, offset: i64) -> u64 {
+    let v: i64 = qp + offset
+    let v: i64 = if v < 0 { 0 } else if v > 51 { 51 } else { v }
+    if v < 30 { v.to_u64() } else { HIGH_QPC[v.to_u64() - 30].to_u64() }
+}
+
+/// Where the macroblock at `addr` lies and which neighbours it has in its slice.
+@overflow(wrap)
+priv fn Dec.place(mut d: Dec, addr: u64) {
+    let (x, y, w): (u64, u64, u64) = (addr % d.mbw, addr / d.mbw, d.mbw)
+    let n: u32 = d.number
+    d.mb.addr = addr
+    d.mb.x = x
+    d.mb.y = y
+    d.mb.a = if x > 0 && d.info.slice[addr - 1] == n { addr - 1 } else { NONE }
+    d.mb.b = if y > 0 && d.info.slice[addr - w] == n { addr - w } else { NONE }
+    d.mb.c = if y > 0 && x + 1 < w && d.info.slice[addr - w + 1] == n { addr - w + 1 } else { NONE }
+    d.mb.d = if y > 0 && x > 0 && d.info.slice[addr - w - 1] == n { addr - w - 1 } else { NONE }
+    d.info.slice[addr] = n
+    d.info.coded[addr] = 0
+    d.info.direct[addr] = 0
+    d.mb.cbp = 0
+    d.mb.flags = 0
+}
+
+/// What is kept of every kind of macroblock.
+@overflow(wrap)
+priv fn Dec.note(mut d: Dec, qp: i64) {
+    let a: u64 = d.mb.addr
+    d.info.flags[a] = d.mb.flags.to_u16()
+    d.info.cbp[a] = d.mb.cbp.to_u16()
+    d.info.qp[a] = qp.to_u8()
+}
+
+/// The modes that later macroblocks guess from, of a macroblock that is not predicted block by block.
+@overflow(wrap)
+priv fn Dec.plain_modes(mut d: Dec) {
+    let v: u8 = if d.mb.flags & INTRA == 0 && d.constrained { 255 } else { 2 }
+    let at: u64 = d.mb.addr * 16
+    for i in at..at + 16 { d.info.modes[i] = v }
+}
+
+@overflow(wrap)
+priv fn Dec.clear_counts(mut d: Dec, v: u8) {
+    let at: u64 = d.mb.addr * 24
+    for i in at..at + 24 { d.info.nz[i] = v }
+}
+
+/// A macroblock of which the slice says nothing (7.4.4).
+@overflow(wrap)
+fn Dec.skipped(mut d: Dec, pool: [Frame], addr: u64) {
+    d.place(addr)
+    let b: bool = d.kind == SLICE_B
+    d.mb.flags = if b { SKIP | DIRECT } else { SKIP }
+    d.changed_qp = false
+    d.clear_counts(0)
+    d.plain_modes()
+    d.info.chroma[addr] = 0
+    d.load_motion()
+    if b {
+        let base: Direct = d.direct_base()
+        for k in 0..4u64 { d.direct_motion(pool, k, base) }
+        d.info.direct[addr] = 15
+        d.compensate_direct(pool)
+    } else {
+        d.skip_motion()
+        d.motion_block(pool, 0, 0, 4, 4)
+    }
+    d.store_motion()
+    d.note(d.qp)
+}
+
+/// Predicts one quarter that was derived directly.
+@overflow(wrap)
+priv fn Dec.compensate_quarter(mut d: Dec, pool: [Frame], k: u64) {
+    let (x, y): (u64, u64) = ((k & 1) * 2, k & 2)
+    if d.inference8 { d.motion_block(pool, x, y, 2, 2); return }
+    for s in 0..4u64 { d.motion_block(pool, x + (s & 1), y + (s >> 1), 1, 1) }
+}
+
+/// Predicts a macroblock that was derived directly as a whole, in one piece when all of it moves alike.
+@overflow(wrap)
+priv fn Dec.compensate_direct(mut d: Dec, pool: [Frame]) {
+    let alike: bool = d.inference8
+    if alike {
+        for k in 1..4u64 {
+            let cell: u64 = 9 + (k & 1) * 2 + 8 * (k & 2)
+            if d.mb.ref0[cell] != d.mb.ref0[9] || d.mb.ref1[cell] != d.mb.ref1[9] || d.mb.mv0[cell] != d.mb.mv0[9] || d.mb.mv1[cell] != d.mb.mv1[9] { alike = false; break }
+        }
+    }
+    if alike { d.motion_block(pool, 0, 0, 4, 4); return }
+    for k in 0..4u64 { d.compensate_quarter(pool, k) }
+}
+
+/// A macroblock with data.
+@overflow(wrap)
+fn Dec.macroblock(mut d: Dec, pool: [Frame], addr: u64) {
+    d.place(addr)
+    let t: u64 = d.mb_type()
+    if t == 99 { d.broken = true; return }
+    let intra: bool = d.kind == SLICE_I || (d.kind == SLICE_P && t >= 5) || (d.kind == SLICE_B && t >= 23)
+    if intra {
+        let t: u64 = t - (if d.kind == SLICE_I { 0u64 } else if d.kind == SLICE_P { 5 } else { 23 })
+        if t == 25 { d.raw_samples(); return }
+        if t == 0 { d.mb.flags = INTRA | INXN }
+        else {
+            d.mb.flags = INTRA | I16
+            d.mb.mode16 = (t - 1) % 4
+            d.mb.cbp = ((((t - 1) / 4) % 3) << 4) | (if t >= 13 { 15u64 } else { 0 })
+        }
+        d.intra_syntax()
+    } else {
+        d.mb.flags = 0
+        d.plain_modes()
+        d.load_motion()
+        d.inter_syntax(pool, t)
+    }
+    if d.broken { return }
+    d.numbers()
+    if intra {
+        d.no_motion()
+        d.intra_samples()
+    } else {
+        d.add_residual()
+    }
+    d.note(d.qp)
+}
+
+/// `pcm_sample_luma` and `pcm_sample_chroma`.
+@overflow(wrap)
+priv fn Dec.raw_samples(mut d: Dec) {
+    d.mb.flags = INTRA | PCM
+    d.mb.cbp = 0x2f | DC_Y | DC_U | DC_V
+    d.changed_qp = false
+    d.clear_counts(16)
+    d.info.coded[d.mb.addr] = 0xffff
+    d.info.chroma[d.mb.addr] = 0
+    d.plain_modes()
+    d.no_motion()
+    let count: u64 = if d.gray { 256 } else { 384 }
+    let data: [u8; 384] = [128; 384]
+    if d.arith {
+        let from: u64 = d.cabac.stands()
+        for i in 0..count { if from + i < d.cabac.len { data[i] = d.cabac.d[from + i] } }
+        d.cabac.start(from + count)
+    } else {
+        d.bits.pos = (d.bits.pos + 7) / 8 * 8
+        for i in 0..count { data[i] = d.bits.read(8).to_u8() }
+    }
+    let wide: u64 = d.mbw * 16
+    for y in 0..16u64 { let row: u64 = (d.mb.y * 16 + y) * wide + d.mb.x * 16; for x in 0..16u64 { d.frame.y[row + x] = data[y * 16 + x] } }
+    for y in 0..8u64 {
+        let row: u64 = (d.mb.y * 8 + y) * (wide / 2) + d.mb.x * 8
+        for x in 0..8u64 {
+            d.frame.u[row + x] = data[256 + y * 8 + x]
+            d.frame.v[row + x] = data[320 + y * 8 + x]
+        }
+    }
+    // Smoothing takes the quantiser of such a macroblock as 0; that of the next one goes by the one before.
+    d.note(0)
+}
+
+/// The modes of an intra macroblock.
+@overflow(wrap)
+priv fn Dec.intra_syntax(mut d: Dec) {
+    if d.mb.flags & INXN != 0 {
+        if d.transform8 && d.transform_flag() { d.mb.flags |= T8 }
+        // Flags stand in the picture while its syntax is read, as the contexts of blocks inside it look at their own.
+        d.guess_modes()
+    } else {
+        d.plain_modes()
+    }
+    d.mb.chroma_mode = if d.gray { 0 } else { d.chroma_pred() }
+    if d.mb.chroma_mode > 3 { d.broken = true; d.mb.chroma_mode = 0 }
+    d.info.chroma[d.mb.addr] = d.mb.chroma_mode.to_u8()
+}
+
+/// Reads the modes of the blocks and settles each by what the blocks before it and above it have (8.3.1.1).
+@overflow(wrap)
+priv fn Dec.guess_modes(mut d: Dec) {
+    let big: bool = d.mb.flags & T8 != 0
+    let at: u64 = d.mb.addr * 16
+    for k in 0..(if big { 4u64 } else { 16 }) {
+        let (x, y): (u64, u64) = if big { ((k & 1) * 2, k & 2) } else { (((k >> 2) & 1) * 2 + (k & 1), (k >> 3) * 2 + ((k >> 1) & 1)) }
+        let code: i8 = d.intra_mode()
+        let left: u8 = if x > 0 { d.info.modes[at + 4 * y + x - 1] } else if d.mb.a != NONE { d.info.modes[d.mb.a * 16 + 4 * y + 3] } else { 255 }
+        let top: u8 = if y > 0 { d.info.modes[at + 4 * y + x - 4] } else if d.mb.b != NONE { d.info.modes[d.mb.b * 16 + 12 + x] } else { 255 }
+        let guess: u8 = if left == 255 || top == 255 { 2 } else if left < top { left } else { top }
+        let mode: u8 = if code < 0 { guess } else { let r: u8 = code.to_u8(); if r < guess { r } else { r + 1 } }
+        let size: u64 = if big { 2 } else { 1 }
+        for j in 0..size { for i in 0..size { d.info.modes[at + 4 * (y + j) + x + i] = mode } }
+    }
+}
+
+/// `sub_mb_pred` and `mb_pred` of an inter macroblock, and its motion and prediction.
+@overflow(wrap)
+priv fn Dec.inter_syntax(mut d: Dec, pool: [Frame], t: u64) {
+    let b: bool = d.kind == SLICE_B
+    d.mb.cut = [0; 4]
+    d.mb.from = [1; 4]
+    let all_zero: bool = false
+    if !b {
+        d.mb.shape = std.num.min(t, 3u64)
+        all_zero = t == 4
+    } else if t == 0 {
+        d.mb.flags = DIRECT
+        d.mb.shape = 3
+        d.mb.from = [0; 4]
+    } else if t < 4 {
+        d.mb.shape = 0
+        d.mb.from = [t.to_u8(); 4]
+    } else if t < 22 {
+        d.mb.shape = 1 + (t - 4) % 2
+        let (first, second): (u8, u8) = TWO_PARTS[(t - 4) / 2]
+        d.mb.from = if d.mb.shape == 1 { [first, first, second, second] } else { [first, second, first, second] }
+    } else {
+        d.mb.shape = 3
+    }
+    if d.mb.shape == 3 && d.mb.flags & DIRECT == 0 {
+        for k in 0..4u64 {
+            let s: u64 = d.sub_type()
+            if s == 99 { d.broken = true; return }
+            if !b { d.mb.cut[k] = s.to_u8(); continue }
+            if s == 0 { d.mb.from[k] = 0 }
+            else if s < 4 { d.mb.from[k] = s.to_u8() }
+            else if s < 10 { d.mb.cut[k] = (1 + (s - 4) % 2).to_u8(); d.mb.from[k] = (1 + (s - 4) / 2).to_u8() }
+            else { d.mb.cut[k] = 3; d.mb.from[k] = (s - 9).to_u8() }
+        }
+    }
+    let shape: u64 = d.mb.shape
+    let parts: u64 = if shape == 0 { 1 } else if shape == 3 { 4 } else { 2 }
+    if d.mb.flags & DIRECT == 0 {
+        for list in 0..(if b { 2u64 } else { 1 }) {
+            for k in 0..parts {
+                let r: u64 = 0
+                let q: u64 = quarter_of(shape, k)
+                if (d.mb.from[q] >> list.to_u8()) & 1 == 0 { d.mb.refs[list * 4 + k] = -1; continue }
+                let (x, y, w, h): (u64, u64, u64, u64) = part_of(shape, k)
+                if !all_zero { r = d.ref_index(list, 9 + x + 8 * y) }
+                if r >= d.active[list] { d.broken = true; r = 0 }
+                d.mb.refs[list * 4 + k] = r.to_i8()
+                if r > 0 {
+                    for j in 0..h { for i in 0..w { let c: u64 = 9 + x + i + 8 * (y + j); if list == 0 { d.mb.far0[c] = 1 } else { d.mb.far1[c] = 1 } } }
+                }
+            }
+        }
+        for list in 0..(if b { 2u64 } else { 1 }) {
+            for k in 0..parts {
+                let q: u64 = quarter_of(shape, k)
+                if (d.mb.from[q] >> list.to_u8()) & 1 == 0 { continue }
+                let (x, y, w, h): (u64, u64, u64, u64) = part_of(shape, k)
+                let cut: u64 = if shape == 3 { d.mb.cut[k].to_u64() } else { 0 }
+                let pieces: u64 = if cut == 0 { 1 } else if cut == 3 { 4 } else { 2 }
+                for s in 0..pieces {
+                    let (sx, sy, sw, sh): (u64, u64, u64, u64) = if shape != 3 { (x, y, w, h) } else { piece_of(x, y, cut, s) }
+                    let cell: u64 = 9 + sx + 8 * sy
+                    let delta: u32 = d.mvd(list, cell)
+                    // Kept until the vectors that are expected are known.
+                    let size: u16 = size_of_mvd(delta)
+                    for j in 0..sh {
+                        for i in 0..sw {
+                            let c: u64 = cell + i + 8 * j
+                            if list == 0 { d.mb.mvd0[c] = size } else { d.mb.mvd1[c] = size }
+                        }
+                    }
+                    d.mb.deltas[list * 16 + k * 4 + s] = delta
+                }
+            }
+        }
+    }
+    // The vectors, part by part, as each is expected from those before it.
+    let derived: bool = d.mb.flags & DIRECT != 0 || b && shape == 3 && (d.mb.from[0] == 0 || d.mb.from[1] == 0 || d.mb.from[2] == 0 || d.mb.from[3] == 0)
+    let base: Direct = if derived { d.direct_base() } else { Direct {} }
+    let direct: u64 = 0
+    for k in 0..parts {
+        let q: u64 = quarter_of(shape, k)
+        if d.mb.from[q] == 0 {
+            d.direct_motion(pool, k, base)
+            direct |= 1u64 << k
+            continue
+        }
+        let (x, y, w, h): (u64, u64, u64, u64) = part_of(shape, k)
+        let cut: u64 = if shape == 3 { d.mb.cut[k].to_u64() } else { 0 }
+        let pieces: u64 = if cut == 0 { 1 } else if cut == 3 { 4 } else { 2 }
+        for list in 0..(if b { 2u64 } else { 1 }) {
+            let used: bool = (d.mb.from[q] >> list.to_u8()) & 1 != 0
+            let r: i8 = if used { d.mb.refs[list * 4 + k] } else { -1 }
+            for s in 0..pieces {
+                let (sx, sy, sw, sh): (u64, u64, u64, u64) = if shape != 3 { (x, y, w, h) } else { piece_of(x, y, cut, s) }
+                let cell: u64 = 9 + sx + 8 * sy
+                let mv: u32 = if used {
+                    add_vectors(d.predict(list, cell, sw, r, if shape == 3 { 0 } else { shape }, k), d.mb.deltas[list * 16 + k * 4 + s])
+                } else { 0 }
+                d.set_motion(list, cell, sw, sh, r, mv)
+            }
+        }
+    }
+    d.info.direct[d.mb.addr] = direct.to_u8()
+    if d.broken { return }
+    // The samples, as they are cut.
+    if d.mb.flags & DIRECT != 0 {
+        d.compensate_direct(pool)
+    } else if shape != 3 {
+        for k in 0..parts {
+            let (x, y, w, h): (u64, u64, u64, u64) = part_of(shape, k)
+            d.motion_block(pool, x, y, w, h)
+        }
+    } else {
+        for k in 0..4u64 {
+            if d.mb.from[k] == 0 { d.compensate_quarter(pool, k); continue }
+            let (x, y): (u64, u64) = ((k & 1) * 2, k & 2)
+            let cut: u64 = d.mb.cut[k].to_u64()
+            if cut == 0 { d.motion_block(pool, x, y, 2, 2); continue }
+            for s in 0..(if cut == 3 { 4u64 } else { 2 }) {
+                let (sx, sy, sw, sh): (u64, u64, u64, u64) = piece_of(x, y, cut, s)
+                d.motion_block(pool, sx, sy, sw, sh)
+            }
+        }
+    }
+    d.store_motion()
+}
+
+/// The first quarter of part `k` of a macroblock cut as `shape`.
+@overflow(wrap)
+priv fn quarter_of(shape: u64, k: u64) -> u64 { if shape == 1 { k * 2 } else { k } }
+
+/// Part `k` of a macroblock cut as `shape`, in blocks of 4: x, y, width, height.
+@overflow(wrap)
+priv fn part_of(shape: u64, k: u64) -> (u64, u64, u64, u64) {
+    if shape == 0 { (0, 0, 4, 4) } else if shape == 1 { (0, 2 * k, 4, 2) } else if shape == 2 { (2 * k, 0, 2, 4) } else { ((k & 1) * 2, k & 2, 2, 2) }
+}
+
+/// Piece `s` of the quarter at (x, y) cut as `cut`.
+@overflow(wrap)
+priv fn piece_of(x: u64, y: u64, cut: u64, s: u64) -> (u64, u64, u64, u64) {
+    if cut == 0 { (x, y, 2, 2) } else if cut == 1 { (x, y + s, 2, 1) } else if cut == 2 { (x + s, y, 1, 2) } else { (x + (s & 1), y + (s >> 1), 1, 1) }
+}
+
+/// The coded block pattern, the step of the quantiser and the residual.
+@overflow(wrap)
+priv fn Dec.numbers(mut d: Dec) {
+    let a: u64 = d.mb.addr
+    if d.mb.flags & I16 == 0 {
+        let cbp: u64 = d.pattern()
+        if cbp == 99 { d.broken = true; return }
+        d.mb.cbp = cbp
+        if cbp & 15 != 0 && d.transform8 && d.mb.flags & INXN == 0 && d.big_may() && d.transform_flag() { d.mb.flags |= T8 }
+    }
+    d.clear_counts(0)
+    d.info.flags[a] = d.mb.flags.to_u16()
+    if d.mb.cbp == 0 && d.mb.flags & I16 == 0 { d.changed_qp = false; return }
+    let delta: i64 = d.qp_delta()
+    if delta < -26 || delta > 25 { d.broken = true; return }
+    d.changed_qp = delta != 0
+    d.qp = (d.qp + delta + 52) % 52
+    let qpc: [u64; 2] = [chroma_qp(d.qp, d.chroma_offset[0]), chroma_qp(d.qp, d.chroma_offset[1])]
+    d.residual(d.qp.to_u64(), qpc)
+}
+
+/// Whether the parts of an inter macroblock allow a transform of 8 by 8.
+@overflow(wrap)
+priv fn Dec.big_may(d: Dec) -> bool {
+    if d.mb.flags & DIRECT != 0 { return d.inference8 }
+    if d.mb.shape != 3 { return true }
+    for k in 0..4u64 {
+        if d.mb.from[k] == 0 { if !d.inference8 { return false } }
+        else if d.mb.cut[k] != 0 { return false }
+    }
+    true
+}
+
+/// The DC numbers of colour, through their transform and weighed, into the first place of each block (8.5.11).
+@overflow(wrap)
+priv fn Dec.spread_colour(mut d: Dec) {
+    let list: u64 = if d.mb.flags & INTRA != 0 { 0 } else { 3 }
+    for p in 0..2u64 {
+        if d.mb.cbp & (DC_U << p) == 0 { continue }
+        let at: u64 = p * 4
+        let (a, b, c, e): (i32, i32, i32, i32) = (d.mb.dc_c[at], d.mb.dc_c[at + 1], d.mb.dc_c[at + 2], d.mb.dc_c[at + 3])
+        for i in 0..4u64 { d.mb.dc_c[at + i] = 0 }
+        let f: [i32; 4] = [a + b + c + e, a - b + c - e, a + b - c - e, a - b - c + e]
+        let qpc: u64 = chroma_qp(d.qp, d.chroma_offset[p])
+        let mul: i32 = d.scale4[((list + 1 + p) * 6 + qpc % 6) * 16]
+        for i in 0..4u64 { d.mb.coef_c[(p * 4 + i) * 16] = ((f[i] * mul) << (qpc / 6).to_i32()) >> 5 }
+    }
+}
+
+@overflow(wrap)
+priv fn Dec.add_colour(mut d: Dec) {
+    if d.gray || (d.mb.cbp >> 4) & 3 == 0 { return }
+    d.spread_colour()
+    let stride: u64 = d.mbw * 8
+    let base: u64 = d.mb.y * 8 * stride + d.mb.x * 8
+    let counts: u64 = d.mb.addr * 24 + 16
+    for p in 0..2u64 {
+        for k in 0..4u64 {
+            let at: u64 = base + (k >> 1) * 4 * stride + (k & 1) * 4
+            let from: u64 = (p * 4 + k) * 16
+            if d.info.nz[counts + p * 4 + k] != 0 {
+                if p == 0 { add4(mut d.frame.u, at, stride, mut d.mb.coef_c[from..from + 16]) }
+                else { add4(mut d.frame.v, at, stride, mut d.mb.coef_c[from..from + 16]) }
+            } else if d.mb.coef_c[from] != 0 {
+                if p == 0 { add_dc(mut d.frame.u, at, stride, mut d.mb.coef_c[from..from + 16], 4) }
+                else { add_dc(mut d.frame.v, at, stride, mut d.mb.coef_c[from..from + 16], 4) }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn Dec.add_residual(mut d: Dec) {
+    let stride: u64 = d.mbw * 16
+    let base: u64 = d.mb.y * 16 * stride + d.mb.x * 16
+    let coded: u64 = d.info.coded[d.mb.addr].to_u64()
+    if coded != 0 {
+        if d.mb.flags & T8 != 0 {
+            for k in 0..4u64 {
+                if (coded >> ((k >> 1) * 8 + (k & 1) * 2)) & 1 == 0 { continue }
+                let from: u64 = k * 64
+                add8(mut d.frame.y, base + (k >> 1) * 8 * stride + (k & 1) * 8, stride, mut d.mb.coef[from..from + 64])
+            }
+        } else {
+            for k in 0..16u64 {
+                if (coded >> k) & 1 == 0 { continue }
+                let from: u64 = k * 16
+                add4(mut d.frame.y, base + (k >> 2) * 4 * stride + (k & 3) * 4, stride, mut d.mb.coef[from..from + 16])
+            }
+        }
+    }
+    d.add_colour()
+}
+
+/// Predicts an intra macroblock from around it and adds its numbers.
+@overflow(wrap)
+priv fn Dec.intra_samples(mut d: Dec) {
+    // Of the neighbours, those that intra prediction may look at.
+    let (a, b, c, dd): (bool, bool, bool, bool) = (d.may(d.mb.a), d.may(d.mb.b), d.may(d.mb.c), d.may(d.mb.d))
+    let stride: u64 = d.mbw * 16
+    let (px, py): (u64, u64) = (d.mb.x * 16, d.mb.y * 16)
+    let base: u64 = py * stride + px
+    if d.mb.flags & INXN != 0 {
+        let big: bool = d.mb.flags & T8 != 0
+        let coded: u64 = d.info.coded[d.mb.addr].to_u64()
+        let n: u64 = if big { 8 } else { 4 }
+        for k in 0..(if big { 4u64 } else { 16 }) {
+            let (x, y): (u64, u64) = if big { ((k & 1) * 2, k & 2) } else { (((k >> 2) & 1) * 2 + (k & 1), (k >> 3) * 2 + ((k >> 1) & 1)) }
+            let g: Edge = Edge {}
+            g.left = x > 0 || a
+            g.top = y > 0 || b
+            g.corner = if x > 0 && y > 0 { true } else if x > 0 { b } else if y > 0 { a } else { dd }
+            // The block beyond the top right corner has to be there and to have been decoded.
+            let right: bool = if big { if k == 0 { b } else if k == 1 { c } else { k == 2 } }
+                else if y == 0 { if x < 3 { b } else { c } }
+                else if x == 3 { false }
+                else { RIGHT_DONE & (1u64 << (4 * y + x)) != 0 }
+            let at: u64 = base + y * 4 * stride + x * 4
+            g.take(d.frame.y, d.above_y, stride, px + x * 4, py + y * 4, n, 16, if right { 1 } else { 2 })
+            if big { g.soften() }
+            predict_small(mut d.frame.y, at, stride, g, n, d.info.modes[d.mb.addr * 16 + 4 * y + x])
+            if big {
+                if (coded >> (4 * y + x)) & 1 != 0 { let from: u64 = k * 64; add8(mut d.frame.y, at, stride, mut d.mb.coef[from..from + 64]) }
+            } else if (coded >> (4 * y + x)) & 1 != 0 {
+                let from: u64 = (4 * y + x) * 16
+                add4(mut d.frame.y, at, stride, mut d.mb.coef[from..from + 16])
+            }
+        }
+    } else {
+        let g: Edge = Edge { left: a, top: b, corner: dd }
+        g.take(d.frame.y, d.above_y, stride, px, py, 16, 16, 0)
+        predict_wide(mut d.frame.y, base, stride, g, d.mb.mode16)
+        d.add_wide(base, stride)
+    }
+    if d.gray { return }
+    let cw: u64 = stride / 2
+    let at: u64 = d.mb.y * 8 * cw + d.mb.x * 8
+    for p in 0..2u64 {
+        let g: Edge = Edge { left: a, top: b, corner: dd }
+        if p == 0 { g.take(d.frame.u, d.above_u, cw, d.mb.x * 8, d.mb.y * 8, 8, 8, 0); predict_colour(mut d.frame.u, at, cw, g, d.mb.chroma_mode) }
+        else { g.take(d.frame.v, d.above_v, cw, d.mb.x * 8, d.mb.y * 8, 8, 8, 0); predict_colour(mut d.frame.v, at, cw, g, d.mb.chroma_mode) }
+    }
+    d.add_colour()
+}
+
+/// The numbers of an Intra 16 by 16 macroblock: its DC through their transform first, then all blocks (8.5.10).
+@overflow(wrap)
+priv fn Dec.add_wide(mut d: Dec, base: u64, stride: u64) {
+    if d.mb.cbp & DC_Y != 0 {
+        hadamard4(mut d.mb.dc)
+        let qp: u64 = d.qp.to_u64()
+        let mul: i32 = d.scale4[(qp % 6) * 16]
+        for i in 0..16u64 {
+            d.mb.coef[i * 16] = ((d.mb.dc[i] * mul << (qp / 6).to_i32()) + 32) >> 6
+            d.mb.dc[i] = 0
+        }
+    }
+    let coded: u64 = d.info.coded[d.mb.addr].to_u64()
+    for k in 0..16u64 {
+        let from: u64 = k * 16
+        let at: u64 = base + (k >> 2) * 4 * stride + (k & 3) * 4
+        if (coded >> k) & 1 != 0 { add4(mut d.frame.y, at, stride, mut d.mb.coef[from..from + 16]) }
+        else if d.mb.coef[from] != 0 { add_dc(mut d.frame.y, at, stride, mut d.mb.coef[from..from + 16], 4) }
+    }
+}
+
+/// Of the blocks of 4 by 4 that are not in the top row or the last column: those whose block above to the right comes before them.
+priv const RIGHT_DONE: u64 = 0x5750
+
+@overflow(wrap)
+priv fn Dec.may(d: Dec, n: u64) -> bool { n != NONE && (!d.constrained || d.info.flags[n].to_u64() & INTRA != 0) }
+
+/// The neighbours of the macroblock at `addr`, which the flag that says whether it is skipped goes by.
+@overflow(wrap)
+fn Dec.peek_place(mut d: Dec, addr: u64) {
+    let (x, y, w): (u64, u64, u64) = (addr % d.mbw, addr / d.mbw, d.mbw)
+    d.mb.a = if x > 0 && d.info.slice[addr - 1] == d.number { addr - 1 } else { NONE }
+    d.mb.b = if y > 0 && d.info.slice[addr - w] == d.number { addr - w } else { NONE }
+}

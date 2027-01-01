@@ -1,0 +1,358 @@
+/// What stands in the data of a macroblock (7.3.5), in either code (9.2, 9.3).
+namespace fleam.h264
+
+/// Whether a neighbour is there and of none of the kinds in `not`.
+@inline @overflow(wrap)
+priv fn Dec.other(d: Dec, n: u64, not: u64) -> u64 { if n != NONE && d.info.flags[n].to_u64() & not == 0 { 1 } else { 0 } }
+
+/// `mb_type` of an I macroblock from CABAC: at 3 in I slices, else what is behind the prefix.
+@overflow(wrap)
+priv fn Dec.intra_type(mut d: Dec, off: u64) -> u64 {
+    let (luma, chroma, mode): (u64, u64, u64) = (0, 0, 0)
+    if off == 3 {
+        let inc: u64 = d.other(d.mb.a, INXN) + d.other(d.mb.b, INXN)
+        if d.cabac.bin(3 + inc) == 0 { return 0 }
+        if d.cabac.terminate() { return 25 }
+        luma = d.cabac.bin(6)
+        if d.cabac.bin(7) == 1 { chroma = 1 + d.cabac.bin(8) }
+        mode = 2 * d.cabac.bin(9)
+        mode += d.cabac.bin(10)
+    } else {
+        if d.cabac.bin(off) == 0 { return 0 }
+        if d.cabac.terminate() { return 25 }
+        luma = d.cabac.bin(off + 1)
+        if d.cabac.bin(off + 2) == 1 { chroma = 1 + d.cabac.bin(off + 2) }
+        mode = 2 * d.cabac.bin(off + 3)
+        mode += d.cabac.bin(off + 3)
+    }
+    1 + mode + 4 * chroma + 12 * luma
+}
+
+/// `mb_type` as the tables 7-11, 7-13 and 7-14 number it for the kind of slice; 99 when it is none.
+@overflow(wrap)
+fn Dec.mb_type(mut d: Dec) -> u64 {
+    if !d.arith {
+        let v: u64 = d.bits.ue()
+        let most: u64 = if d.kind == SLICE_I { 25 } else if d.kind == SLICE_P { 30 } else { 48 }
+        return if v > most { 99 } else { v }
+    }
+    if d.kind == SLICE_I { return d.intra_type(3) }
+    if d.kind == SLICE_P {
+        if d.cabac.bin(14) == 1 { return 5 + d.intra_type(17) }
+        if d.cabac.bin(15) == 0 { return if d.cabac.bin(16) == 1 { 3 } else { 0 } }
+        return if d.cabac.bin(17) == 1 { 1 } else { 2 }
+    }
+    let inc: u64 = d.other(d.mb.a, DIRECT) + d.other(d.mb.b, DIRECT)
+    if d.cabac.bin(27 + inc) == 0 { return 0 }
+    if d.cabac.bin(30) == 0 { return 1 + d.cabac.bin(32) }
+    let more: u64 = d.cabac.bin(31)
+    let v: u64 = d.cabac.bin(32)
+    v = v * 2 + d.cabac.bin(32)
+    v = v * 2 + d.cabac.bin(32)
+    if more == 0 { return 3 + v }
+    if v == 6 { return 11 }
+    if v == 7 { return 22 }
+    if v == 5 { return 23 + d.intra_type(32) }
+    12 + v * 2 + d.cabac.bin(32)
+}
+
+@overflow(wrap)
+fn Dec.skip_flag(mut d: Dec) -> bool {
+    let inc: u64 = d.other(d.mb.a, SKIP) + d.other(d.mb.b, SKIP)
+    d.cabac.bin((if d.kind == SLICE_P { 11u64 } else { 24 }) + inc) == 1
+}
+
+/// `sub_mb_type` (Tables 7-17 and 7-18); 99 when it is none.
+@overflow(wrap)
+fn Dec.sub_type(mut d: Dec) -> u64 {
+    if !d.arith {
+        let v: u64 = d.bits.ue()
+        return if v > (if d.kind == SLICE_P { 3u64 } else { 12 }) { 99 } else { v }
+    }
+    if d.kind == SLICE_P {
+        if d.cabac.bin(21) == 1 { return 0 }
+        if d.cabac.bin(22) == 0 { return 1 }
+        return if d.cabac.bin(23) == 1 { 2 } else { 3 }
+    }
+    if d.cabac.bin(36) == 0 { return 0 }
+    if d.cabac.bin(37) == 0 { return 1 + d.cabac.bin(39) }
+    let first: u64 = 3
+    if d.cabac.bin(38) == 1 {
+        if d.cabac.bin(39) == 1 { return 11 + d.cabac.bin(39) }
+        first = 7
+    }
+    let v: u64 = d.cabac.bin(39)
+    first + v * 2 + d.cabac.bin(39)
+}
+
+/// `ref_idx_lX` of the partition whose first block is at `cell` of the cache.
+@overflow(wrap)
+fn Dec.ref_index(mut d: Dec, list: u64, cell: u64) -> u64 {
+    let most: u64 = d.active[list] - 1
+    if most == 0 { return 0 }
+    if !d.arith {
+        if most == 1 { return if d.bits.bit() { 0 } else { 1 } }
+        return d.bits.ue()
+    }
+    let inc: u64 = if list == 0 { d.mb.far0[cell - 1].to_u64() + 2 * d.mb.far0[cell - 8].to_u64() } else { d.mb.far1[cell - 1].to_u64() + 2 * d.mb.far1[cell - 8].to_u64() }
+    if d.cabac.bin(54 + inc) == 0 { return 0 }
+    let v: u64 = 1
+    let ctx: u64 = 58
+    while v < 32 && d.cabac.bin(ctx) == 1 { v += 1; ctx = 59 }
+    v
+}
+
+/// One part of a motion vector difference; `sum` is that of the sizes of the neighbours.
+@overflow(wrap)
+priv fn Dec.mvd_part(mut d: Dec, base: u64, sum: u64) -> i64 {
+    let inc: u64 = if sum < 3 { 0 } else if sum <= 32 { 1 } else { 2 }
+    if d.cabac.bin(base + inc) == 0 { return 0 }
+    let v: u64 = 1
+    while v < 9 && d.cabac.bin(base + std.num.min(v + 2, 6u64)) == 1 { v += 1 }
+    if v == 9 { v += d.cabac.golomb(3) }
+    if d.cabac.bypass() == 1 { -v.to_i64() } else { v.to_i64() }
+}
+
+/// `mvd_lX` of the partition whose first block is at `cell`, as x and y of 16 bits.
+@overflow(wrap)
+fn Dec.mvd(mut d: Dec, list: u64, cell: u64) -> u32 {
+    let (x, y): (i64, i64) = (0, 0)
+    if !d.arith {
+        x = d.bits.se()
+        y = d.bits.se()
+    } else {
+        let (l, t): (u16, u16) = if list == 0 { (d.mb.mvd0[cell - 1], d.mb.mvd0[cell - 8]) } else { (d.mb.mvd1[cell - 1], d.mb.mvd1[cell - 8]) }
+        x = d.mvd_part(40, (l & 255).to_u64() + (t & 255).to_u64())
+        y = d.mvd_part(47, (l >> 8).to_u64() + (t >> 8).to_u64())
+    }
+    (x & 0xffff).to_u32() | ((y & 0xffff).to_u32() << 16)
+}
+
+/// The sizes of a difference as the contexts of later ones see them.
+@inline @overflow(wrap)
+fn size_of_mvd(v: u32) -> u16 {
+    let x: i64 = (v & 0xffff).to_u16().to_i16().to_i64()
+    let y: i64 = (v >> 16).to_u16().to_i16().to_i64()
+    let x: i64 = if x < 0 { -x } else { x }
+    let y: i64 = if y < 0 { -y } else { y }
+    (std.num.min(x, 64i64) | (std.num.min(y, 64i64) << 8)).to_u16()
+}
+
+@overflow(wrap)
+fn Dec.transform_flag(mut d: Dec) -> bool {
+    if !d.arith { return d.bits.bit() }
+    let inc: u64 = (if d.mb.a != NONE && d.info.flags[d.mb.a].to_u64() & T8 != 0 { 1u64 } else { 0 }) + (if d.mb.b != NONE && d.info.flags[d.mb.b].to_u64() & T8 != 0 { 1u64 } else { 0 })
+    d.cabac.bin(399 + inc) == 1
+}
+
+/// For the block at hand: -1 for the guessed mode, else which of the others (7.4.5.1).
+@overflow(wrap)
+fn Dec.intra_mode(mut d: Dec) -> i8 {
+    if !d.arith {
+        if d.bits.bit() { return -1 }
+        return d.bits.read(3).to_i8()
+    }
+    if d.cabac.bin(68) == 1 { return -1 }
+    let v: u64 = d.cabac.bin(69)
+    v += 2 * d.cabac.bin(69)
+    v += 4 * d.cabac.bin(69)
+    v.to_i8()
+}
+
+@overflow(wrap)
+priv fn Dec.coloured(d: Dec, n: u64) -> u64 { if n != NONE && d.info.flags[n].to_u64() & INTRA != 0 && d.info.chroma[n] != 0 { 1 } else { 0 } }
+
+@overflow(wrap)
+fn Dec.chroma_pred(mut d: Dec) -> u64 {
+    if !d.arith { return d.bits.ue() }
+    let inc: u64 = d.coloured(d.mb.a) + d.coloured(d.mb.b)
+    if d.cabac.bin(64 + inc) == 0 { return 0 }
+    if d.cabac.bin(67) == 0 { return 1 }
+    if d.cabac.bin(67) == 0 { 2 } else { 3 }
+}
+
+/// `coded_block_pattern`, luma in bits 0 to 3 and chroma above; 99 when it is none.
+@overflow(wrap)
+fn Dec.pattern(mut d: Dec) -> u64 {
+    if !d.arith {
+        let v: u64 = d.bits.ue()
+        let intra: bool = d.mb.flags & INTRA != 0
+        if d.gray {
+            if v >= 16 { return 99 }
+            return (if intra { CBP_GRAY_INTRA[v] } else { CBP_GRAY_INTER[v] }).to_u64()
+        }
+        if v >= 48 { return 99 }
+        return (if intra { CBP_INTRA[v] } else { CBP_INTER[v] }).to_u64()
+    }
+    let (a, b): (u64, u64) = (d.mb.a, d.mb.b)
+    let left: u64 = if a == NONE { 0xff } else { d.info.cbp[a].to_u64() }
+    let top: u64 = if b == NONE { 0xff } else { d.info.cbp[b].to_u64() }
+    let cbp: u64 = 0
+    for k in 0..4u64 {
+        // The quarter to the left, and the one above: in the neighbour or in what was just read.
+        let l: u64 = if k & 1 == 0 { if a == NONE { 0 } else { 1 - ((left >> (k + 1)) & 1) } } else { 1 - ((cbp >> (k - 1)) & 1) }
+        let t: u64 = if k < 2 { if b == NONE { 0 } else { 1 - ((top >> (k + 2)) & 1) } } else { 1 - ((cbp >> (k - 2)) & 1) }
+        cbp |= d.cabac.bin(73 + l + 2 * t) << k
+    }
+    if d.gray { return cbp }
+    let l: u64 = if a == NONE { 0 } else { (left >> 4) & 3 }
+    let t: u64 = if b == NONE { 0 } else { (top >> 4) & 3 }
+    if d.cabac.bin(77 + (if l != 0 { 1u64 } else { 0 }) + (if t != 0 { 2u64 } else { 0 })) == 0 { return cbp }
+    cbp | ((1 + d.cabac.bin(81 + (if l == 2 { 1u64 } else { 0 }) + (if t == 2 { 2u64 } else { 0 }))) << 4)
+}
+
+@overflow(wrap)
+fn Dec.qp_delta(mut d: Dec) -> i64 {
+    if !d.arith { return d.bits.se() }
+    if d.cabac.bin(60 + (if d.changed_qp { 1u64 } else { 0 })) == 0 { return 0 }
+    let v: u64 = 1
+    let ctx: u64 = 62
+    while v < 104 && d.cabac.bin(ctx) == 1 { v += 1; ctx = 63 }
+    if v & 1 == 1 { ((v + 1) >> 1).to_i64() } else { -((v >> 1).to_i64()) }
+}
+
+/// The counts of the blocks to the left and above of block (x, y) of plane `p`: 255 for one that is not there.
+@inline @overflow(wrap)
+priv fn Dec.beside(d: Dec, p: u64, x: u64, y: u64) -> (u64, u64) {
+    let (base, side): (u64, u64) = if p == 0 { (0, 4) } else { (12 + 4 * p, 2) }
+    let here: u64 = d.mb.addr * 24 + base
+    let left: u64 = if x > 0 { d.info.nz[here + y * side + x - 1].to_u64() }
+        else if d.mb.a != NONE { d.info.nz[d.mb.a * 24 + base + y * side + side - 1].to_u64() } else { 255 }
+    let top: u64 = if y > 0 { d.info.nz[here + (y - 1) * side + x].to_u64() }
+        else if d.mb.b != NONE { d.info.nz[d.mb.b * 24 + base + (side - 1) * side + x].to_u64() } else { 255 }
+    (left, top)
+}
+
+/// The context number `nC` of CAVLC (9.2.1).
+@overflow(wrap)
+priv fn Dec.nc(d: Dec, p: u64, x: u64, y: u64) -> i64 {
+    let (a, b): (u64, u64) = d.beside(p, x, y)
+    let n: u64 = if a != 255 && b != 255 { (a + b + 1) >> 1 } else if a != 255 { a } else if b != 255 { b } else { 0 }
+    n.to_i64()
+}
+
+/// The context of `coded_block_flag` by the two counts beside (9.3.3.1.1.9).
+@overflow(wrap)
+priv fn Dec.coded_inc(d: Dec, a: u64, b: u64) -> u64 {
+    let out: u64 = if d.mb.flags & INTRA != 0 { 1 } else { 0 }
+    let l: u64 = if a == 255 { out } else if a != 0 { 1 } else { 0 }
+    let t: u64 = if b == 255 { out } else if b != 0 { 1 } else { 0 }
+    l + 2 * t
+}
+
+/// The same for a block of DC: `bit` of the patterns of the neighbours.
+@overflow(wrap)
+priv fn Dec.dc_inc(d: Dec, bit: u64) -> u64 {
+    let out: u64 = if d.mb.flags & INTRA != 0 { 255 } else { 0 }
+    let a: u64 = if d.mb.a == NONE { out } else { d.info.cbp[d.mb.a].to_u64() & bit }
+    let b: u64 = if d.mb.b == NONE { out } else { d.info.cbp[d.mb.b].to_u64() & bit }
+    (if a != 0 { 1u64 } else { 0 }) + (if b != 0 { 2u64 } else { 0 })
+}
+
+/// The numbers of one block of 4 by 4 of plane `p` at (x, y), of `most` from place `first` of the scan, weighed by list `list`
+/// at quantiser `qp`, into `coef` at `at`. Says how many are not zero.
+@overflow(wrap)
+priv fn Dec.block4(mut d: Dec, cat: u64, p: u64, x: u64, y: u64, first: u64, list: u64, qp: u64) -> u64 {
+    let into: Into = Into { at: if p == 0 { (y * 4 + x) * 16 } else { ((p - 1) * 4 + y * 2 + x) * 16 }, first: first, up: (qp / 6).to_u32(), down: 4 }
+    let from: u64 = (list * 6 + qp % 6) * 16
+    let n: u64 = 0
+    if d.arith {
+        let (a, b): (u64, u64) = d.beside(p, x, y)
+        if d.cabac.coded(cat, d.coded_inc(a, b)) {
+            n = if p == 0 { d.cabac.block(cat, 16 - first, ZIGZAG4, d.scale4[from..from + 16], into, mut d.mb.coef) }
+                else { d.cabac.block(cat, 16 - first, ZIGZAG4, d.scale4[from..from + 16], into, mut d.mb.coef_c) }
+        }
+    } else {
+        let nc: i64 = d.nc(p, x, y)
+        n = if p == 0 { d.codes.block(mut d.bits, nc, 16 - first, ZIGZAG4, d.scale4[from..from + 16], into, mut d.mb.coef) }
+            else { d.codes.block(mut d.bits, nc, 16 - first, ZIGZAG4, d.scale4[from..from + 16], into, mut d.mb.coef_c) }
+        if n > 16 { d.broken = true; n = 0 }
+    }
+    d.info.nz[d.mb.addr * 24 + (if p == 0 { y * 4 + x } else { 12 + 4 * p + y * 2 + x })] = n.to_u8()
+    n
+}
+
+/// Quarter `k` of luma as one transform of 8 by 8.
+@overflow(wrap)
+priv fn Dec.block8(mut d: Dec, k: u64, list: u64, qp: u64) {
+    let (x, y): (u64, u64) = ((k & 1) * 2, k & 2)
+    let from: u64 = (list * 6 + qp % 6) * 64
+    let into: Into = Into { at: k * 64, up: (qp / 6).to_u32(), down: 6 }
+    let row: u64 = d.mb.addr * 24 + y * 4 + x
+    if d.arith {
+        let n: u64 = d.cabac.block(5, 64, ZIGZAG8, d.scale8[from..from + 64], into, mut d.mb.coef)
+        let n: u8 = std.num.min(n, 16u64).to_u8()
+        d.info.nz[row] = n
+        d.info.nz[row + 1] = n
+        d.info.nz[row + 4] = n
+        d.info.nz[row + 5] = n
+        if n != 0 { d.info.coded[d.mb.addr] |= (0x33 << (y * 4 + x).to_i32()).to_u16() }
+        return
+    }
+    // Four blocks of 4 by 4, each of every fourth number of the scan of 8 by 8 (7.3.5.3.2).
+    let any: bool = false
+    for s in 0..4u64 {
+        let (cx, cy): (u64, u64) = (x + (s & 1), y + (s >> 1))
+        let scan: [u8; 16] = [0; 16]
+        for i in 0..16u64 { scan[i] = ZIGZAG8[4 * i + s] }
+        let nc: i64 = d.nc(0, cx, cy)
+        let n: u64 = d.codes.block(mut d.bits, nc, 16, scan, d.scale8[from..from + 64], into, mut d.mb.coef)
+        if n > 16 { d.broken = true; n = 0 }
+        d.info.nz[d.mb.addr * 24 + cy * 4 + cx] = n.to_u8()
+        if n != 0 { any = true }
+    }
+    if any { d.info.coded[d.mb.addr] |= (0x33 << (y * 4 + x).to_i32()).to_u16() }
+}
+
+/// A block of DC numbers, unweighed, into `dc`: of luma (`most` 16) or of colour `p` (`most` 4).
+@overflow(wrap)
+priv fn Dec.dc_block(mut d: Dec, p: u64) {
+    let bit: u64 = if p == 0 { DC_Y } else if p == 1 { DC_U } else { DC_V }
+    let n: u64 = 0
+    let flat: [i32; 16] = [0; 16]
+    let line: [u8; 4] = [0, 1, 2, 3]
+    let into: Into = Into { at: if p == 2 { 4 } else { 0 } }
+    if d.arith {
+        let cat: u64 = if p == 0 { 0 } else { 3 }
+        if d.cabac.coded(cat, d.dc_inc(bit)) {
+            n = if p == 0 { d.cabac.block(0, 16, ZIGZAG4, flat, into, mut d.mb.dc) } else { d.cabac.block(3, 4, line, flat, into, mut d.mb.dc_c) }
+        }
+    } else {
+        if p == 0 {
+            let nc: i64 = d.nc(0, 0, 0)
+            n = d.codes.block(mut d.bits, nc, 16, ZIGZAG4, flat, into, mut d.mb.dc)
+        } else {
+            n = d.codes.block(mut d.bits, -1, 4, line, flat, into, mut d.mb.dc_c)
+        }
+        if n > 16 { d.broken = true; n = 0 }
+    }
+    if n != 0 { d.mb.cbp |= bit }
+}
+
+/// The residual of the macroblock (7.3.5.3): the numbers of `coef`, `coef_c`, `dc` and `dc_c`, which are all zero before.
+@overflow(wrap)
+fn Dec.residual(mut d: Dec, qp: u64, qpc: [u64; 2]) {
+    let intra: bool = d.mb.flags & INTRA != 0
+    let list: u64 = if intra { 0 } else { 3 }
+    let wide: bool = d.mb.flags & I16 != 0
+    if wide { d.dc_block(0) }
+    for k in 0..4u64 {
+        if (d.mb.cbp >> k) & 1 == 0 { continue }
+        if d.mb.flags & T8 != 0 { d.block8(k, if intra { 0 } else { 1 }, qp); continue }
+        for s in 0..4u64 {
+            let (x, y): (u64, u64) = ((k & 1) * 2 + (s & 1), (k & 2) + (s >> 1))
+            let n: u64 = d.block4(if wide { 1 } else { 2 }, 0, x, y, if wide { 1 } else { 0 }, list, qp)
+            if n != 0 { d.info.coded[d.mb.addr] |= 1u16 << (y * 4 + x).to_u16() }
+        }
+    }
+    let chroma: u64 = (d.mb.cbp >> 4) & 3
+    if chroma == 0 { return }
+    d.dc_block(1)
+    d.dc_block(2)
+    if chroma & 2 == 0 { return }
+    for p in 1..3u64 {
+        for s in 0..4u64 {
+            let _ = d.block4(4, p, s & 1, s >> 1, 1, list + p, qpc[p - 1])
+        }
+    }
+}

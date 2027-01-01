@@ -1,0 +1,260 @@
+/// The filter that smooths the edges of blocks (8.7), row of macroblocks by row.
+namespace fleam.h264
+
+/// How strongly the edge between two blocks of luma is smoothed, 0 to 2, when neither macroblock is intra: `p` and `q` are
+/// the blocks, `pm` and `qm` their macroblocks.
+@inline @overflow(wrap)
+priv fn Dec.strength(d: Dec, p: u64, q: u64, pm: u64, qm: u64) -> u8 {
+    if (d.info.coded[pm].to_u64() >> (p & 15)) & 1 != 0 || (d.info.coded[qm].to_u64() >> (q & 15)) & 1 != 0 { return 2 }
+    let (p0, p1, q0, q1): (u32, u32, u32, u32) = (d.frame.id0[p], d.frame.id1[p], d.frame.id0[q], d.frame.id1[q])
+    // Other pictures, or another number of them.
+    if !(p0 == q0 && p1 == q1 || p0 == q1 && p1 == q0) { return 1 }
+    let (a, b, c, e): (u32, u32, u32, u32) = (d.frame.mv0[p], d.frame.mv1[p], d.frame.mv0[q], d.frame.mv1[q])
+    if p0 != p1 {
+        // Each picture is used once on either side: compare the vectors that go to the same one.
+        if p0 == q0 { if apart(a, c) || apart(b, e) { 1 } else { 0 } } else { if apart(a, e) || apart(b, c) { 1 } else { 0 } }
+    } else {
+        if (apart(a, c) || apart(b, e)) && (apart(a, e) || apart(b, c)) { 1 } else { 0 }
+    }
+}
+
+/// Whether two vectors differ by a whole sample or more.
+@inline @overflow(wrap)
+priv fn apart(a: u32, b: u32) -> bool {
+    let x: i32 = x_of(a) - x_of(b)
+    let y: i32 = y_of(a) - y_of(b)
+    x >= 4 || x <= -4 || y >= 4 || y <= -4
+}
+
+/// The thresholds of an edge between blocks of quantisers `p` and `q`.
+struct Limits { alpha: i32 = 0, beta: i32 = 0, tc: [i32; 4] = [0; 4] }
+
+@inline @overflow(wrap)
+priv fn limits(p: u64, q: u64, s: Smoothing) -> Limits {
+    let mean: i64 = ((p + q + 1) >> 1).to_i64()
+    let a: i64 = mean + s.alpha
+    let b: i64 = mean + s.beta
+    let ia: u64 = (if a < 0 { 0 } else if a > 51 { 51 } else { a }).to_u64()
+    let ib: u64 = (if b < 0 { 0 } else if b > 51 { 51 } else { b }).to_u64()
+    Limits { alpha: ALPHA[ia].to_i32(), beta: BETA[ib].to_i32(), tc: [0, TC0[ia].to_i32(), TC0[52 + ia].to_i32(), TC0[104 + ia].to_i32()] }
+}
+
+@inline @overflow(wrap)
+priv fn gap(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+
+@inline @overflow(wrap)
+priv fn within(v: i32, most: i32) -> i32 { if v < -most { -most } else if v > most { most } else { v } }
+
+/// Four lines of luma across one edge: `at` is the first sample behind the edge, `step` leads across it and `next` to the
+/// following line.
+@inline(never) @overflow(wrap)
+priv fn luma_edge(mut s: [u8], at: u64, step: u64, next: u64, bs: u8, m: Limits) {
+    let (alpha, beta): (i32, i32) = (m.alpha, m.beta)
+    for k in 0..4u64 {
+        let q: u64 = at + k * next
+        let (p0, q0, p1, q1): (i32, i32, i32, i32) = (s[q - step].to_i32(), s[q].to_i32(), s[q - 2 * step].to_i32(), s[q + step].to_i32())
+        if gap(p0, q0) >= alpha || gap(p1, p0) >= beta || gap(q1, q0) >= beta { continue }
+        let (p2, q2): (i32, i32) = (s[q - 3 * step].to_i32(), s[q + 2 * step].to_i32())
+        let (ap, aq): (bool, bool) = (gap(p2, p0) < beta, gap(q2, q0) < beta)
+        if bs < 4 {
+            let tc0: i32 = m.tc[bs.to_u64()]
+            let tc: i32 = tc0 + (if ap { 1 } else { 0 }) + (if aq { 1 } else { 0 })
+            let delta: i32 = within((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, tc)
+            s[q - step] = clip(p0 + delta)
+            s[q] = clip(q0 - delta)
+            if ap { s[q - 2 * step] = (p1 + within((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1, tc0)).to_u8() }
+            if aq { s[q + step] = (q1 + within((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1, tc0)).to_u8() }
+        } else {
+            let strong: bool = gap(p0, q0) < (alpha >> 2) + 2
+            if strong && ap {
+                let p3: i32 = s[q - 4 * step].to_i32()
+                s[q - step] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3).to_u8()
+                s[q - 2 * step] = ((p2 + p1 + p0 + q0 + 2) >> 2).to_u8()
+                s[q - 3 * step] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3).to_u8()
+            } else {
+                s[q - step] = ((2 * p1 + p0 + q1 + 2) >> 2).to_u8()
+            }
+            if strong && aq {
+                let q3: i32 = s[q + 3 * step].to_i32()
+                s[q] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3).to_u8()
+                s[q + step] = ((p0 + q0 + q1 + q2 + 2) >> 2).to_u8()
+                s[q + 2 * step] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3).to_u8()
+            } else {
+                s[q] = ((2 * q1 + q0 + p1 + 2) >> 2).to_u8()
+            }
+        }
+    }
+}
+
+// The edges at the top of blocks lie along rows, so all 16 samples of one are filtered at once. A number that is all ones
+// where something holds, and else nothing, is the sign of a difference.
+
+@inline @overflow(wrap)
+priv fn row(s: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(s, at)) }
+
+/// Writes 16 numbers, each brought within a byte.
+@inline @overflow(wrap)
+priv fn lay_row(v: simd<i16, 16>, mut s: [u8], at: u64) {
+    let c = std.simd.i16x16.min(std.simd.i16x16.max(v, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255))
+    let t: [u8; 32] = [0; 32]
+    std.simd.i16x16.store(c, mut t, 0)
+    let low: [u8; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 255, 255, 255, 255, 255, 255, 255, 255]
+    let high: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 2, 4, 6, 8, 10, 12, 14]
+    std.simd.u8x16.store_slice(std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(t, 0), std.simd.u8x16.load_slice(low, 0)) | std.simd.u8x16.swizzle(std.simd.u8x16.load_slice(t, 16), std.simd.u8x16.load_slice(high, 0)), mut s, at)
+}
+
+@inline @overflow(wrap)
+priv fn below(a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> { (a - b) >> std.simd.i16x16.splat(15) }
+
+@inline @overflow(wrap)
+priv fn away(a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.max(a - b, b - a) }
+
+/// `yes` where `m` is all ones, `no` where it is nothing.
+@inline @overflow(wrap)
+priv fn pick(m: simd<i16, 16>, yes: simd<i16, 16>, no: simd<i16, 16>) -> simd<i16, 16> { no ^ ((no ^ yes) & m) }
+
+/// The edge above the 16 samples of luma at `at`, with its strength for each four of them.
+@inline(never) @overflow(wrap)
+priv fn luma_flat(mut s: [u8], at: u64, stride: u64, bs: [u8; 4], m: Limits) {
+    let (p0, p1, p2) = (row(s, at - stride), row(s, at - 2 * stride), row(s, at - 3 * stride))
+    let (q0, q1, q2) = (row(s, at), row(s, at + stride), row(s, at + 2 * stride))
+    let (one, two, four) = (std.simd.i16x16.splat(1), std.simd.i16x16.splat(2), std.simd.i16x16.splat(4))
+    let beta = std.simd.i16x16.splat(m.beta.to_i16())
+    let on = below(away(p0, q0), std.simd.i16x16.splat(m.alpha.to_i16())) & below(away(p1, p0), beta) & below(away(q1, q0), beta)
+    let (ap, aq) = (below(away(p2, p0), beta), below(away(q2, q0), beta))
+    // All four have strength 4 when one has: it comes from the macroblock being intra.
+    if bs[0] == 4 {
+        let strong = below(away(p0, q0), std.simd.i16x16.splat(((m.alpha >> 2) + 2).to_i16()))
+        let (sp, sq) = (on & strong & ap, on & strong & aq)
+        let (p3, q3) = (row(s, at - 4 * stride), row(s, at + 3 * stride))
+        let short_p = (p1 + p1 + p0 + q1 + two) >> two
+        let short_q = (q1 + q1 + q0 + p1 + two) >> two
+        let sum = p0 + q0
+        let near_p = (p2 + p1 + p1 + sum + sum + q1 + four) >> std.simd.i16x16.splat(3)
+        let near_q = (p1 + sum + sum + q1 + q1 + q2 + four) >> std.simd.i16x16.splat(3)
+        lay_row(pick(sp, near_p, pick(on, short_p, p0)), mut s, at - stride)
+        lay_row(pick(sq, near_q, pick(on, short_q, q0)), mut s, at)
+        lay_row(pick(sp, (p2 + p1 + sum + two) >> two, p1), mut s, at - 2 * stride)
+        lay_row(pick(sq, (sum + q1 + q2 + two) >> two, q1), mut s, at + stride)
+        lay_row(pick(sp, (p3 + p3 + p2 + p2 + p2 + p1 + sum + four) >> std.simd.i16x16.splat(3), p2), mut s, at - 3 * stride)
+        lay_row(pick(sq, (q3 + q3 + q2 + q2 + q2 + q1 + sum + four) >> std.simd.i16x16.splat(3), q2), mut s, at + 2 * stride)
+        return
+    }
+    let each: [i16; 16] = [0; 16]
+    let used: [i16; 16] = [0; 16]
+    for k in 0..4u64 {
+        let t: i16 = m.tc[bs[k].to_u64()].to_i16()
+        let u: i16 = if bs[k] == 0 { 0 } else { -1 }
+        for i in 0..4u64 { each[k * 4 + i] = t; used[k * 4 + i] = u }
+    }
+    let on = on & std.simd.i16x16.load_slice(used, 0)
+    let tc0 = std.simd.i16x16.load_slice(each, 0)
+    let tc = tc0 - ap - aq
+    let none = std.simd.i16x16.splat(0)
+    let wanted = (((q0 - p0) << two) + (p1 - q1) + four) >> std.simd.i16x16.splat(3)
+    let delta = std.simd.i16x16.max(std.simd.i16x16.min(wanted, tc), none - tc) & on
+    let mean = (p0 + q0 + one) >> one
+    let more_p = std.simd.i16x16.max(std.simd.i16x16.min((p2 + mean - p1 - p1) >> one, tc0), none - tc0) & on & ap
+    let more_q = std.simd.i16x16.max(std.simd.i16x16.min((q2 + mean - q1 - q1) >> one, tc0), none - tc0) & on & aq
+    lay_row(p0 + delta, mut s, at - stride)
+    lay_row(q0 - delta, mut s, at)
+    lay_row(p1 + more_p, mut s, at - 2 * stride)
+    lay_row(q1 + more_q, mut s, at + stride)
+}
+
+/// Two lines of chroma across one edge.
+@inline(never) @overflow(wrap)
+priv fn colour_edge(mut s: [u8], at: u64, step: u64, next: u64, bs: u8, m: Limits) {
+    for k in 0..2u64 {
+        let q: u64 = at + k * next
+        let (p0, q0, p1, q1): (i32, i32, i32, i32) = (s[q - step].to_i32(), s[q].to_i32(), s[q - 2 * step].to_i32(), s[q + step].to_i32())
+        if gap(p0, q0) >= m.alpha || gap(p1, p0) >= m.beta || gap(q1, q0) >= m.beta { continue }
+        if bs < 4 {
+            let tc: i32 = m.tc[bs.to_u64()] + 1
+            let delta: i32 = within((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, tc)
+            s[q - step] = clip(p0 + delta)
+            s[q] = clip(q0 - delta)
+        } else {
+            s[q - step] = ((2 * p1 + p0 + q1 + 2) >> 2).to_u8()
+            s[q] = ((2 * q1 + q0 + p1 + 2) >> 2).to_u8()
+        }
+    }
+}
+
+/// Smooths the edges of row `row` of macroblocks, those at its left and top included.
+@overflow(wrap)
+fn Dec.smooth_row(mut d: Dec, row: u64) {
+    let w: u64 = d.mbw
+    let (stride, cw): (u64, u64) = (w * 16, w * 8)
+    for x in 0..w {
+        let addr: u64 = row * w + x
+        let slice: u32 = d.info.slice[addr]
+        if slice == 0 { continue }
+        let s: Smoothing = d.smoothing[slice.to_u64() - 1]
+        if s.off == 1 { continue }
+        let flags: u64 = d.info.flags[addr].to_u64()
+        let intra: bool = flags & INTRA != 0
+        let qp: u64 = d.info.qp[addr].to_u64()
+        // Across the edges at the left of blocks first, then across those at their top.
+        for dir in 0..2u64 {
+            let has: bool = if dir == 0 { x > 0 } else { row > 0 }
+            let other: u64 = if dir == 0 { if has { addr - 1 } else { addr } } else { if has { addr - w } else { addr } }
+            let outer: bool = has && d.info.slice[other] != 0 && !(s.off == 2 && d.info.slice[other] != slice)
+            for e in 0..4u64 {
+                if e == 0 && !outer { continue }
+                if e & 1 == 1 && flags & T8 != 0 { continue }
+                let pm: u64 = if e == 0 { other } else { addr }
+                let pf: bool = d.info.flags[pm].to_u64() & INTRA != 0
+                let bs: [u8; 4] = [0; 4]
+                if intra || pf {
+                    let v: u8 = if e == 0 { 4 } else { 3 }
+                    bs = [v; 4]
+                } else {
+                    for k in 0..4u64 {
+                        let q: u64 = if dir == 0 { addr * 16 + k * 4 + e } else { addr * 16 + e * 4 + k }
+                        let p: u64 = if e > 0 { if dir == 0 { q - 1 } else { q - 4 } } else if dir == 0 { pm * 16 + k * 4 + 3 } else { pm * 16 + 12 + k }
+                        bs[k] = d.strength(p, q, pm, addr)
+                    }
+                }
+                if bs[0] | bs[1] | bs[2] | bs[3] == 0 { continue }
+                let pq: u64 = d.info.qp[pm].to_u64()
+                let m: Limits = limits(pq, qp, s)
+                if m.alpha != 0 {
+                    let base: u64 = row * 16 * stride + x * 16
+                    if dir == 1 {
+                        luma_flat(mut d.frame.y, base + e * 4 * stride, stride, bs, m)
+                    } else {
+                        for k in 0..4u64 {
+                            if bs[k] != 0 { luma_edge(mut d.frame.y, base + k * 4 * stride + e * 4, 1, stride, bs[k], m) }
+                        }
+                    }
+                }
+                if e & 1 == 1 || d.gray { continue }
+                let base: u64 = row * 8 * cw + x * 8
+                for p in 0..2u64 {
+                    let c: Limits = limits(chroma_qp(pq.to_i64(), d.chroma_offset[p]), chroma_qp(qp.to_i64(), d.chroma_offset[p]), s)
+                    if c.alpha == 0 { continue }
+                    for k in 0..4u64 {
+                        if bs[k] == 0 { continue }
+                        let (at, step, next): (u64, u64, u64) = if dir == 0 { (base + k * 2 * cw + e * 2, 1, cw) } else { (base + e * 2 * cw + k * 2, cw, 1) }
+                        if p == 0 { colour_edge(mut d.frame.u, at, step, next, bs[k], c) } else { colour_edge(mut d.frame.v, at, step, next, bs[k], c) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Keeps the last line of row `row` as it is, for the intra prediction of the next, and smooths the rows up to it.
+@overflow(wrap)
+fn Dec.finish_rows(mut d: Dec, upto: u64) {
+    while d.done_rows < upto {
+        let row: u64 = d.done_rows
+        let (stride, cw): (u64, u64) = (d.mbw * 16, d.mbw * 8)
+        let (y, c): (u64, u64) = ((row * 16 + 15) * stride, (row * 8 + 7) * cw)
+        for i in 0..stride { d.above_y[i] = d.frame.y[y + i] }
+        for i in 0..cw { d.above_u[i] = d.frame.u[c + i]; d.above_v[i] = d.frame.v[c + i] }
+        d.smooth_row(row)
+        d.done_rows += 1
+    }
+}

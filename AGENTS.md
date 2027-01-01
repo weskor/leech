@@ -34,7 +34,7 @@ To find what is known of a file, function or property: `grep -rn NAME docs/notes
 | Markup, tree, shadows, encodings | `html` `tree` `shadow` `doc` `names` `eastern` | [html-and-tree](docs/notes/html-and-tree.md) |
 | Sheets, cascade, values, kept styles | `css` `style` `value` `ask` `renew` `mend` `cold` `groups` `typed` | [cascade](docs/notes/cascade.md) |
 | Blocks, flex, grid, tables, columns, scrolling | `layout` `grid` `table` `float` `columns` `slots` `anchor` `reuse` `snap` `rare` | [layout](docs/notes/layout.md) |
-| Painting, pictures, canvas | `paint` `clip` `layers` `depth` `picture` `pixels` `redraw` `canvas` `avif/` | [painting](docs/notes/painting.md) |
+| Painting, pictures, canvas | `paint` `clip` `layers` `depth` `picture` `pixels` `redraw` `canvas` `still` `avif/` `h264/` | [painting](docs/notes/painting.md) |
 | SVG | `drawing` `label` `stencil` `effect` `arrow` `guest` `smil` `sway` | [drawings](docs/notes/drawings.md) |
 | Transitions, animations | `between` `moves` `along` `motion` `swap` `dom/56-motion.js` | [motion](docs/notes/motion.md) |
 | Form controls | `control` `gauge` `moment` `dial` | [controls](docs/notes/controls.md) |

@@ -1,0 +1,477 @@
+/// The decoder as a host sees it: samples go in, pictures come out in the order they are shown.
+namespace fleam.h264
+
+/// One picture to show: 4:2:0 with chroma sited at the left, cut to its size. The planes of colour are half as wide and high,
+/// rounded up.
+pub struct Shot {
+    pub width: u64 = 0, pub height: u64 = 0, pub y: Vec<u8> = [], pub u: Vec<u8> = [], pub v: Vec<u8> = [],
+    pub y_stride: u64 = 0, pub uv_stride: u64 = 0, pub time: f64 = 0.0,
+}
+
+/// A decoder of one film.
+pub struct Player {
+    avcc: Vec<u8> = [], ready: bool = false, length_size: u64 = 4, seqs: Vec<Sps> = [], sets: Vec<Pps> = [],
+    dec: Dec = Dec {}, pool: Vec<Frame> = [], slots: Vec<Slot> = [], counting: Counting = Counting {},
+    /// The slot of the picture that is being decoded, or `NONE`, and what its first slice says.
+    current: u64 = NONE, first: Slice = Slice {}, sps: u64 = 0, pps: u64 = 0, poc: i64 = 0, top: i64 = 0,
+    /// How many pictures are held, and how many may wait before one is given out.
+    held: u64 = 1, wait: u64 = 0, begun: u64 = 0, most_refs: u64 = 1, crop: [u64; 4] = [0; 4], next_id: u32 = 1, clock: f64 = 0.0,
+    /// The slots of the pictures that `take` gives next.
+    queue: Vec<u64> = [],
+}
+
+/// A new decoder for the film of `reel`.
+pub fn Player.new(reel: Reel) -> Player {
+    let p: Player = Player { avcc: reel.avcc.clone() }
+    for _ in 0..32u64 { p.seqs.push(Sps {}) }
+    for _ in 0..256u64 { p.sets.push(Pps {}) }
+    p.dec.codes = codes()
+    p.dec.cabac.tables()
+    p
+}
+
+/// The sets of the configuration record (ISO/IEC 14496-15, 5.3.3.1).
+priv fn Player.configure(mut p: Player) fails { Refused } {
+    let d: Vec<u8> = p.avcc.clone()
+    if d.len() < 7 || d[0] != 1 { fail Refused { why: "the record that says how its film is coded is damaged" } }
+    p.length_size = (d[4] & 3).to_u64() + 1
+    let at: u64 = 5
+    for round in 0..2u64 {
+        if at >= d.len() { break }
+        let count: u64 = if round == 0 { (d[at] & 31).to_u64() } else { d[at].to_u64() }
+        at += 1
+        for _ in 0..count {
+            if at + 2 > d.len() { break }
+            let n: u64 = (d[at].to_u64() << 8) | d[at + 1].to_u64()
+            at += 2
+            if at + n > d.len() { break }
+            if n > 0 { p.unit(d[at..at + n])? }
+            at += n
+        }
+    }
+    p.ready = true
+}
+
+/// Takes in one sample of the film, as `Reel.shots` places it, shown at `time`. Pictures that a damaged sample still gives
+/// come out of `take` like others.
+pub fn Player.feed(mut p: Player, data: [u8], time: f64) fails { Refused } {
+    if !p.ready { p.configure()? }
+    p.clock = time
+    p.begun = 0
+    let at: u64 = 0
+    let why: str = ""
+    while at + p.length_size <= data.len {
+        let n: u64 = 0
+        for i in 0..p.length_size { n = (n << 8) | data[at + i].to_u64() }
+        at += p.length_size
+        let cut: bool = n > data.len - at
+        if cut { n = data.len - at }
+        if n > 0 {
+            try { p.unit(data[at..at + n])? } catch { Refused { why: w, no_moov: _, later: _ } => { if why == "" { why = w } } }
+        }
+        if cut && why == "" { why = "a sample is cut short" }
+        at += n
+    }
+    if p.current != NONE { p.finish() }
+    if why != "" { fail Refused { why: why } }
+}
+
+/// One unit of the film (7.3.1).
+priv fn Player.unit(mut p: Player, unit: [u8]) fails { Refused } {
+    let head: u8 = unit[0]
+    let kind: u64 = (head & 31).to_u64()
+    let ref_idc: u64 = ((head >> 5) & 3).to_u64()
+    if kind >= 2 && kind <= 4 { fail Refused { why: "it uses data partitioning, which is not read" } }
+    if kind != 1 && kind != 5 && kind != 7 && kind != 8 { return }
+    p.dec.bits.fill(unit[1..])
+    if kind == 7 {
+        let (id, s): (u64, Sps) = read_sps(mut p.dec.bits)?
+        p.seqs[id] = move s
+    } else if kind == 8 {
+        let (id, s): (u64, Pps) = read_pps(mut p.dec.bits, p.seqs)?
+        p.sets[id] = move s
+    } else {
+        p.slice(kind, ref_idc)?
+    }
+}
+
+priv fn Player.slice(mut p: Player, kind: u64, ref_idc: u64) fails { Refused } {
+    let s: Slice = read_slice(mut p.dec.bits, kind, ref_idc, p.sets, p.seqs)?
+    // Redundant pictures only stand in for lost ones.
+    if s.redundant != 0 { return }
+    if p.current != NONE && (s.frame_num != p.first.frame_num || s.idr != p.first.idr || s.first >= p.dec.mbw * p.dec.mbh || p.dec.info.slice[s.first] != 0) { p.finish() }
+    if p.current == NONE {
+        // A sample holds one picture. A few more are let through, but not as many as there is room for in the bytes, as
+        // each one costs the time of a whole picture.
+        if p.begun == MOST_PICTURES { fail Refused { why: "a sample holds more pictures than one" } }
+        p.begun += 1
+        p.start(s)?
+    }
+    if s.first >= p.dec.mbw * p.dec.mbh { fail Refused { why: "a slice starts outside its picture" } }
+    if p.sets[s.pps].sps != p.sps { fail Refused { why: "the slices of a picture name different sequences" } }
+    p.decode(s)
+    if p.dec.broken {
+        p.dec.broken = false
+        fail Refused { why: "the data of a slice is damaged" }
+    }
+}
+
+priv const MOST_PICTURES: u64 = 4
+
+/// An empty frame of the size of the pictures, gray.
+priv fn blank(mbw: u64, mbh: u64) -> Frame {
+    let n: u64 = mbw * mbh
+    Frame {
+        y: Vec.filled<u8>(n * 256 + SPARE, 128), u: Vec.filled<u8>(n * 64 + SPARE, 128), v: Vec.filled<u8>(n * 64 + SPARE, 128),
+        mv0: Vec.filled<u32>(n * 16, 0), mv1: Vec.filled<u32>(n * 16, 0), ref0: Vec.filled<i8>(n * 16, -1), ref1: Vec.filled<i8>(n * 16, -1),
+        id0: Vec.filled<u32>(n * 16, 0), id1: Vec.filled<u32>(n * 16, 0),
+    }
+}
+
+/// A slot that holds nothing that is still wanted.
+priv fn Player.free(mut p: Player) -> u64 {
+    for i in 0..p.slots.len() {
+        let s: Slot = p.slots[i]
+        if i != p.current && !s.short && !s.long && !s.waiting && !s.queued { return i }
+    }
+    // Room for all that are held, and as many again that the host has not taken yet.
+    if p.slots.len() < 2 * p.held + 3 {
+        p.slots.push(Slot {})
+        p.pool.push(Frame {})
+        return p.slots.len() - 1
+    }
+    if !p.queue.is_empty() {
+        let i: u64 = p.queue[0]
+        let rest: Vec<u64> = p.queue.view_of()[1..].to_vec()
+        p.queue = rest
+        p.slots[i].queued = false
+        if !p.slots[i].short && !p.slots[i].long && !p.slots[i].waiting { return i }
+        return p.free()
+    }
+    let i: u64 = if p.current == 0 { 1 } else { 0 }
+    p.slots[i] = Slot {}
+    i
+}
+
+/// Gives out the waiting picture that comes first.
+priv fn Player.bump(mut p: Player) -> bool {
+    let best: u64 = NONE
+    for i in 0..p.slots.len() {
+        if p.slots[i].waiting && (best == NONE || p.slots[i].poc < p.slots[best].poc) { best = i }
+    }
+    if best == NONE { return false }
+    p.slots[best].waiting = false
+    p.slots[best].queued = true
+    p.queue.push(best)
+    true
+}
+
+/// Sets up the picture that the slice `s` starts.
+priv fn Player.start(mut p: Player, s: Slice) fails { Refused } {
+    let pps: u64 = s.pps
+    let sps: u64 = p.sets[pps].sps
+    let q: Sps = p.seqs[sps].clone()
+    let set: Pps = p.sets[pps].clone()
+    if !q.ok { fail Refused { why: "a slice names a sequence that is not there" } }
+    let (mbw, mbh): (u64, u64) = (q.mb_width, q.mb_height)
+    if mbw != p.dec.mbw || mbh != p.dec.mbh {
+        // Another size: what is waiting is given out only if it was taken.
+        p.slots.clear()
+        p.pool.clear()
+        p.queue.clear()
+        p.counting = Counting {}
+        p.dec.mbw = mbw
+        p.dec.mbh = mbh
+        let n: u64 = mbw * mbh
+        p.dec.info = Info {
+            slice: Vec.filled<u32>(n, 0), flags: Vec.filled<u16>(n, 0), cbp: Vec.filled<u16>(n, 0), qp: Vec.filled<u8>(n, 0), chroma: Vec.filled<u8>(n, 0),
+            nz: Vec.filled<u8>(n * 24, 0), coded: Vec.filled<u16>(n, 0), modes: Vec.filled<u8>(n * 16, 0),
+            mvd0: Vec.filled<u16>(n * 16, 0), mvd1: Vec.filled<u16>(n * 16, 0), direct: Vec.filled<u8>(n, 0),
+        }
+        p.dec.above_y = Vec.filled<u8>(mbw * 16, 128)
+        p.dec.above_u = Vec.filled<u8>(mbw * 8, 128)
+        p.dec.above_v = Vec.filled<u8>(mbw * 8, 128)
+    } else {
+        for i in 0..mbw * mbh { p.dec.info.slice[i] = 0 }
+    }
+    p.sps = sps
+    p.pps = pps
+    p.crop = q.crop
+    // However large the pictures and whatever the film says, no more are held than level 5.2 holds of that size: this is
+    // what bounds the memory.
+    let room: u64 = level_frames(52, mbw * mbh)
+    p.most_refs = std.num.max(q.ref_frames, 1u64)
+    if p.most_refs > room { fail Refused { why: "it refers to more pictures than level 5.2 holds of this size" } }
+    let frames: u64 = level_frames(q.level, mbw * mbh)
+    p.held = std.num.min(room, std.num.max(q.buffering ?? frames, p.most_refs))
+    // Without a word of the film on how far it reorders: not at all for what cannot, else as far as there is room.
+    p.wait = q.reorder ?? (if q.poc_type == 2 || q.profile == 66 { 0u64 } else { p.held })
+    let max_fn: u64 = 1u64 << q.log2_frame_num
+    if s.idr {
+        for i in 0..p.slots.len() {
+            p.slots[i].short = false
+            p.slots[i].long = false
+            // `no_output_of_prior_pics_flag`.
+            if s.keep_old { p.slots[i].waiting = false }
+        }
+        while p.bump() {}
+    } else if q.gaps && s.frame_num != p.counting.ref_frame_num && s.frame_num != (p.counting.ref_frame_num + 1) % max_fn {
+        p.fill_gap(s.frame_num, max_fn)
+    }
+    let (poc, top): (i64, i64) = order_of(q, s, mut p.counting)
+    p.poc = poc
+    p.top = top
+    let slot: u64 = p.free()
+    p.current = slot
+    p.first = Slice { ref_idc: s.ref_idc, idr: s.idr, frame_num: s.frame_num, long: s.long, keep_old: s.keep_old, adaptive: s.adaptive, ops: s.ops.clone() }
+    p.slots[slot] = Slot { frame_num: s.frame_num, poc: poc, time: p.clock, id: p.next_id }
+    p.next_id = p.next_id.wrapping_add(1)
+    if p.pool[slot].y.len() != mbw * mbh * 256 { p.pool[slot] = blank(mbw, mbh) }
+    p.dec.frame = std.mem.replace(mut p.pool[slot], Frame {})
+    p.dec.id = p.slots[slot].id
+    p.dec.poc = poc
+    p.dec.number = 0
+    p.dec.smoothing.clear()
+    p.dec.done_rows = 0
+    p.dec.constrained = set.constrained
+    p.dec.transform8 = set.transform8
+    p.dec.inference8 = q.inference8
+    p.dec.gray = q.chroma == 0
+    p.dec.chroma_offset = set.chroma_offset
+    p.dec.arith = set.cabac
+    p.dec.scales(set.weights)
+}
+
+/// `LevelScale` of both sizes of transform for every list and quantiser modulo 6 (8.5.9).
+@overflow(wrap)
+priv fn Dec.scales(mut d: Dec, w: Weights) {
+    let four: [[i32; 3]; 6] = [[10, 16, 13], [11, 18, 14], [13, 20, 16], [14, 23, 18], [16, 25, 20], [18, 29, 23]]
+    let eight: [[i32; 6]; 6] = [[20, 18, 32, 19, 25, 24], [22, 19, 35, 21, 28, 26], [26, 23, 42, 24, 33, 31], [28, 25, 45, 26, 35, 33], [32, 28, 51, 30, 40, 38], [36, 32, 58, 34, 46, 43]]
+    d.scale4.clear()
+    d.scale8.clear()
+    for list in 0..6u64 {
+        for m in 0..6u64 {
+            for i in 0..16u64 {
+                let (x, y): (u64, u64) = (i & 3, i >> 2)
+                let class: u64 = if x & 1 == 0 && y & 1 == 0 { 0 } else if x & 1 == 1 && y & 1 == 1 { 1 } else { 2 }
+                d.scale4.push(w.w4[list * 16 + i].to_i32() * four[m][class])
+            }
+        }
+    }
+    for list in 0..2u64 {
+        for m in 0..6u64 {
+            for i in 0..64u64 {
+                let (x, y): (u64, u64) = (i & 7, i >> 3)
+                let class: u64 = if x % 4 == 0 && y % 4 == 0 { 0 }
+                    else if x % 2 == 1 && y % 2 == 1 { 1 }
+                    else if x % 4 == 2 && y % 4 == 2 { 2 }
+                    else if x % 4 == 0 && y % 2 == 1 || x % 2 == 1 && y % 4 == 0 { 3 }
+                    else if x % 4 == 0 && y % 4 == 2 || x % 4 == 2 && y % 4 == 0 { 4 }
+                    else { 5 }
+                d.scale8.push(w.w8[list * 64 + i].to_i32() * eight[m][class])
+            }
+        }
+    }
+}
+
+/// Frames that were left out of the stream on purpose (8.2.5.2): gray ones take their places among the references.
+priv fn Player.fill_gap(mut p: Player, upto: u64, max: u64) {
+    let next: u64 = (p.counting.ref_frame_num + 1) % max
+    let count: u64 = (upto + max - next) % max
+    // Older ones would have left the references again.
+    if count > p.most_refs { next = (upto + max - p.most_refs) % max }
+    for _ in 0..std.num.min(count, p.most_refs) {
+        slide(mut p.slots, p.most_refs, next, max)
+        let slot: u64 = p.free()
+        p.pool[slot] = blank(p.dec.mbw, p.dec.mbh)
+        p.slots[slot] = Slot { short: true, frame_num: next, poc: 0, id: p.next_id }
+        p.next_id = p.next_id.wrapping_add(1)
+        if p.counting.frame_num > next { p.counting.offset += max }
+        p.counting.frame_num = next
+        p.counting.ref_frame_num = next
+        next = (next + 1) % max
+    }
+}
+
+/// The two lists of the slice `s` (8.2.4).
+priv fn Player.lists(mut p: Player, s: Slice) {
+    p.dec.list0.clear()
+    p.dec.list1.clear()
+    if s.kind == SLICE_I { return }
+    let max: u64 = 1u64 << p.seqs[p.sps].log2_frame_num
+    let any: bool = false
+    for i in 0..p.slots.len() { if i != p.current && (p.slots[i].short || p.slots[i].long) { any = true } }
+    // A film that starts in the middle refers to pictures that are not there: a gray one stands for them.
+    if !any {
+        let slot: u64 = p.free()
+        p.pool[slot] = blank(p.dec.mbw, p.dec.mbh)
+        p.slots[slot] = Slot { short: true, frame_num: (s.frame_num + max - 1) % max, poc: p.poc - 2, id: p.next_id }
+        p.next_id = p.next_id.wrapping_add(1)
+    }
+    // The current picture is not a reference of itself.
+    let slots: Vec<Slot> = p.slots.clone()
+    slots[p.current] = Slot {}
+    let (first0, first1): (Vec<u64>, Vec<u64>) = first_lists(slots, s.kind == SLICE_B, s.frame_num, max, p.poc)
+    for l in 0..(if s.kind == SLICE_B { 2u64 } else { 1 }) {
+        let list: Vec<u64> = if l == 0 { first0.clone() } else { first1.clone() }
+        let spare: u64 = if list.is_empty() { NONE } else { list[0] }
+        if l == 0 { reorder(mut list, s.refs[0], s.reorder0, slots, s.frame_num, max) }
+        else { reorder(mut list, s.refs[1], s.reorder1, slots, s.frame_num, max) }
+        while list.len() < s.refs[l] { list.push(NONE) }
+        let fall: u64 = if spare != NONE { spare } else if !first0.is_empty() { first0[0] } else { p.current }
+        for at in list {
+            let i: u64 = if at == NONE { fall } else { at }
+            let r: Ref = Ref { slot: i, id: slots[i].id, poc: slots[i].poc, long: slots[i].long }
+            if l == 0 { p.dec.list0.push(r) } else { p.dec.list1.push(r) }
+        }
+    }
+}
+
+/// The macroblocks of one slice (7.3.4).
+priv fn Player.decode(mut p: Player, s: Slice) {
+    p.lists(s)
+    let total: u64 = p.dec.mbw * p.dec.mbh
+    p.dec.number += 1
+    p.dec.smoothing.push(Smoothing { off: s.deblock, alpha: s.alpha, beta: s.beta })
+    p.dec.kind = s.kind
+    p.dec.active = s.refs
+    p.dec.spatial = s.spatial
+    p.dec.weighting = s.weighting
+    p.dec.denom_y = s.denom_y
+    p.dec.denom_c = s.denom_c
+    p.dec.weights = s.weights.clone()
+    p.dec.qp = s.qp
+    p.dec.changed_qp = false
+    p.dec.mb.coef = [0; 384]
+    p.dec.mb.coef_c = [0; 128]
+    p.dec.mb.dc = [0; 16]
+    p.dec.mb.dc_c = [0; 8]
+    let addr: u64 = s.first
+    let w: u64 = p.dec.mbw
+    if p.dec.arith {
+        let from: u64 = (p.dec.bits.pos + 7) / 8
+        p.dec.cabac.d = std.mem.take(mut p.dec.bits.d)
+        p.dec.cabac.len = p.dec.bits.len
+        p.dec.cabac.start(from)
+        p.dec.cabac.contexts(if s.kind == SLICE_I { 0 } else { 1 + s.init_idc }, s.qp)
+        while addr < total {
+            if s.kind != SLICE_I {
+                // The flag goes by the neighbours, so the place is needed before it.
+                p.dec.peek_place(addr)
+                if p.dec.skip_flag() { p.dec.skipped(p.pool, addr) } else { p.dec.macroblock(p.pool, addr) }
+            } else {
+                p.dec.macroblock(p.pool, addr)
+            }
+            if p.dec.broken || p.dec.cabac.over() { p.dec.broken = true; break }
+            addr += 1
+            if addr % w == 0 { p.dec.finish_rows(addr / w) }
+            if p.dec.cabac.terminate() { break }
+        }
+        p.dec.bits.d = std.mem.take(mut p.dec.cabac.d)
+    } else {
+        while addr < total {
+            if s.kind != SLICE_I {
+                let run: u64 = p.dec.bits.ue()
+                if run > total - addr { p.dec.broken = true; break }
+                for _ in 0..run {
+                    p.dec.skipped(p.pool, addr)
+                    addr += 1
+                    if addr % w == 0 { p.dec.finish_rows(addr / w) }
+                }
+                if run > 0 && !p.dec.bits.more() { break }
+                if addr >= total { break }
+            }
+            p.dec.macroblock(p.pool, addr)
+            if p.dec.broken || p.dec.bits.over() { p.dec.broken = true; break }
+            addr += 1
+            if addr % w == 0 { p.dec.finish_rows(addr / w) }
+            if !p.dec.bits.more() { break }
+        }
+    }
+}
+
+/// The picture is complete: smoothed, marked, held and in time given out.
+priv fn Player.finish(mut p: Player) {
+    p.dec.finish_rows(p.dec.mbh)
+    let slot: u64 = p.current
+    p.current = NONE
+    p.pool[slot] = std.mem.replace(mut p.dec.frame, Frame {})
+    if p.first.ref_idc != 0 {
+        let max: u64 = 1u64 << p.seqs[p.sps].log2_frame_num
+        let reset: bool = mark(mut p.slots, slot, p.first, mut p.counting, p.most_refs, max)
+        p.counting.ref_frame_num = p.first.frame_num
+        if reset {
+            // As after an IDR picture: what waits goes out first, and this one counts from 0.
+            while p.bump() {}
+            p.counting.msb = 0
+            p.counting.lsb = p.top - p.poc
+            p.counting.offset = 0
+            p.counting.frame_num = 0
+            p.counting.ref_frame_num = 0
+            p.slots[slot].frame_num = 0
+            p.slots[slot].poc = 0
+        }
+    }
+    p.slots[slot].waiting = true
+    for _ in 0..40u64 {
+        let (waiting, used): (u64, u64) = (0, 0)
+        for s in p.slots {
+            if s.waiting { waiting += 1 }
+            if s.waiting || s.short || s.long { used += 1 }
+        }
+        if waiting <= p.wait && (used <= p.held || waiting == 0) { break }
+        let _ = p.bump()
+    }
+}
+
+/// The next picture to show, when there is one.
+pub fn Player.take(mut p: Player) -> Option<Shot> {
+    if p.queue.is_empty() { return .None }
+    let slot: u64 = p.queue[0]
+    let rest: Vec<u64> = p.queue.view_of()[1..].to_vec()
+    p.queue = rest
+    p.slots[slot].queued = false
+    let (w, h): (u64, u64) = (p.dec.mbw * 16 - p.crop[0] - p.crop[1], p.dec.mbh * 16 - p.crop[2] - p.crop[3])
+    let (cw, ch): (u64, u64) = ((w + 1) / 2, (h + 1) / 2)
+    let f: view Frame = p.pool[slot]
+    let (wide, x, y): (u64, u64, u64) = (p.dec.mbw * 16, p.crop[0], p.crop[2])
+    .Some(Shot {
+        width: w, height: h, y: cut(f.y, wide, x, y, w, h), u: cut(f.u, wide / 2, x / 2, y / 2, cw, ch), v: cut(f.v, wide / 2, x / 2, y / 2, cw, ch),
+        y_stride: w, uv_stride: cw, time: p.slots[slot].time,
+    })
+}
+
+/// The part of `w` by `h` at (x, y) of a plane.
+@overflow(wrap)
+priv fn cut(plane: [u8], wide: u64, x: u64, y: u64, w: u64, h: u64) -> Vec<u8> {
+    // 16 at a time: what goes past the end of a row is written over by the next, or cut off.
+    let out: Vec<u8> = Vec.filled<u8>(w * h + SPARE, 0)
+    for j in 0..h {
+        let (from, to): (u64, u64) = ((y + j) * wide + x, j * w)
+        let i: u64 = 0
+        while i < w {
+            std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(plane, from + i), mut out, to + i)
+            i += 16
+        }
+    }
+    out.truncate(w * h)
+    out
+}
+
+/// Gives out all that is held back, as at the end of a film.
+pub fn Player.flush(mut p: Player) {
+    if p.current != NONE { p.finish() }
+    while p.bump() {}
+}
+
+/// Forgets all pictures, for a jump: the next sample fed must be a key picture.
+pub fn Player.restart(mut p: Player) {
+    p.current = NONE
+    p.queue.clear()
+    p.slots.clear()
+    p.pool.clear()
+    p.counting = Counting {}
+    // The next picture sets itself up as the first one did.
+    p.dec.mbw = 0
+    p.dec.mbh = 0
+}

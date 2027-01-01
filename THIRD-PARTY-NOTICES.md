@@ -15,6 +15,7 @@ Fleam is under the Apache License 2.0 (see [LICENSE](LICENSE)). This lists what 
 | The rarer names of characters | `entity_data.blood` | the list in web-platform-tests, which follows the HTML Standard of WHATWG | BSD 3-Clause, below |
 | The dictionary of Brotli | `brotli_data.blood` | RFC 7932, as in Brotli | MIT |
 | Tables of AV1 | `avif/data.blood` | the text of the AV1 specification of the Alliance for Open Media | its Patent License 1.0 goes with that specification |
+| Tables of H.264 | `h264/tables.blood` | the text of ITU-T H.264 (08/2021) | written out from it; patents on H.264 may still hold in some countries, and nothing here gives a license to those |
 | The standard library of Blood and its packages `image`, `svg` and `color` | built in by the compiler | Blood 0.0.25 | MIT; Blood has a list of its own in the `THIRD-PARTY-NOTICES.md` of its toolchain |
 
 `break_data.blood` was made by asking a browser where lines end; no code or data of one is in it. HarfBuzz, FreeType, dav1d, Chromium and Node were

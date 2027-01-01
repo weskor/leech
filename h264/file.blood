@@ -1,0 +1,410 @@
+/// The file around the film: boxes in boxes (ISO/IEC 14496-12 and 14496-15), the tables of its samples and those of its fragments.
+/// The bytes can be cut off anywhere and can say anything: every length is held against what is there, and every count is limited.
+namespace fleam.h264
+
+/// One coded picture as it lies in the file. `time` is when it is shown and `length` for how long, in seconds; a `time` below 0
+/// is of a picture that an edit list leaves out: it is decoded like others, and a host that plays the film passes over it. `key`: decoding can start here.
+@derive(Copy, Eq, Show)
+pub struct Sample { pub offset: u64 = 0, pub size: u64 = 0, pub time: f64 = 0.0, pub length: f64 = 0.0, pub key: bool = false }
+
+/// What a file says of its film.
+pub struct Reel {
+    /// The size as it is coded and cropped, before `turn`.
+    pub width: u64 = 0, pub height: u64 = 0,
+    /// By how many degrees it is turned to the right before it is shown: 0, 90, 180 or 270.
+    pub turn: u64 = 0, pub seconds: f64 = 0.0,
+    /// The record that says how it is coded (`avcC`), and what its colours mean when the file or the film tells.
+    pub avcc: Vec<u8> = [], pub colour: Colour = Colour {}, pub has_colour: bool = false,
+    pub shots: Vec<Sample> = [],
+}
+
+/// More samples than a film of a day has, and more boxes than any has; these keep a damaged file short.
+priv const MOST_SAMPLES: u64 = 1 << 21
+priv const MOST_BOXES: u64 = 100_000
+
+@derive(Copy)
+struct Box { kind: u64 = 0, from: u64 = 0, to: u64 = 0, cut: bool = false }
+
+/// The four letters of a kind as a number.
+priv fn code(s: str) -> u64 { let v: u64 = 0; for i in 0..4u64 { v = (v << 8) | s.byte(i).to_u64() }; v }
+
+/// `n` bytes as a number; 0 past the end.
+@overflow(wrap)
+priv fn big(d: [u8], at: u64, n: u64) -> u64 {
+    if at > d.len || d.len - at < n { return 0 }
+    let v: u64 = 0
+    for i in at..at + n { v = (v << 8) | d[i].to_u64() }
+    v
+}
+
+/// The box at `at`, which moves on behind it. One that goes past `end` is cut there.
+priv fn next_box(d: [u8], mut at: u64, end: u64) -> Option<Box> {
+    if at > end || end - at < 8 { return .None }
+    let (size, from): (u64, u64) = (big(d, at, 4), at + 8)
+    let kind: u64 = big(d, at + 4, 4)
+    if size == 1 { if end - at < 16 { return .None }; size = big(d, at + 8, 8); from += 8 }
+    if size == 0 { size = end - at }
+    if size < from - at { return .None }
+    let cut: bool = size > end - at
+    let to: u64 = if cut { end } else { at + size }
+    at = to
+    .Some(Box { kind: kind, from: from, to: to, cut: cut })
+}
+
+/// The first box of a kind in a box.
+priv fn box_in(d: [u8], from: u64, to: u64, kind: str) -> Option<Box> {
+    let (at, want): (u64, u64) = (from, code(kind))
+    for _ in 0..MOST_BOXES {
+        let .Some(b) = next_box(d, mut at, to) else { break }
+        if b.kind == want { return .Some(b) }
+    }
+    .None
+}
+
+/// A track as the header of the file has it.
+struct Track {
+    id: u64 = 0, scale: u64 = 0, duration: u64 = 0, turn: u64 = 0, width: u64 = 0, height: u64 = 0,
+    avcc: Vec<u8> = [], colour: Colour = Colour {}, has_colour: bool = false, coded_width: u64 = 0, coded_height: u64 = 0,
+    /// What the edit list says: how long the film waits, in the scale of the movie, and where its media starts and how long it is shown.
+    wait: u64 = 0, start: i64 = 0, shown: u64 = 0,
+    /// The samples, with their times still in the units of the track.
+    offsets: Vec<u64> = [], sizes: Vec<u64> = [], times: Vec<i64> = [], lengths: Vec<u64> = [], keys: Vec<bool> = [],
+    /// Where the next fragment goes on, and what fragments take when they do not say.
+    clock: u64 = 0, def_duration: u64 = 0, def_size: u64 = 0, def_flags: u64 = 0,
+    video: bool = false, other_codec: bool = false,
+}
+
+/// The matrix of a track header as a turn.
+priv fn turn_of(d: [u8], at: u64) -> u64 {
+    let (a, b, c): (u64, u64, u64) = (big(d, at, 4), big(d, at + 4, 4), big(d, at + 12, 4))
+    let (one, minus): (u64, u64) = (0x0001_0000, 0xffff_0000)
+    if a == 0 && b == one && c == minus { 90 } else if a == minus { 180 } else if a == 0 && b == minus && c == one { 270 } else { 0 }
+}
+
+/// The entry of the sample descriptions that names H.264, with `avcC` and `colr` in it.
+priv fn read_stsd(d: [u8], b: Box, mut t: Track) {
+    let at: u64 = b.from + 8
+    for _ in 0..8u64 {
+        let .Some(e) = next_box(d, mut at, b.to) else { break }
+        if e.kind != code("avc1") && e.kind != code("avc3") { t.other_codec = true; continue }
+        if e.to - e.from < 78 { continue }
+        t.coded_width = big(d, e.from + 24, 2)
+        t.coded_height = big(d, e.from + 26, 2)
+        let inner: u64 = e.from + 78
+        for _ in 0..32u64 {
+            let .Some(x) = next_box(d, mut inner, e.to) else { break }
+            if x.kind == code("avcC") && !x.cut && x.to - x.from < 65536 { t.avcc = d[x.from..x.to].to_vec() }
+            if x.kind == code("colr") {
+                let kind: u64 = big(d, x.from, 4)
+                if (kind == code("nclx") || kind == code("nclc")) && x.to - x.from >= 10 {
+                    t.colour = Colour { primaries: big(d, x.from + 4, 2), transfer: big(d, x.from + 6, 2), matrix: big(d, x.from + 8, 2), full: kind == code("nclx") && big(d, x.from + 10, 1) >= 128 }
+                    t.has_colour = true
+                }
+            }
+        }
+        return
+    }
+}
+
+/// The tables of the samples of a track (`stbl`).
+priv fn read_stbl(d: [u8], from: u64, to: u64, mut t: Track) {
+    if box_in(d, from, to, "stsd") is .Some(b) { read_stsd(d, b, mut t) }
+    if t.avcc.is_empty() { return }
+    let (count, same, table, width): (u64, u64, u64, u64) = (0, 0, 0, 32)
+    if box_in(d, from, to, "stsz") is .Some(b) {
+        same = big(d, b.from + 4, 4)
+        count = big(d, b.from + 8, 4)
+        table = b.from + 12
+        if same == 0 { count = std.num.min(count, (b.to - std.num.min(b.to, table)) / 4) }
+    } else if box_in(d, from, to, "stz2") is .Some(b) {
+        width = big(d, b.from + 7, 1)
+        count = big(d, b.from + 8, 4)
+        table = b.from + 12
+        if width != 4 && width != 8 && width != 16 { return }
+        count = std.num.min(count, (b.to - std.num.min(b.to, table)) * 8 / width)
+    }
+    count = std.num.min(count, MOST_SAMPLES)
+    if count == 0 { return }
+    t.sizes.reserve(count)
+    for i in 0..count {
+        let n: u64 = if same != 0 { same } else if width == 4 { let v: u64 = big(d, table + i / 2, 1); if i & 1 == 0 { v >> 4 } else { v & 15 } } else { big(d, table + i * (width / 8), width / 8) }
+        t.sizes.push(n)
+    }
+    // The chunks: where each starts, and how many samples each has.
+    let (chunks, chunk_at, long): (u64, u64, u64) = (0, 0, 4)
+    if box_in(d, from, to, "stco") is .Some(b) { chunks = std.num.min(big(d, b.from + 4, 4), (b.to - b.from) / 4); chunk_at = b.from + 8 }
+    else if box_in(d, from, to, "co64") is .Some(b) { chunks = std.num.min(big(d, b.from + 4, 4), (b.to - b.from) / 8); chunk_at = b.from + 8; long = 8 }
+    let (runs, run_at): (u64, u64) = (0, 0)
+    if box_in(d, from, to, "stsc") is .Some(b) { runs = std.num.min(big(d, b.from + 4, 4), (b.to - b.from) / 12); run_at = b.from + 8 }
+    t.offsets.reserve(count)
+    let (run, sample): (u64, u64) = (0, 0)
+    let per: u64 = 0
+    for c in 0..chunks {
+        if sample >= count { break }
+        while run < runs && big(d, run_at + run * 12, 4) <= c + 1 { per = big(d, run_at + run * 12 + 4, 4); run += 1 }
+        let at: u64 = big(d, chunk_at + c * long, long)
+        for _ in 0..std.num.min(per, count - sample) {
+            t.offsets.push(at)
+            at = at.wrapping_add(t.sizes[sample])
+            sample += 1
+        }
+    }
+    t.sizes.truncate(sample)
+    // How long each lasts, and how much later than it is decoded it is shown.
+    let clock: u64 = 0
+    if box_in(d, from, to, "stts") is .Some(b) {
+        let n: u64 = std.num.min(big(d, b.from + 4, 4), (b.to - b.from) / 8)
+        for i in 0..n {
+            let (many, delta): (u64, u64) = (big(d, b.from + 8 + i * 8, 4), big(d, b.from + 12 + i * 8, 4))
+            for _ in 0..std.num.min(many, sample - t.times.len()) {
+                t.times.push(clock.to_i64())
+                t.lengths.push(delta)
+                clock += delta
+            }
+        }
+    }
+    while t.times.len() < sample { t.times.push(clock.to_i64()); t.lengths.push(0) }
+    t.clock = clock
+    if box_in(d, from, to, "ctts") is .Some(b) {
+        let n: u64 = std.num.min(big(d, b.from + 4, 4), (b.to - b.from) / 8)
+        let i: u64 = 0
+        for k in 0..n {
+            let (many, raw): (u64, u64) = (big(d, b.from + 8 + k * 8, 4), big(d, b.from + 12 + k * 8, 4))
+            let shift: i64 = if raw >= 0x8000_0000 { raw.to_i64() - 0x1_0000_0000 } else { raw.to_i64() }
+            for _ in 0..std.num.min(many, sample - i) { t.times[i] += shift; i += 1 }
+        }
+    }
+    t.keys = Vec.filled<bool>(sample, true)
+    if box_in(d, from, to, "stss") is .Some(b) {
+        t.keys = Vec.filled<bool>(sample, false)
+        let n: u64 = std.num.min(big(d, b.from + 4, 4), (b.to - b.from) / 4)
+        for i in 0..n {
+            let k: u64 = big(d, b.from + 8 + i * 4, 4)
+            if k >= 1 && k <= sample { t.keys[k - 1] = true }
+        }
+    }
+}
+
+priv fn read_trak(d: [u8], from: u64, to: u64) -> Track {
+    let t: Track = Track {}
+    if box_in(d, from, to, "tkhd") is .Some(b) {
+        let long: bool = big(d, b.from, 1) == 1
+        let id_at: u64 = b.from + if long { 20 } else { 12 }
+        t.id = big(d, id_at, 4)
+        let matrix: u64 = b.from + if long { 52 } else { 40 }
+        t.turn = turn_of(d, matrix)
+        t.width = big(d, matrix + 36, 2)
+        t.height = big(d, matrix + 40, 2)
+    }
+    if box_in(d, from, to, "edts") is .Some(edts) {
+        if box_in(d, edts.from, edts.to, "elst") is .Some(b) {
+            let long: bool = big(d, b.from, 1) == 1
+            let each: u64 = if long { 20 } else { 12 }
+            let n: u64 = std.num.min(big(d, b.from + 4, 4), 16)
+            for i in 0..n {
+                let at: u64 = b.from + 8 + i * each
+                if at + each > b.to { break }
+                let half: u64 = if long { 8 } else { 4 }
+                let length: u64 = big(d, at, half)
+                let media: u64 = big(d, at + half, half)
+                let empty: bool = if long { media == 0xffff_ffff_ffff_ffff } else { media == 0xffff_ffff }
+                if empty { t.wait += std.num.min(length, 1u64 << 48) } else { t.start = std.num.min(media, 1u64 << 48).to_i64(); t.shown = std.num.min(length, 1u64 << 48); break }
+            }
+        }
+    }
+    let .Some(mdia) = box_in(d, from, to, "mdia") else { return t }
+    if box_in(d, mdia.from, mdia.to, "mdhd") is .Some(b) {
+        let long: bool = big(d, b.from, 1) == 1
+        t.scale = if long { big(d, b.from + 20, 4) } else { big(d, b.from + 12, 4) }
+        t.duration = if long { big(d, b.from + 24, 8) } else { big(d, b.from + 16, 4) }
+        if !long && t.duration == 0xffff_ffff { t.duration = 0 }
+        if t.duration >= 1u64 << 60 { t.duration = 0 }
+    }
+    if box_in(d, mdia.from, mdia.to, "hdlr") is .Some(b) { t.video = big(d, b.from + 8, 4) == code("vide") }
+    if !t.video { return t }
+    let .Some(minf) = box_in(d, mdia.from, mdia.to, "minf") else { return t }
+    if box_in(d, minf.from, minf.to, "stbl") is .Some(b) { read_stbl(d, b.from, b.to, mut t) }
+    t
+}
+
+/// The samples of one fragment (`moof`), which starts at `base` in the file.
+priv fn read_moof(d: [u8], moof: Box, base: u64, mut t: Track) {
+    let at: u64 = moof.from
+    let end: u64 = base
+    for _ in 0..64u64 {
+        let .Some(traf) = next_box(d, mut at, moof.to) else { break }
+        if traf.kind != code("traf") { continue }
+        let .Some(tfhd) = box_in(d, traf.from, traf.to, "tfhd") else { continue }
+        let flags: u64 = big(d, tfhd.from, 4) & 0xff_ffff
+        let mine: bool = big(d, tfhd.from + 4, 4) == t.id
+        let f: u64 = tfhd.from + 8
+        let from: u64 = if flags & 0x20000 != 0 { base } else { end }
+        if flags & 1 != 0 { from = big(d, f, 8); f += 8 }
+        if flags & 2 != 0 { f += 4 }
+        let (duration, size, kind): (u64, u64, u64) = (t.def_duration, t.def_size, t.def_flags)
+        if flags & 8 != 0 { duration = big(d, f, 4); f += 4 }
+        if flags & 0x10 != 0 { size = big(d, f, 4); f += 4 }
+        if flags & 0x20 != 0 { kind = big(d, f, 4); f += 4 }
+        if mine && box_in(d, traf.from, traf.to, "tfdt") is .Some(b) { t.clock = std.num.min(big(d, b.from + 4, if big(d, b.from, 1) == 1 { 8 } else { 4 }), 1u64 << 60) }
+        let inner: u64 = traf.from
+        let next: u64 = from
+        for _ in 0..4096u64 {
+            let .Some(run) = next_box(d, mut inner, traf.to) else { break }
+            if run.kind != code("trun") || run.cut { continue }
+            let how: u64 = big(d, run.from, 4) & 0xff_ffff
+            let n: u64 = big(d, run.from + 4, 4)
+            let p: u64 = run.from + 8
+            if how & 1 != 0 {
+                let shift: u64 = big(d, p, 4)
+                next = if shift >= 0x8000_0000 { from.wrapping_add(shift).wrapping_sub(0x1_0000_0000) } else { from.wrapping_add(shift) }
+                p += 4
+            }
+            let first: u64 = kind
+            let has_first: bool = how & 4 != 0
+            if has_first { first = big(d, p, 4); p += 4 }
+            let each: u64 = (if how & 0x100 != 0 { 4u64 } else { 0 }) + (if how & 0x200 != 0 { 4u64 } else { 0 }) + (if how & 0x400 != 0 { 4u64 } else { 0 }) + (if how & 0x800 != 0 { 4u64 } else { 0 })
+            if each > 0 { n = std.num.min(n, (run.to - std.num.min(run.to, p)) / each) }
+            n = std.num.min(n, MOST_SAMPLES - std.num.min(MOST_SAMPLES, t.sizes.len()))
+            if !mine { for i in 0..n { let s: u64 = if how & 0x200 != 0 { big(d, p + i * each + (if how & 0x100 != 0 { 4u64 } else { 0 }), 4) } else { size }; next = next.wrapping_add(s) }; continue }
+            for i in 0..n {
+                let (long, bytes, says, shift): (u64, u64, u64, i64) = (duration, size, if i == 0 && has_first { first } else { kind }, 0)
+                if how & 0x100 != 0 { long = big(d, p, 4); p += 4 }
+                if how & 0x200 != 0 { bytes = big(d, p, 4); p += 4 }
+                if how & 0x400 != 0 { let v: u64 = big(d, p, 4); if !(i == 0 && has_first) { says = v }; p += 4 }
+                if how & 0x800 != 0 { let v: u64 = big(d, p, 4); shift = if v >= 0x8000_0000 { v.to_i64() - 0x1_0000_0000 } else { v.to_i64() }; p += 4 }
+                t.offsets.push(next)
+                t.sizes.push(bytes)
+                t.times.push(t.clock.to_i64().wrapping_add(shift))
+                t.lengths.push(long)
+                t.keys.push(says & 0x1_0000 == 0)
+                next = next.wrapping_add(bytes)
+                t.clock = t.clock.wrapping_add(long) & ((1u64 << 61) - 1)
+            }
+        }
+        end = next
+    }
+}
+
+/// Reads what an MP4 says of its film from as much of the file as there is, starting at its first byte.
+pub fn open(head: [u8]) -> Reel fails { Refused } {
+    let d: [u8] = head
+    if d.len < 8 { fail Refused { why: "the file is too short to tell what it is", no_moov: true } }
+    let first: u64 = big(d, 4, 4)
+    if first != code("ftyp") && first != code("moov") && first != code("mdat") && first != code("free") && first != code("wide") && first != code("skip") && first != code("styp") {
+        fail Refused { why: "it is not an MP4 file" }
+    }
+    let at: u64 = 0
+    let moov: Option<Box> = .None
+    let later: u64 = 0
+    for _ in 0..MOST_BOXES {
+        let start: u64 = at
+        let .Some(b) = next_box(d, mut at, d.len) else { later = start; break }
+        if b.kind == code("moov") { if b.cut { later = start } else { moov = .Some(b) }; break }
+        if b.cut {
+            let size: u64 = big(d, start, 4)
+            let size: u64 = if size == 1 { big(d, start + 8, 8) } else { size }
+            later = if size != 0 && size < 1u64 << 60 { start + size } else { 0 }
+            break
+        }
+    }
+    let .Some(moov) = moov else { fail Refused { why: "the tables of the film (moov) are not in what is there", no_moov: true, later: later } }
+    let (movie_scale, movie_length): (u64, u64) = (0, 0)
+    if box_in(d, moov.from, moov.to, "mvhd") is .Some(b) {
+        let long: bool = big(d, b.from, 1) == 1
+        movie_scale = if long { big(d, b.from + 20, 4) } else { big(d, b.from + 12, 4) }
+        movie_length = if long { big(d, b.from + 24, 8) } else { big(d, b.from + 16, 4) }
+        if !long && movie_length == 0xffff_ffff || movie_length >= 1u64 << 60 { movie_length = 0 }
+    }
+    let film: Option<Track> = .None
+    let other: bool = false
+    let inner: u64 = moov.from
+    for _ in 0..64u64 {
+        let .Some(b) = next_box(d, mut inner, moov.to) else { break }
+        if b.kind != code("trak") { continue }
+        let t: Track = read_trak(d, b.from, b.to)
+        if !t.video { continue }
+        if t.avcc.is_empty() { other = other || t.other_codec; continue }
+        film = .Some(move t)
+        break
+    }
+    let .Some(t) = move film else {
+        fail Refused { why: if other { "its film is not coded in H.264" } else { "there is no film in it" } }
+    }
+    let t: Track = t
+    let fragmented: u64 = 0
+    if box_in(d, moov.from, moov.to, "mvex") is .Some(mvex) {
+        if box_in(d, mvex.from, mvex.to, "mehd") is .Some(b) { fragmented = big(d, b.from + 4, if big(d, b.from, 1) == 1 { 8 } else { 4 }) }
+        let x: u64 = mvex.from
+        for _ in 0..64u64 {
+            let .Some(b) = next_box(d, mut x, mvex.to) else { break }
+            if b.kind == code("trex") && big(d, b.from + 4, 4) == t.id {
+                t.def_duration = big(d, b.from + 12, 4)
+                t.def_size = big(d, b.from + 16, 4)
+                t.def_flags = big(d, b.from + 20, 4)
+            }
+        }
+    }
+    // The fragments that are there, and what an index says of all of them.
+    let indexed: f64 = 0.0
+    let walk: u64 = 0
+    for _ in 0..MOST_BOXES {
+        let start: u64 = walk
+        let .Some(b) = next_box(d, mut walk, d.len) else { break }
+        if b.kind == code("moof") && !b.cut { read_moof(d, b, start, mut t) }
+        if b.kind == code("sidx") && !b.cut { indexed += sidx_seconds(d, b, t.id) }
+    }
+    let scale: f64 = std.num.max(t.scale, 1u64).to_f64()
+    let movie: f64 = std.num.max(movie_scale, 1u64).to_f64()
+    let r: Reel = Reel { width: t.coded_width, height: t.coded_height, turn: t.turn, avcc: std.mem.take(mut t.avcc), colour: t.colour, has_colour: t.has_colour }
+    // What the film itself says goes before what the box around it says of size, and after it of colour.
+    if first_sps(r.avcc) is .Some(s) {
+        r.width = s.mb_width * 16 - s.crop[0] - s.crop[1]
+        r.height = s.mb_height * 16 - s.crop[2] - s.crop[3]
+        if !r.has_colour && s.has_colour { r.colour = s.colour; r.has_colour = true }
+    }
+    let wait: f64 = t.wait.to_f64() / movie
+    let last: f64 = 0.0
+    r.shots.reserve(t.offsets.len())
+    for i in 0..t.offsets.len() {
+        let rel: i64 = t.times[i].wrapping_sub(t.start)
+        let length: f64 = t.lengths[i].to_f64() / scale
+        let time: f64 = rel.to_f64() / scale + (if rel < 0 { 0.0 } else { wait })
+        if time >= 0.0 && time + length > last { last = time + length }
+        // A film starts where it starts, also when the list of key samples leaves that one out.
+        r.shots.push(Sample { offset: t.offsets[i], size: t.sizes[i], time: time, length: length, key: t.keys[i] || i == 0 })
+    }
+    r.seconds = if movie_length > 0 { movie_length.to_f64() / movie }
+    else if fragmented > 0 { fragmented.to_f64() / movie }
+    else if indexed > 0.0 { indexed }
+    else if t.duration > 0 { t.duration.to_f64() / scale }
+    else { last }
+    r
+}
+
+/// How long the parts are that an index of segments names.
+priv fn sidx_seconds(d: [u8], b: Box, id: u64) -> f64 {
+    let long: bool = big(d, b.from, 1) == 1
+    if big(d, b.from + 4, 4) != id { return 0.0 }
+    let scale: u64 = big(d, b.from + 8, 4)
+    if scale == 0 { return 0.0 }
+    let at: u64 = b.from + if long { 28 } else { 20 }
+    let n: u64 = big(d, at + 2, 2)
+    at += 4
+    let sum: u64 = 0
+    for _ in 0..n {
+        if at + 12 > b.to { break }
+        if big(d, at, 4) < 0x8000_0000 { sum += big(d, at + 4, 4) }
+        at += 12
+    }
+    sum.to_f64() / scale.to_f64()
+}
+
+/// The first sequence parameter set of a configuration record, when it reads.
+priv fn first_sps(avcc: [u8]) -> Option<Sps> {
+    if avcc.len < 8 || avcc[5] & 31 == 0 { return .None }
+    let n: u64 = big(avcc, 6, 2)
+    if n < 2 || 8 + n > avcc.len { return .None }
+    let b: Bits = Bits {}
+    b.fill(avcc[9..8 + n])
+    try { let (_, s): (u64, Sps) = read_sps(mut b)?; .Some(s) } catch { Refused { why: _, no_moov: _, later: _ } => .None }
+}

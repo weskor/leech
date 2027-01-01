@@ -1,0 +1,120 @@
+/// The decoder against ffmpeg on tiny films, what is refused, and damage. Larger films go through `run` (`cmp`).
+namespace fleam.h264
+
+@overflow(wrap)
+priv fn sum_of(from: u64, d: [u8]) -> u64 {
+    let h: u64 = from
+    for b in d { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// The file of a sample.
+priv fn sample(name: str) -> Vec<u8> {
+    for i in 0..SAMPLES.len {
+        if SAMPLES[i].0 != name { continue }
+        let d: Option<Vec<u8>> = try std.enc.base64_decode_vec(SAMPLES[i].1, .Standard)
+        return d ?? []
+    }
+    []
+}
+
+/// A sum over the planes of every picture of a film, their number, and why it was refused, if it was.
+priv fn decoded(d: [u8]) -> (u64, u64, str) {
+    let (sum, count): (u64, u64) = (0xcbf29ce484222325, 0)
+    let why: str = ""
+    try {
+        let reel: Reel = open(d)?
+        let player: Player = Player.new(reel)
+        for i in 0..reel.shots.len() {
+            let s: Sample = reel.shots[i]
+            if s.offset > d.len || s.size > d.len - s.offset { why = "the file ends before its samples"; break }
+            try { player.feed(d[s.offset..s.offset + s.size], s.time)? } catch { Refused { why: w, no_moov: _, later: _ } => { why = w } }
+            while player.take() is .Some(shot) { sum = sum_of(sum_of(sum_of(sum, shot.y), shot.u), shot.v); count += 1 }
+        }
+        player.flush()
+        while player.take() is .Some(shot) { sum = sum_of(sum_of(sum_of(sum, shot.y), shot.u), shot.v); count += 1 }
+    } catch { Refused { why: w, no_moov: _, later: _ } => { why = w } }
+    (sum, count, why)
+}
+
+test "the planes are those of ffmpeg" {
+    for i in 0..SAMPLES.len {
+        let name: str = SAMPLES[i].0
+        let (sum, count, why): (u64, u64, str) = decoded(sample(name))
+        assert "$name $count $sum $why" == "$name ${SAMPLES[i].3} ${SAMPLES[i].2} "
+    }
+}
+
+test "the reel says what the film is" {
+    let d: Vec<u8> = sample("intra_high")
+    let reel: Reel = try { open(d)? } catch { Refused { why: _, no_moov: _, later: _ } => Reel {} }
+    assert "${reel.width} ${reel.height} ${reel.turn} ${reel.shots.len()}" == "50 34 0 2"
+    assert reel.seconds > 0.19 && reel.seconds < 0.21
+    assert reel.shots[0].key && reel.shots[0].time == 0.0 && reel.shots[1].time > 0.09 && reel.shots[1].time < 0.11
+}
+
+/// Why opening a file fails, and whether it asks for more.
+priv fn opened(d: [u8]) -> (str, bool) {
+    try { let _ = open(d)?; ("", false) } catch { Refused { why, no_moov, later: _ } => (why, no_moov) }
+}
+
+test "what cannot be read says why" {
+    assert opened([]).1
+    assert opened("GIF89a, or so it says") == ("it is not an MP4 file", false)
+    let d: Vec<u8> = sample("intra_main")
+    assert opened(d[0..100]).1
+    assert opened(d) == ("", false)
+}
+
+test "a key picture and a flush give its picture at once" {
+    let d: Vec<u8> = sample("intra_main")
+    let reel: Reel = try { open(d)? } catch { Refused { why: _, no_moov: _, later: _ } => Reel {} }
+    let player: Player = Player.new(reel)
+    let s: Sample = reel.shots[0]
+    try { player.feed(d[s.offset..s.offset + s.size], s.time)? } catch { Refused { why: _, no_moov: _, later: _ } => {} }
+    player.flush()
+    let shot: Option<Shot> = player.take()
+    let .Some(shot) = move shot else { assert false; return }
+    assert (shot.width, shot.height, shot.y.len(), shot.u.len()) == (64, 48, 3072, 768)
+    assert to_rgba(shot, reel.colour).len() == 64 * 48 * 4
+}
+
+test "pixels go by the matrix and the range of the film" {
+    let grey: Shot = Shot { width: 2, height: 2, y: [81, 81, 81, 81], u: [90], v: [240], y_stride: 2, uv_stride: 1 }
+    // Red as ITU-R BT.601 in limited range writes it.
+    let red: Vec<u8> = to_rgba(grey, Colour {})
+    assert (red[0], red[1], red[2], red[3]) == (254, 0, 0, 255)
+    let seven: Vec<u8> = to_rgba(grey, Colour { matrix: 1 })
+    assert (seven[0], seven[1], seven[2]) == (255, 24, 0)
+    let full: Vec<u8> = to_rgba(grey, Colour { matrix: 5, full: true })
+    assert (full[0], full[1], full[2]) == (238, 14, 14)
+}
+
+test "kinds of film that are not read are refused by name" {
+    let want: [str; 4] = ["it is interlaced (MBAFF)", "its chroma is 4:4:4, and only 4:2:0 is read", "its chroma is 4:2:2, and only 4:2:0 is read", "it has more than 8 bits a sample"]
+    for i in 0..REFUSED.len {
+        let d: Option<Vec<u8>> = try std.enc.base64_decode_vec(REFUSED[i].1, .Standard)
+        let (_, count, why): (u64, u64, str) = decoded(d ?? [])
+        assert "${REFUSED[i].0} $count $why" == "${REFUSED[i].0} 0 ${want[i]}"
+    }
+}
+
+/// The next number of a row that goes by the seed alone.
+priv fn next_of(mut x: u64) -> u64 { x = (x * 1_103_515_245 + 12_345) % 2_147_483_648; x / 256 }
+
+test "damaged films end with pictures or a reason" (seed: u64) {
+    let x: u64 = (seed * 104_729 + 7) % 2_147_483_648
+    let d: Vec<u8> = sample(SAMPLES[seed % SAMPLES.len].0)
+    // Where the samples are; half of the seeds only damage those, or else few get that far.
+    let reel: Reel = try { open(d)? } catch { Refused { why: _, no_moov: _, later: _ } => Reel {} }
+    let (low, high): (u64, u64) = (d.len(), 0)
+    for s in reel.shots { low = std.num.min(low, s.offset); high = std.num.max(high, s.offset + s.size) }
+    let (from, to): (u64, u64) = if seed / 16 % 2 == 0 && low < high { (low, std.num.min(high, d.len())) } else { (0, d.len()) }
+    for _ in 0..1 + next_of(mut x) % 6 {
+        let at: u64 = from + next_of(mut x) % (to - from)
+        d[at] = if x % 3 == 0 { d[at] ^ (1u8 << (next_of(mut x) % 8).to_u8()) } else { (next_of(mut x) % 256).to_u8() }
+    }
+    if seed % 11 == 0 { d.truncate(next_of(mut x) % d.len()) }
+    let (_, count, _): (u64, u64, str) = decoded(d)
+    assert count <= 4000
+}

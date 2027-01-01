@@ -1,0 +1,136 @@
+/// The header of a slice (7.3.3).
+namespace fleam.h264
+
+const SLICE_P: u64 = 0
+const SLICE_B: u64 = 1
+const SLICE_I: u64 = 2
+
+/// One weight and what is added to it, for one of the planes of one reference picture.
+@derive(Copy)
+struct Weight { w: i32 = 1, o: i32 = 0 }
+
+@derive(Copy)
+struct Reorder { kind: u64 = 0, value: u64 = 0 }
+
+/// A memory management operation (7.4.3.3).
+@derive(Copy)
+struct Mmco { op: u64 = 0, a: u64 = 0, b: u64 = 0 }
+
+struct Slice {
+    first: u64 = 0, kind: u64 = 2, pps: u64 = 0, frame_num: u64 = 0, idr: bool = false, ref_idc: u64 = 0, idr_id: u64 = 0,
+    poc_lsb: u64 = 0, delta_bottom: i64 = 0, delta: [i64; 2] = [0; 2], redundant: u64 = 0,
+    spatial: bool = false, refs: [u64; 2] = [0; 2], reorder0: Vec<Reorder> = [], reorder1: Vec<Reorder> = [],
+    /// 0: none; 1: as the header says; 2: by the distances of the pictures.
+    weighting: u64 = 0, denom_y: u64 = 0, denom_c: u64 = 0,
+    /// For each list and each reference: light, then the two of colour.
+    weights: Vec<Weight> = [],
+    keep_old: bool = false, long: bool = false, adaptive: bool = false, ops: Vec<Mmco> = [],
+    init_idc: u64 = 0, qp: i64 = 26, deblock: u64 = 0, alpha: i64 = 0, beta: i64 = 0,
+}
+
+priv fn read_reorder(mut b: Bits, mut out: Vec<Reorder>) fails { Refused } {
+    if !b.bit() { return }
+    for _ in 0..96u64 {
+        let kind: u64 = b.small(3)?
+        if kind == 3 { return }
+        out.push(Reorder { kind: kind, value: b.ue() })
+    }
+    fail Refused { why: "a slice reorders its references without end" }
+}
+
+/// The header from `b`, which then stands at the data of the slice.
+fn read_slice(mut b: Bits, kind: u64, ref_idc: u64, sets: Vec<Pps>, seqs: Vec<Sps>) -> Slice fails { Refused } {
+    let s: Slice = Slice { ref_idc: ref_idc, idr: kind == 5 }
+    s.first = b.ue()
+    let t: u64 = b.small(9)? % 5
+    if t > 2 { fail Refused { why: "it has SP or SI slices, which are not read" } }
+    s.kind = t
+    s.pps = b.small(255)?
+    if !sets[s.pps].ok { fail Refused { why: "a slice names parameters that are not there" } }
+    let p: view Pps = sets[s.pps]
+    let q: view Sps = seqs[p.sps]
+    s.frame_num = b.read(q.log2_frame_num)
+    if !q.frames_only { if b.bit() { fail Refused { why: "it is interlaced (field pictures)" } } }
+    if s.idr { s.idr_id = b.ue() }
+    if q.poc_type == 0 {
+        s.poc_lsb = b.read(q.log2_poc_lsb)
+        if p.bottom_order { s.delta_bottom = b.se() }
+    }
+    if q.poc_type == 1 && !q.delta_always_zero {
+        s.delta[0] = b.se()
+        if p.bottom_order { s.delta[1] = b.se() }
+    }
+    if p.redundant { s.redundant = b.ue() }
+    if s.kind == SLICE_B { s.spatial = b.bit() }
+    if s.kind != SLICE_I {
+        s.refs = [p.refs[0], if s.kind == SLICE_B { p.refs[1] } else { 0 }]
+        if b.bit() {
+            s.refs[0] = b.small(31)? + 1
+            if s.kind == SLICE_B { s.refs[1] = b.small(31)? + 1 }
+        }
+        if s.refs[0] > 16 || s.refs[1] > 16 { fail Refused { why: "a slice has more references than a frame can have" } }
+        read_reorder(mut b, mut s.reorder0)?
+        if s.kind == SLICE_B { read_reorder(mut b, mut s.reorder1)? }
+    }
+    if p.weighted && s.kind == SLICE_P || p.bipred == 1 && s.kind == SLICE_B { read_weights_of(mut b, mut s, q.chroma != 0)? }
+    else if p.bipred == 2 && s.kind == SLICE_B { s.weighting = 2 }
+    if ref_idc != 0 {
+        if s.idr {
+            s.keep_old = b.bit()
+            s.long = b.bit()
+        } else {
+            s.adaptive = b.bit()
+            if s.adaptive {
+                let done: bool = false
+                for _ in 0..70u64 {
+                    let op: u64 = b.small(6)?
+                    if op == 0 { done = true; break }
+                    let m: Mmco = Mmco { op: op }
+                    if op == 1 || op == 3 { m.a = b.ue() }
+                    if op == 2 { m.a = b.ue() }
+                    if op == 3 || op == 6 { m.b = b.ue() }
+                    if op == 4 { m.a = b.ue() }
+                    s.ops.push(m)
+                }
+                if !done { fail Refused { why: "a slice marks its references without end" } }
+            }
+        }
+    }
+    if p.cabac && s.kind != SLICE_I { s.init_idc = b.small(2)? }
+    s.qp = p.qp + b.se()
+    if s.qp < 0 || s.qp > 51 { fail Refused { why: "the quantiser of a slice is out of range" } }
+    if p.deblock_control {
+        s.deblock = b.small(2)?
+        if s.deblock != 1 {
+            s.alpha = 2 * b.se()
+            s.beta = 2 * b.se()
+            if s.alpha < -12 || s.alpha > 12 || s.beta < -12 || s.beta > 12 { fail Refused { why: "the deblocking of a slice is out of range" } }
+        }
+    }
+    if b.over() { fail Refused { why: "a slice is cut short in its header" } }
+    s
+}
+
+/// `pred_weight_table` (7.3.3.2).
+priv fn read_weights_of(mut b: Bits, mut s: Slice, colour: bool) fails { Refused } {
+    s.weighting = 1
+    s.denom_y = b.small(7)?
+    if colour { s.denom_c = b.small(7)? }
+    for list in 0..(if s.kind == SLICE_B { 2u64 } else { 1 }) {
+        for i in 0..32u64 {
+            let w: [Weight; 3] = [Weight { w: 1i32 << s.denom_y.to_i32() }, Weight { w: 1i32 << s.denom_c.to_i32() }, Weight { w: 1i32 << s.denom_c.to_i32() }]
+            if i < s.refs[list] {
+                if b.bit() { w[0] = read_weight(mut b)? }
+                if colour && b.bit() { w[1] = read_weight(mut b)?; w[2] = read_weight(mut b)? }
+            }
+            for k in 0..3u64 { s.weights.push(w[k]) }
+        }
+    }
+}
+
+priv fn read_weight(mut b: Bits) -> Weight fails { Refused } {
+    let w: i64 = b.se()
+    let o: i64 = b.se()
+    if w < -128 || w > 127 || o < -128 || o > 127 { fail Refused { why: "a weight of a slice is out of range" } }
+    Weight { w: w.to_i32(), o: o.to_i32() }
+}

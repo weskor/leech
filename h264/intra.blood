@@ -1,0 +1,178 @@
+/// What a block looks like before its numbers are added, by the samples around it (8.3).
+namespace fleam.h264
+
+/// The samples around a block: the corner at `CORNER`, those above from `CORNER + 1` on, those to the left downwards from
+/// `CORNER - 1`. Which of the three sides are there.
+struct Edge { e: [u8; 64] = [128; 64], left: bool = false, top: bool = false, corner: bool = false }
+
+const CORNER: u64 = 24
+
+/// The edge of the block of `n` by `n` at (x, y) of a plane. `above` is the line above the row of macroblocks, each `tall` lines
+/// high, as it was before smoothing. `more`: how far the edge goes on beyond the top right corner: not at all (0), by `n`
+/// samples of the picture (1), or by `n` times the last one above the block (2).
+@overflow(wrap)
+fn Edge.take(mut g: Edge, plane: [u8], above: [u8], stride: u64, x: u64, y: u64, n: u64, tall: u64, more: u64) {
+    let first: bool = y & (tall - 1) == 0
+    if g.top {
+        let count: u64 = if more == 1 { 2 * n } else { n }
+        if first { for i in 0..count { g.e[CORNER + 1 + i] = above[x + i] } }
+        else { let row: u64 = (y - 1) * stride + x; for i in 0..count { g.e[CORNER + 1 + i] = plane[row + i] } }
+        if more == 2 { let last: u8 = g.e[CORNER + n]; for i in n..2 * n { g.e[CORNER + 1 + i] = last } }
+    }
+    if g.left { for j in 0..n { g.e[CORNER - 1 - j] = plane[(y + j) * stride + x - 1] } }
+    if g.corner { g.e[CORNER] = if first { above[x - 1] } else { plane[(y - 1) * stride + x - 1] } }
+}
+
+/// The samples of the edge of an 8 by 8 block, smoothed (8.3.2.2.1).
+@overflow(wrap)
+fn Edge.soften(mut g: Edge) {
+    let o: [u8; 64] = g.e
+    let c: u64 = CORNER
+    let (corner, top0, left0): (u32, u32, u32) = (o[c].to_u32(), o[c + 1].to_u32(), o[c - 1].to_u32())
+    if g.top {
+        g.e[c + 1] = (if g.corner { (corner + 2 * top0 + o[c + 2].to_u32() + 2) >> 2 } else { (3 * top0 + o[c + 2].to_u32() + 2) >> 2 }).to_u8()
+        for i in c + 2..c + 16 { g.e[i] = ((o[i - 1].to_u32() + 2 * o[i].to_u32() + o[i + 1].to_u32() + 2) >> 2).to_u8() }
+        g.e[c + 16] = ((o[c + 15].to_u32() + 3 * o[c + 16].to_u32() + 2) >> 2).to_u8()
+    }
+    if g.corner {
+        g.e[c] = (if g.top && g.left { (top0 + 2 * corner + left0 + 2) >> 2 }
+            else if g.top { (3 * corner + top0 + 2) >> 2 }
+            else if g.left { (3 * corner + left0 + 2) >> 2 }
+            else { corner }).to_u8()
+    }
+    if g.left {
+        g.e[c - 1] = (if g.corner { (corner + 2 * left0 + o[c - 2].to_u32() + 2) >> 2 } else { (3 * left0 + o[c - 2].to_u32() + 2) >> 2 }).to_u8()
+        for i in c - 7..c - 1 { g.e[i] = ((o[i + 1].to_u32() + 2 * o[i].to_u32() + o[i - 1].to_u32() + 2) >> 2).to_u8() }
+        g.e[c - 8] = ((o[c - 7].to_u32() + 3 * o[c - 8].to_u32() + 2) >> 2).to_u8()
+    }
+}
+
+@inline @overflow(wrap)
+priv fn two(g: Edge, at: u64) -> u8 { ((g.e[at].to_u32() + g.e[at + 1].to_u32() + 1) >> 1).to_u8() }
+
+/// The mean of three with the middle one twice, around `at`.
+@inline @overflow(wrap)
+priv fn three(g: Edge, at: u64) -> u8 { ((g.e[at - 1].to_u32() + 2 * g.e[at].to_u32() + g.e[at + 1].to_u32() + 2) >> 2).to_u8() }
+
+@overflow(wrap)
+fn flood(mut plane: [u8], at: u64, stride: u64, w: u64, h: u64, v: u8) {
+    for j in 0..h { let row: u64 = at + j * stride; for i in 0..w { plane[row + i] = v } }
+}
+
+/// The mean of the sides of a block of `n` that are there, `log` the logarithm of `n`.
+@overflow(wrap)
+priv fn Edge.mean(g: Edge, n: u64, log: u32) -> u8 {
+    let c: u64 = CORNER
+    let (top, left): (u32, u32) = (0, 0)
+    if g.top { for i in 0..n { top += g.e[c + 1 + i].to_u32() } }
+    if g.left { for i in 0..n { left += g.e[c - 1 - i].to_u32() } }
+    let half: u32 = n.to_u32() / 2
+    (if g.top && g.left { (top + left + n.to_u32()) >> (log + 1) }
+        else if g.top { (top + half) >> log }
+        else if g.left { (left + half) >> log }
+        else { 128u32 }).to_u8()
+}
+
+/// The nine modes of blocks of 4 by 4 and 8 by 8 (8.3.1.2, 8.3.2.2).
+@overflow(wrap)
+fn predict_small(mut plane: [u8], at: u64, stride: u64, g: Edge, n: u64, mode: u8) {
+    let c: u64 = CORNER
+    if mode == 2 { flood(mut plane, at, stride, n, n, g.mean(n, if n == 4 { 2 } else { 3 })); return }
+    for y in 0..n {
+        let row: u64 = at + y * stride
+        if mode == 0 { for x in 0..n { plane[row + x] = g.e[c + 1 + x] }; continue }
+        if mode == 1 { for x in 0..n { plane[row + x] = g.e[c - 1 - y] }; continue }
+        for x in 0..n {
+            plane[row + x] = if mode == 3 {
+                // Down to the left.
+                if x == n - 1 && y == n - 1 { ((g.e[c + 2 * n - 1].to_u32() + 3 * g.e[c + 2 * n].to_u32() + 2) >> 2).to_u8() } else { three(g, c + 2 + x + y) }
+            } else if mode == 4 {
+                // Down to the right.
+                three(g, c + x - y)
+            } else if mode == 5 {
+                // Right of down.
+                let z: i64 = 2 * x.to_i64() - y.to_i64()
+                if z >= 0 {
+                    let k: u64 = x - (y >> 1)
+                    if z & 1 == 0 { two(g, c + k) } else { three(g, c + k) }
+                } else if z == -1 { three(g, c) }
+                else { three(g, c - (y - 2 * x - 1)) }
+            } else if mode == 6 {
+                // Below level.
+                let z: i64 = 2 * y.to_i64() - x.to_i64()
+                if z >= 0 {
+                    let k: u64 = y - (x >> 1)
+                    if z & 1 == 0 { two(g, c - k - 1) } else { three(g, c - k) }
+                } else if z == -1 { three(g, c) }
+                else { three(g, c + (x - 2 * y - 1)) }
+            } else if mode == 7 {
+                // Left of down.
+                let k: u64 = c + 1 + x + (y >> 1)
+                if y & 1 == 0 { two(g, k) } else { three(g, k + 1) }
+            } else {
+                // Above level.
+                let z: u64 = x + 2 * y
+                let k: u64 = y + (x >> 1)
+                if z > 2 * n - 3 { g.e[c - n] }
+                else if z == 2 * n - 3 { ((g.e[c - n + 1].to_u32() + 3 * g.e[c - n].to_u32() + 2) >> 2).to_u8() }
+                else if z & 1 == 0 { two(g, c - k - 2) }
+                else { three(g, c - k - 2) }
+            }
+        }
+    }
+}
+
+/// A sloping plane over a block of `n` (16 or 8) by its edges (8.3.3.4, 8.3.4.4).
+@overflow(wrap)
+priv fn slope(mut plane: [u8], at: u64, stride: u64, g: Edge, n: u64) {
+    let c: u64 = CORNER
+    let half: u64 = n / 2
+    let (h, v): (i32, i32) = (0, 0)
+    for k in 0..half {
+        h += (k.to_i32() + 1) * (g.e[c + 1 + half + k].to_i32() - g.e[c + 1 + half - 2 - k].to_i32())
+        v += (k.to_i32() + 1) * (g.e[c - 1 - (half + k)].to_i32() - g.e[c - 1 - (half - 2 - k)].to_i32())
+    }
+    let scale: i32 = if n == 16 { 5 } else { 34 }
+    let (b, cc): (i32, i32) = ((scale * h + 32) >> 6, (scale * v + 32) >> 6)
+    let a: i32 = 16 * (g.e[c - n].to_i32() + g.e[c + n].to_i32())
+    let mid: i32 = half.to_i32() - 1
+    for y in 0..n {
+        let row: u64 = at + y * stride
+        let base: i32 = a + cc * (y.to_i32() - mid) + 16 - b * mid
+        for x in 0..n { plane[row + x] = clip((base + b * x.to_i32()) >> 5) }
+    }
+}
+
+/// The four modes of 16 by 16: down, across, mean, plane.
+@overflow(wrap)
+fn predict_wide(mut plane: [u8], at: u64, stride: u64, g: Edge, mode: u64) {
+    let c: u64 = CORNER
+    if mode == 0 { for y in 0..16u64 { let row: u64 = at + y * stride; for x in 0..16u64 { plane[row + x] = g.e[c + 1 + x] } } }
+    else if mode == 1 { for y in 0..16u64 { let row: u64 = at + y * stride; for x in 0..16u64 { plane[row + x] = g.e[c - 1 - y] } } }
+    else if mode == 2 { flood(mut plane, at, stride, 16, 16, g.mean(16, 4)) }
+    else { slope(mut plane, at, stride, g, 16) }
+}
+
+/// The four modes of chroma: mean, across, down, plane.
+@overflow(wrap)
+fn predict_colour(mut plane: [u8], at: u64, stride: u64, g: Edge, mode: u64) {
+    let c: u64 = CORNER
+    if mode == 1 { for y in 0..8u64 { let row: u64 = at + y * stride; for x in 0..8u64 { plane[row + x] = g.e[c - 1 - y] } } }
+    else if mode == 2 { for y in 0..8u64 { let row: u64 = at + y * stride; for x in 0..8u64 { plane[row + x] = g.e[c + 1 + x] } } }
+    else if mode == 3 { slope(mut plane, at, stride, g, 8) }
+    else {
+        // The mean, for each quarter by the sides that lie nearest to it.
+        for k in 0..4u64 {
+            let (x, y): (u64, u64) = ((k & 1) * 4, (k >> 1) * 4)
+            let (top, left): (u32, u32) = (0, 0)
+            if g.top { for i in 0..4u64 { top += g.e[c + 1 + x + i].to_u32() } }
+            if g.left { for i in 0..4u64 { left += g.e[c - 1 - y - i].to_u32() } }
+            let above_first: bool = x > y
+            let v: u32 = if x == y && g.top && g.left { (top + left + 4) >> 3 }
+                else if g.top && (above_first || !g.left) { (top + 2) >> 2 }
+                else if g.left { (left + 2) >> 2 }
+                else { 128 }
+            flood(mut plane, at + y * stride + x, stride, 4, 4, v.to_u8())
+        }
+    }
+}

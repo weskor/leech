@@ -1,0 +1,233 @@
+/// Motion vectors: what the neighbours lead to expect (8.4.1.3), those of skipped macroblocks (8.4.1.1) and those that are
+/// derived directly (8.4.1.2). They work in the cache of `Mb`, 8 blocks a row.
+namespace fleam.h264
+
+@inline @overflow(wrap)
+fn x_of(v: u32) -> i32 { (v & 0xffff).to_u16().to_i16().to_i32() }
+
+@inline @overflow(wrap)
+fn y_of(v: u32) -> i32 { (v >> 16).to_u16().to_i16().to_i32() }
+
+@inline @overflow(wrap)
+fn vector(x: i32, y: i32) -> u32 { (x & 0xffff).to_u32() | ((y & 0xffff).to_u32() << 16) }
+
+@inline @overflow(wrap)
+fn add_vectors(a: u32, b: u32) -> u32 { ((a.wrapping_add(b)) & 0xffff) | (((a >> 16).wrapping_add(b >> 16)) << 16) }
+
+/// Fills the cache around the macroblock for the lists that a slice of this kind has, and empties its inside.
+@overflow(wrap)
+fn Dec.load_motion(mut d: Dec) {
+    let (a, b, c, dd, x) = (d.mb.a, d.mb.b, d.mb.c, d.mb.d, 0u64)
+    for list in 0..(if d.kind == SLICE_B { 2u64 } else { 1 }) {
+        let mv: [u32; 40] = [0; 40]
+        let re: [i8; 40] = [-2; 40]
+        let far: [u8; 40] = [0; 40]
+        let mvd: [u16; 40] = [0; 40]
+        {
+            let vs: view Vec<u32> = if list == 0 { d.frame.mv0 } else { d.frame.mv1 }
+            let rs: view Vec<i8> = if list == 0 { d.frame.ref0 } else { d.frame.ref1 }
+            let ds: view Vec<u16> = if list == 0 { d.info.mvd0 } else { d.info.mvd1 }
+            if dd != NONE { mv[0] = vs[dd * 16 + 15]; re[0] = rs[dd * 16 + 15] }
+            if c != NONE { mv[5] = vs[c * 16 + 12]; re[5] = rs[c * 16 + 12] }
+            if b != NONE {
+                let direct: u64 = d.info.direct[b].to_u64()
+                for k in 0..4u64 {
+                    mv[1 + k] = vs[b * 16 + 12 + k]
+                    re[1 + k] = rs[b * 16 + 12 + k]
+                    mvd[1 + k] = ds[b * 16 + 12 + k]
+                    if re[1 + k] > 0 && (direct >> (2 + k / 2)) & 1 == 0 { far[1 + k] = 1 }
+                }
+            }
+            if a != NONE {
+                let direct: u64 = d.info.direct[a].to_u64()
+                for k in 0..4u64 {
+                    mv[8 + 8 * k] = vs[a * 16 + 4 * k + 3]
+                    re[8 + 8 * k] = rs[a * 16 + 4 * k + 3]
+                    mvd[8 + 8 * k] = ds[a * 16 + 4 * k + 3]
+                    if re[8 + 8 * k] > 0 && (direct >> (1 + k / 2 * 2)) & 1 == 0 { far[8 + 8 * k] = 1 }
+                }
+            }
+        }
+        if list == 0 { d.mb.mv0 = mv; d.mb.ref0 = re; d.mb.far0 = far; d.mb.mvd0 = mvd }
+        else { d.mb.mv1 = mv; d.mb.ref1 = re; d.mb.far1 = far; d.mb.mvd1 = mvd }
+    }
+}
+
+/// Sets the block of `w` by `h` at `cell` of one list.
+@overflow(wrap)
+fn Dec.set_motion(mut d: Dec, list: u64, cell: u64, w: u64, h: u64, r: i8, mv: u32) {
+    for j in 0..h {
+        let row: u64 = cell + 8 * j
+        for i in 0..w {
+            if list == 0 { d.mb.ref0[row + i] = r; d.mb.mv0[row + i] = mv } else { d.mb.ref1[row + i] = r; d.mb.mv1[row + i] = mv }
+        }
+    }
+}
+
+@inline @overflow(wrap)
+priv fn median(a: i32, b: i32, c: i32) -> i32 {
+    let (low, high): (i32, i32) = if a < b { (a, b) } else { (b, a) }
+    if c < low { low } else if c > high { high } else { c }
+}
+
+/// `mvpLX` of the partition of width `w` at `cell` with reference `r`; `shape` and `part` for the two of 16 by 8 and 8 by 16.
+@overflow(wrap)
+fn Dec.predict(d: Dec, list: u64, cell: u64, w: u64, r: i8, shape: u64, part: u64) -> u32 {
+    let refs: view [i8; 40] = if list == 0 { d.mb.ref0 } else { d.mb.ref1 }
+    let mvs: view [u32; 40] = if list == 0 { d.mb.mv0 } else { d.mb.mv1 }
+    let c: u64 = cell + w - 8
+    if refs[c] == -2 { c = cell - 9 }
+    let (ra, rb, rc): (i8, i8, i8) = (refs[cell - 1], refs[cell - 8], refs[c])
+    let (va, vb, vc): (u32, u32, u32) = (mvs[cell - 1], mvs[cell - 8], mvs[c])
+    if shape == 1 {
+        if part == 0 && rb == r { return vb }
+        if part != 0 && ra == r { return va }
+    }
+    if shape == 2 {
+        if part == 0 && ra == r { return va }
+        if part != 0 && rc == r { return vc }
+    }
+    if rb == -2 && rc == -2 && ra != -2 { return va }
+    let same: u64 = (if ra == r { 1u64 } else { 0 }) + (if rb == r { 1u64 } else { 0 }) + (if rc == r { 1u64 } else { 0 })
+    if same == 1 { return if ra == r { va } else if rb == r { vb } else { vc } }
+    vector(median(x_of(va), x_of(vb), x_of(vc)), median(y_of(va), y_of(vb), y_of(vc)))
+}
+
+/// The motion of a skipped macroblock of a P slice.
+@overflow(wrap)
+fn Dec.skip_motion(mut d: Dec) {
+    let (ra, rb): (i8, i8) = (d.mb.ref0[8], d.mb.ref0[1])
+    let still: bool = ra == -2 || rb == -2 || (ra == 0 && d.mb.mv0[8] == 0) || (rb == 0 && d.mb.mv0[1] == 0)
+    let mv: u32 = if still { 0 } else { d.predict(0, 9, 4, 0, 0, 0) }
+    d.set_motion(0, 9, 4, 4, 0, mv)
+}
+
+/// What direct prediction takes from the macroblock as a whole: in spatial mode the references and vectors.
+@derive(Copy)
+struct Direct { r0: i8 = 0, r1: i8 = 0, v0: u32 = 0, v1: u32 = 0 }
+
+@inline @overflow(wrap)
+priv fn least(a: i8, b: i8) -> i8 { if a >= 0 && b >= 0 { if a < b { a } else { b } } else if a > b { a } else { b } }
+
+@overflow(wrap)
+fn Dec.direct_base(d: Dec) -> Direct {
+    if !d.spatial { return Direct {} }
+    let c0: u64 = if d.mb.ref0[5] == -2 { 0 } else { 5 }
+    let c1: u64 = if d.mb.ref1[5] == -2 { 0 } else { 5 }
+    let r0: i8 = least(d.mb.ref0[8], least(d.mb.ref0[1], d.mb.ref0[c0]))
+    let r1: i8 = least(d.mb.ref1[8], least(d.mb.ref1[1], d.mb.ref1[c1]))
+    let (r0, r1): (i8, i8) = (if r0 < 0 { -1 } else { r0 }, if r1 < 0 { -1 } else { r1 })
+    if r0 < 0 && r1 < 0 { return Direct { r0: 0, r1: 0 } }
+    let v0: u32 = if r0 < 0 { 0 } else { d.predict(0, 9, 4, r0, 0, 0) }
+    let v1: u32 = if r1 < 0 { 0 } else { d.predict(1, 9, 4, r1, 0, 0) }
+    Direct { r0: r0, r1: r1, v0: v0, v1: v1 }
+}
+
+@inline @overflow(wrap)
+priv fn held(v: i64, low: i64, high: i64) -> i64 { if v < low { low } else if v > high { high } else { v } }
+
+/// How far along `cur` is between `a` and `b`, in 256ths (8.4.1.2.3).
+@overflow(wrap)
+fn distance_scale(cur: i64, a: i64, b: i64) -> i64 {
+    let (tb, td): (i64, i64) = (held(cur - a, -128, 127), held(b - a, -128, 127))
+    if td == 0 { return 256 }
+    let half: i64 = td / 2
+    let tx: i64 = (16384 + (if half < 0 { -half } else { half })) / td
+    held((tb * tx + 32) >> 6, -1024, 1023)
+}
+
+/// Fills quarter `k` of the macroblock by direct prediction, from the picture that is first in list 1.
+@overflow(wrap)
+fn Dec.direct_motion(mut d: Dec, pool: [Frame], k: u64, base: Direct) {
+    let col: view Frame = pool[d.list1[0].slot]
+    let size: u64 = if d.inference8 { 2 } else { 1 }
+    let s: u64 = 0
+    while s < 4 {
+        let (x, y): (u64, u64) = ((k & 1) * 2 + (s & 1), (k & 2) + (s >> 1))
+        // With 8 by 8 inference the outer corner of the quarter stands for all of it.
+        let (cx, cy): (u64, u64) = if d.inference8 { ((k & 1) * 3, (k >> 1) * 3) } else { (x, y) }
+        let at: u64 = d.mb.addr * 16 + cy * 4 + cx
+        let (r, mv, id): (i8, u32, u32) = if at >= col.ref0.len() { (-1, 0, 0) }
+            else if col.ref0[at] >= 0 { (col.ref0[at], col.mv0[at], col.id0[at]) }
+            else if col.ref1[at] >= 0 { (col.ref1[at], col.mv1[at], col.id1[at]) }
+            else { (-1, 0, 0) }
+        let cell: u64 = 9 + x + 8 * y
+        if d.spatial {
+            let (v0, v1): (u32, u32) = (base.v0, base.v1)
+            let slow: bool = !d.list1[0].long && r == 0 && x_of(mv) >= -1 && x_of(mv) <= 1 && y_of(mv) >= -1 && y_of(mv) <= 1
+            if slow {
+                if base.r0 == 0 { v0 = 0 }
+                if base.r1 == 0 { v1 = 0 }
+            }
+            d.set_motion(0, cell, size, size, base.r0, v0)
+            d.set_motion(1, cell, size, size, base.r1, v1)
+        } else {
+            let first: u64 = 0
+            if r >= 0 {
+                for i in 0..d.list0.len() { if d.list0[i].id == id { first = i; break } }
+            }
+            let mut0: u32 = 0
+            let mut1: u32 = 0
+            if r >= 0 {
+                let back: Ref = d.list0[first]
+                if back.long || d.list1[0].poc == back.poc {
+                    mut0 = mv
+                } else {
+                    let scale: i32 = distance_scale(d.poc, back.poc, d.list1[0].poc).to_i32()
+                    mut0 = vector((scale * x_of(mv) + 128) >> 8, (scale * y_of(mv) + 128) >> 8)
+                    mut1 = vector(x_of(mut0) - x_of(mv), y_of(mut0) - y_of(mv))
+                }
+            }
+            d.set_motion(0, cell, size, size, first.to_i8(), mut0)
+            d.set_motion(1, cell, size, size, 0, mut1)
+        }
+        s += 1
+        if size == 2 { break }
+    }
+}
+
+/// Puts the motion of the macroblock into the picture, where later ones find it.
+@overflow(wrap)
+fn Dec.store_motion(mut d: Dec) {
+    let at: u64 = d.mb.addr * 16
+    for y in 0..4u64 {
+        for x in 0..4u64 {
+            let (cell, to): (u64, u64) = (9 + x + 8 * y, at + 4 * y + x)
+            let r: i8 = d.mb.ref0[cell]
+            let r: i8 = if r < 0 { -1 } else { r }
+            d.frame.ref0[to] = r
+            d.frame.mv0[to] = if r < 0 { 0 } else { d.mb.mv0[cell] }
+            d.frame.id0[to] = if r < 0 { 0 } else { d.list0[r.to_u64()].id }
+            d.info.mvd0[to] = d.mb.mvd0[cell]
+            if d.kind == SLICE_B {
+                let r: i8 = d.mb.ref1[cell]
+                let r: i8 = if r < 0 { -1 } else { r }
+                d.frame.ref1[to] = r
+                d.frame.mv1[to] = if r < 0 { 0 } else { d.mb.mv1[cell] }
+                d.frame.id1[to] = if r < 0 { 0 } else { d.list1[r.to_u64()].id }
+                d.info.mvd1[to] = d.mb.mvd1[cell]
+            } else {
+                d.frame.ref1[to] = -1
+                d.frame.mv1[to] = 0
+                d.frame.id1[to] = 0
+                d.info.mvd1[to] = 0
+            }
+        }
+    }
+}
+
+/// The same for a macroblock without motion.
+@overflow(wrap)
+fn Dec.no_motion(mut d: Dec) {
+    let at: u64 = d.mb.addr * 16
+    for to in at..at + 16 {
+        d.frame.ref0[to] = -1
+        d.frame.ref1[to] = -1
+        d.frame.mv0[to] = 0
+        d.frame.mv1[to] = 0
+        d.frame.id0[to] = 0
+        d.frame.id1[to] = 0
+        d.info.mvd0[to] = 0
+        d.info.mvd1[to] = 0
+    }
+}

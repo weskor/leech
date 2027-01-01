@@ -49,6 +49,7 @@ seeds "workers in any order" 0 100 2
 seeds "damaged motion" 0 1500 3
 seeds "damaged letters in colour" 0 2000 1
 seeds "damaged headers of films" 0 1000 1
+seeds "damaged films draw something" 0 500 1
 seeds "random bytes never stop a decoder" 0 3000 1
 seeds "that takes over" 0 200 4
 seeds "random boxes that a script" 0 600 2
@@ -71,6 +72,7 @@ job 'blood test --fuzz 10s -k "damaged input"'
 job 'blood test --fuzz 10s -k "damaged values"'
 seeds "damaged modules" 0 5000 1 wasm
 seeds "damaged files end with" 0 3000 1 avif
+seeds "damaged films end with" 0 2000 1 h264
 seeds "damaged shadows" 0 1000 1
 for name in films animations profiles labels pictures names errands; do seeds "damaged $name" 0 2000 1; done
 for name in markup substitutions places fonts collections Brotli; do seeds "damaged $name" 0 5000 1; done
