@@ -321,3 +321,5 @@ Round of 33 fresh sites, 1 January 2027, graded once: 27 right (82%): shops 8 of
 Names of classes, members and functions that Chromium has and a page can ask for (11,406 in all): 953 were missing, 839 are now (1 January 2027). Added were older elements (`<font>`, `<menu>`, `<frameset>`, `<marquee>`), attributes that are only read back, and old second names. What is left is mostly what Fleam cannot do (WebGL, GPU, sound, push messages, calls): those stay out, so that a page does not count on them.
 
 Random spellings of values for 61 properties, set by a script and read back (4,000 at a time, 1 January 2027): about 415 differ from Chromium, 471 before the mends. Hardly any is still taken by one and refused by the other. What is left is how a value is written out (`animation` with all its parts, `border-image`, equal sides of a border as one) and what computed borders say of colours outside of sRGB.
+
+Random cards like those of shops (`elk.py`, every box beside Chromium), fresh seeds: of 2,100 pages 35 differed and 28 do now, after widths that follow from heights went through blocks without an element, nested rows and columns (2 January 2027).
