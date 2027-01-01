@@ -106,7 +106,8 @@ class Typed {
   set selectionStart(v) { mustPick(this); v >>>= 0; this.setSelectionRange(v, Math.max(v, this.selectionEnd), this.selectionDirection); }
   get selectionEnd() { return canPick(this) ? caretOf(this)[1] : null; }
   set selectionEnd(v) { mustPick(this); this.setSelectionRange(this.selectionStart, v, this.selectionDirection); }
-  get selectionDirection() { return canPick(this) ? this[QUIET] || 'none' : null; }
+  // Where there is no way, browsers outside the Mac say that it is forward.
+  get selectionDirection() { return canPick(this) ? this[QUIET] === 'backward' ? 'backward' : 'forward' : null; }
   set selectionDirection(v) { mustPick(this); this.setSelectionRange(this.selectionStart, this.selectionEnd, v); }
   setSelectionRange(a, b, way) { if (arguments.length < 2) refuse('`setSelectionRange` takes a start and an end'); mustPick(this); picked(this, a >>> 0, b >>> 0, way); }
   setRangeText(s, a, b, how = 'preserve') {
@@ -280,11 +281,13 @@ function stepBy(at, k) {
   if (least > most || (least !== -Infinity && most !== Infinity && up(least) > most)) return;
   const was = toNumber(t, at.value) || 0;
   let x = was;
-  if (k === 0) return;
-  if (offStep(x, o)) x = k > 0 ? up(x) : down(x); else x += k * step;
+  const asked = k;
+  // One between two steps goes to the next one first, and from there on the rest of the way.
+  if (k !== 0 && offStep(x, o)) { x = k > 0 ? up(x) : down(x); k -= Math.sign(k); }
+  x += k * step;
   if (x < least) x = up(least);
   if (x > most) x = down(most);
-  if (at.value !== '' && (k > 0 ? x < was : x > was)) return;
+  if (asked > 0 && at.value !== '' && x < was) return;
   at.value = fromNumber(t, +x.toFixed(10));
 }
 // Ticks a box; of radio buttons that go together only one is, which Blood sees to.

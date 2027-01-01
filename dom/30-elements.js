@@ -51,7 +51,8 @@ class HTMLElement extends Element {
   get nonce() { return this[LISTS]?.nonce ?? this.getAttribute('nonce') ?? ''; }
   set nonce(v) { (this[LISTS] || (this[LISTS] = make(null))).nonce = String(v); }
   get hidden() { return isUntilFound(this.getAttribute('hidden')) ? 'until-found' : this.hasAttribute('hidden'); }
-  set hidden(v) { if (v) this.setAttribute('hidden', isUntilFound(v) ? 'until-found' : ''); else this.removeAttribute('hidden'); }
+  // What has the focus loses it at once.
+  set hidden(v) { if (v) { this.setAttribute('hidden', isUntilFound(v) ? 'until-found' : ''); if (focused === this) focusOn(null, false); } else this.removeAttribute('hidden'); }
   get draggable() { const v = lowered(this.getAttribute('draggable') ?? ''); return v === 'true' || (v !== 'false' && (this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href')))); }
   set draggable(v) { this.setAttribute('draggable', String(!!v)); }
   get spellcheck() { return this.getAttribute('spellcheck') !== 'false'; }

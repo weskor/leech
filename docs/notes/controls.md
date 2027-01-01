@@ -32,3 +32,5 @@ What controls look like and how large they are.
 - The text of a closed list ends before its arrow (`cut_chosen`).
 - With `contain: size` or `content-visibility: hidden` fields, ticks and closed lists keep the height of their text, buttons and dates do not, as in Chromium (`lay_sort`).
 - The button of a file field has the line height `normal` whatever the page says, until the page gives it a border or background (`dressed`) or `appearance: none`.
+- What is disabled lets the page through: the built-in sheet has the see-through colours of Chromium, and `paint_native` its own for fields that the page does not dress. On a white page that is hard to see; look at it on a coloured one.
+- To compare the style that every element has of itself: ask both browsers for all of `getComputedStyle` on each element of Chromium's own sheet (`third_party/blink/renderer/core/html/resources/html.css`), which is quicker than reading it. Known to differ: `::file-selector-button`, `white-space` of fields, `<rp>` (shown here, as ruby is not laid out).
