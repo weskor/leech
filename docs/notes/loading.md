@@ -21,6 +21,7 @@ What a page asks for, and in which order scripts, sheets, fonts and pictures com
 - No script waits for a sheet that another script put there (`watchFile`), as in browsers: Google's translate button came before what it calls was defined.
 - What rules named files for is noted (`Page.meet`) before the rules are read anew, as elements that keep their styles do not tell it again.
 - A script written with `defer` or as a module goes among those that wait, by its place (`runLast`).
+- A page with scripts asks for no font while a sheet is still to come (`Page.wanted`). Which fonts text needs goes by every style of text (`Faced.kinds`), as a wish has but the first style that named its family, and with `unicode-range` by the letters of each style (`Faced.shown`).
 - A sheet that came and is empty is there (`Page.with_something`), so its `<link>` says `load`. A WOFF2 whose short offsets do not reach over its letters is refused, as browsers do. Where the file of the `@font-face` that fits best is not there, the text goes to the next family, not to another weight (`Faced.make`).
 - `load` waits for the fonts, for the pictures of rules and for the files that a `<use>` takes parts from (`Page.owes_looks`), and for scripts that others add, as in Chromium: scripts measure text at that moment.
 - What the page needs is found out in `App.gather`, which can run scripts, so `run` goes over all again after it; a host that waits as long as `run` says would otherwise miss a timer that was set there. What that costs was not measured by itself.
