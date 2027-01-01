@@ -447,10 +447,19 @@ priv fn stretch_gap(have: [f64; 2], want: f64) -> f64 {
 }
 
 /// What text on the page asks for, one of its families at a time, and once without one, for when none of them is there.
-priv struct Wished { priv family: str, priv text: TextStyle }
+/// Only what stands in a line of the page is worth a file (`need`), as browsers have it.
+priv struct Wished { priv family: str, priv text: TextStyle, priv need: bool = false }
+
+/// Whether an element has text of its own, or is a control that shows some.
+priv fn shows_words(d: Dom, n: Node) -> bool {
+    if n.tag is "textarea" | "select" { return true }
+    if n.tag == "input" { return !(lower(n.attr("type") ?? "") is "hidden" | "checkbox" | "radio" | "range" | "color" | "image") }
+    for k in n.kids { let x: view Node = d.nodes[k.to_u64()]; if x.tag == "" { for c in x.text.chars() { if !(c is ' ' | '\n' | '\t' | '\r' | '\u{c}') { return true } } } }
+    false
+}
 
 /// Goes over the text styles of a page, those of pseudo-elements too where rules give them a font of their own.
-priv fn wishes_of(d: Dom, mut css: Cascade, sized: bool, varied: bool) -> Vec<Wished> {
+priv fn wishes_of(d: Dom, mut css: Cascade, sized: bool, varied: bool, mut needs: Set<u64>) -> Vec<Wished> {
     let parts: Vec<str> = []
     let ranges: bool = has_ranges(css)
     for r in css.sheet.rules { for one in r.sels { if one.pseudo != "" && !parts.contains(one.pseudo) { for x in r.decls { if (x.name.starts_with("font") || (ranges && x.name == "content" && x.value.contains("var("))) && !parts.contains(one.pseudo) { parts.push(one.pseudo.clone()) } } } } }
@@ -460,6 +469,8 @@ priv fn wishes_of(d: Dom, mut css: Cascade, sized: bool, varied: bool) -> Vec<Wi
     for one in d.nodes { if one.tag != "" && one.parent != NO_NODE { left[one.parent.to_u64()] += 1 } }
     let (asked, known): (Set<str>, Set<u64>) = (Set.new(), Set.new())
     let out: Vec<Wished> = []
+    // What is in an element that is not laid out is not either.
+    let hid: Vec<bool> = Vec.filled<bool>(d.nodes.len(), false)
     css.keeping = true
     for i in 0..d.nodes.len() {
         if d.nodes[i].tag == "" || d.nodes[i].parent == NO_NODE { continue }
@@ -467,8 +478,15 @@ priv fn wishes_of(d: Dom, mut css: Cascade, sized: bool, varied: bool) -> Vec<Wi
         let s: Style = if done[up].len() > 0 { css.style(d, i.to_u32(), "", .Some(done[up][0]), .None) } else { css.style(d, i.to_u32(), "", .None, .None) }
         left[up] -= 1
         if left[up] == 0 { done[up] = [] }
-        if known.insert(text_key(s.text, sized)) { note_wish(s.text, sized, varied, mut asked, mut out) }
-        for p in parts { if !may_have(d, d.nodes[i], s, p) { continue }; let one: Option<Style> = if p is "before" | "after" { css.filled(d, i.to_u32(), p, s, .None) } else { .Some(css.style(d, i.to_u32(), p, .Some(s), .None)) }; let .Some(inner) = move one else { continue }; if ranges { for c in letters_shown(inner) { if !css.signs.contains(c) { css.signs.push(c) } } }; if known.insert(text_key(inner.text, sized)) { note_wish(inner.text, sized, varied, mut asked, mut out) } }
+        let key: u64 = text_key(s.text, sized)
+        if known.insert(key) { note_wish(s.text, sized, varied, mut asked, mut out) }
+        hid[i] = hid[up] || s.display == "none" || d.nodes[i].tag == "option" || d.nodes[up].tag == "details" && is_shut(d, up.to_u32(), i.to_u32())
+        if !hid[i] {
+            if shows_words(d, d.nodes[i]) { let _ = needs.insert(key) }
+            // A line that holds no more than an element in it is as high as its text would be.
+            if s.display == "inline" && done[up].len() > 0 { let _ = needs.insert(key); if !(done[up][0].display is "flex" | "grid" | "inline-flex" | "inline-grid") { let _ = needs.insert(text_key(done[up][0].text, sized)) } }
+        }
+        for p in parts { if !may_have(d, d.nodes[i], s, p) { continue }; let one: Option<Style> = if p is "before" | "after" { css.filled(d, i.to_u32(), p, s, .None) } else { .Some(css.style(d, i.to_u32(), p, .Some(s), .None)) }; let .Some(inner) = move one else { continue }; if ranges { for c in letters_shown(inner) { if !css.signs.contains(c) { css.signs.push(c) } } }; if !hid[i] && inner.display != "none" { let _ = needs.insert(text_key(inner.text, sized)) }; if known.insert(text_key(inner.text, sized)) { note_wish(inner.text, sized, varied, mut asked, mut out) } }
         if left[i] > 0 { done[i] = [move s] }
     }
     css.keeping = css.lasting
@@ -517,6 +535,11 @@ struct Faced {
     /// The styles of text that these came from (`text_key`), and the letters.
     priv keys: Set<u64>,
     priv letters: Set<u32>,
+    /// The styles of text that something laid out has, and the families of the host that have all letters of the page: no text looks past those.
+    priv needs: Set<u64> = Set.new(),
+    priv stands: Set<str> = Set.new(),
+    /// Some of the rules for fonts that the page names are for nothing that is laid out.
+    priv idle: bool = false,
     /// Whether a font looks different by the size of its text, and how many wishes there were at first.
     priv sized: bool,
     /// The host has a variable font, so what text falls back to takes a wish of its own.
@@ -565,16 +588,70 @@ fn faced_of(d: Dom, mut css: Cascade, fonts: Vec<Font>, given: Vec<(str, Font)>)
     for (_, f) in given { if by_size(f) { sized = true } }
     let varied: bool = false
     for f in fonts { if f.axes.len() > 0 { varied = true; break } }
-    let wishes: Vec<Wished> = wishes_of(d, mut css, sized, varied)
-    let out: Faced = Faced { first: wishes.len(), wishes: move wishes, keys: Set.new(), letters: Set.new(), sized, varied }
+    let needs: Set<u64> = Set.new()
+    let wishes: Vec<Wished> = wishes_of(d, mut css, sized, varied, mut needs)
+    let out: Faced = Faced { first: wishes.len(), wishes: move wishes, keys: Set.new(), letters: Set.new(), needs: move needs, sized, varied }
     for w in out.wishes { let _ = out.keys.insert(text_key(w.text, sized)) }
     letters_said(css, mut out.letters)
     for c in css.signs { let _ = out.letters.insert(c) }
     let _ = letters_there(d, mut out.letters)
     out.used = rules_used(css, out)
     out.files = files_used(css, out.used)
-    out.rows = [files_of_face(css.sheet.faces[k]) for k in 0..out.used.len() if out.used[k]]
+    out.stand(fonts)
+    for t in css.also { let _ = out.needs.insert(text_key(t, sized)) }
+    out.set_rows(css)
     out
+}
+
+/// Notes which families the host has with all letters of the page.
+priv fn Faced.stand(mut me: Faced, fonts: Vec<Font>) {
+    let all: Set<str> = Set.new()
+    for w in me.wishes {
+        if w.family == "" || !all.insert(w.family.clone()) { continue }
+        let want: str = host_family(fonts, w.family)
+        for i in 0..fonts.len() {
+            if fonts[i].paged || lower(fonts[i].family) != want { continue }
+            let whole: bool = true
+            for c in me.letters.items_view() { if !type_at(fonts, i).covers(c) { whole = false; break } }
+            if whole { let _ = me.stands.insert(w.family.clone()) }
+            break
+        }
+    }
+}
+
+/// The files to ask for: those of the rules that text which is laid out goes by, family after family up to one that the host has.
+priv fn Faced.set_rows(mut me: Faced, css: Cascade) {
+    let asked: Set<str> = Set.new()
+    for w in me.wishes {
+        if !me.needs.contains(text_key(w.text, me.sized)) { continue }
+        let rest: str = wish_rest(w.text, me.sized)
+        for name in w.text.family { let family: str = lower(name); let stop: bool = me.stands.contains(family); let _ = asked.insert("$family $rest"); if stop { break } }
+    }
+    let letters: Vec<u32> = [c for c in me.letters.items_view()]
+    let need: Vec<bool> = Vec.filled<bool>(css.sheet.faces.len(), false)
+    for w in me.wishes { if w.family != "" && asked.contains("${w.family} ${wish_rest(w.text, me.sized)}") { for k in rules_for(css, w, letters) { need[k] = true } } }
+    me.rows = [files_of_face(css.sheet.faces[k]) for k in 0..me.used.len() if me.used[k] && need[k]]
+    me.idle = false
+    for k in 0..me.used.len() { if me.used[k] && !need[k] { me.idle = true } }
+}
+
+/// Notes the styles of text that stand in lines of a layout. True when that asks for more files.
+fn Faced.lines_of(mut me: Faced, f: Flow) -> bool {
+    if !me.idle { return false }
+    let there: Vec<bool> = Vec.filled<bool>(f.styles.len(), false)
+    for x in f.frames {
+        if x.what is .Block || x.out { continue }
+        if x.what is .Text { let words: bool = false; for c in x.text.chars() { if !(c is ' ' | '\n' | '\t' | '\r' | '\u{c}') { words = true; break } }; if !words { continue } }
+        if !(x.what is .Atom) { there[x.style.to_u64()] = true }
+        if x.up != NO_NODE { there[f.frames[x.up.to_u64()].style.to_u64()] = true }
+    }
+    let more: bool = false
+    for k in 0..there.len() { if there[k] && me.needs.insert(text_key(f.styles[k].text, me.sized)) { more = true } }
+    for t in f.css.also { if me.needs.insert(text_key(t, me.sized)) { more = true } }
+    if !more { return false }
+    let had: u64 = me.rows.len()
+    me.set_rows(f.css)
+    me.rows.len() > had
 }
 
 /// Whether a font has other forms for other sizes of text.
@@ -612,7 +689,7 @@ fn Faced.more(mut me: Faced, css: Cascade, styles: Vec<Style>, had: u64, d: Dom)
     if me.wishes.len() == many && used == me.used { return false }
     me.used = move used
     me.files = files_used(css, me.used)
-    me.rows = [files_of_face(css.sheet.faces[k]) for k in 0..me.used.len() if me.used[k]]
+    me.set_rows(css)
     me.made = false
     me.told = []
     true
