@@ -11,7 +11,7 @@ This file is the guide. What is known of each part stands in `docs/notes`: read 
   A C ABI and WebAssembly on top, and a thin command line. Same input, same pixels, on every machine.
 - **Never silent.** Anything a page asks for that is not supported or not valid becomes a `Problem` with its source line.
 - **Answers, not only pixels.** JSON with boxes, computed styles, which rule won and where; checks for overflow, clipped text and low contrast.
-- **Modern only.** Standards mode, today's CSS. No quirks, no legacy layout, but for a few attributes that pages of today still have (`is_read`).
+- **Modern only.** Standards mode, today's CSS. No quirks, no legacy layout, but for a few attributes that pages of today still have (`is_read`) and the height of lines on pages of the type `transitional` (`is_lean`).
 - **Small and fast.** Under 15 MB of binary, 50 ms cold start, 30 MB per page. Where a choice costs the same, take the one that lets the tree change and be laid out again.
 
 ## Rules
