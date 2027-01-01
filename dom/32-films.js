@@ -1,20 +1,21 @@
-// ── films and sound, of which nothing is played here ──
+// ── films, which are loaded but not played, and sound, which is not even loaded ──
 
-// Pages choose a file, hear that it cannot be played, and read the lines under it: that part is as in browsers. Read when a page first has a film.
+// Pages choose a file, hear how large and how long the film is and that it could be played, and read the lines under it: that part is as in browsers.
+// Whoever wants it played is refused, as by a browser that does not let films begin by themselves. Read when a page first has a film.
 let films = null;
 const inFilms = () => films ??= makeFilms();
 lazily(inFilms, 'TimeRanges MediaError TextTrackCue VTTCue TextTrackCueList TextTrack TextTrackList');
 kind('TrackEvent', 'Event', { track: null });
 // The page hears `load` only once its films know what they can play.
 function holdLoad(by) { holds += by; if (holds === 0) later(atEnd); }
-// later: unasked n refuse bad later fire define listed tagged handlers make kinds document address askFile lowered finite documentOf holdLoad matchMedia hidden OF WAIT EventTarget DOMException HTMLElement HTMLMediaElement TextDecoder queueMicrotask setTimeout
+// later: unasked n refuse bad later fire define listed tagged handlers make kinds document address askFile lowered finite documentOf holdLoad matchMedia hidden OF WAIT EventTarget DOMException HTMLElement HTMLMediaElement TextDecoder URL queueMicrotask setTimeout
 function makeFilms() {
   const usual = { subtitles: 1, captions: 1, descriptions: 1, chapters: 1, metadata: 1 }, isFilm = x => x instanceof HTMLMediaElement, of = x => x[OF] ??= {}, isSource = x => x.localName === 'source' && x instanceof HTMLElement;
   class TimeRanges {
-    constructor(k) { if (k !== WAIT) refuse('Illegal constructor'); }
-    get length() { return 0; }
-    start(i) { if (!arguments.length) refuse('`start` takes a number'); bad('there is no such stretch', 'IndexSizeError'); }
-    end(i) { if (!arguments.length) refuse('`end` takes a number'); bad('there is no such stretch', 'IndexSizeError'); }
+    constructor(k, to) { if (k !== WAIT) refuse('Illegal constructor'); this[OF] = to; }
+    get length() { return this[OF] > 0 ? 1 : 0; }
+    start(i) { if (!arguments.length) refuse('`start` takes a number'); if (i >>> 0 >= this.length) bad('there is no such stretch', 'IndexSizeError'); return 0; }
+    end(i) { if (!arguments.length) refuse('`end` takes a number'); if (i >>> 0 >= this.length) bad('there is no such stretch', 'IndexSizeError'); return this[OF]; }
   }
   class MediaError { constructor(k) { if (k !== WAIT) refuse('Illegal constructor'); } get code() { return 4; } get message() { return 'nothing is played here'; } }
   'MEDIA_ERR_ABORTED MEDIA_ERR_NETWORK MEDIA_ERR_DECODE MEDIA_ERR_SRC_NOT_SUPPORTED'.split(' ').forEach((k, i) => { for (const o of [MediaError, MediaError.prototype]) define(o, k, { value: i + 1, enumerable: true }); });
@@ -23,11 +24,11 @@ function makeFilms() {
 
   // What was still to be said of a file is forgotten once another one is looked for.
   const task = (x, f) => { const t = of(x).turn; later(() => { if (of(x).turn === t) f(); }); };
-  const refused = x => { const f = of(x), l = f.plays ?? []; f.plays = []; for (const p of l) p.no(new DOMException('nothing is played here', 'NotSupportedError')); };
+  const refused = (x, why = 'NotSupportedError') => { const f = of(x), l = f.plays ?? []; f.plays = []; for (const p of l) p.no(new DOMException('nothing is played here', why)); };
   const settled = x => { const f = of(x); if (f.holds) { f.holds = false; holdLoad(-1); } };
   function choose(x) {
     const f = of(x);
-    f.turn = (f.turn ?? 0) + 1; f.net = 3; f.last = null; f.idle = false;
+    f.turn = (f.turn ?? 0) + 1; f.net = 3; f.last = null; f.idle = false; if (f.ready) { f.ready = 0; f.size = null; f.lasts = NaN; f.start = 0; }
     if (!f.holds && n.here(x) && document.readyState !== 'complete') { f.holds = true; holdLoad(1); }
     const t = f.turn;
     queueMicrotask(() => {
@@ -38,12 +39,64 @@ function makeFilms() {
       if (src === null) return tryNext(x, first);
       const url = src === '' ? null : address(src);
       if (url) f.src = url;
-      if (url && x.preload === 'none' && !x.autoplay && !f.plays?.length) return rest(x);
-      fail(x, url);
+      if (!url) return fail(x, url);
+      wanted(x, () => open(x, src, url, () => fail(x, url)));
     });
   }
   // With `preload=none` a film waits until somebody wants to see it.
-  const rest = x => { const f = of(x); f.idle = true; task(x, () => { f.net = 1; fire(x, 'suspend'); settled(x); }); };
+  const wanted = (x, go) => { const f = of(x); if (x.preload !== 'none' || x.autoplay || f.plays?.length) return go(); f.idle = true; f.go = go; task(x, () => { f.net = 1; fire(x, 'suspend'); settled(x); }); };
+  // ── what its file says ──
+
+  // Those that wait for a file.
+  const waiting = new Set();
+  // What the sources can be by their type: the files whose header is read (`film.blood`), with what browsers play in them.
+  const KNOWN = /^(?:video\/(?:mp4|x-m4v|webm|x-matroska)|application\/(?:vnd\.apple\.mpegurl|x-mpegurl))$/, CODECS = /^(?:avc[13]\.|mp4a\.|av01\.|vp0?[89](?:\.|$)|opus$|vorbis$|flac$)/;
+  function can(type) {
+    const [kind, ...more] = lowered(type).split(';'), codecs = more.map(s => s.trim()).find(s => s.startsWith('codecs='));
+    if (!KNOWN.test(kind.trim())) return '';
+    if (!codecs) return 'maybe';
+    return codecs.slice(7).replace(/"/g, '').split(',').every(s => CODECS.test(s.trim())) ? 'probably' : '';
+  }
+  function open(x, src, url, lost) {
+    const f = of(x), t = f.turn;
+    n.missing('films and sound');
+    if (x.localName !== 'video') return lost();
+    if (x.loading === 'lazy') settled(x);
+    const look = () => {
+      if (f.turn !== t) { waiting.delete(look); return; }
+      const s = n.film(x, src);
+      if (s === null) return;
+      waiting.delete(look);
+      if (!s) lost(); else if (s[2] < 0) lengthOf(url, v => { if (f.turn === t) there(x, s, v); }); else there(x, s, s[2] || Infinity);
+    };
+    waiting.add(look); look();
+  }
+  // How long a film in streams is stands with the parts of one of them; without an end it goes on.
+  function lengthOf(url, then, deep = 0) {
+    askFile('fetch', url, (status, _, body) => {
+      const s = status === 0 || status >= 400 ? '' : typeof body === 'string' ? body : new TextDecoder().decode(body), l = s.split(/\r?\n/), k = l.findIndex(y => y.startsWith('#EXT-X-STREAM-INF:')), part = k < 0 ? '' : l.slice(k + 1).find(y => y && y[0] !== '#');
+      if (part && !deep) { const next = URL.parse(part, url); return next ? lengthOf(next.href, then, 1) : then(Infinity); }
+      let all = 0;
+      for (const y of l) if (y.startsWith('#EXTINF:')) all += parseFloat(y.slice(8)) || 0;
+      then(all > 0 && s.includes('#EXT-X-ENDLIST') ? all : Infinity);
+    });
+  }
+  // The events of a film that came, in the order of Chromium.
+  function there(x, [w, h], lasts) {
+    const f = of(x), say = (...l) => { for (const type of l) task(x, () => fire(x, type)); };
+    task(x, () => { f.size = [w, h]; f.lasts = lasts; f.ready = 1; f.lost = null; fire(x, 'durationchange'); });
+    say('resize', 'loadedmetadata');
+    task(x, () => { f.ready = 4; f.net = 1; fire(x, 'progress'); });
+    say('suspend', 'loadeddata');
+    task(x, () => settled(x));
+    say('canplay', 'canplaythrough');
+    task(x, () => { if (!f.plays?.length) return; f.paused = true; fire(x, 'pause'); refused(x, 'NotAllowedError'); });
+  }
+  function seek(x) {
+    const f = of(x);
+    f.start = Math.min(Math.max(f.start, 0), f.lasts);
+    for (const type of ['seeking', 'timeupdate', 'seeked']) task(x, () => fire(x, type));
+  }
   // A page that tries the same file again at every `error` would go on for ever.
   function fail(x, url) {
     const f = of(x), end = () => { f.error = new MediaError(WAIT); f.net = 3; refused(x); fire(x, 'error'); settled(x); };
@@ -58,9 +111,10 @@ function makeFilms() {
     if (!s) { f.net = 3; refused(x); settled(x); return; }
     f.last = s;
     const src = s.getAttribute('src'), url = src ? address(src) : null, media = s.getAttribute('media');
-    if (url && !s.getAttribute('type') && (!media || matchMedia(media).matches)) f.src = url;
-    if (url) n.missing('films and sound');
-    task(x, () => { fire(s, 'error'); queueMicrotask(() => { if (f.last === s) tryNext(x, s.nextElementSibling); }); });
+    const lost = () => task(x, () => { fire(s, 'error'); queueMicrotask(() => { if (f.last === s) tryNext(x, s.nextElementSibling); }); });
+    if (!url || (s.getAttribute('type') && !can(s.getAttribute('type'))) || (media && !matchMedia(media).matches)) return lost();
+    f.src = url;
+    wanted(x, () => open(x, src, url, lost));
   }
   function load(x) {
     const f = of(x), l = f.plays ?? [], was = f.net ?? 0;
@@ -74,10 +128,13 @@ function makeFilms() {
     const f = of(x);
     n.missing('films and sound');
     if (f.error) return Promise.reject(new DOMException('nothing is played here', 'NotSupportedError'));
+    if (f.ready) return Promise.reject(new DOMException('films are not played here', 'NotAllowedError'));
     const p = new Promise((ok, no) => { (f.plays ??= []).push({ ok, no }); });
-    if (!f.net) choose(x); else if (f.idle) { f.net = 2; fail(x, f.src); }
+    const idle = f.net && f.idle;
+    if (!f.net) choose(x); else if (idle) { f.idle = false; f.net = 2; }
     if (f.paused ?? true) { f.paused = false; later(() => fire(x, 'play')); later(() => fire(x, 'waiting')); }
     else if (f.net === 3 && f.last !== null && !f.last?.nextElementSibling) later(() => refused(x));
+    if (idle) f.go();
     return p;
   }
   function pause(x) {
@@ -287,8 +344,9 @@ function makeFilms() {
 
   for (const C of [TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList]) { listed(C); tagged(C); }
   return {
-    TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList, play, pause, load, came, went, read,
-    stretches: () => new TimeRanges(WAIT), trackOf: x => x[OF] ??= new TextTrack(WAIT, x), stateOf: x => x.track[LINES].state,
+    TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList, play, pause, load, came, went, read, can, seek,
+    look: () => { for (const f of [...waiting]) f(); },
+    stretches: x => new TimeRanges(WAIT, x ? of(x).lasts : 0), trackOf: x => x[OF] ??= new TextTrack(WAIT, x), stateOf: x => x.track[LINES].state,
     tracksIn: film => { const l = of(film).tracks ??= new TextTrackList(WAIT, film); return numbered(l, () => tracksOf(l)); },
     add(film, kind, label, language) {
       kind = String(kind); if (!Object.hasOwn(usual, kind)) refuse(`\`${kind}\` is no kind of lines`);

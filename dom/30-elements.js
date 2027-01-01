@@ -285,25 +285,25 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
 element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=auto,eager,lazy width height', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.sandbox.value = v; } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height name');
-// Nothing is played here. What a page does with a film is in `makeFilms`, which is read once there is one.
+// Films are loaded as far as their size and length, and none is played. What a page does with a film is in `makeFilms`, which is read once there is one.
 class HTMLMediaElement extends HTMLElement {
-  get paused() { return this[OF]?.paused ?? true; } get ended() { return false; } get duration() { return NaN; } get readyState() { return 0; } get networkState() { return this[OF]?.net ?? 0; } get error() { return this[OF]?.error ?? null; }
-  get currentTime() { return this[OF]?.start ?? 0; } set currentTime(v) { (this[OF] ||= {}).start = finite(v); }
+  get paused() { return this[OF]?.paused ?? true; } get ended() { return false; } get duration() { return this[OF]?.lasts ?? NaN; } get readyState() { return this[OF]?.ready ?? 0; } get networkState() { return this[OF]?.net ?? 0; } get error() { return this[OF]?.error ?? null; }
+  get currentTime() { return this[OF]?.start ?? 0; } set currentTime(v) { (this[OF] ||= {}).start = finite(v); if (this.readyState) inFilms().seek(this); }
   get muted() { return this[OF]?.muted ?? this.hasAttribute('muted'); } set muted(v) { if (this.muted === !!v) return; (this[OF] ||= {}).muted = !!v; later(() => fire(this, 'volumechange')); }
   get volume() { return this[OF]?.volume ?? 1; } set volume(v) { v = finite(v); if (v < 0 || v > 1) bad('that is no volume', 'IndexSizeError'); if (v === this.volume) return; (this[OF] ||= {}).volume = v; later(() => fire(this, 'volumechange')); }
   get playbackRate() { return this[OF]?.rate ?? 1; } set playbackRate(v) { v = finite(v); if (v !== 0 && (v < .0625 || v > 16)) bad('that is too fast or too slow', 'NotSupportedError'); if (v === this.playbackRate) return; (this[OF] ||= {}).rate = v; later(() => fire(this, 'ratechange')); }
   get defaultPlaybackRate() { return this[OF]?.usualRate ?? 1; } set defaultPlaybackRate(v) { v = finite(v); if (v === this.defaultPlaybackRate) return; (this[OF] ||= {}).usualRate = v; later(() => fire(this, 'ratechange')); }
-  get buffered() { return inFilms().stretches(); } get played() { return inFilms().stretches(); } get seekable() { return inFilms().stretches(); } get seeking() { return false; }
+  get buffered() { return inFilms().stretches(this); } get played() { return inFilms().stretches(); } get seekable() { return inFilms().stretches(this); } get seeking() { return false; }
   get currentSrc() { return this[OF]?.src ?? ''; }
   get preload() { const v = this.getAttribute('preload'), s = v === null ? '' : lowered(v); return v === '' || s === 'auto' ? 'auto' : s === 'none' ? s : 'metadata'; } set preload(v) { this.setAttribute('preload', v); }
   get textTracks() { return inFilms().tracksIn(this); }
-  play() { return inFilms().play(this); } pause() { if (this[OF]) inFilms().pause(this); } load() { inFilms().load(this); } canPlayType() { return ''; }
+  play() { return inFilms().play(this); } pause() { if (this[OF]) inFilms().pause(this); } load() { inFilms().load(this); } canPlayType(type) { if (!arguments.length) refuse('`canPlayType` takes a type'); return inFilms().can(String(type)); }
   addTextTrack(kind, label = '', language = '') { return inFilms().add(this, kind, label, language); }
 }
 steady(HTMLMediaElement, 'NETWORK_EMPTY NETWORK_IDLE NETWORK_LOADING NETWORK_NO_SOURCE'); steady(HTMLMediaElement, 'HAVE_NOTHING HAVE_METADATA HAVE_CURRENT_DATA HAVE_FUTURE_DATA HAVE_ENOUGH_DATA');
 classes.HTMLMediaElement = HTMLMediaElement;
 reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin autoplay? loop? controls? defaultMuted?');
-element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return 0; } get videoHeight() { return 0; } });
+element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return this[OF]?.size?.[0] ?? 0; } get videoHeight() { return this[OF]?.size?.[1] ?? 0; } });
 element('Audio', 'audio', '', class extends HTMLMediaElement {});
 
 element('Track', 'track', 'kind src@ srclang label default?', class extends HTMLElement { get track() { return inFilms().trackOf(this); } get readyState() { return this[OF] ? inFilms().stateOf(this) : 0; } });
