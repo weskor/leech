@@ -104,3 +104,4 @@ Reading CSS, matching, inheritance, custom properties, and what is kept from one
 - A declaration with a text that runs on to the next line is none, so `read_decl` gets the value untrimmed; `var(` and `env(` are put in small letters there (`small_refs`), as all else looks for those.
 - `-var(--a)` is a function of another name: a value with only such ones is not valid (`fits_refs`), but for a custom property.
 - `:is()` and `:where()` behind `::before` and the like are valid in Chromium and match nothing, whatever is in them; `:not()` there takes the whole rule along. The sheet of Gravity Forms hangs on that.
+- `CSS.supports('selector(...)')` is false as soon as anything in it was left out of an `:is()`, also an empty one; `Selector.odd` is a space then, as nobody has to be told. `selectorText` leaves such parts out (`pardoned` in `dom/52-sheets.js`).

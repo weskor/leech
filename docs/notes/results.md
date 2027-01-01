@@ -287,3 +287,6 @@ With the order inside see-through elements and indents in `<details>` after that
 2,000 positioned links with a block in them take 78 ms to draw, 73 before they were one layer.
 1 January 2027, 21 new sites saved on 31 December, looked at for the first time after the rounds with generated pages: 16 of the 20 that could be graded right at the first try (80%), three of those with films left out; De Correspondent leaves its own page, so Chromium gave nothing to compare. One of the other four since (Dublin Zoo: a crash, and a rule of Gravity Forms that was dropped). What is left: Keukenhof and Glenstone wait for a film, and Omoda has no doctype.
 Known sites with that: 61 of 69 and 66 of 68, as before.
+1 January 2027, 30,000 random pages changed by a script, against the same page laid out from nothing: no difference (seeds 4 to 6). Of the first 20,000 of those, the program of the day before had 741 wrong and crashed on 6, nearly all by the place for boxes out of the flow in an inline element of more than one line.
+4,000 random selectors a seed: 128 to 146 differ in what is valid, mostly odd things behind pseudo-elements, `:lang("en")` with quotes, which Chromium refuses, and names with a namespace that was not declared in `:is()`; one or two in what they match.
+`elr.py` 295 and `elo.py` 214 of 10,000 (seeds 120 to 123).

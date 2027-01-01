@@ -12,6 +12,10 @@ const nthText = s => {
   const t = m[1].toLowerCase().replace(/\s+/g, ''), k = t === 'even' ? [2, 0] : t === 'odd' ? [2, 1] : t.includes('n') ? t.split('n').map((x, i) => i ? +x || 0 : x === '' || x === '+' ? 1 : x === '-' ? -1 : +x) : [0, +t];
   return [!k[0] ? String(k[1]) : (k[0] === 1 ? 'n' : k[0] === -1 ? '-n' : k[0] + 'n') + (k[1] > 0 ? '+' + k[1] : k[1] || ''), m[2]];
 };
+// What is left of what stands in `:is()` and `:where()`: nothing behind a pseudo-element, and nothing of what is not understood.
+const pardoned = (x, before) => /::(before|after|first-l\w+|marker|placeholder|backdrop|selection|highlight\([^)]*\)):\w+$/.test(before) ? '' : picksIn(spacedOut(x).replace(/\s*,\s*/g, ', ')).filter(p => p.trim() && (p.includes('&') || n.picks(`:not(${p.replace(/(^|[\s>+~(,])(?:\*|[\w-]+)?\|(?=[\w*])/g, '$1')})`))).join(', ');
+// Of names only the letters A to Z have a small one.
+const small = k => k.replace(/[A-Z]+/g, x => x.toLowerCase());
 function tidyPick(s, named = false) {
   const NAME = /(?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\[^\n])+/iy;
   let i = 0, out = '';
@@ -21,7 +25,7 @@ function tidyPick(s, named = false) {
   s = spacedOut(s);
   while (i < s.length) {
     const c = s[i];
-    if (c === ' ') { i++; if (i < s.length && !/[,>+~|]/.test(s[i]) && out && !/[ ]$/.test(out)) { out += ' '; } continue; }
+    if (c === ' ') { i++; if (i < s.length && !/[,>+~]/.test(s[i]) && !s.startsWith('||', i) && out && !/[ ]$/.test(out)) { out += ' '; } continue; }
     if (c === ',') { out = out.trimEnd() + ', '; i++; continue; }
     if (c === '>' || c === '+' || c === '~' || (c === '|' && s[i + 1] === '|')) { const l = c === '|' ? 2 : 1; out = out.trimEnd(); out += (out && !/[ ]$/.test(out) ? ' ' : '') + s.slice(i, i + l) + ' '; i += l; continue; }
     if (c === '.') { i++; const k = name(); if (k === null) return s; out += '.' + k; continue; }
@@ -32,7 +36,7 @@ function tidyPick(s, named = false) {
       const m = /^\s*(\*\||(?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\.)*\|(?!=))?((?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\.)+)\s*(?:([~|^$*]?=)\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\\.|[^\s"'])+)\s*([is])?)?\s*$/is.exec(within());
       if (!m) return s;
       const flat = x => tidyPick(x);
-      out += `[${m[1] && m[1] !== '|' ? (m[1] === '*|' ? m[1] : flat(m[1].slice(0, -1)) + '|') : ''}${flat(m[2])}${m[3] ? m[3] + quoted(/^["']/.test(m[4]) ? unquoted(m[4]) : m[4].replace(/\\(.)/g, '$1')) + (m[5] ? ' ' + m[5].toLowerCase() : '') : ''}]`;
+      out += `[${m[1] && m[1] !== '|' ? (m[1] === '*|' ? m[1] : flat(m[1].slice(0, -1)) + '|') : ''}${small(flat(m[2]))}${m[3] ? m[3] + quoted(/^["']/.test(m[4]) ? unquoted(m[4]) : m[4].replace(/\\(.)/g, '$1')) + (m[5] ? ' ' + m[5].toLowerCase() : '') : ''}]`;
       continue;
     }
     if (c === ':') {
@@ -41,7 +45,7 @@ function tidyPick(s, named = false) {
       out += (two || /^(before|after|first-line|first-letter)$/.test(k) ? '::' : ':') + k;
       if (s[i] === '(') {
         i++; const x = within().trim(), nth = /^nth-/.test(k) && nthText(x);
-        out += `(${nth ? nth[0] + (nth[1] ? ' of ' + tidyPick(nth[1], named) : '') : PICKERS.has(k) ? tidyPick(x, named) : x.replace(/\s*,\s*/g, ', ')})`;
+        out += `(${nth ? nth[0] + (nth[1] ? ' of ' + tidyPick(nth[1], named) : '') : PICKERS.has(k) ? tidyPick(k === 'is' || k === 'where' ? pardoned(x, out) : x, named) : x.replace(/\s*,\s*/g, ', ')})`;
       }
       continue;
     }
@@ -51,7 +55,7 @@ function tidyPick(s, named = false) {
     if (k === null) return s;
     if (s[i] === '|' && s[i + 1] !== '|') { space = k; i++; k = one(); if (k === null) return s; }
     const before = space === null || (space === '*' && !named) || space === named ? '' : space + '|';
-    if (k !== '*' || before || i >= s.length || /[\s,>+~|)]/.test(s[i])) out += before + k;
+    if (k !== '*' || before || i >= s.length || /[\s,>+~|)]/.test(s[i]) || s.startsWith(':host', i)) out += before + small(k);
    
   }
   return out.trim();
