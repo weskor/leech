@@ -51,6 +51,15 @@ class Document extends Node {
   get images() { return asKept(this, 'images', () => n.tagged(this, 'img').filter(isHtml)); }
   get links() { return asKept(this, 'links', () => n.find(this, 'a[href], area[href]')); }
   get scripts() { return asKept(this, 'scripts', () => n.tagged(this, 'script')); }
+  get anchors() { return asKept(this, 'anchors', () => n.find(this, 'a[name]').filter(isHtml)); }
+  get applets() { return asKept(this, 'applets', () => []); }
+  get xmlEncoding() { return null; }
+  get xmlVersion() { return this.contentType === 'text/html' ? null : '1.0'; }
+  get xmlStandalone() { return false; }
+  get prerendering() { return false; }
+  get wasDiscarded() { return false; }
+  captureEvents() {}
+  releaseEvents() {}
   get embeds() { return asKept(this, 'embeds', () => n.tagged(this, 'embed')); }
   get plugins() { return this.embeds; }
   get currentScript() { return this === document ? current : null; }

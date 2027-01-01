@@ -297,6 +297,10 @@ class Selection {
   get direction() { return !this[NOW]() || this[OF].collapsed ? 'none' : this[IN] ? 'backward' : 'forward'; }
   get anchorNode() { const r = this[NOW](); return r ? this[IN] ? r.endContainer : r.startContainer : null; }
   get anchorOffset() { const r = this[NOW](); return r ? this[IN] ? r.endOffset : r.startOffset : 0; }
+  get baseNode() { return this.anchorNode; }
+  get baseOffset() { return this.anchorOffset; }
+  get extentNode() { return this.focusNode; }
+  get extentOffset() { return this.focusOffset; }
   get focusNode() { const r = this[NOW](); return r ? this[IN] ? r.startContainer : r.endContainer : null; }
   get focusOffset() { const r = this[NOW](); return r ? this[IN] ? r.startOffset : r.endOffset : 0; }
   // A range that is not on the page selects nothing.

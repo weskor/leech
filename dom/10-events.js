@@ -92,6 +92,7 @@ kind('MouseEvent', 'UIEvent', { screenX: 0, screenY: 0, clientX: 0, clientY: 0, 
 const placed = (e, k) => { const t = e.target, r = t && t.getBoundingClientRect ? t.getBoundingClientRect() : null; return r ? (k ? e.clientY - r.top - (t.clientTop || 0) : e.clientX - r.left - (t.clientLeft || 0)) : k ? e.clientY + G.scrollY : e.clientX + G.scrollX; };
 for (const [k, f] of [['x', e => e.clientX], ['y', e => e.clientY], ['pageX', e => e.clientX + G.scrollX], ['pageY', e => e.clientY + G.scrollY], ['offsetX', e => placed(e, 0)], ['offsetY', e => placed(e, 1)],
   ['layerX', e => e.clientX], ['layerY', e => e.clientY], ['which', e => e[OF].which || (e[OF].type === 'mousemove' && !e.buttons ? 0 : e.button + 1)]]) define(kinds.MouseEvent.prototype, k, { get() { return f(this); }, configurable: true, enumerable: true });
+for (const [k, outs] of [['fromElement', true], ['toElement', false]]) define(kinds.MouseEvent.prototype, k, { get() { return /^mouse(out|leave)$/.test(this.type) === outs ? this.target : this.relatedTarget; }, configurable: true, enumerable: true });
 kind('PointerEvent', 'MouseEvent', { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false, persistentDeviceId: 0 }, false, leans);
 // How a pen leans can be told by two tilts or by two angles: what is left out follows from the other.
 function leans(s, o) {
@@ -121,6 +122,8 @@ kinds.PointerEvent.prototype.getCoalescedEvents = function getCoalescedEvents() 
 };
 kinds.PointerEvent.prototype.getPredictedEvents = function getPredictedEvents() { return [...this[OF].others?.[1] ?? []]; };
 kind('WheelEvent', 'MouseEvent', { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+// What a wheel said before there were pixels: 120 for a step, which is 100 pixels here.
+for (const [k, f] of [['wheelDeltaX', e => e.deltaX], ['wheelDeltaY', e => e.deltaY], ['wheelDelta', e => e.deltaY || e.deltaX]]) define(kinds.WheelEvent.prototype, k, { get() { return Math.trunc(f(this) * (this.isTrusted ? -1.2 : 1)) || 0; }, configurable: true, enumerable: true });
 steady(kinds.WheelEvent, 'DOM_DELTA_PIXEL DOM_DELTA_LINE DOM_DELTA_PAGE');
 kind('DragEvent', 'MouseEvent', { dataTransfer: null });
 kind('KeyboardEvent', 'UIEvent', { key: '', code: '', location: 0, ...MODS, repeat: false, isComposing: false, charCode: 0, keyCode: 0 }, true);
@@ -312,7 +315,7 @@ function callHandler(f, at, ev) {
 
 // `onclick` and the like: what a script sets, and what is written in the page.
 // Not those of touching: sites take `'ontouchstart' in window` for a screen without a pointer.
-const HANDLERS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforetoggle blur cancel canplay canplaythrough change click close command contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel';
+const HANDLERS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforetoggle blur cancel canplay canplaythrough change click close command contextlost contextmenu contextrestored copy cuechange cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel';
 const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pagereveal pageshow pageswap popstate rejectionhandled storage unhandledrejection unload', BOTH = 'blur error focus load resize scroll';
 const ofWindow = new Set([...WINDOWS.split(' '), ...BOTH.split(' ')]);
 // What a `<body>` has of these belongs to the window.

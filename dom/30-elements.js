@@ -92,7 +92,7 @@ const dataOf = el => ({
 // which the first counts when it is none of them, and `#` a whole number: with what it is when it is not there, after `+` for one that is
 // never below 0, `>` never 0 either, `~` the same but a wrong one is the usual one, `!` for a limit, which is -1 without one, and
 // `1..1000` for one that is kept between these.
-const ATTRS = { className: 'class', htmlFor: 'for', httpEquiv: 'http-equiv', acceptCharset: 'accept-charset', defaultValue: 'value', defaultChecked: 'checked', defaultSelected: 'selected', defaultMuted: 'muted', noModule: 'nomodule', encoding: 'enctype' };
+const ATTRS = { className: 'class', htmlFor: 'for', httpEquiv: 'http-equiv', ch: 'char', chOff: 'charoff', acceptCharset: 'accept-charset', defaultValue: 'value', defaultChecked: 'checked', defaultSelected: 'selected', defaultMuted: 'muted', noModule: 'nomodule', encoding: 'enctype' };
 // What is one of some words under this name: what it is when it is not there, what it is when it is none of them, and the words.
 const FORM_KINDS = ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'];
 const WORDS = {
@@ -112,7 +112,7 @@ function numbered(attr, rest) {
   if (kind === '+' || kind === '>' || kind === '~') { const least = kind === '+' ? 0 : 1; return [function () { const v = wholeIn(this.getAttribute(attr)); return v >= least ? v : usual; }, function (v) { v = toInt(v, 32) >>> 0; if (v === 0 && kind === '>') bad('this cannot be 0', 'IndexSizeError'); this.setAttribute(attr, v < least || v > 2147483647 ? usual : v); }]; }
   return [function () { const v = wholeIn(this.getAttribute(attr)); return Number.isNaN(v) ? usual : v; }, function (v) { this.setAttribute(attr, toInt(v, 32)); }];
 }
-const SIGNS = /[?#@=]/;
+const SIGNS = /[?#@=^]/;
 function reflect(C, text) {
   for (const word of text.split(' ')) {
     const at = word.search(SIGNS), prop = at < 0 ? word : word.slice(0, at), how = at < 0 ? '' : word[at], rest = at < 0 ? '' : word.slice(at + 1), attr = ATTRS[prop] || prop.toLowerCase();
@@ -120,6 +120,7 @@ function reflect(C, text) {
     if (how === '?') { get = function () { return this.hasAttribute(attr); }; set = function (v) { if (v) this.setAttribute(attr, ''); else this.removeAttribute(attr); }; }
     else if (how === '#') [get, set] = numbered(attr, rest);
     else if (how === '@') { get = function () { const v = this.getAttribute(attr); return v === null ? '' : (S.stray ? URL.parse(v, this.baseURI)?.href : address(v)) ?? v; }; }
+    else if (how === '^') { get = function () { return this.getAttribute(attr) ?? ''; }; set = function (v) { this.setAttribute(attr, v === null ? '' : String(v)); }; }
     else if (how === '=' || WORDS[prop]) {
       const all = rest.split(','), [none, wrong, words] = how === '=' ? [all[0], all[0], all] : WORDS[prop];
       get = function () { const s = this.getAttribute(attr); if (s === null) return none; const v = lowered(s); return words.includes(v) ? v : wrong; };
@@ -169,20 +170,26 @@ for (const row of `Html html version
 Head head
 Title title
 Base base target
-Meta meta name httpEquiv content media
-Body body
+Meta meta name httpEquiv content media scheme
+Body body text^ link^ vLink^ aLink^ bgColor^ background
 Heading h1 h2 h3 h4 h5 h6 align
 Paragraph p align
-HR hr align
-Pre pre
+HR hr align color noShade? size width
+Pre pre width#0
 Quote blockquote q cite@
-OList ol reversed? start#1 type
-UList ul
+OList ol reversed? start#1 type compact?
+UList ul compact? type
+Menu menu compact?
+Directory dir compact?
 LI li value# type
-DList dl
+DList dl compact?
 Div div align
 Span span
-BR br
+BR br clear
+Font font color^ face size
+Frame frame name src@ scrolling frameBorder longDesc@ noResize? marginHeight^ marginWidth^
+FrameSet frameset cols rows
+Marquee marquee behavior bgColor direction height width hspace#+0 vspace#+0 trueSpeed?
 Time time dateTime
 Data data value
 Mod ins del cite@ dateTime
@@ -190,16 +197,16 @@ Picture picture
 Source source src@ type srcset sizes media width# height#
 Track track kind src@ srclang label default?
 Map map name
-Table table
-TableCaption caption
-TableCol col colgroup span#1..1000
-TableSection thead tbody tfoot
-TableRow tr
-TableCell td th colSpan#1..1000 rowSpan#0..65534 headers scope abbr
-Param param name value
+Table table align border frame rules summary width bgColor^ cellPadding^ cellSpacing^
+TableCaption caption align
+TableCol col colgroup span#1..1000 align ch chOff vAlign width
+TableSection thead tbody tfoot align ch chOff vAlign
+TableRow tr align ch chOff vAlign bgColor^
+TableCell td th colSpan#1..1000 rowSpan#0..65534 headers scope abbr align axis height width ch chOff noWrap? vAlign bgColor^
+Param param name value type valueType
 Unknown`.split('\n')) {
   const words = row.split(' '), tags = [], rest = [];
-  for (const w of words.slice(1)) (/^(html|head|title|base|meta|body|h[1-6r]|p|pre|blockquote|q|ol|ul|li|dl|div|span|br|time|data|ins|del|picture|source|track|map|table|caption|col|colgroup|thead|tbody|tfoot|tr|td|th|param)$/.test(w) && !rest.length ? tags : rest).push(w);
+  for (const w of words.slice(1)) (/^(html|head|title|base|meta|body|h[1-6r]|p|pre|blockquote|q|ol|ul|li|dl|div|span|br|time|data|ins|del|picture|source|track|map|table|caption|col|colgroup|thead|tbody|tfoot|tr|td|th|param|menu|dir|font|frame|frameset|marquee)$/.test(w) && !rest.length ? tags : rest).push(w);
   element(words[0], tags.join(' '), rest.join(' '));
 }
 n.proto('', classes.HTMLUnknownElement.prototype);
@@ -222,8 +229,8 @@ function links(C) {
   const { get } = Object.getOwnPropertyDescriptor(C.prototype, 'href');
   C.prototype.toString = function toString() { if (!(this instanceof C)) refuse('Illegal invocation'); return get.call(this); };
 }
-links(element('Anchor', 'a', 'href@ target download ping rel hreflang type referrerPolicy name', class extends HTMLElement { get text() { return this.textContent; } set text(v) { this.textContent = v; } get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } }));
-links(element('Area', 'area', 'href@ target download ping rel alt coords shape referrerPolicy', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } }));
+links(element('Anchor', 'a', 'href@ target download ping rel hreflang type referrerPolicy name coords charset rev shape', class extends HTMLElement { get text() { return this.textContent; } set text(v) { this.textContent = v; } get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } }));
+links(element('Area', 'area', 'href@ target download ping rel alt coords shape referrerPolicy noHref?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } }));
 
 const natural = (at, k) => { const s = n.pictureSize(at); return s ? s[k] : 0; };
 // Hears when a picture can be drawn. One that is to show another file before that has not kept its word.
@@ -240,7 +247,7 @@ function decoded(x) {
     decoding.get(x).add(look); x.addEventListener('load', yes); x.addEventListener('error', not);
   }));
 }
-element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referrerPolicy decoding=auto,sync,async loading=auto,eager,lazy fetchPriority=auto,high,low name', class extends HTMLElement {
+element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referrerPolicy decoding=auto,sync,async loading=auto,eager,lazy fetchPriority=auto,high,low name lowsrc@ align hspace#+0 vspace#+0 longDesc@ border^', class extends HTMLElement {
   get width() { return n.here(this) && n.measure(this, 14) ? n.measure(this, 14) - 1 : parseInt(this.getAttribute('width'), 10) || natural(this, 0); }
   set width(v) { this.setAttribute('width', v >>> 0); }
   get height() { return n.here(this) && n.measure(this, 14) ? n.measure(this, 15) - 1 : parseInt(this.getAttribute('height'), 10) || natural(this, 1); }
@@ -254,7 +261,7 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }
   decode() { return decoded(this); }
 });
-element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity referrerPolicy fetchPriority=auto,high,low charset', class extends HTMLElement {
+element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity referrerPolicy fetchPriority=auto,high,low charset event htmlFor', class extends HTMLElement {
   get text() { return ownText(this); }
   set text(v) { this.textContent = v; }
   // One that a script made is so until it is told otherwise.
@@ -262,7 +269,7 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
   set async(v) { this[IN] = false; this.toggleAttribute('async', !!v); }
   static supports(t) { return t === 'classic' || t === 'module' || t === 'importmap'; }
 });
-element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy fetchPriority=auto,high,low imageSrcset imageSizes disabled?', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } get sizes() { return wordsOf(this, 'sizes'); } set sizes(v) { this.sizes.value = v; } get sheet() { return (this[WAIT] === 'load' || this[WAIT] === 'error') && n.here(this) && !this.hasAttribute('disabled') && /(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')) ? sheetOf(this) : null; } });
+element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy fetchPriority=auto,high,low imageSrcset imageSizes disabled? charset rev target', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } get sizes() { return wordsOf(this, 'sizes'); } set sizes(v) { this.sizes.value = v; } get sheet() { return (this[WAIT] === 'load' || this[WAIT] === 'error') && n.here(this) && !this.hasAttribute('disabled') && /(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')) ? sheetOf(this) : null; } });
 element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 && isSheet(this) ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
 element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootCustomElementRegistry shadowRootSlotAssignment=named,manual');
 element('Slot', 'slot', 'name', class extends HTMLElement {
@@ -281,9 +288,9 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get closedBy() { return closedBy(this); }
   set closedBy(v) { this.setAttribute('closedby', v); }
 });
-element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=auto,eager,lazy width height', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.sandbox.value = v; } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } });
-element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
-element('Embed', 'embed', 'src@ type width height name');
+element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=auto,eager,lazy width height align scrolling frameBorder longDesc@ marginHeight^ marginWidth^', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.sandbox.value = v; } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } });
+element('Object', 'object', 'data@ type name useMap width height align archive code declare? hspace#+0 standby vspace#+0 codeBase@ codeType border^', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
+element('Embed', 'embed', 'src@ type width height name align');
 // Films are loaded as far as their size and length, and those in H.264 are played without their sound. What a page does with a film is in `makeFilms`, which is read once there is one.
 class HTMLMediaElement extends HTMLElement {
   get paused() { return this[OF]?.paused ?? true; } get ended() { const f = this[OF]; return !!f?.ready && !f.on && !this.loop && f.start >= f.lasts; } get duration() { return this[OF]?.lasts ?? NaN; } get readyState() { return this[OF]?.ready ?? 0; } get networkState() { return this[OF]?.net ?? 0; } get error() { return this[OF]?.error ?? null; }
@@ -343,6 +350,7 @@ also([classes.HTMLTableElement], bare(class {
   }
   deleteRow(k) { goneIn([...this.rows], k); }
 }));
+also([classes.HTMLMapElement], bare(class { get areas() { return asKept(this, 'areas', () => n.tagged(this, 'area')); } }));
 also([classes.HTMLTableSectionElement], bare(class { get rows() { return asKept(this, 'rows', () => rowsIn(this, 'tr')); } insertRow(k) { return newIn(this, [...this.rows], 'tr', k); } deleteRow(k) { goneIn([...this.rows], k); } }));
 also([classes.HTMLTableRowElement], bare(class {
   get cells() { return asKept(this, 'cells', () => n.kidElements(this).filter(x => (x.localName === 'td' || x.localName === 'th') && n.spaceOf(x) === 0)); }

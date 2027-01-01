@@ -8,3 +8,4 @@ vertical text inside an SVG, the place of the device (`navigator.geolocation` is
 
 Without a report: `text-emphasis` on the marker of an item, and above the first line of every column but the first, which starts at its letters; `visibility: collapse` on a column.
 - An `outline` that is dashed or dotted around an inline element over several lines is drawn solid, and reported.
+- Push messages, notifications and service workers: their names are not there for scripts (`Notification`, `PushManager`, `navigator.serviceWorker`), so a page does not ask for what cannot work. Chromium shows the question of such pages (OneSignal at Punch and Premium Times), Fleam does not.
