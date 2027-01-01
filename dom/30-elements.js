@@ -241,7 +241,7 @@ function decoded(x) {
     decoding.get(x).add(look); x.addEventListener('load', yes); x.addEventListener('error', not);
   }));
 }
-element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referrerPolicy decoding=auto,sync,async loading=eager,lazy fetchPriority=auto,high,low name', class extends HTMLElement {
+element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referrerPolicy decoding=auto,sync,async loading=auto,eager,lazy fetchPriority=auto,high,low name', class extends HTMLElement {
   get width() { return n.here(this) && n.measure(this, 14) ? n.measure(this, 14) - 1 : parseInt(this.getAttribute('width'), 10) || natural(this, 0); }
   set width(v) { this.setAttribute('width', v >>> 0); }
   get height() { return n.here(this) && n.measure(this, 14) ? n.measure(this, 15) - 1 : parseInt(this.getAttribute('height'), 10) || natural(this, 1); }
@@ -282,7 +282,7 @@ element('Dialog', 'dialog', 'open?', class extends HTMLElement {
   get closedBy() { return closedBy(this); }
   set closedBy(v) { this.setAttribute('closedby', v); }
 });
-element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=eager,lazy width height', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.sandbox.value = v; } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } });
+element('IFrame', 'iframe', 'src@ srcdoc name allow allowFullscreen? referrerPolicy loading=auto,eager,lazy width height', class extends HTMLElement { get sandbox() { return wordsOf(this, 'sandbox'); } set sandbox(v) { this.sandbox.value = v; } get contentWindow() { return windowOf(n.frameOf(this)); } get contentDocument() { const w = n.frameOf(this); return w >= 0 && n.isNear(w) ? n.frameDocument(w) : null; } getSVGDocument() { return null; } });
 element('Object', 'object', 'data@ type name useMap width height', class extends HTMLElement { get contentDocument() { return null; } get form() { return n.form(this); } });
 element('Embed', 'embed', 'src@ type width height name');
 // Nothing is played here. What a page does with a film is in `makeFilms`, which is read once there is one.

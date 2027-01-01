@@ -103,3 +103,4 @@ Reading CSS, matching, inheritance, custom properties, and what is kept from one
 - `:host` with anything beside it that looks at the element matches nothing (`bare_host` in `css.blood`), as in Chromium. A file that an `@import` in a shadow brings in changes no text by which `sheets_moved` would tell, so then all is styled again (`imports_in_shade`).
 - A declaration with a text that runs on to the next line is none, so `read_decl` gets the value untrimmed; `var(` and `env(` are put in small letters there (`small_refs`), as all else looks for those.
 - `-var(--a)` is a function of another name: a value with only such ones is not valid (`fits_refs`), but for a custom property.
+- `:is()` and `:where()` behind `::before` and the like are valid in Chromium and match nothing, whatever is in them; `:not()` there takes the whole rule along. The sheet of Gravity Forms hangs on that.
