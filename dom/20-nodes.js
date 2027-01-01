@@ -276,6 +276,8 @@ class Element extends Node {
     if (o?.opacityProperty || o?.checkOpacity) for (const x of upFrom(this)) if (x.nodeType === 1 && G.getComputedStyle(x).opacity === '0') return false;
     return true;
   }
+  webkitRequestFullscreen() { this.requestFullscreen().catch(() => {}); }
+  webkitRequestFullScreen() { this.requestFullscreen().catch(() => {}); }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
   setPointerCapture(id) { holdOn(this, id); }
   releasePointerCapture(id) { letGoOf(this, id); }
@@ -407,7 +409,7 @@ class ShadowRoot extends DocumentFragment {
   getAnimations() { return motionsOf(this); }
 }
 listed(ShadowRoot);
-handlers(ShadowRoot.prototype, 'slotchange');
+handlers(ShadowRoot.prototype, 'slotchange'); handlers(Element.prototype, FULL);
 define(ShadowRoot.prototype, 'innerHTML', { ...Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'innerHTML'), configurable: true });
 
 // ── slots ──

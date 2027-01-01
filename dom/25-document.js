@@ -70,6 +70,17 @@ class Document extends Node {
   get hidden() { return this.visibilityState === 'hidden'; }
   get fullscreenElement() { return null; }
   get fullscreenEnabled() { return false; }
+  get fullscreen() { return false; }
+  get webkitIsFullScreen() { return false; }
+  get webkitFullscreenEnabled() { return this.fullscreenEnabled; }
+  get webkitFullscreenElement() { return this.fullscreenElement; }
+  get webkitCurrentFullScreenElement() { return this.fullscreenElement; }
+  webkitExitFullscreen() { this.exitFullscreen(); }
+  webkitCancelFullScreen() { this.exitFullscreen(); }
+  get webkitHidden() { return this.hidden; }
+  get webkitVisibilityState() { return this.visibilityState; }
+  get pictureInPictureEnabled() { return false; }
+  clear() {}
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
   get designMode() { return this === document && n.design() ? 'on' : 'off'; }
@@ -165,7 +176,9 @@ function writeAway(d, s) {
 // What is at a point of the window, as it is seen from a document or a shadow.
 function pointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); const k = from !== document && from.nodeType === 9 ? null : n.at(x, y); return k && seenAs(k, from); }
 function allPointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); return from !== document && from.nodeType === 9 ? [] : [...new Set(n.allAt(x, y).map(k => seenAs(k, from)))]; }
-n.lend(HEARING, Document.prototype); handlers(Document.prototype, 'readystatechange visibilitychange');
+n.lend(HEARING, Document.prototype); handlers(Document.prototype, 'readystatechange visibilitychange'); handlers(Document.prototype, FULL);
+// The colours that `<body>` says in attributes.
+for (const [k, of] of [['fgColor', 'text'], ['linkColor', 'link'], ['vlinkColor', 'vLink'], ['alinkColor', 'aLink'], ['bgColor', 'bgColor']]) define(Document.prototype, k, { get() { return this.body?.[of] ?? ''; }, set(v) { if (this.body) this.body[of] = v; }, enumerable: true, configurable: true });
 class HTMLDocument extends Document { constructor() { refuse('Illegal constructor'); } }
 n.proto('#document', HTMLDocument.prototype);
 

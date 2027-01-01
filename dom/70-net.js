@@ -135,6 +135,7 @@ class Blob {
 }
 class File extends Blob {
   constructor(parts, name, o = undefined) { if (arguments.length < 2) refuse('a `File` takes a list of parts and a name'); if (parts === undefined) refuse('a `File` takes a list of parts'); super(parts, o); const at = o?.lastModified; this[OF] = { ...this[OF], name: usv(name), lastModified: at === undefined ? Date.now() : Math.trunc(+at) || 0, webkitRelativePath: '' }; }
+  get lastModifiedDate() { return new Date(this.lastModified); }
 }
 n.slots(Blob.prototype, 'type'); n.slots(File.prototype, 'name lastModified webkitRelativePath');
 S.blobs ??= new Map();

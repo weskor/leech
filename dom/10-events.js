@@ -350,6 +350,7 @@ const handlers = (proto, names) => n.handlers(proto, names, heardBy, hearBy);
 // All kinds of elements and the page have the same ones, made once.
 const HEARING = make(null);
 handlers(HEARING, HANDLERS);
+const FULL = 'fullscreenchange fullscreenerror webkitfullscreenchange webkitfullscreenerror';
 
 const compiled = new Map();
 // `onchange="submit()"` calls what the element has, then its form, then the document. Looking there for every name is slow, so only a text with such a name in it gets them around it.
