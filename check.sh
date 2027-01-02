@@ -45,7 +45,8 @@ fi
 # Frames that change only what is painted beside new layouts, and layouts that take over what did not change; half of these in a frame.
 seeds "frames that only paint" 0 200 4
 seeds "damaged live pages" 0 500 6
-seeds "workers in any order" 0 100 2
+# One of these waits for the clock some 17 seconds long, and longer on a busy computer.
+seeds "workers in any order" 0 100 4 "--timeout='fleam.workers in any order do no harm=120'"
 seeds "damaged motion" 0 1500 3
 seeds "damaged letters in colour" 0 2000 1
 seeds "damaged headers of films" 0 1000 1

@@ -331,3 +331,7 @@ The references of the 392 saved sites were made again on 2 January 2027, as a se
 Random pages for the order of loading (scripts of all kinds, sheets, fonts, pictures; only what is the same in four runs of Chromium counts), 40 pages of one seed on 2 January 2027: pairs of events the other way around 174 before `document.fonts.ready` waited for `load`, 59 after it.
 
 Every CSS property that has to do with layout (220) with every keyword and some lengths Chromium takes, on a child and on its parent, in 11 kinds of layout, boxes and scroll sizes beside Chromium (2 January 2027, 64,000 cases but for an eighth in which the font of the system was still used): 269 differed, 122 of those after that day's mends, most of them columns a few pixels wide or high. Two such properties at random in nested boxes: 52 of 1,500 pages, then 15. Painted tiles of one property each (2,756, with room for the smoothing of edges): 528, then 375. Saved sites: 370 of 392.
+
+Twenty sites never opened before, graded once (2 January 2027): 16 right; 12 of 14 without the six that differ between two runs of Chromium. Two faults of Fleam were among the four, both mended since; the other two go by which file comes first, in Chromium as well.
+
+Sections of pages like those of real sites at 375, 768 and 1200 wide (`fuzz2.py`), boxes and scroll sizes beside Chromium: of 10,000 random ones 327 differed and 47 do now. Random pairs of properties (`fuzz.py`): 128 of 10,000, from 514 (2 January 2027).

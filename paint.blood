@@ -345,6 +345,7 @@ priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
     if p.ground is .Some(g) { if g.root == id { below = .Some(g.clone()) } }
     let ink: Rect = ink_of(f, id, p.tf, false, false, NO_NODE)
     let spread: f64 = spread_of(s.filters()) * p.tf.max_scale() + 1.0
+    ink = with_reflection(ink, f, id, s, p.tf)
     let a: Area = area_of(ink.x - spread, ink.y - spread, ink.x + ink.w + spread, ink.y + ink.h + spread, p.w, p.h)
     if below is .Some(_) { a = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }; p.ground = .None }
     if no_area(a) { return .Nothing }
@@ -381,10 +382,61 @@ priv fn leave_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32, from: Area) {
         let line: u32 = line_of(f, d, id)
         run_filters(d, mut f, mut p.art, line, mut layer, mut a, s.filters(), svg.tf_mul(p.tf, svg.tf_translate(r.x, r.y)), Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }, [r.w, r.h], true)
     }
+    if s.count_filters() > 0 { reflect(mut p, d, mut f, id, s, mut layer, a) }
     if s.count_clip() > 0 || is_cut(s) { keep_by_shapes(mut p, d, mut f, id, s, mut layer, a) }
     if s.count_mask() > 0 { keep_by_masks(mut p, d, mut f, id, s, mut layer, a) }
     merge(mut p.cv, layer, a, s.opacity, s.blend())
     hand_back(mut p, move layer, a)
+}
+
+/// The line a reflection turns about, in pixels of the canvas: whether it lies level, where it is, and on which side of the box.
+/// The reflection of pixel `j` is pixel `turn - 1 - j` across that line. None where there is none, or the box is turned.
+priv fn mirrored_at(f: Flow, id: u32, s: Style, tf: svg.Transform) -> Option<(bool, i64)> {
+    if s.count_filters() == 0 || tf.b != 0.0 || tf.c != 0.0 || tf.a <= 0.0 || tf.d <= 0.0 { return .None }
+    let list: Vec<Filter> = s.filters()
+    let x: view Filter = list[list.len() - 1]
+    if x.name != "reflect" { return .None }
+    let r: Rect = snapped(frame_rect(f, id))
+    let level: bool = x.amount == 0.0 || x.amount == 2.0
+    let (from, size, scale): (f64, f64, f64) = if level { (r.y * tf.d + tf.f, r.h, tf.d) } else { (r.x * tf.a + tf.e, r.w, tf.a) }
+    let far: f64 = std.f64.round((x.shadow.x + x.shadow.y * size) * scale)
+    let turn: f64 = if x.amount == 2.0 || x.amount == 1.0 { (from + size * scale) * 2.0 + far } else { from * 2.0 - far }
+    .Some((level, std.f64.round(turn).to_i64()))
+}
+
+/// What a box covers and its reflection too.
+priv fn with_reflection(ink: Rect, f: Flow, id: u32, s: Style, tf: svg.Transform) -> Rect {
+    let .Some((level, turn)) = mirrored_at(f, id, s, tf) else { return ink }
+    let t: f64 = turn.to_f64()
+    around_both(ink, if level { Rect { y: t - ink.y - ink.h, ..ink } } else { Rect { x: t - ink.x - ink.w, ..ink } })
+}
+
+/// Puts the reflection of what is on a layer behind it.
+@inline(never)
+priv fn reflect(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, mut layer: svg.Canvas, a: Area) {
+    // A click goes through a reflection.
+    if p.words == .Picked { return }
+    let found: Option<(bool, i64)> = mirrored_at(f, id, s, p.tf)
+    let .Some((level, turn)) = found else {
+        let list: Vec<Filter> = s.filters()
+        if list[list.len() - 1].name == "reflect" { report(mut f, d, id, "`-webkit-box-reflect` is not drawn on a box that is turned or flipped") }
+        return
+    }
+    let from: svg.Canvas = fresh(mut p)
+    copy_area(mut from, layer, a)
+    if s.effect[0].reflect_mask.len() > 0 {
+        let masked: Style = s.clone()
+        masked.effect[0].mask = s.effect[0].reflect_mask.clone()
+        keep_by_masks(mut p, d, mut f, id, masked, mut from, a)
+    }
+    for j in a.y0..a.y1 { for i in a.x0..a.x1 {
+        let x: i64 = if level { i.to_i64() } else { turn - 1 - i.to_i64() }
+        let y: i64 = if level { turn - 1 - j.to_i64() } else { j.to_i64() }
+        if x < a.x0.to_i64() || y < a.y0.to_i64() || x >= a.x1.to_i64() || y >= a.y1.to_i64() { continue }
+        let c: u32 = px_at(from, x.to_u64(), y.to_u64())
+        if c != 0 { let top: u32 = px_at(layer, i, j); px_put(mut layer, i, j, over(c, top)) }
+    } }
+    hand_back(mut p, move from, a)
 }
 
 /// The borders that a table's cells share.
@@ -448,7 +500,7 @@ priv fn paint_front(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> bool {
         cut_out(mut p, c)
     } else if f.frames[i].lines.len() > 0 { paint_lines(mut p, d, mut f, id, id) }
     if f.lit.len() > 0 && p.words == .Drawn { paint_lit(mut p, f, [z for z in f.lit if z.home == id], true) }
-    if f.frames[i].mark() != NO_NODE && shown { if f.frames[i].mark_box() != NO_NODE && f.frames[i].mark_text() == "" { paint_mark_picture(mut p, d, mut f, id) } else { paint_marker(mut p, f, id) } }
+    if f.frames[i].mark() != NO_NODE && shown { if f.frames[i].mark_box() != NO_NODE && f.frames[i].mark_text() == "" { paint_mark_picture(mut p, d, mut f, id) } else { paint_marker(mut p, d, mut f, id) } }
     true
 }
 
@@ -664,7 +716,7 @@ priv fn ink_whole(f: Flow, k: u32, t: svg.Transform, but: u32) -> Rect {
     let inner: svg.Transform = if f.frames[k.to_u64()].what is .Block | .Atom && moved(kid) { svg.tf_mul(t, turn_of(f, k)) } else { t }
     let b: Rect = ink_of(f, k, inner, false, false, but)
     for x in kid.filters() { if x.name == "blur" { b = grown(b, x.amount * 3.0 * inner.max_scale()) } else if x.name == "drop-shadow" { b = grown(b, (x.shadow.blur * 3.0 + std.f64.max(x.shadow.x.abs(), x.shadow.y.abs())) * inner.max_scale()) } }
-    b
+    with_reflection(b, f, k, kid, inner)
 }
 
 /// What is out of the flow inside `id` but goes by something around `top`, which cuts off the rest.
@@ -805,8 +857,22 @@ priv fn pour_in(mut p: Painter, path: svg.PathBuf, r: Rect, g: Gradient, area: R
     let a: Area = reach_of(p, grown(r, 1.0))
     if no_area(a) { return }
     let mask: svg.Canvas = mask_of(mut p, path)
-    pour(mut p.cv, mask, a, ramp_for(g, area.x, area.y, area.w, area.h), step, back)
+    let ramp: Ramp = ramp_for(g, area.x, area.y, area.w, area.h)
+    if tile_pixels(p.tf, r, area, step) is .Some((wide, high)) { pour_between(mut p.cv, mask, a, ramp, step, back, wide, high) } else { pour(mut p.cv, mask, a, ramp, step, back) }
     hand_back(mut p, move mask, a)
+}
+
+/// Tiles of a gradient that do not come a whole number of pixels apart are made once as whole pixels, with what is free between them, and the canvas takes its
+/// colours from between those, as in Chromium: so the pixel where two tiles meet has of both. Gives how many pixels one is made of. Not for a box that one tile covers.
+priv fn tile_pixels(tf: svg.Transform, r: Rect, tile: Rect, step: [f64; 2]) -> Option<(u64, u64)> {
+    if tf.b != 0.0 || tf.c != 0.0 || tf.a <= 0.0 || tf.d <= 0.0 { return .None }
+    let (w, h): (f64, f64) = ((if step[0] > 0.0 { step[0] } else { tile.w }) * tf.a, (if step[1] > 0.0 { step[1] } else { tile.h }) * tf.d)
+    let odd_x: bool = step[0] > 0.0 && (w - std.f64.round(w)).abs() > 0.01 && (r.x < tile.x - 0.01 || r.x + r.w > tile.x + tile.w + 0.01)
+    let odd_y: bool = step[1] > 0.0 && (h - std.f64.round(h)).abs() > 0.01 && (r.y < tile.y - 0.01 || r.y + r.h > tile.y + tile.h + 0.01)
+    if !odd_x && !odd_y { return .None }
+    let (wide, high): (f64, f64) = (std.f64.ceil(w - 0.01), std.f64.ceil(h - 0.01))
+    if wide < 1.0 || high < 1.0 || wide * high > 1_000_000.0 { return .None }
+    .Some((wide.to_u64(), high.to_u64()))
 }
 
 priv fn filter(mut c: svg.Canvas, a: Area, list: Vec<Filter>, mirror: bool, at: [i64; 2]) {
@@ -1020,7 +1086,11 @@ priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: 
         }
         let c: Color = ink_color(s.border_color()[k], s.text.color)
         // Without a colour of its own such a border is made from a light grey, whatever the text has, but for the parts of a table, as in Chromium.
-        if s.border_color()[k] == .Auto && !in_table && !ringing { c = Color { r: 0.9333, g: 0.9333, b: 0.9333, a: 1.0 } }
+        // One that mixes with the colour of the text mixes with that grey.
+        let grey: Color = Color { r: 0.9333, g: 0.9333, b: 0.9333, a: 1.0 }
+        if !in_table && !ringing {
+            if s.border_color()[k] == .Auto { c = grey } else if kind != "double" && s.border_word(k) != "" { c = parse_color(s.border_word(k).to_owned(), Around { color: grey, dark: s.text.dark, ..f.css.around }) ?? c }
+        }
         if kind is "groove" | "ridge" && w < 2.0 { continue }
         let (low, up): (Color, Color) = (sunk(c), raised_color(c))
         let sinks: bool = (k == 0 || k == 3) == (kind is "inset" | "groove")
@@ -1138,27 +1208,37 @@ priv fn best_gap(long: f64, dash: f64, gap: f64) -> f64 {
     if more <= 0.0 || (less - gap).abs() < (more - gap).abs() { less } else { more }
 }
 
-/// Dashes or dots of width `t` that follow the middle of a border around its corners.
+/// Dashes or dots of width `t` that go around the corners of a border, as Chromium has them: along the box half a width in, rounded down, by its length in
+/// whole pixels. Dashes and small dots are `wide` twice over and are cut by the border itself; larger dots are `t` across.
 @inline(never)
-priv fn bent_dashes(r: Rect, round: Corners, edge: [f64; 4], t: f64, dot: bool) -> svg.PathBuf {
-    let half: [f64; 4] = [edge[0] / 2.0, edge[1] / 2.0, edge[2] / 2.0, edge[3] / 2.0]
-    let way: svg.PathBuf = box_path(inset(r, half), shrunk(round, half))
+priv fn bent_dashes(r: Rect, round: Corners, edge: [f64; 4], t: f64, wide: f64, dot: bool) -> svg.PathBuf {
+    let half: [f64; 4] = [std.f64.floor(edge[0] / 2.0), std.f64.floor(edge[1] / 2.0), std.f64.floor(edge[2] / 2.0), std.f64.floor(edge[3] / 2.0)]
+    let (mid, bend): (Rect, Corners) = (inset(r, half), shrunk(round, half))
+    let way: svg.PathBuf = box_path(mid, bend)
     let lines: Vec<Vec<Leg>> = []
     let shut: Vec<bool> = []
-    let long: f64 = contours(way, mut lines, mut shut)
+    let long: f64 = if is_bent(bend) { contours(way, mut lines, mut shut) } else { shut.push(true); way_round(mid, bend, mut lines) }
+    let whole: f64 = std.f64.floor(long)
     let out: svg.PathBuf = svg.path_buf_new(64)
     let left: u64 = 10_000
     // Of a border too long for that many, the pieces are longer.
     let by: f64 = t * std.f64.max(1.0, long / (t * 18_000.0))
-    let dash: f64 = if dot { by } else if t >= 3.0 { by * 2.0 } else { by * 3.0 }
-    let gap: f64 = best_gap(long, dash, if dot || t >= 3.0 { by } else { by * 2.0 })
     // Small dots are squares.
     let round_ones: bool = dot && t > 3.0
-    let steps: Vec<f64> = if round_ones { [0.0, gap + t] } else { [dash, gap] }
+    let dash: f64 = if dot { by } else if t >= 3.0 { by * 2.0 } else { by * 3.0 }
+    let gap: f64 = if dot || t >= 3.0 { by } else { by * 2.0 }
+    let steps: Vec<f64> = []
+    // One too short for two dashes is whole, and one with room for two has its parts larger or smaller to fit.
+    let two: f64 = 2.0 * (dash + gap)
+    if round_ones { steps = [0.0, if whole < 2.0 * by { 2.0 * by } else { best_gap(whole, dash, gap) + dash }] }
+    else if whole > 2.0 * dash {
+        steps = if whole <= two { [dash * whole / two, gap * whole / two] } else { [dash, if dot { gap } else { best_gap(whole, dash, gap) }] }
+    }
     let parts: svg.PathBuf = svg.path_buf_new(64)
-    for k in 0..lines.len() { cut(lines[k], shut[k], steps, 0.0, if round_ones { t * 0.01 } else { 0.0 }, mut left, mut parts) }
+    let across: f64 = if round_ones { t } else { 2.2 * wide }
+    if steps.is_empty() { parts = move way } else { for k in 0..lines.len() { cut(lines[k], shut[k], steps, 0.0, if round_ones { t * 0.01 } else { 0.0 }, mut left, mut parts) } }
     // Dots of a million pixels need not be round to a twentieth of one.
-    widen(parts, svg.StrokeStyle { width: t, cap: if round_ones { .Round } else { .Butt }, join: .Miter, miter_limit: 4.0 }, std.f64.max(0.05, t * 0.00005), mut out)
+    widen(parts, svg.StrokeStyle { width: across, cap: if round_ones { .Round } else { .Butt }, join: .Miter, miter_limit: 4.0 }, std.f64.max(0.05, t * 0.00005), mut out)
     out
 }
 
@@ -1189,7 +1269,17 @@ priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4]
         bent[k] = inner.x[k] > 0.0 && inner.y[k] > 0.0 || inner.x[next] > 0.0 && inner.y[next] > 0.0
         if !bent[k] || edge[k] != edge[0] || color[k] != color[0] || s.border_style[k] != s.border_style[0] { alike = false }
     }
-    if alike { fill(mut p, bent_dashes(r, round, edge, edge[0], s.border_style[0] == "dotted"), color[0]); return }
+    if alike {
+        let within: svg.Canvas = mask_of(mut p, ring_of(r, round, inset(r, edge), inner))
+        let line: svg.Canvas = mask_of(mut p, bent_dashes(r, round, edge, edge[0], edge[0], s.border_style[0] == "dotted"))
+        let a: Area = reach_of(p, r)
+        let c: u32 = packed(color[0])
+        for y in a.y0..a.y1 { for x in a.x0..a.x1 { let m: u32 = px_at(line, x, y) >> 24; if m > 0 { px_put(mut p.cv, x, y, over(px_at(p.cv, x, y), dim(dim(c, m), px_at(within, x, y) >> 24))) } } }
+        let all: Area = Area { x0: 0, y0: 0, x1: p.w, y1: p.h }
+        hand_back(mut p, move line, all)
+        hand_back(mut p, move within, all)
+        return
+    }
     for k in 0..4 {
         let t: f64 = edge[k]
         if t <= 0.0 { continue }
@@ -1197,7 +1287,7 @@ priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4]
             // Only within the border itself: where a side beside it has no width, they would stick out.
             let within: svg.Canvas = mask_of(mut p, ring_of(r, round, inset(r, edge), inner))
             let broken: bool = s.border_style[k] is "dashed" | "dotted"
-            let line: svg.Canvas = mask_of(mut p, if broken { bent_dashes(r, round, edge, t, s.border_style[k] == "dotted") } else { ring_of(r, round, inset(r, edge), inner) })
+            let line: svg.Canvas = mask_of(mut p, if broken { bent_dashes(r, round, edge, t, std.f64.max(t, std.f64.max(edge[(k + 1) % 4], edge[(k + 3) % 4])), s.border_style[k] == "dotted") } else { ring_of(r, round, inset(r, edge), inner) })
             let part: svg.PathBuf = svg.path_buf_new(16)
             border_side(k, r, edge, mut part)
             let side: svg.Canvas = mask_of(mut p, part)
@@ -1859,7 +1949,7 @@ priv fn write_text(mut p: Painter, path: svg.PathBuf, c: Color, casts: Vec<Shado
 
 /// What `-webkit-text-stroke` draws along the edges of letters.
 @derive(Copy)
-priv struct Rim { wide: f64 = 0.0, color: Color = Color { a: 0.0 }, under: bool = false }
+priv struct Rim { wide: f64 = 0.0, color: Color = Color { a: 0.0 }, under: bool = false, heavy: f64 = 0.0 }
 
 priv fn rim_of(s: Style, see: f64) -> Rim {
     if s.text.rim() <= 0.0 || s.text.visibility != "visible" { return Rim {} }
@@ -1870,7 +1960,16 @@ priv fn rim_of(s: Style, see: f64) -> Rim {
 priv fn write_rimmed(mut p: Painter, path: svg.PathBuf, c: Color, casts: Vec<Shadow>, see: f64, rim: Rim) {
     if rim.wide <= 0.0 || path.cmds.len() == 0 || p.words != .Drawn { write_text(mut p, path, c, casts, see); return }
     let line: svg.PathBuf = svg.path_buf_new(path.cmds.len() * 4)
-    widen(path, svg.StrokeStyle { width: rim.wide * p.tf.max_scale(), cap: .Butt, join: .Miter, miter_limit: 4.0 }, 0.1, mut line)
+    let heavy: f64 = if p.words == .Drawn { rim.heavy * p.tf.max_scale() } else { 0.0 }
+    let pen: svg.StrokeStyle = svg.StrokeStyle { width: rim.wide * p.tf.max_scale() + heavy, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+    // Letters that are made bold here are stroked about their own outlines, as far out as what was added and as far in, so a thin stroke takes
+    // that in, as in Chromium.
+    if heavy > 0.0 {
+        let own: svg.PathBuf = svg.path_buf_new(path.cmds.len())
+        own.cmds = path.cmds.clone()
+        thicken(mut own, 0, -heavy / 2.0)
+        widen(own, pen, 0.1, mut line)
+    } else { widen(path, pen, 0.1, mut line) }
     // Only the letters cast a shadow, as in Chromium, and it lies over a stroke that is drawn first.
     if rim.under { fill_text(mut p, line, rim.color) }
     write_text(mut p, path, c, casts, see)
@@ -2387,7 +2486,9 @@ priv fn paint_run(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: Line
                 continue
             }
         }
-        add_glyph(p, f, c, x + c.x, y + c.y + by, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path)
+        let heavy: f64 = extra_weight(f, c, s)
+        if rim.wide > 0.0 { rim.heavy = heavy }
+        add_glyph(p, f, c, x + c.x, y + c.y + by, s.text.size, leans(f, c, s), heavy, mut path)
     }
     write_rimmed(mut p, path, color, casts, 1.0, rim)
     line.to
@@ -2694,7 +2795,7 @@ priv fn paint_mark_picture(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     show(mut p, d, mut f, one, which, box_path(r, Corners {}), r, r, [0.0, 0.0])
 }
 
-priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
+priv fn paint_marker(mut p: Painter, d: Dom, mut f: Flow, id: u32) {
     let one: view Frame = f.frames[id.to_u64()]
     let s: view Style = f.styles[one.mark().to_u64()]
     let (up, _, _) = font_reach(f, one.mark())
@@ -2709,6 +2810,7 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
         let left: f64 = (if s.text.rtl { one.x + one.w } else { one.x - wide }) + beside
         for c in cells { if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, left + c.x, base, s.text.size, leans(f, c, s), ink_of_text(s)) is .Some(at) { write_stamp(mut p, at, ink_of_text(s).a, s.text.shadows); continue } }; add_glyph(p, f, c, left + c.x, base, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut path) }
         write_text(mut p, path, ink_of_text(s), s.text.shadows, 1.0)
+        for c in cells { if c.kind == .Atom { mark_shot(mut p, d, mut f, c.frame, left + c.x, base) } }
         return
     }
     // Chromium's own sizes for the round and square ones.
@@ -2721,6 +2823,15 @@ priv fn paint_marker(mut p: Painter, f: Flow, id: u32) {
     if s.text.list_type != "circle" { fill(mut p, box_path(r, round), ink_of_text(s)); return }
     let ring: svg.PathBuf = ring_of(grown(r, 0.5), widened(round, 0.5), grown(r, -0.5), widened(round, -0.5))
     fill(mut p, ring, ink_of_text(s))
+}
+
+/// A picture among the words of a marker, which stands on their line.
+@inline(never)
+priv fn mark_shot(mut p: Painter, d: Dom, mut f: Flow, one: u32, x: f64, base: f64) {
+    let (w, h): (f64, f64) = (f.frames[one.to_u64()].w, f.frames[one.to_u64()].h)
+    let r: Rect = snapped(Rect { x, y: base - h, w, h })
+    let which: u32 = f.frames[one.to_u64()].shows
+    if which != NO_NODE { show(mut p, d, mut f, one, which, box_path(r, Corners {}), r, r, [0.0, 0.0]) }
 }
 
 /// Where a box starts: in columns that is its first piece, not the box around all of them.

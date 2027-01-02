@@ -73,7 +73,7 @@ function focusOn(x, keys, o, always) {
   if (isField(x)) selection[STOOD](x);
   if (isDated(x)) { selection[STOOD](x, true); dates().come(x, backwards); }
   else if (isField(x) && lastField !== x) { lastField = x; pickedSoon(x); }
-  lit(x, true, x?.localName === 'iframe' ? false : o?.focusVisible ?? (keys || byKeys || (x && (isField(x) || n.edited(x) || standsOpen(x)))));
+  lit(x, true, x?.localName === 'iframe' ? false : o?.focusVisible ?? (keys || byKeys || (x && (isField(x) || n.edited(x) || x.localName === 'select' || isDated(x)))));
   if (x && focused === x) { fire(x, 'focus', { composed: true, relatedTarget: old, view: G }, FocusEvent); if (focused === x) fire(x, 'focusin', { bubbles: true, composed: true, relatedTarget: old, view: G }, FocusEvent); }
 }
 // Tells the painter what is picked, or where someone types, right before the page is drawn.
@@ -590,7 +590,7 @@ function doKey(at, k, m, text) {
   if (host && text) return false;
   if (k === 'Enter') {
     if (tag === 'a' || isButton(at) && type !== 'checkbox' && type !== 'radio') { keyClick(at, m); return true; }
-    if (tag === 'input' || standsOpen(at)) { if (isField(at) && !at.readOnly && !fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertLineBreak', data: null }, InputEvent)) return true; const f = n.form(at); changedLast(at); if (types) typedAt.set(at, at.value); if (f) { const by = n.controls(f).find(x => (x.localName === 'button' && x.type === 'submit') || (x.localName === 'input' && ['submit', 'image'].includes(n.type(x)))); if (by) { keyClick(by, m); } else if (n.controls(f).filter(x => x.localName === 'input' && (isField(x) || isDated(x))).length === 1 && (isField(at) || isDated(at))) submitForm(f, null); return true; } }
+    if (tag === 'input' || standsOpen(at)) { if (isField(at) && !at.readOnly && !fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertLineBreak', data: null }, InputEvent)) return true; const f = n.form(at); changedLast(at); if (types) typedAt.set(at, at.value); if (f) { const by = n.controls(f).find(x => (x.localName === 'button' && x.type === 'submit') || (x.localName === 'input' && ['submit', 'image'].includes(n.type(x)))); if (by) { keyClick(by, m); } else if (n.controls(f).filter(x => x.localName === 'input' && isField(x)).length === 1 && isField(at)) submitForm(f, null, true); return true; } }
     return false;
   }
   if (k === ' ' && isButton(at)) { pressed = at; return true; }

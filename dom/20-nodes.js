@@ -150,7 +150,7 @@ class DOMTokenList {
   get value() { return this[OF].getAttribute(this[IN]) ?? ''; }
   set value(v) { this[OF].setAttribute(this[IN], v); }
   item(k) { if (!arguments.length) refuse(FEW); return n.words(this[OF], this[IN])[k >>> 0] ?? null; }
-  contains(w) { if (!arguments.length) refuse(FEW); w = String(w); return !/[ \t\n\f\r]/.test(w) && n.hasWord(this[OF], this[IN], w); }
+  contains(w) { if (!arguments.length) refuse(FEW); return n.hasWord(this[OF], this[IN], String(w)); }
   add(...list) { n.setWords(this[OF], this[IN], goodWords(list), true); }
   remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
   toggle(w, want) { if (!arguments.length) refuse(FEW); w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }

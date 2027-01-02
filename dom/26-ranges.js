@@ -291,12 +291,14 @@ class CaretPosition {
   getClientRect() { const [x, i] = this[OF]; if (x.nodeType !== 3) return x.getBoundingClientRect(); return caretIn(x, i); }
 }
 listed(CaretPosition);
+// A field with letters picked in it: the page's own selection stays empty before it, but says that it is a range.
+function pickedInField() { if (!isField(focused)) return false; const [a, b] = caretOf(focused); return a !== b; }
 class Selection {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = null; this[IN] = false; }
   get rangeCount() { return this[NOW]() ? 1 : 0; }
   get isCollapsed() { return !this[NOW]() || this[OF].collapsed; }
-  get type() { return !this[NOW]() ? 'None' : this[OF].collapsed ? 'Caret' : 'Range'; }
-  get direction() { return !this[NOW]() || this[OF].collapsed ? 'none' : this[IN] ? 'backward' : 'forward'; }
+  get type() { return !this[NOW]() ? 'None' : this[OF].collapsed && !pickedInField() ? 'Caret' : 'Range'; }
+  get direction() { const f = this[NOW]() && pickedInField(); return f ? focused[QUIET] === 'backward' ? 'backward' : 'forward' : !this[NOW]() || this[OF].collapsed ? 'none' : this[IN] ? 'backward' : 'forward'; }
   get anchorNode() { const r = this[NOW](); return r ? this[IN] ? r.endContainer : r.startContainer : null; }
   get anchorOffset() { const r = this[NOW](); return r ? this[IN] ? r.endOffset : r.startOffset : 0; }
   get baseNode() { return this.anchorNode; }
@@ -324,7 +326,7 @@ class Selection {
   containsNode(x, part = false) { if (!arguments.length) refuse(FEW); if (!isNode(x)) refuse('`containsNode` takes a node'); const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
   getComposedRanges() { const r = this[NOW](); return r ? [new StaticRange(r)] : []; }
   modify(alter, way, by) { if (this[NOW]()) edits().modify(String(alter), way, by); }
-  toString() { if (isField(focused)) return focused.value.slice(...caretOf(focused)); const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
+  toString() { if (isField(focused)) { const s = focused.value.slice(...caretOf(focused)); return focused.localName === 'input' && n.type(focused) === 'password' ? '\u2022'.repeat(s.length) : s; } const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
 }
 Selection.prototype.empty = Selection.prototype.removeAllRanges; Selection.prototype.setPosition = Selection.prototype.collapse;
 listed(Selection);

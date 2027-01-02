@@ -182,7 +182,7 @@ function turn() {
     if (n.importsWait()) moreModules();
     if (soon.length) { const l = soon; soon = []; for (const f of l) { try { f(); } catch (e) { complain(e); } checkpoint(); } if (--left < 0) break;
       // One that keeps itself busy until something comes has to let the host bring it.
-      if (soon.length && n.clock() >= t0 + 8 && n.isAwaited()) break;
+      if (soon.length && ((left < 10000 - 6 && n.toils()) || (n.clock() >= t0 + 8 && n.isAwaited()))) break;
       // And one that never comes to an end has to let time go by: dr.dk works out all its sizes again as soon as it has done so.
       if (soon.length && n.clock() >= t0 + TURN_MOST) break;
       // React does so once it has asked to go to another page, in steps too small for the clock.

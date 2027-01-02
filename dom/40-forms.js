@@ -412,7 +412,7 @@ const HTMLFormElement = element('Form', 'form', 'acceptCharset rel action@ autoc
     } finally { this[QUIET] = false; }
   }
   checkValidity() { let ok = true; for (const x of n.controls(this)) if (checks(x) && !(x[FACE] ?? x).checkValidity()) ok = false; return ok; }
-  reportValidity() { const wrong = n.controls(this).filter(x => checks(x) && FAULTS.some(k => faultsOf(x)[k])), unheard = wrong.filter(x => fire(x, 'invalid', { cancelable: true })); for (const x of n.controls(this)) n.setBit(x, 2048, true); n.owe(); if (unheard.length) focusOn(unheard[0], true); return !wrong.length; }
+  reportValidity() { const wrong = n.controls(this).filter(x => checks(x) && FAULTS.some(k => faultsOf(x)[k])), unheard = wrong.filter(x => fire(x, 'invalid', { cancelable: true })); n.owe(); if (unheard.length) focusOn(unheard[0], true); return !wrong.length; }
   [Symbol.iterator]() { return fieldList(this)[Symbol.iterator](); }
 });
 define(HTMLFormElement.prototype, 'action', { get() { return this.getAttribute('action') ? address(this.getAttribute('action')) ?? this.getAttribute('action') : n.address(); }, set(v) { this.setAttribute('action', v); }, enumerable: true, configurable: true });
@@ -422,6 +422,8 @@ function mustSend(by, form) { const t = by instanceof HTMLElement ? by.localName
 // `user` is true when a press or a key of someone sends it.
 function submitForm(form, by, user) {
   if (!n.here(form) || form[STOP]) return;
+  // From a try to send on, every field says whether it is right (`:user-valid`).
+  for (const x of n.controls(form)) n.setBit(x, 2048, true);
   if (!form.noValidate && !(by && by.formNoValidate)) { form[STOP] = true; try { if (!form.reportValidity()) return; } finally { form[STOP] = false; } }
   if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, composed: !!user, submitter: by })))) sendForm(form, by, user);
 }
