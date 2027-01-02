@@ -85,12 +85,42 @@ const comparePath = (op, a, b) => {
   a = numberOf(a); b = numberOf(b);
   return op === '<' ? a < b : op === '>' ? a > b : op === '<=' ? a <= b : a >= b;
 };
-const passing = (list, tests) => { for (const t of tests) { const size = list.length; list = list.filter((node, k) => { const v = walkPath(t, { node, at: k + 1, size }); return typeof v === 'number' ? v === k + 1 : isYes(v); }); } return list; };
+// The tests most pages ask, `contains(@class, 'x')` and `@id = 'x'`, straight from the attribute. Nothing for any other.
+function plainTest(t) {
+  const [a, b] = t?.call === 'contains' ? t.list : t?.op === '=' ? [t.a, t.b] : [];
+  const s = a?.path?.length === 1 && a.from === null && !a.root && !a.tests ? a.path[0] : null;
+  if (typeof b !== 'string' || s?.axis !== 'attribute' || s.tests.length || !/^[a-z][\w-]*$/i.test(s.name ?? '')) return null;
+  return t.call ? x => (x.getAttribute(s.name) ?? '').includes(b) : x => x.getAttribute(s.name) === b;
+}
+const passing = (list, tests) => { for (const t of tests) { const size = list.length, plain = plainTest(t); list = list.filter(plain ? node => node.nodeType === 1 ? plain(node) : isYes(walkPath(t, { node, at: 1, size })) : (node, k) => { const v = walkPath(t, { node, at: k + 1, size }); return typeof v === 'number' ? v === k + 1 : isYes(v); }); } return list; };
 function fits(x, s) {
   if (s.kind) return s.kind === 'node' || (s.kind === 'text' ? x.nodeType === 3 : s.kind === 'comment' && x.nodeType === 8);
   if (x.nodeType !== (s.axis === 'attribute' ? 2 : 1)) return false;
   if (s.name === '*') return true;
-  return x.nodeType === 2 || x.namespaceURI !== 'http://www.w3.org/1999/xhtml' ? x.nodeName === s.name : x.localName === s.name.toLowerCase();
+  if (x.nodeType === 2) return x.nodeName === (x.ownerElement?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? s.name.toLowerCase() : s.name);
+  // A name without a prefix is one of HTML or of no namespace, so that of a drawing is not found by it.
+  return x.namespaceURI === 'http://www.w3.org/1999/xhtml' ? x.localName === s.name.toLowerCase() : x.nodeName === s.name && (x.namespaceURI === null || s.name.includes(':'));
+}
+// Whether what a test says can go by the place in its list.
+const byPlace = t => typeof t === 'number' || ['+', '-', '*', 'div', 'mod', 'neg'].includes(t?.op) || ['count', 'string-length', 'sum', 'floor', 'ceiling', 'round', 'number'].includes(t?.call) || asksPlace(t);
+const asksPlace = t => t !== null && typeof t === 'object' && (t.call === 'last' || t.call === 'position' || Object.values(t).some(asksPlace));
+// `//a` is every node and then its children. Where no test goes by a place that is all below at once.
+function shorten(p) {
+  if (p === null || typeof p !== 'object') return p;
+  if (Array.isArray(p.path)) for (let k = 0; k + 1 < p.path.length; k++) {
+    const s = p.path[k], next = p.path[k + 1];
+    if (s.axis === 'descendant-or-self' && s.kind === 'node' && !s.tests.length && next.axis === 'child' && !next.tests.some(byPlace)) p.path.splice(k, 2, { ...next, axis: 'descendant' });
+  }
+  Object.values(p).forEach(shorten);
+  return p;
+}
+// What an axis has that can fit: by name the tree finds those faster than one by one.
+function onAxis(x, s) {
+  if (!s.kind && s.name) {
+    if (s.axis === 'descendant' && (x.nodeType === 1 || x.nodeType === 9 || x.nodeType === 11) && /^(\*|[a-z][\w-]*)$/i.test(s.name)) return [...x.querySelectorAll(s.name)];
+    if (s.axis === 'attribute' && s.name !== '*') { const a = x.nodeType === 1 ? x.getAttributeNode(s.name) : null; return a ? [a] : []; }
+  }
+  return AXES[s.axis](x);
 }
 function walkPath(p, c) {
   if (typeof p !== 'object') return p;
@@ -99,7 +129,7 @@ function walkPath(p, c) {
     let l = p.from !== null ? walkPath(p.from, c) : p.root ? [n.root(c.node.nodeType === 2 ? c.node.ownerElement : c.node, false)] : [c.node];
     if (!Array.isArray(l)) bad('that is no list of nodes', 'SyntaxError');
     if (p.tests) l = passing(inTree(l), p.tests);
-    for (const s of p.path) l = l.length === 1 ? passing(AXES[s.axis](l[0]).filter(x => fits(x, s)), s.tests) : [...new Set(l.flatMap(x => passing(AXES[s.axis](x).filter(y => fits(y, s)), s.tests)))];
+    for (const s of p.path) l = l.length === 1 ? passing(onAxis(l[0], s).filter(x => fits(x, s)), s.tests) : [...new Set(l.flatMap(x => passing(onAxis(x, s).filter(y => fits(y, s)), s.tests)))];
     return l;
   }
   const a = walkPath(p.a, c);
@@ -129,8 +159,14 @@ class XPathExpression {
     const r = new XPathResult(); r[OF] = { type, v, at: 0 }; return r;
   }
 }
+const pathsRead = new Map();
 class XPathEvaluator {
-  createExpression(src) { const x = new XPathExpression(); x[OF] = readPath(String(src)); return x; }
+  createExpression(src) {
+    src = String(src);
+    let p = pathsRead.get(src);
+    if (p === undefined) { p = shorten(readPath(src)); if (pathsRead.size > 99) pathsRead.clear(); pathsRead.set(src, p); }
+    const x = new XPathExpression(); x[OF] = p; return x;
+  }
   evaluate(src, node, _, type) { return this.createExpression(src).evaluate(node, type); }
   createNSResolver(x) { return x; }
 }

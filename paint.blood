@@ -67,6 +67,7 @@ priv struct Rect { priv x: f64, priv y: f64, priv w: f64, priv h: f64 }
 @derive(Copy)
 priv struct Corners { priv x: [f64; 4] = [0.0, 0.0, 0.0, 0.0], priv y: [f64; 4] = [0.0, 0.0, 0.0, 0.0], priv bend: [f64; 4] = [1.0, 1.0, 1.0, 1.0], priv off: [f64; 4] = [0.0, 0.0, 0.0, 0.0] }
 
+priv fn has_round(c: Corners) -> bool { for k in 0..4 { if c.x[k] > 0.0 && c.y[k] > 0.0 { return true } }; false }
 priv fn is_bent(c: Corners) -> bool { for k in 0..4 { if c.bend[k] != 1.0 && c.x[k] > 0.0 && c.y[k] > 0.0 { return true } }; false }
 
 /// Draws the page on a canvas of `w` by `h` pixels. `.None` when that is too large.
@@ -136,7 +137,7 @@ priv fn paint_ground(mut p: Painter, d: Dom, mut f: Flow, g: Ground) {
     let by: Style = if g.root == NO_NODE { g.s.clone() } else { settled_style(f, g.root) }
     let whole: svg.PathBuf = box_path(g.on, Corners {})
     fill(mut p, whole, g.s.background)
-    backdrop(mut p, d, mut f, g.from, g.s, boxes_for(by, g.area, by.border, Corners {}), .Some((move whole, g.on)))
+    backdrop(mut p, d, mut f, g.from, g.s, boxes_for(by, g.area, by.border, Corners {}), .Some((move whole, g.on)), 0)
 }
 
 priv fn has_background(s: Style) -> bool { s.background.a > 0.0 || s.count_back() > 0 }
@@ -926,9 +927,12 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     if apart { std.mem.swap(mut p.cv, mut ground) }
     let along: bool = s.ground.len() > 0 && s.ground[0].back.holds.len() > 0 && s.ground[0].back.holds[(std.num.max(s.count_back(), 1) - 1) % s.ground[0].back.holds.len()] == "local" && scrolls(f, id)
     if clip == "border-area" { if s.background.a > 0.0 { let was: svg.Canvas = fresh(mut p); std.mem.swap(mut p.cv, mut was); fill(mut p, clip_of(boxes, clip), s.background); std.mem.swap(mut p.cv, mut was); keep_border(mut p, d, mut f, id, boxes, move was) } }
+    // Round corners cut a colour and the picture that lies on it as one, as Chromium draws the two at once: otherwise the colour shines through along the curve.
+    let under: u64 = if !apart && !along && s.count_back() > 0 && s.background.a > 0.0 && clip != "text" && clip != "border-area" && s.ground[0].back.pics[s.count_back() - 1].kind != "none" && has_round(boxes.round) { 1 } else { 0 }
+    if under == 1 { ground_as_one(mut p, d, mut f, id, s, boxes, clip) }
     else if s.background.a > 0.0 { fill(mut p, if clip == "text" { text_path(p, d, mut f, id) } else if along { clip_along(boxes, boxes_along(f, id, boxes), clip) } else { clip_of(boxes, clip) }, s.background) }
     if long.w != box.w { boxes.long = .Some(three_boxes(boxes_for(s, long, s.border, Corners {}))) }
-    backdrop(mut p, d, mut f, id, s, boxes, .None)
+    backdrop(mut p, d, mut f, id, s, boxes, .None, under)
     if apart {
         std.mem.swap(mut p.cv, mut ground)
         let a: Area = reach_of(p, grown(r, 1.0))
@@ -1158,6 +1162,22 @@ priv fn bent_dashes(r: Rect, round: Corners, edge: [f64; 4], t: f64, dot: bool) 
     out
 }
 
+/// Where the dots of a straight side of 1 to 3 pixels stand, and how long each is: on whole pixels with a dot at both ends, as Chromium has it. What does not
+/// fit is taken from or given to the gap next to the first and the last dot; where that is half a step, those dots are a pixel longer instead.
+priv fn thin_dots(long: u64, w: u64) -> Vec<(f64, f64)> {
+    if long <= w { return [(0.0, long.to_f64())] }
+    let over: u64 = (long - w) % (2 * w)
+    let tie: bool = w != 2 && over == w
+    let first: u64 = if tie { w + 1 } else { w }
+    let last: u64 = if tie && w == 3 { w + 1 } else { w }
+    let gap: u64 = if tie || over == 0 { w } else if 2 * w - over <= over { w - (2 * w - over + 1) / 2 } else { w + (over + 1) / 2 }
+    let out: Vec<(f64, f64)> = [(0.0, first.to_f64())]
+    let at: u64 = first + gap
+    while at + w + last < long && out.len() < 10_000 { out.push((at.to_f64(), w.to_f64())); at += 2 * w }
+    if long > first { let end: u64 = long - std.num.min(last, long); out.push((end.to_f64(), (long - end).to_f64())) }
+    out
+}
+
 /// Dashes and dots along each side, with whole ones at both ends.
 priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4], color: [Color; 4]) {
     // Where the inside of a corner is round too, they go around it.
@@ -1195,7 +1215,9 @@ priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4]
         let to: f64 = if flat { r.x + r.w } else { r.y + r.h }
         let across: f64 = match k { 0 => r.y, 1 => r.x + r.w - t, 2 => r.y + r.h - t, _ => r.x }
         let path: svg.PathBuf = svg.path_buf_new(64)
-        if !(s.border_style[k] is "dashed" | "dotted") { add_box(mut path, if flat { Rect { x: from, y: across, w: to - from, h: t } } else { Rect { x: across, y: from, w: t, h: to - from } }, Corners {}) } else {
+        if !(s.border_style[k] is "dashed" | "dotted") { add_box(mut path, if flat { Rect { x: from, y: across, w: to - from, h: t } } else { Rect { x: across, y: from, w: t, h: to - from } }, Corners {}) }
+        else if s.border_style[k] == "dotted" && (t == 1.0 || t == 2.0 || t == 3.0) { for (at, long) in thin_dots(std.f64.round(to - from).to_u64(), t.to_u64()) { add_box(mut path, if flat { Rect { x: from + at, y: across, w: long, h: t } } else { Rect { x: across, y: from + at, w: t, h: long } }, Corners {}) } }
+        else {
             let dot: bool = s.border_style[k] == "dotted"
             let dash: f64 = std.f64.min(to - from, if dot { t } else if t >= 3.0 { t * 2.0 } else { t * 3.0 })
             let gap: f64 = if dot { t } else if t >= 3.0 { t } else { t * 2.0 }

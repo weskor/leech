@@ -2738,6 +2738,7 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
         if c.split { let (end, more) = joined_after(f, id, k + 1); let ends: [f64; 2] = still_open(f, id, both, k + 1, end); early.end(mut lo, mut word, more + ends[1] + std.f64.max(0.0, c.shy), 0.0, hang + ends[0]); pause = 0.0; counted = end }
     }
     early.end(mut lo, mut word, 0.0, 0.0, hang)
+    if dent.by == 0.0 { lo = std.f64.max(lo, widest_ended(f, id)) }
     if early.on || dent.by < 0.0 { hi = std.f64.max(hi, lo) }
     // Where a line ends inside a piece of text, as before a space that goes, what is left of it is rounded up too (`snap_pieces`).
     hi = up64(std.f64.max(hi, line + kept + aside[0] + aside[1]))
@@ -2745,6 +2746,41 @@ priv fn plain_spans(d: Dom, mut f: Flow, id: u32) -> (f64, f64) {
     if hi < lo && !starts_back(f.frames[i].cells) { hi = up64(lo) }
     // What cannot be broken is no narrower than that.
     (if hi - lo < 1.0 / 64.0 { hi } else { lo }, hi)
+}
+
+/// For a narrowest width Chromium measures the words of a piece of text that ends where a line may break as one: the widest of them, with
+/// what closes behind the piece. So an end of padding can count beside a word in the middle (`HandleTextForFastMinContent`).
+@inline(never)
+priv fn widest_ended(f: Flow, id: u32) -> f64 {
+    let i: u64 = id.to_u64()
+    let most: f64 = 0.0
+    let len: u64 = f.frames[i].cells.len()
+    for k in 0..len {
+        if f.frames[i].cells[k].kind != .Close || f.frames[i].cells[k].w <= 0.0 { continue }
+        let ends: f64 = 0.0
+        let after: u64 = k
+        while after < len && f.frames[i].cells[after].kind == .Close { ends += f.frames[i].cells[after].w; after += 1 }
+        let from: u64 = k
+        while from > 0 && f.frames[i].cells[from - 1].kind is .Glyph | .Space { from -= 1 }
+        // The piece ends the text, or ends with a space.
+        if from == k || !(after == len || f.frames[i].cells[k - 1].kind == .Space) { continue }
+        // The first word is measured with what stands before it on its line.
+        let before: u64 = from
+        let alone: bool = true
+        while before > 0 { let c: Cell = f.frames[i].cells[before - 1]; if c.kind is .Space | .Newline { break }; if c.kind != .Open || c.w != 0.0 { alone = false; break }; before -= 1 }
+        let word: f64 = 0.0
+        let widest: f64 = 0.0
+        let first: bool = true
+        let breaks: bool = false
+        for j in from..k {
+            let c: Cell = f.frames[i].cells[j]
+            if c.kind == .Space && c.split { if !first || alone { widest = std.f64.max(widest, word) }; first = false; breaks = true; word = 0.0 } else { word += if c.freed { c.w - c.snug.to_f64() } else { c.w } }
+        }
+        if !breaks { continue }
+        if word > 0.0 && !first { widest = std.f64.max(widest, word) }
+        if widest > 0.0 { most = std.f64.max(most, widest + ends) }
+    }
+    most
 }
 
 /// Up to the next 64th of a pixel, but for what is only off by a sum.
@@ -3453,7 +3489,9 @@ priv fn lay_own(d: Dom, mut f: Flow, id: u32, at: Inner) -> Flowed {
     if kind == "area" {
         let rows: f64 = count_asked(d.nodes[f.frames[id.to_u64()].node.to_u64()], "rows", 2.0)
         let _ = lay_lines(d, mut f, id, e, cw, .None)
-        return Flowed { h: rows * (up + down), first: e.t + up, last: e.t + up }
+        // One that always scrolls sideways keeps room for the bar under its rows.
+        let bar: f64 = if f.look(id).overflow[0] == "scroll" { 15.0 } else { 0.0 }
+        return Flowed { h: rows * (up + down) + bar, first: e.t + up, last: e.t + up }
     }
     // One line, in the middle of the height there is. The parts of a date have a pixel above and below them.
     let room: f64 = if kind == "select" { list_room(f.look(id)) } else { 0.0 }
@@ -3578,7 +3616,8 @@ priv fn stack_out(mut f: Flow, id: u32, k: u32, g: Stack) {
     let line: bool = f.look(k).in_line
     let first: f64 = if line { indent_in(f, id, g.cw) } else { 0.0 }
     let from: f64 = if line { empty_start(f, id) } else { f.frames[i].pin()[0] }
-    f.frames[i].x = g.e.l + first + from * (g.cw - first)
+    // By `text-align` first, and then the whole indent.
+    f.frames[i].x = g.e.l + first + from * g.cw
     f.frames[i].y = g.e.t + g.y + (if g.start && g.top { 0.0 } else { g.gap.value() })
     if f.look(k).in_line && f.floats.len() > 0 { let y: f64 = g.at[1] + f.frames[i].y; f.frames[i].x = start_beside(mut f, id, g.at, y, g.e, g.cw, from) }
 }
@@ -4327,12 +4366,13 @@ priv fn set_lines(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64) -> Flowed {
             // With inline elements around there is a line, and the place is a point in it.
             let up: u32 = f.frames[k].up
             f.frames[k].set_pin(if inlines { [pin_in_line(f, up, c.frame)[0], 0.0] } else if own { [0.0, 0.0] } else { pin_of(f, up, c.frame) })
-            f.frames[k].x = side + (if own { near } else if inlines { 0.0 } else { f.frames[k].pin()[0] * cw }) * way; f.frames[k].y = e.t
+            // Without any there is none, and the indent goes on top of the place by `text-align`.
+            f.frames[k].x = side + (if own && !inlines { first + start * cw } else if own { near } else if inlines { 0.0 } else { f.frames[k].pin()[0] * cw }) * way; f.frames[k].y = e.t
             if f.look(c.frame).in_line && f.floats.len() > 0 {
                 let fewer: bool = past < own_floats && f.floats.len() == had + own_floats
                 let all: Vec<Floated> = if fewer { f.floats.clone() } else { [] }
                 if fewer { f.floats.truncate(had + past) }
-                f.frames[k].x = start_beside(mut f, id, f.at, f.at[1] + e.t, e, cw, if own { start } else { f.frames[k].pin()[0] }) + (if own { first * (1.0 - start) * way } else { 0.0 })
+                f.frames[k].x = start_beside(mut f, id, f.at, f.at[1] + e.t, e, cw, if own { start } else { f.frames[k].pin()[0] }) + (if own { first * (if inlines { 1.0 - start } else { 1.0 }) * way } else { 0.0 })
                 if fewer { f.floats = move all }
             }
         } }
@@ -4932,7 +4972,7 @@ priv fn atom_reach(f: Flow, id: u32, home: u32, cw: f64, lifts: Vec<(u32, f64)>)
     if s.vertical is "sub" | "super" { raise += half_line(s.vertical, f.look(one.up).text.size) }
     let flexes: bool = s.display is "inline-flex" | "inline-grid"
     let base: f64 = if s.base_from() == "first" || flexes && s.base_from() != "last" { one.told.first } else if one.told.last > NO_BASE { past_scrolled(f, id, one.told.last, s.base_from() == "last") } else { one.told.last }
-    if (one.replaced && !(one.control() is "text" | "date" | "select" | "push")) || base <= NO_BASE || !flexes && !one.button && s.display != "inline-table" && !(s.overflow[1] is "visible" | "clip") {
+    if (one.replaced && !(one.control() is "text" | "date" | "select" | "push" || one.control() == "area" && s.overflow[1] == "clip")) || base <= NO_BASE || !flexes && !one.button && s.display != "inline-table" && !(s.overflow[1] is "visible" | "clip") {
         // Lines of vertical text go through the middle of their letters, and so through that of a picture.
         if is_upright(f.look(one.up).text) && s.vertical == "baseline" && f.look(one.up).text.mode().starts_with("vertical") { let (a, b, _) = font_reach(f, f.frames[one.up.to_u64()].style); raise += (a - b) / 2.0 - whole / 2.0 }
         if s.vertical == "middle" { raise += half_x(f, f.frames[one.up.to_u64()].style) - cut64(whole / 2.0) } else if s.vertical == "-webkit-baseline-middle" { raise -= cut64(whole / 2.0) } else if one.button && base <= NO_BASE { raise -= m.mb + m.b }
