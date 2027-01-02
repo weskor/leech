@@ -130,6 +130,7 @@ function reflect(C, text) {
   }
 }
 reflect(HTMLElement, 'title lang dir=,ltr,rtl,auto accessKey enterKeyHint inputMode autocapitalize inert? autofocus?');
+define(HTMLElement.prototype, 'autocorrect', { get() { return lowered(this.getAttribute('autocorrect') ?? 'on') !== 'off'; }, set(v) { this.setAttribute('autocorrect', v ? 'on' : 'off'); }, enumerable: true, configurable: true });
 define(HTMLElement.prototype, 'translate', {
   get() { for (let x = this; x; x = x.parentElement) { const v = x.namespaceURI === SPACES[0] ? x.getAttribute('translate') : null, w = v === null ? '' : lowered(v); if (w === 'no') return false; if (w === 'yes' || v === '') return true; } return true; },
   set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); }, enumerable: true, configurable: true,
@@ -301,6 +302,9 @@ class HTMLMediaElement extends HTMLElement {
   get defaultPlaybackRate() { return this[OF]?.usualRate ?? 1; } set defaultPlaybackRate(v) { v = finite(v); if (v === this.defaultPlaybackRate) return; (this[OF] ||= {}).usualRate = v; later(() => fire(this, 'ratechange')); }
   get buffered() { return inFilms().stretches(this); } get played() { return inFilms().stretches(this, true); } get seekable() { return inFilms().stretches(this); } get seeking() { return !!this[OF]?.seeks; }
   get currentSrc() { return this[OF]?.src ?? ''; }
+  // There are no streams here to give to one, so all it takes is nothing.
+  get srcObject() { return null; } set srcObject(v) { if (v !== null && v !== undefined) refuse('`srcObject` takes a stream'); }
+  get preservesPitch() { return this[OF]?.pitch ?? true; } set preservesPitch(v) { (this[OF] ||= {}).pitch = !!v; }
   get preload() { const v = this.getAttribute('preload'), s = v === null ? '' : lowered(v); return v === '' || s === 'auto' ? 'auto' : s === 'none' ? s : 'metadata'; } set preload(v) { this.setAttribute('preload', v); }
   get textTracks() { return inFilms().tracksIn(this); }
   play() { return inFilms().play(this); } pause() { if (this[OF]) inFilms().pause(this); } load() { inFilms().load(this, true); } canPlayType(type) { if (!arguments.length) refuse('`canPlayType` takes a type'); return inFilms().can(String(type)); }
@@ -308,8 +312,8 @@ class HTMLMediaElement extends HTMLElement {
 }
 steady(HTMLMediaElement, 'NETWORK_EMPTY NETWORK_IDLE NETWORK_LOADING NETWORK_NO_SOURCE'); steady(HTMLMediaElement, 'HAVE_NOTHING HAVE_METADATA HAVE_CURRENT_DATA HAVE_FUTURE_DATA HAVE_ENOUGH_DATA');
 classes.HTMLMediaElement = HTMLMediaElement;
-reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin autoplay? loop? controls? defaultMuted?');
-element('Video', 'video', 'poster@ width#+0 height#+0 playsInline?', class extends HTMLMediaElement { get videoWidth() { return this[OF]?.size?.[0] ?? 0; } get videoHeight() { return this[OF]?.size?.[1] ?? 0; } });
+reflect(HTMLMediaElement, 'loading=eager,lazy src@ crossOrigin autoplay? loop? controls? defaultMuted? disableRemotePlayback?');
+element('Video', 'video', 'poster@ width#+0 height#+0 playsInline? disablePictureInPicture?', class extends HTMLMediaElement { get videoWidth() { return this[OF]?.size?.[0] ?? 0; } get videoHeight() { return this[OF]?.size?.[1] ?? 0; } });
 element('Audio', 'audio', '', class extends HTMLMediaElement {});
 
 element('Track', 'track', 'kind src@ srclang label default?', class extends HTMLElement { get track() { return inFilms().trackOf(this); } get readyState() { return this[OF] ? inFilms().stateOf(this) : 0; } });
