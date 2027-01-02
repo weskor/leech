@@ -29,6 +29,7 @@ What a page asks for, and in which order scripts, sheets, fonts and pictures com
 - Lazy pictures bring no layout while sheets are still to come (`Page.awaits_sheets`), so what a page names is asked for before anything is laid out: in Lancet Wikipedia's article on the Netherlands asked for its first files 48 ms after it came, 143 before (30 December 2026).
 - A lazy picture whose file is known to be lost hears `error` only once it comes near, and is laid out again then (`put_off`).
 - A turn of the scripts ends after 8 ms of the page's clock when the host still owes something it was asked for (`Live.awaited`, `turn` in `dom/90-window.js`), as some pages keep busy until a file is there: Strapi took 6.7 s, now 1.1 (26 December 2026).
+- A page that asked to go to another (`Live.departs`) gets turns of about 200 tasks, and one turn at a time: React hands itself task after task until the page is gone, and the first 5 million steps of a turn take no time by the clock of the page.
 - A picture that is set to the same lost file at every `error` waits 100 ms each time (`lostAgain`), or it would never end: gymshark took 77 s, now 4 (26 December 2026).
 - A `<link>` whose file did not come has an empty `sheet` all the same, and a file that came as another kind than `text/css` has no rules, with a report; both as in Chromium.
 - The tree that is styled has the elements a script puts in a `<script>` or `<style>` too, as a `<style>` in one counts.

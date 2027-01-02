@@ -175,6 +175,8 @@ function turn() {
     if (soon.length) { const l = soon; soon = []; for (const f of l) { try { f(); } catch (e) { complain(e); } checkpoint(); } if (--left < 0) break;
       // One that keeps itself busy until something comes has to let the host bring it.
       if (soon.length && n.clock() >= t0 + 8 && n.isAwaited()) break;
+      // React does so once it has asked to go to another page, in steps too small for the clock.
+      if (soon.length && left < 9800 && n.isLeft()) break;
       if (++run < 20) continue; }
     // Tasks that go on for ever leave room for what waits for the clock.
     run = 0;
