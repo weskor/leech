@@ -5,7 +5,7 @@ const FAULTS = 'valueMissing typeMismatch patternMismatch tooLong tooShort range
 class ValidityState { constructor(key, f) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = f; } get valid() { const o = this[OF](); return !FAULTS.some(k => o[k]); } }
 for (const k of FAULTS) define(ValidityState.prototype, k, { get() { return !!this[OF]()[k]; }, configurable: true });
 listed(ValidityState);
-const SKIPS = { hidden: 1, reset: 1, button: 1 };
+const SKIPS = { hidden: 1, reset: 1, button: 1, image: 1 };
 function willCheck(at) {
   const tag = at.localName, type = tag === 'input' ? n.type(at) : tag;
   if (tag === 'output' || tag === 'fieldset' || tag === 'object' || (tag === 'button' && at.type !== 'submit') || (tag === 'input' && SKIPS[type]) || n.off(at)) return false;
@@ -141,7 +141,8 @@ function picked(at, a, b, way, hand) {
   if (way === 'none') aimless(at); else at[QUIET] = way;
   n.setCaret(at, a, b); n.redraw(); line.upper = false;
   if (was[0] === a && was[1] === b && how === way) return;
-  pickedSoon(at);
+  // Which way a caret looks is not told of.
+  if (was[0] !== a || was[1] !== b || a !== b) pickedSoon(at);
   if (!hand) later(() => fire(at, 'select', { bubbles: true })); else if (a !== b && !pressed) fire(at, 'select', { bubbles: true });
 }
 // The same by hand: only what has letters in it is told, for the pointer not before it is up.
@@ -422,7 +423,7 @@ function mustSend(by, form) { const t = by instanceof HTMLElement ? by.localName
 function submitForm(form, by, user) {
   if (!n.here(form) || form[STOP]) return;
   if (!form.noValidate && !(by && by.formNoValidate)) { form[STOP] = true; try { if (!form.reportValidity()) return; } finally { form[STOP] = false; } }
-  if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by })))) sendForm(form, by, user);
+  if (send(form, trust(new kinds.SubmitEvent('submit', { bubbles: true, cancelable: true, composed: !!user, submitter: by })))) sendForm(form, by, user);
 }
 const PLAN = Symbol();
 // Forms that are about to go: a link that is followed goes after them, and so instead of them.

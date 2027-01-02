@@ -507,7 +507,7 @@ function makeMotion() {
     if (slow) { slow.set(at, [el, code, at]); return; }
     if (bundle) { bundle.set(at, [el, code, at]); return; }
     const rows = [];
-    for (const s of [...at.all].sort(order)) { const f = farOf(s); if (f.p !== null) steps(s.effect[S], f, rank(s) === 0, rows); }
+    for (const s of at.all.size > 1 ? [...at.all].sort(order) : at.all) { const f = farOf(s); if (f.p !== null) steps(s.effect[S], f, rank(s) === 0, rows); }
     const key = rows.length ? JSON.stringify(rows) : '';
     if (key === at.sent) return;
     at.sent = key; n.moveSet(el, code, rows.length ? rows : null);

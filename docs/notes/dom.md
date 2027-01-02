@@ -164,7 +164,7 @@
 - `picked` is what a script picks in a field and always says `select`; `pickBy` is what someone picks by hand, which only says so when there are letters in it, and for the pointer after the click (`toPointer`, `byPointer`).
 - Tab goes on from `startAt`: what was clicked, or had the focus last. Past the last one the focus is let go and `App.key` answers false, so that a host can go on to its own controls.
 - A `<select>` that stands open keeps in `listRuns` where a run of options began and what was on before it. When its options are no longer as it left them a script was there, and it starts anew.
-- While a field has the focus, and after, the selection of the page is an empty one right before that field (`selection[STOOD]`); nobody is told.
+- While a field has the focus, and after, the selection of the page is an empty one right before that field (`selection[STOOD]`); a field for text tells the document by its own `selectionchange` that bubbles, one for dates by the selection's.
 - `besideBox` finds the place beside a control or a picture for a press that is not on a letter: `placeAt` knows of texts only.
 - Text that is picked has one line end before a `<p>` and two after it whatever its margins, and a control or picture counts as something said (`shown_text` with `only`); `innerText` goes by its own rule.
 - `getComputedStyle` of what has no box gives `transform-origin` and `perspective-origin` as they were written, `50% 50%`; an inline element has an origin of `0px 0px`, and its `top` to `left` are told in pixels when it is `relative`. `often_word` has to refuse what `computed_word` does in another way.

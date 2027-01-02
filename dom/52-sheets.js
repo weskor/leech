@@ -16,7 +16,15 @@ const nthText = s => {
 const pardoned = (x, before) => /::(before|after|first-l\w+|marker|placeholder|backdrop|selection|highlight\([^)]*\)):\w+$/.test(before) ? '' : picksIn(spacedOut(x).replace(/\s*,\s*/g, ', ')).filter(p => p.trim() && (p.includes('&') || n.picks(`:not(${p.replace(/(^|[\s>+~(,])(?:\*|[\w-]+)?\|(?=[\w*])/g, '$1')})`))).join(', ');
 // Of names only the letters A to Z have a small one.
 const small = k => k.replace(/[A-Z]+/g, x => x.toLowerCase());
+// Libraries read the selectors of whole sheets again and again, so what came out is kept.
+const tidied = new Map();
 function tidyPick(s, named = false) {
+  if (named !== false) return tidiedPick(s, named);
+  let out = tidied.get(s);
+  if (out === undefined) { out = tidiedPick(s, false); if (tidied.size > 9999) tidied.clear(); tidied.set(s, out); }
+  return out;
+}
+function tidiedPick(s, named) {
   const NAME = /(?:[\w-]|[^\x00-\x7f]|\\[\da-f]{1,6}\s?|\\[^\n])+/iy;
   let i = 0, out = '';
   const name = () => { NAME.lastIndex = i; const m = NAME.exec(s); if (!m) return null; i = NAME.lastIndex; return CSS.escape(m[0].replace(/\\(?:([\da-f]{1,6})\s?|(.))/gi, (x, hex, c) => hex ? String.fromCodePoint(parseInt(hex, 16) || 65533) : c)); };
@@ -371,7 +379,7 @@ const unwritten = new Set();
 function write(sheet) { n.owe(); if (sheet[HEARS]) { const up = sheet[HEARS][0][SPACED]; sheet[NOW] ??= false; if (up) { up[NOW] = true; write(up); } return; } unwritten.add(sheet); }
 const sourceOf = s => { const all = s[LISTS] ? s[LISTS].map(written).join('\n') : s[MAKES] ?? '', m = isMade(s) ? s.media.mediaText : ''; return s[WAIT] ? '' : m ? `@media ${m} {\n${all}\n}` : all; };
 // `:invalid` goes by a mark, as only scripts can tell for a pattern.
-const judge = top => { for (const r of top === document ? [top] : [top, ...n.shadesIn(top)]) for (const x of n.fieldsIn(r)) { const f = checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } };
+const judge = top => { for (const r of top === document ? [top] : [top, ...n.shadesIn(top)]) for (const x of n.fieldsIn(r)) { const f = !(x.localName === 'button' && !x[WAIT]) && checks(x) && faultsOf(x); n.setBit(x, 1024, f && FAULTS.some(k => f[k])); n.setBit(x, 4096, true); } };
 function markFaults() { if (n.wantsFaults()) judge(document); }
 // Names of files in a sheet of its own are seen from there, and not from the page.
 const seenFrom = (text, base) => text.replace(/url\(\s*(["']?)([^"')]*)\1\s*\)|(@import\s+)(["'])([^"']*)\4/gi, (m, q, a, imp, r, b) => { const at = (a ?? b).trim(); if (!at || at[0] === '#' || /^data:/i.test(at)) return m; const to = n.url(at, base); return to ? `${imp ?? ''}url("${to[8]}")` : m; });

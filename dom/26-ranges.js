@@ -308,8 +308,8 @@ class Selection {
   // A range that is not on the page selects nothing.
   [NOW]() { return this[OF] && n.here(this[OF].startContainer) ? this[OF] : null; }
   [STOP](r, back = false) { this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
-  // A field has the focus: for the page the caret stands where that is, which nobody is told of.
-  [STOOD](x) { let y = x; for (let q; n.isShadow(q = n.root(y, false));) y = q.host; const up = y.parentNode; if (!up || n.root(y, true) !== document) return; const r = new Range(); r.setStart(up, [...n.kids(up)].indexOf(y)); r.collapse(true); this[OF] = r; this[IN] = false; toldPick = [up, r.startOffset, up, r.startOffset]; }
+  // A field has the focus: for the page the caret stands where that is. A field for text tells of that itself, the document is told by `tell`.
+  [STOOD](x, tell) { let y = x; for (let q; n.isShadow(q = n.root(y, false));) y = q.host; const up = y.parentNode; if (!up || n.root(y, true) !== document) return; const r = new Range(); r.setStart(up, [...n.kids(up)].indexOf(y)); r.collapse(true); this[OF] = r; this[IN] = false; const now = [up, r.startOffset, up, r.startOffset]; if (tell) tellPick(now); else toldPick = now; }
   getRangeAt(k) { if (!arguments.length) refuse(FEW); if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
   addRange(r) { if (!(r instanceof Range)) refuse('`addRange` takes a range'); if (!this[NOW]() && n.root(r.startContainer, true) === document) this[STOP](r); }
   removeRange(r) { if (!(r instanceof Range)) refuse('`removeRange` takes a range'); if (this[OF] !== r) bad('that range is not selected', 'NotFoundError'); this.removeAllRanges(); }
@@ -333,4 +333,5 @@ const selection = new Selection(WAIT);
 function hostTakes(r) { const x = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentNode; if (!x || x.nodeType !== 1 || !n.edited(x)) return; const h = edits().hostOf(x); if (h && h !== focused && h.contains(r.endContainer) && !(focused && h.contains(focused))) focusOn(h, false); }
 let selectedSoon = false;
 let toldPick = [null, 0, null, 0];
-function selected() { lastField = null; n.redraw(); n.bringIn(null, selection.anchorNode, selection.focusNode); const now = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset], same = now.every((x, i) => x === toldPick[i]); toldPick = now; if (!same && !selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
+function selected() { lastField = null; n.redraw(); n.bringIn(null, selection.anchorNode, selection.focusNode); tellPick([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]); }
+function tellPick(now) { const same = now.every((x, i) => x === toldPick[i]); toldPick = now; if (!same && !selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }

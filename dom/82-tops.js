@@ -16,7 +16,7 @@ function shutOut(x) {
 // `toggle` comes later, once for all that happened until then and at the turn of the last of it. A dialog that is a popover too has one for each.
 const toggles = new Map(), togglesOfPopovers = new Map();
 function soonToggle(x, was, now, source = null, all = toggles) {
-  const o = { oldState: all.get(x)?.oldState ?? was, newState: now, source };
+  const o = { oldState: all.get(x)?.oldState ?? was, newState: now, composed: !!source, source };
   all.set(x, o);
   onceReached(x, () => later(() => { if (all.get(x) === o) { all.delete(x); fire(x, 'toggle', o, kinds.ToggleEvent); } }));
 }
@@ -56,7 +56,7 @@ function showPopover(p, strict, source = null) {
   const mayStill = () => { if (p.ownerDocument === home) return mayToggle(p, false, strict); if (strict) bad('the popover went to another page while it was opened', 'InvalidStateError'); return false; };
   let around = null;
   try {
-    if (!fire(p, 'beforetoggle', { oldState: 'closed', newState: 'open', cancelable: true, source: seen }, kinds.ToggleEvent)) return;
+    if (!fire(p, 'beforetoggle', { oldState: 'closed', newState: 'open', cancelable: true, composed: !!seen, source: seen }, kinds.ToggleEvent)) return;
     if (!mayStill()) return;
     if (kind !== 'manual') {
       around = popoverAround(p, topmost.filter(x => x[PATH] === 'auto' || (as === 'hint' && x[PATH] === 'hint')), source);
@@ -80,7 +80,7 @@ function hidePopover(p, refocus, tell, strict, source = null, alone = false) {
   if (source) source = seenAs(source, p);
   if (!alone && p[PATH] !== 'manual') { hideFrom(p, refocus, tell); if (!mayToggle(p, true, strict)) return; }
   if (tell) {
-    fire(p, 'beforetoggle', { oldState: 'open', newState: 'closed', source }, kinds.ToggleEvent);
+    fire(p, 'beforetoggle', { oldState: 'open', newState: 'closed', composed: !!source, source }, kinds.ToggleEvent);
     if (!alone && p[PATH] !== 'manual' && topmost.at(-1) !== p) hideFrom(p, refocus, false);
     if (!mayToggle(p, true, strict)) return;
   }

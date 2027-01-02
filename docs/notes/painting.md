@@ -68,6 +68,8 @@ Order, clips, backgrounds, borders, pictures, blurs, canvases, and drawing only 
 - The sides of a border (`border_side`) meet along the line from the outer corner to the inner one. Sides of one colour are drawn as one, and where two colours share a pixel their shares add up to one, so nothing shines through. Of 480 random boxes with four different sides 82
   are off, those looked at by a few pixels or by where dashes start.
 - A background stays half a border in under a round border that hides its edge (`hidden_edge`, Chromium's bleed avoidance).
+- Chromium draws a colour and the picture right on it as one, so round corners cut them once (`ground_as_one`). Layers above those are cut one by one, as there, but Chromium leaves out what an opaque one hides.
+- In a gradient in `oklch` or `lch`, Chromium gives sRGB greys other than black and white the hue that rounding noise comes to (about 289 in `oklch`), and works out the bend of a hint in sRGB when the gradient names no space. Neither is copied.
 - What is parted over lines (`box-decoration-break: slice`) has its inner shadows and `border-image` drawn as one long box on a layer, of which each piece takes its part (`set_piece`).
 - Text is painted line by line, in each line first the boxes of its inline elements (`parts_shown`, `paint_piece`), so a line lies over the one before it. A line with a box that can reach back over the text before it (`leans_back`) is painted box by box (`paint_leaning`).
 - Lines under text go by the `visibility` of the text, not of the element that asks for them (`seen_in`).

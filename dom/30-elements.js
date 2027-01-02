@@ -276,6 +276,8 @@ element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity re
   set async(v) { this[IN] = false; this.toggleAttribute('async', !!v); }
   static supports(t) { return t === 'classic' || t === 'module' || t === 'importmap'; }
 });
+// For a script that gives neither of these nothing is written.
+{ const p = classes.HTMLScriptElement.prototype, d = Object.getOwnPropertyDescriptor(p, 'referrerPolicy'); define(p, 'referrerPolicy', { ...d, set(v) { if (v === null || v === undefined) this.removeAttribute('referrerpolicy'); else d.set.call(this, v); } }); }
 element('Link', 'link', 'href@ rel media type as crossOrigin integrity hreflang referrerPolicy fetchPriority=auto,high,low imageSrcset imageSizes disabled? charset rev target', class extends HTMLElement { get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; } get sizes() { return wordsOf(this, 'sizes'); } set sizes(v) { this.sizes.value = v; } get sheet() { return (this[WAIT] === 'load' || this[WAIT] === 'error') && n.here(this) && !this.hasAttribute('disabled') && /(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')) ? sheetOf(this) : null; } });
 element('Style', 'style', 'media type', class extends HTMLElement { get sheet() { return n.root(this, true).nodeType === 9 && isSheet(this) ? sheetOf(this) : null; } get disabled() { return !!this[OF]?.disabled; } set disabled(v) { if (this.sheet) this.sheet.disabled = v; } });
 element('Template', 'template', 'shadowRootMode=,open,closed shadowRootDelegatesFocus? shadowRootClonable? shadowRootSerializable? shadowRootCustomElementRegistry shadowRootSlotAssignment=named,manual');

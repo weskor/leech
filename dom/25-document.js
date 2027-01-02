@@ -11,6 +11,8 @@ const isXml = d => /xml$/.test(d.contentType);
 // `location` is a document's own, and nobody can replace it.
 const PLACED = { get location() { return this === document ? location : null; }, set location(v) { if (this === document) goTo(nearBy(String(v), n.firstFrame()), false, by(n.callingFrame())); } };
 const ownPlace = d => define(d, 'location', { ...Object.getOwnPropertyDescriptor(PLACED, 'location'), enumerable: true, configurable: false });
+// A film made by a script sounds, whatever is written on it later: `muted` counts where the element was made with it.
+function filmMade(x) { if (x.localName === 'video' || x.localName === 'audio') (x[OF] ||= {}).muted = false; return x; }
 class Document extends Node {
   constructor() { const d = Object.setPrototypeOf(n.page(null, false), new.target.prototype); d[IN] = { away: true, type: 'application/xml' }; ownPlace(d); strayMade(); return d; }
   get implementation() { return (this[IN] ||= {}).made ||= new DOMImplementation(WAIT, this); }
@@ -107,7 +109,7 @@ class Document extends Node {
     if (S.scoped || this !== document || o?.customElementRegistry !== undefined) { const low = !type || type === 'text/html' ? lowered(tag) : tag; return madeScoped(this, !type || type === 'text/html' || type === 'application/xhtml+xml' ? low : null, o, () => !type || type === 'text/html' ? n.element(tag, 0) : type === 'application/xhtml+xml' ? n.element(tag, 0, true) : elementIn(null, tag)); }
     const d = customs.size > 0 && customs.get(tag.toLowerCase());
     if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(tag, String(o.is));
-    return ownedBy(this, d && !d.tag ? made(d) : n.element(tag, 0));
+    return ownedBy(this, d && !d.tag ? made(d) : filmMade(n.element(tag, 0)));
   }
   createElementNS(space, name, o) {
     if (arguments.length < 2) refuse(FEW);
