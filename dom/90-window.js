@@ -626,11 +626,18 @@ function begin(still) {
   // Sheets that scripts put in while files of further scripts were still to be read: those are there before `DOMContentLoaded` in a browser.
   const midway = new Set();
   // One after the other without anything in between, as long as all is there.
+  // Whether what a timer does that is due comes before `x`, the next script, as the page waits there: for a sheet behind the last script, or as an inline
+  // one goes on where something was waited for before. One with a file that is there follows right away (15 cases on random pages, 2 January 2027).
+  let last = null, waited = false;
+  const sheetsOfRead = n.find(document, 'link[rel~=stylesheet i][href]');
+  const lets = x => last && isTimerDue() && (sheetsOfRead.some(f => last.compareDocumentPosition(f) & 4 && f.compareDocumentPosition(x) & 4) || (scriptAt(x) === null && (waited ||= sheetsOfRead.some(f => f.compareDocumentPosition(last) & 4))));
   const run = (l, end) => {
     for (let more = true; more;) {
       more = false;
       let here = true;
+      if (l === first && l.length && lets(l[0])) { last = null; holds++; setTimeout(() => later(() => { holds--; run(l, end); })); return; }
       const x = l.shift();
+      if (l === first && x) { last = x; waited ||= scriptAt(x) !== null; }
       if (l === first) { framed(x); n.readsTo(x ?? null); if (framesAwait) meetExpected(x ?? null); }
       if (!x) return end();
       if (l === first && files.size && x.hasAttribute('src')) for (const [f, added] of files) if (added && f.localName === 'link') midway.add(f);
