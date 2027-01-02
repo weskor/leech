@@ -6,7 +6,7 @@ const dates = () => dater ??= makeDates();
 const isDated = x => x?.localName === 'input' && /^(date|month|week|time|datetime-local)$/.test(n.type(x));
 const picksFrom = x => isDated(x) || (x?.localName === 'input' && n.type(x) === 'color');
 
-// later: n G DAY toNumber fromNumber stepsOf offStep dayOf fire
+// later: n G DAY toNumber fromNumber stepsOf offStep dayOf fire toldAgain
 function makeDates() {
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], HALVES = ['AM', 'PM'];
   const pad = (x, w) => String(x).padStart(w, '0'), clamp = (x, a, b) => Math.min(b, Math.max(a, x)), wrap = (x, m) => ((x % m) + m) % m;
@@ -69,8 +69,13 @@ function makeDates() {
     if (!Number.isNaN(toNumber(n.type(at), v))) { if (v !== at.value) { n.setValue(at, v); forget(at); say(at, at.value); } }
     else if (typed) for (const c of v.slice(0, 40)) if (c !== ' ') key(at, c, {}, true);
   }
-  // A key in a field: true when something was done with it.
+  // A key in a field: true when something was done with it. Chromium's page selection changes when another part is picked.
   function key(at, k, m, text) {
+    const done = partKey(at, k, m, text), s = states.get(at);
+    if (done && s && s.on >= 0 && s.on < s.fields.length) { if (s.on !== s.had) toldAgain(); s.had = s.on; }
+    return done;
+  }
+  function partKey(at, k, m, text) {
     const s = stateOf(at), last = s.fields.length;
     if (shut(at)) return false;
     if (s.on < 0) s.on = 0;
@@ -106,9 +111,9 @@ function makeDates() {
   }
   const getDirection = at => G.getComputedStyle(at).direction;
   // Someone comes to a field, `back` by its end, or leaves it. `x` is where the pointer was put on it.
-  function come(at, back) { if (shut(at)) return; const s = stateOf(at); s.on = back ? s.fields.length : 0; s.typed = ''; show(at); }
+  function come(at, back) { if (shut(at)) return; const s = stateOf(at); s.on = back ? s.fields.length : 0; s.had = back ? -1 : 0; s.typed = ''; show(at); }
   function leave(at) { const s = stateOf(at); s.on = -1; s.typed = ''; show(at); }
-  function press(at, x) { if (shut(at)) return; const k = n.partAt(at, x); const s = stateOf(at); moveTo(at, s, k === -2 ? s.fields.length : Math.max(0, k)); if (k === -2) open(at); }
+  function press(at, x) { if (shut(at)) return; const k = n.partAt(at, x); const s = stateOf(at); moveTo(at, s, k === -2 ? s.fields.length : Math.max(0, k)); if (k === -2) open(at); else s.had = s.on; }
   function forget(at) { const s = states.get(at); if (!s) return; const on = s.on; states.delete(at); if (on >= 0) stateOf(at).on = on; show(at); }
 
   // ── what opens ──

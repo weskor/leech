@@ -71,7 +71,8 @@ function focusOn(x, keys, o, always) {
   if (focused !== x) return;
   if (x && n.edited(x) && !n.canType(x)) { const r = selection[NOW](); if (!r || !x.contains(r.startContainer)) { let t = x; while (t.firstChild && !isText(t)) t = t.firstChild; if (isText(t) && /[^ \t\r\n\f]/.test(t.data)) selection.collapse(t, t.data.search(/[^ \t\r\n\f]/)); else selection.collapse(x, 0); } }
   if (isField(x)) selection[STOOD](x);
-  if (isDated(x)) { selection[STOOD](x, true); dates().come(x, backwards); }
+  // Backwards one comes to the button of a field for dates, which has no caret, so the page's selection stays.
+  if (isDated(x)) { if (!backwards) { selection[STOOD](x, true); lastField = x; } dates().come(x, backwards); }
   else if (isField(x) && lastField !== x) { lastField = x; pickedSoon(x); }
   lit(x, true, x?.localName === 'iframe' ? false : o?.focusVisible ?? (keys || byKeys || (x && (isField(x) || n.edited(x) || x.localName === 'select' || isDated(x)))));
   if (x && focused === x) { fire(x, 'focus', { composed: true, relatedTarget: old, view: G }, FocusEvent); if (focused === x) fire(x, 'focusin', { bubbles: true, composed: true, relatedTarget: old, view: G }, FocusEvent); }

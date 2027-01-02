@@ -759,7 +759,7 @@ priv fn by_last(f: Flow, id: u32, k: u32) -> bool { align_of(f, id, k) == "last 
 
 /// What the items of a subgrid want from the rows of the grid around it.
 @inline(never)
-priv fn subgrid_wants(d: Dom, mut f: Flow, at: Placed, w: f64, room: f64, row_gap: f64, mut out: Vec<Want>) {
+priv fn subgrid_wants(d: Dom, mut f: Flow, id: u32, at: Placed, w: f64, room: f64, row_gap: f64, mut out: Vec<Want>) {
     let e: Edges = edges(f.look(at.id), room)
     let gap: f64 = gap_in(f, at.id, 1, w)
     f.frames[at.id.to_u64()].set_one_outer_gap(0, row_gap)
@@ -779,14 +779,37 @@ priv fn subgrid_wants(d: Dom, mut f: Flow, at: Placed, w: f64, room: f64, row_ga
     row_wants(d, mut f, at.id, Rows { placed: move inner, cols: move sizes, col_gap: gap, row_gap: own_gap, tracks: [] }, mut asks)
     let n: u64 = at.r1 - at.r0
     let half: f64 = (own_gap - row_gap) / 2.0
+    // Its own edges in per cent take no room from the rows they share, unless the columns it covers have sizes of their own, as in Chromium.
+    let flat: Edges = match firm_columns(f, id, at.c0, at.c1) { .Some(most) => edges(f.look(at.id), if most > 0.0 { most + gap_in(f, id, 1, w) * (at.c1 - at.c0 - 1).to_f64() } else { room }), .None => edges(f.look(at.id), 0.0) }
+    let (above, below): (f64, f64) = (flat.t + flat.mt, flat.b + flat.mb)
     for a in asks.view_of() {
         let q: Want = a
         let from: u64 = std.num.min(q.from, n - 1)
         let to: u64 = std.num.clamp(q.to, from + 1, n)
-        let more: f64 = (if from == 0 { e.t + e.mt } else { half }) + (if to == n { e.b + e.mb } else { half })
+        let more: f64 = (if from == 0 { above } else { half }) + (if to == n { below } else { half })
         out.push(Want { from: at.r0 + from, to: at.r0 + to, lo: q.lo + more, hi: q.hi + more, least: q.least + more, soft: q.soft })
     }
-    edge_wants(at.r0, at.r1, (e.t + e.mt, e.b + e.mb), mut out)
+    edge_wants(at.r0, at.r1, (above, below), mut out)
+}
+
+/// Whether all of these columns are said to be so large, or at most so large, as a length or a part of the grid. The answer is what the lengths come
+/// to together, or nothing when one is a part.
+priv fn firm_columns(f: Flow, id: u32, from: u64, to: u64) -> Option<f64> {
+    let s: view Style = f.look(id)
+    if s.grid.len() == 0 { return .None }
+    let (sum, part): (f64, bool) = (0.0, false)
+    let t: view Tracks = s.grid[0].columns
+    for i in from..to {
+        let one: Size = if t.to > t.from && i >= t.from { t.list[t.from + (i - t.from) % (t.to - t.from)].max } else if i < t.list.len() { t.list[i].max } else {
+            let more: view Tracks = s.grid[0].auto_columns
+            if more.list.len() == 0 { return .None }
+            more.list[(i - t.list.len()) % more.list.len()].max
+        }
+        let .Len { px, pct } = one else { return .None }
+        sum += px
+        if pct != 0.0 { part = true }
+    }
+    .Some(if part { 0.0 } else { sum })
 }
 
 /// What the items of a grid want from its rows. The items of a subgrid ask for themselves, with the
@@ -817,7 +840,7 @@ priv fn row_ask(d: Dom, mut f: Flow, id: u32, g: Rows, n: u64, mut out: Vec<Want
     // One that asks for a part of its row says how high it is in its columns: its width by the row comes last.
     if asks_part(f.look(at.id).height) { f.frames[at.id.to_u64()].set_tall(-1.0) }
     let w: f64 = item_width(d, mut f, id, at.id, room)
-    if is_subgrid(f, at.id) { subgrid_wants(d, mut f, at, w, room, g.row_gap, mut out); return ToLay {} }
+    if is_subgrid(f, at.id) { subgrid_wants(d, mut f, id, at, w, room, g.row_gap, mut out); return ToLay {} }
     // A percentage has to wait for the row.
     let (want, limits) = told_height(d, mut f, at.id, w, room, .None)
     ToLay { id: at.id, w, h: want, room: limits }
@@ -872,15 +895,16 @@ priv struct GridWork {
     priv q: Rows, priv outs: Vec<u32>, priv plan: Columns, priv col_tracks: Vec<Track>, priv across: str, priv along: str,
     priv own_gap: f64, priv rows: Vec<f64> = [], priv own_rows: bool = true, priv whole: Option<f64> = .None,
     /// Where the tracks start, and what `justify-content` and `align-content` put between them.
-    priv high: f64 = 0.0, priv grows: bool = false, priv xs: Vec<f64> = [], priv ys: Vec<f64> = [], priv dx: f64 = 0.0, priv dy: f64 = 0.0,
+    priv high: f64 = 0.0, priv grows: bool = false, priv most: f64 = HUGE, priv xs: Vec<f64> = [], priv ys: Vec<f64> = [], priv dx: f64 = 0.0, priv dy: f64 = 0.0,
     /// How far the text of items that share a baseline reaches up, by row, and the item that gives the grid its own.
     priv out: Flowed = Flowed {}, priv ups: Map<u64, f64>, priv downs: Map<u64, f64>, priv front: Option<u32> = .None, priv first: (u64, u64),
 }
 
-priv fn lay_grid(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>, grows: bool) -> Flowed {
+priv fn lay_grid(d: Dom, mut f: Flow, id: u32, e: Edges, cw: f64, ch: Option<f64>, grows: bool, most: f64) -> Flowed {
     // A list of one, to keep it on the heap.
     let g: Vec<GridWork> = grid_columns(d, mut f, id, e, cw, ch)
     g[0].grows = grows
+    g[0].most = most
     let wants: Vec<Want> = []
     row_wants(d, mut f, id, g[0].q, mut wants)
     if grid_rows(d, mut f, id, mut g[0], wants) {
@@ -970,7 +994,7 @@ priv fn grid_places(mut f: Flow, id: u32, mut g: GridWork, move wants: Vec<Want>
     let used_h: f64 = if g.rows.len() > 0 { sum_of(g.rows, 0, g.rows.len(), g.q.row_gap) } else { 0.0 }
     g.high = g.ch ?? g.whole ?? used_h
     // A height that comes from its ratio gives way to the rows.
-    if g.grows { g.high = std.f64.max(g.high, used_h) }
+    if g.grows { g.high = std.f64.max(g.high, std.f64.min(used_h, g.most)) }
     let (x0, dx) = spread_out(g.across.replace("flex-", ""), g.cw - used_w, g.q.cols.len(), false)
     let (y0, dy) = spread_out(g.along.replace("flex-", ""), g.high - used_h, g.rows.len(), false)
     g.dx = dx
@@ -1007,7 +1031,8 @@ priv fn grid_ask(d: Dom, mut f: Flow, id: u32, mut g: GridWork, n: u64) -> ToLay
     if is_subgrid(f, at.id) {
         // The outer rows as seen from inside: without this grid's edges, and with its own gap.
         f.frames[i].set_one_outer_gap(0, g.q.row_gap + g.dy)
-        let gap: f64 = gap_in(f, at.id, 0, 0.0)
+        // A gap in per cent goes by what its rows come to here.
+        let gap: f64 = gap_in(f, at.id, 0, std.f64.max(0.0, ah - m.t - m.b - m.mt - m.mb))
         let half: f64 = (gap - g.q.row_gap - g.dy) / 2.0
         let inner: Vec<f64> = []
         for r in at.r0..at.r1 { inner.push(g.rows[r] - (if r == at.r0 { m.t + m.mt } else { half }) - (if r + 1 == at.r1 { m.b + m.mb } else { half })) }
@@ -1020,7 +1045,8 @@ priv fn grid_ask(d: Dom, mut f: Flow, id: u32, mut g: GridWork, n: u64) -> ToLay
     let told: str = if f.look(at.id).align_self() == "auto" { f.look(id).align_items().to_owned() } else { f.look(at.id).align_self().to_owned() }
     if stands_up(f, id, at.id) && !asks_part(f.look(at.id).height) || told == "stretch" && !own && f.look(at.id).height == .Auto { h = .Some(within(ah - m.mt - m.mb, limits.lo, limits.hi)) }
     if part { f.frames[i].set_tall(-1.0) }
-    if is_subgrid(f, at.id) { h = .Some(std.f64.max(0.0, ah - m.mt - m.mb)); limits.grows = false }
+    // A subgrid is as high as its rows, but never less than its own edges.
+    if is_subgrid(f, at.id) { h = .Some(std.f64.max(m.t + m.b, ah - m.mt - m.mb)); limits.grows = false }
     ToLay { id: at.id, w, h, room: limits }
 }
 

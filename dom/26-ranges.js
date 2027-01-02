@@ -339,4 +339,6 @@ function hostTakes(r) { const x = r.startContainer.nodeType === 1 ? r.startConta
 let selectedSoon = false;
 let toldPick = [null, 0, null, 0];
 function selected() { lastField = null; n.redraw(); n.bringIn(null, selection.anchorNode, selection.focusNode); tellPick([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]); }
-function tellPick(now) { const same = now.every((x, i) => x === toldPick[i]); toldPick = now; if (!same && !selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
+// The document hears of it, also when the place in the page is the one it was.
+function toldAgain() { if (!selectedSoon) { selectedSoon = true; later(() => { selectedSoon = false; fire(document, 'selectionchange'); }); } }
+function tellPick(now) { const same = now.every((x, i) => x === toldPick[i]); toldPick = now; if (!same) toldAgain(); }

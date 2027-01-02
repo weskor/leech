@@ -442,6 +442,7 @@ function watchFile(x, added = false) {
   if (tag === 'link' && x.hasAttribute('disabled')) { files.delete(x); return; }
   if (!src && !(tag === 'img' && (x.getAttribute('srcset') || (x.parentNode?.localName === 'picture' && x.currentSrc)))) { if (tag === 'img' && src === '' && n.homeOf(x) === document) { x[WAIT] = undefined; later(() => { if (x.getAttribute('src') === '' && !x[WAIT]) { x[WAIT] = 'error'; fire(x, 'error'); } }); } return; }
   x[WAIT] = undefined;
+  if (tag === 'img' && (x.hasAttribute('srcset') || x.parentNode?.localName === 'picture')) n.takeDearer(x);
   if (tag === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(x.getAttribute('rel'))) {
     // A picture that was fetched ahead is there for the lazy ones too; nobody else needs it before its turn.
     if (/preload/i.test(x.getAttribute('rel')) && lowered(x.getAttribute('as') ?? '') === 'image' && document.querySelector('img[loading=lazy i]')) n.askAhead(x);

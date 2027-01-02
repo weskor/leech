@@ -58,6 +58,8 @@ priv struct Painter {
     /// The boxes that something in them with a `backdrop-filter` sees no further than.
     priv walled: Option<Map<u32, bool>> = .None,
     priv level: u8 = 0,
+    /// Drawing flat what is then laid down askew: what lies behind it is not there to be read.
+    priv askew: bool = false,
 }
 
 @derive(Copy)
@@ -225,7 +227,7 @@ priv fn paint_wide(mut p: Painter, d: Dom, mut f: Flow, id: u32, own: bool, on: 
     let .Some(cv) = move made else { return }
     let (x, y): (f64, f64) = (more.to_f64() - on.x0.to_f64(), more.to_f64() - on.y0.to_f64())
     let q: Painter = Painter {
-        cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: new_art(w, h), kept: std.mem.take(mut p.kept), large: p.large, base: p.base, wait: std.mem.take(mut p.wait), solo: p.solo, level: p.level + 1,
+        cv: move cv, sc: svg.raster_scratch_new(w, h), spare: [], art: new_art(w, h), kept: std.mem.take(mut p.kept), large: p.large, base: p.base, wait: std.mem.take(mut p.wait), solo: p.solo, level: p.level + 1, askew: p.askew,
         words: p.words, ground: std.mem.replace(mut p.ground, .None), marks: [], cut: Rect { x: p.cut.x + x, y: p.cut.y + y, ..p.cut }, tf: svg.tf_mul(svg.tf_translate(x, y), p.tf), w, h,
     }
     q.art.stamps = std.mem.take(mut p.art.stamps)
@@ -313,6 +315,7 @@ priv fn enter_whole(mut p: Painter, d: Dom, mut f: Flow, id: u32) -> Way {
         let r: Rect = snapped(one)
         let shape: svg.PathBuf = box_path(r, corners(s, one))
         let a: Area = reach_of(p, r)
+        if p.askew { let line: u32 = line_of(f, d, id); f.css.say(line, "`backdrop-filter` does nothing on a box that is seen askew") }
         if !no_area(a) {
             let mask: svg.Canvas = mask_of(mut p, shape)
             let top: svg.Canvas = fresh(mut p)
@@ -1100,8 +1103,9 @@ priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: 
         out.sides[0].border_color[k] = .Is(if sinks { low } else { up })
         inn.sides[0].border_color[k] = .Is(if sinks { up } else { low })
         // Of an odd width an outline gives the middle pixel to the dark half of a groove and the light one of a ridge.
-        // Around round corners the outer half is the smaller one, on every side.
-        if kind is "groove" | "ridge" { far[k] = if is_bent || (ringing && sinks != (kind == "groove")) { std.f64.floor(w / 2.0) } else { std.f64.ceil(w / 2.0) }; near[k] = w - far[k]; skip[k] = far[k] }
+        // Of a border the outer half is the larger one at the top and the left, and the smaller one at the bottom and the right; around
+        // round corners it is the smaller one on every side.
+        if kind is "groove" | "ridge" { far[k] = if is_bent || (ringing && sinks != (kind == "groove")) || !ringing && (k == 1 || k == 2) { std.f64.floor(w / 2.0) } else { std.f64.ceil(w / 2.0) }; near[k] = w - far[k]; skip[k] = far[k] }
         // The inner half then lies over the outer colour, so that nothing shows between the two.
         if kind is "groove" | "ridge" && is_bent && c.a >= 1.0 { far[k] = w }
     }
@@ -1316,6 +1320,16 @@ priv fn dashes(mut p: Painter, s: Style, r: Rect, round: Corners, edge: [f64; 4]
             let dash: f64 = std.f64.min(to - from, if dot { t } else if t >= 3.0 { t * 2.0 } else { t * 3.0 })
             let gap: f64 = if dot { t } else if t >= 3.0 { t } else { t * 2.0 }
             let count: f64 = std.f64.max(1.0, std.f64.min(std.f64.round((to - from + gap) / (dash + gap)), 10_000.0))
+            // As in Chromium a side with no room for more than two dashes is whole, and one with hardly more has two made to fit.
+            if !dot && to - from <= dash * 2.0 { dash = to - from; count = 1.0 }
+            else if !dot && to - from <= dash * 2.0 + gap { dash *= (to - from) / (dash * 2.0 + gap); count = 2.0 }
+            else if !dot {
+                // Of the two numbers of dashes that come near, the one whose gaps are nearer to what they should be.
+                let long: f64 = to - from
+                let few: f64 = std.f64.min(std.f64.floor((long + gap) / (dash + gap)), 10_000.0)
+                let (wide, narrow): (f64, f64) = ((long - few * dash) / (few - 1.0), (long - (few + 1.0) * dash) / few)
+                count = if narrow <= 0.0 || (wide - gap).abs() < (narrow - gap).abs() { few } else { few + 1.0 }
+            }
             let step: f64 = if count > 1.0 { (to - from - dash) / (count - 1.0) } else { 0.0 }
             for i in 0..count.to_u64() {
                 let at: f64 = from + step * i.to_f64()
@@ -1406,15 +1420,15 @@ priv fn ring_around(mut p: Painter, own: Vec<Rect>, far: f64, near: f64, past: C
     hand_back(mut p, move within, a)
 }
 
-/// An outline of another style than the plain one around several boxes, side by side of the line around them, without round corners.
+/// An outline of another style than the plain one around several boxes, side by side of the line around them, round at its corners only when it is double.
 @inline(never)
-priv fn styled_rims(mut p: Painter, s: Style, own: Vec<Rect>, color: Color) {
+priv fn styled_rims(mut p: Painter, s: Style, own: Vec<Rect>, color: Color, round: Corners) {
     let (kind, w, off): (str, f64, f64) = (s.outline_style().to_owned(), s.outline, s.outline_offset())
     if kind == "double" {
         let third: f64 = std.f64.round(w / 3.0)
-        if w <= 2.0 { ring_around(mut p, own, off + w, off, Corners {}, Corners {}, color); return }
-        ring_around(mut p, own, off + w, off + w - third, Corners {}, Corners {}, color)
-        ring_around(mut p, own, off + third, off, Corners {}, Corners {}, color)
+        if w <= 2.0 { ring_around(mut p, own, off + w, off, widened(round, off + w), widened(round, off), color); return }
+        ring_around(mut p, own, off + w, off + w - third, widened(round, off + w), widened(round, off + w - third), color)
+        ring_around(mut p, own, off + third, off, widened(round, off + third), widened(round, off), color)
         return
     }
     for line in rims_of([grown(set_off_by(r, off), w) for r in own]) {
@@ -2328,7 +2342,7 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
         if s.outline_style() == "auto" { focus_around(mut p, s, own); continue }
         let round: Corners = if s.corners.len() == 0 { Corners {} } else { corners(s, own[0]) }
         if is_bent(round) { round = Corners {} }
-        if s.outline_style() != "solid" { styled_rims(mut p, s, own, color); continue }
+        if s.outline_style() != "solid" { styled_rims(mut p, s, own, color, round); continue }
         ring_around(mut p, own, s.outline_offset() + s.outline, s.outline_offset(), widened(round, s.outline_offset() + s.outline), widened(round, s.outline_offset()), color)
     }
 }
@@ -2510,7 +2524,8 @@ priv fn paint_stress(mut p: Painter, f: Flow, id: u32, cells: Vec<Cell>, line: L
         if mark == 0 || s.text.visibility != "visible" || apart && drawn_by(f, c.frame, id) != me { continue }
         let own: u32 = f.frames[c.frame.to_u64()].style
         let (font, glyph): (u32, u64) = find_glyph(f, own, mark)
-        if f.fonts.len() == 0 || glyph == 0 { continue }
+        // A mark that no font has is drawn as any other letter that is missing.
+        if f.fonts.len() == 0 { continue }
         let half: f64 = stress_size(s.text.size)
         let (a, b, _) = font_reach(f, own)
         let (over, under): (f64, f64) = spare_reach(f, own, c.font)
@@ -2630,6 +2645,7 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
     let dash: f64 = if s.text.under_font() && f.fonts.len() > 0 { let one: view Font = f.fonts[f.faces[f.frames[id.to_u64()].style.to_u64()].to_u64()]; std.f64.round(one.dash * s.text.size / one.upem) } else { 0.0 }
     for kind in split_top(s.decoration(), ' ') {
         if (kind == "line-through") != through { continue }
+        if kind is "spelling-error" | "grammar-error" { squiggle(mut p, x0, x1, std.f64.round(oy + y + back) + 1.0, kind == "grammar-error"); continue }
         // The one under the text is rounded by itself, the others go along with the letters.
         let base: f64 = if kind == "underline" { std.f64.round(oy + y + back) } else { settled(f, home, if inline { id } else { home }, l, y) }
         let .Some(y) = line_top(s, kind, base, raw, up, below, dash) else { continue }
@@ -2661,6 +2677,27 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
         if p.trail.len() > 0 { for _ in 0..2 { for c in all.cmds { p.trail[0].cmds.push(c) } }; continue }
         if s.text.shadows.len() > 0 { let there: svg.PathBuf = all.clone(); bend(mut there, 0, p.tf); for k in 0..s.text.shadows.len() { cast_text(mut p, there, s.text.shadows[s.text.shadows.len() - 1 - k], 1.0) } }
         fill(mut p, all, color)
+    }
+}
+
+/// How much of each pixel of one wave of `SQUIGGLE_WIDE` by 5 is covered by the mark under a wrong word.
+priv const SQUIGGLE: [u32; 30] = [40, 0, 0, 0, 0, 87, 255, 47, 0, 0, 48, 232, 0, 255, 0, 0, 255, 0, 0, 47, 255, 232, 43, 0, 0, 0, 36, 87, 0, 0]
+priv const SQUIGGLE_WIDE: u64 = 6
+
+/// The mark of `text-decoration-line: spelling-error` and `grammar-error`, which Chromium draws the same size for any text: red or grey,
+/// and of its own colour whatever is asked for.
+@inline(never)
+priv fn squiggle(mut p: Painter, x0: f64, x1: f64, y: f64, grammar: bool) {
+    let from: f64 = std.f64.round(x0)
+    let all: f64 = std.f64.min(std.f64.round(x1) - from, 100_000.0)
+    if !(all > 0.0) || !near_canvas(p, Rect { x: from, y, w: all, h: 5.0 }) { return }
+    let ink: Color = if grammar { Color { r: 0.8157, g: 0.8157, b: 0.8157, a: 1.0 } } else { Color { r: 1.0, g: 0.251, b: 0.251, a: 1.0 } }
+    for k in 0..30u64 {
+        if SQUIGGLE[k] == 0 { continue }
+        let path: svg.PathBuf = svg.path_buf_new(64)
+        let x: f64 = (k % SQUIGGLE_WIDE).to_f64()
+        while x < all { add_box(mut path, Rect { x: from + x, y: y + (k / SQUIGGLE_WIDE).to_f64(), w: 1.0, h: 1.0 }, Corners {}); x += SQUIGGLE_WIDE.to_f64() }
+        fill(mut p, path, Color { a: SQUIGGLE[k].to_f64() / 255.0, ..ink })
     }
 }
 
