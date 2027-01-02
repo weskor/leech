@@ -163,6 +163,8 @@ let underStale = false, shownLast = -1, lastFrame = -100, lastSeen = -1, reveale
 
 // Everything that is due now, and when there is something again: -1 for never.
 let restful = 0;
+// How much work, in milliseconds, one turn does at most while more keeps coming.
+const TURN_MOST = 100;
 function turn() {
   let left = 10000, run = 0;
   const t0 = n.clock();
@@ -177,6 +179,8 @@ function turn() {
     if (soon.length) { const l = soon; soon = []; for (const f of l) { try { f(); } catch (e) { complain(e); } checkpoint(); } if (--left < 0) break;
       // One that keeps itself busy until something comes has to let the host bring it.
       if (soon.length && n.clock() >= t0 + 8 && n.isAwaited()) break;
+      // And one that never comes to an end has to let time go by: dr.dk works out all its sizes again as soon as it has done so.
+      if (soon.length && n.clock() >= t0 + TURN_MOST) break;
       // React does so once it has asked to go to another page, in steps too small for the clock.
       if (soon.length && left < 9800 && n.isLeft()) break;
       if (++run < 20) continue; }
@@ -222,7 +226,7 @@ function turn() {
   // What changed sets off, and gets its time.
   // What stands behind a script that has yet to come does not move before it did.
   if (state !== 'loading') n.settleMoves(); if (motion) { motion.calm(); for (let k = 0; k < 5 && motion.settle(); k++) checkpoint(); }
-  if (soon.length) return t0;
+  if (soon.length) { const t = n.clock(); return t >= t0 + TURN_MOST ? t : t0; }
   let next = timers.length > first ? timers[first].at : -1;
   if (idle.length) next = next < 0 ? restful : Math.min(next, restful);
   if (!(swaps && swaps.held) && !framesAwait && (frames.length || (!revealed && state !== 'loading' && n.heard('pagereveal')) || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
@@ -432,7 +436,7 @@ function watchFile(x, added = false) {
   x[WAIT] = undefined;
   if (tag === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(x.getAttribute('rel'))) {
     // A picture that was fetched ahead is there for the lazy ones too; nobody else needs it before its turn.
-    if (/preload/i.test(x.getAttribute('rel')) && lowered(x.getAttribute('as') ?? '') === 'image' && document.querySelector('img[loading=lazy i]')) n.fileState(x);
+    if (/preload/i.test(x.getAttribute('rel')) && lowered(x.getAttribute('as') ?? '') === 'image' && document.querySelector('img[loading=lazy i]')) n.askAhead(x);
     // A browser says so in a task of its own, while the page is still being read behind it: what stands further on may define the handler.
     if (state === 'loading' && opened === null && /preload/i.test(x.getAttribute('rel'))) aheadOfRead.push(x);
     else later(() => { x[WAIT] = 'load'; fire(x, 'load'); });
