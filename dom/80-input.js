@@ -24,7 +24,7 @@ function canFocus(x) {
 }
 // What a script can give the focus besides those, and Tab too when nothing in it takes it, but a click does not.
 function rollsOver(x) { if (x.scrollHeight <= x.clientHeight && x.scrollWidth <= x.clientWidth) return false; const c = getComputedStyle(x), goes = v => v === 'auto' || v === 'scroll'; return goes(c.overflowY) && x.scrollHeight > x.clientHeight || goes(c.overflowX) && x.scrollWidth > x.clientWidth; }
-function canTake(x) { return canFocus(x) || (x?.nodeType === 1 && n.here(x) && x !== document.documentElement && x !== document.body && !n.isSkipped(x, false) && ((x.localName === 'dialog' && x.open) || (x.localName === 'video' && x.hasAttribute('controls')) || rollsOver(x))); }
+function canTake(x) { return canFocus(x) || (x?.nodeType === 1 && n.here(x) && x !== document.documentElement && x !== document.body && !n.off(x) && !n.isSkipped(x, false) && ((x.localName === 'dialog' && x.open) || (x.localName === 'video' && x.hasAttribute('controls')) || rollsOver(x))); }
 let litAround = [], litHosts = [];
 // A part of a drawing has no box of its own: it is there when the drawing is and nothing from it up to that is taken out.
 function isShownPart(x) { if (getComputedStyle(x).visibility !== 'visible') return false; let y = x; for (; y.ownerSVGElement; y = y.parentElement ?? y.parentNode.host) if (getComputedStyle(y).display === 'none') return false; return isShown(y); }
@@ -233,7 +233,8 @@ function toPointer(kind, x, y, button, mods) {
   if (open) {
     const to = n.menuAt(x, y);
     if (kind === 'move') { if (to && to !== true) n.menuLit(to); if (to) return; }
-    else if (kind === 'down') { if (!to) { n.closeMenu(); unpress(); } return; }
+    // A press beside the list closes it and goes on to the page, as in Chromium; on its own field it does not open it again.
+    else if (kind === 'down') { if (to) return; n.closeMenu(); shutList = open; }
     else if (to) { unpress(); if (to !== true) settleMenu(open, to); return; }
   }
   if (dater?.isOpen() && dater.point(kind, x, y)) { if (kind !== 'move') unpress(); return; }
@@ -263,7 +264,8 @@ function toPointer(kind, x, y, button, mods) {
     focusOn(to ?? null, false);
     if (button === 2) askMenu(n.here(at) ? at : document.documentElement, { ...o, button });
     if (button !== 0) return;
-    if (to && opensList(to)) { n.openMenu(to); return; }
+    if (to && opensList(to)) { if (to !== shutList) n.openMenu(to); shutList = null; return; }
+    shutList = null;
     if (isDated(to)) { dates().press(to, x); return; }
     if (standsOpen(to)) { const o = found.closest('option'); if (o && !n.off(to) && pressed) { pressed.list = to; pressOption(to, o, m); } return; }
     // What is picked stays so until it is clear that it is not to be dragged.
@@ -417,6 +419,7 @@ function pickedMarkup() {
 
 // ── the list of a `<select>` ──
 
+let shutList = null;
 const opensList = x => x.localName === 'select' && !x.multiple && !(x.size > 1) && !n.off(x);
 function settleMenu(at, to) { n.closeMenu(); const k = to ? n.options(at).indexOf(to) : -1; if (k >= 0 && k !== at.selectedIndex) choose(at, k); }
 // The option a key brings someone to.
@@ -517,9 +520,12 @@ function key(kind, k, code, mods, repeat) {
   if (focused && kind === 'down' && !m.ctrlKey && !m.altKey && !m.metaKey && !/^(Shift|Control|Alt|Meta|CapsLock)$/.test(k)) n.setBit(focused, 8, true);
   byKeys = true; if (k !== 'Escape') { actedAt = n.clock(); everActed = true; }
   const list = n.menu();
-  if (list && kind !== 'up') {
+  // The keys are for the list alone while it is open, also when they come up.
+  if (list && kind === 'up') return true;
+  if (list) {
+    // Enter or Tab take what is lit and click the field. Tab stays on it.
     if (k === 'Escape') { n.closeMenu(); return true; }
-    if (k === 'Enter' || k === 'Tab' || (k === ' ' && n.clock() - soughtAt > 1000)) { settleMenu(list, n.menuLit()); if (k !== 'Tab') return true; }
+    if (k === 'Enter' || k === 'Tab' || (k === ' ' && n.clock() - soughtAt > 1000)) { settleMenu(list, n.menuLit()); if (k !== ' ') keyClick(list, m); return true; }
     else { const l = n.options(list), to = optionBy(list, l.indexOf(n.menuLit()), k, [...k].length === 1 && !m.ctrlKey && !m.metaKey); if (to >= 0) n.menuLit(l[to], true); return true; }
   }
   if (dater?.isOpen() && kind !== 'up') { dater.cardKey(k, m); return true; }
@@ -673,7 +679,7 @@ function nextFocus(back) {
   }
   if (to.localName === 'iframe' && n.frameOf(to) >= 0) { focused = to; n.tellFrame(n.frameOf(to), 'tabIn', back); return true; }
   focusSeen(to, null, true);
-  if (to.localName === 'input' && isField(to)) { n.setCaret(to, 0, typedText(to).length); if (typedText(to) && focused === to) fire(to, 'select', { bubbles: true }); }
+  if (to.localName === 'input' && isField(to)) { const [a, b] = caretOf(to), long = typedText(to).length; n.setCaret(to, 0, long); if ((a || b !== long) && focused === to) fire(to, 'select', { bubbles: true }); }
   intoView(to, { block: 'nearest' });
   return true;
 }

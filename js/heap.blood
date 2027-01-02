@@ -36,7 +36,6 @@ pub struct Text {
     pub right: u32 = NOTHING,
     pub len: u32 = 0,
     pub key: u32 = NO_KEY,
-    pub mark: bool = false,
     pub used: bool = false,
 }
 
@@ -77,7 +76,6 @@ pub enum Kind { Free, Plain, Array, Closure, Func, Error, Boxed, Date, Regex, Ma
 
 pub struct Thing {
     pub kind: Kind = .Free,
-    pub mark: bool = false,
     /// No properties may be added.
     pub shut: bool = false,
     /// The items may not be changed, or not taken away.
@@ -232,6 +230,10 @@ pub struct Heap {
     free_paused: Vec<u32> = [],
     free_cells: Vec<u32> = [],
     free_bigs: Vec<u32> = [],
+    /// Marks stand apart from what they are of: most of what is looked at while marking has its mark already, and a look at a byte in a list of bytes costs
+    /// a fraction of one into the things themselves.
+    thing_marks: Vec<bool> = [],
+    text_marks: Vec<bool> = [],
     cell_marks: Vec<bool> = [],
     big_marks: Vec<bool> = [],
     /// What has been made since the last time everything was gone over, in bytes about, and how much there may be.
@@ -240,6 +242,8 @@ pub struct Heap {
     /// The same for one of more than 4,096 units, so that a short one in between does not take its place.
     pub lent_long: u32 = NOTHING,
     pub lent_long_units: Vec<u16> = [],
+    /// The functions that were made last where they are called right away, in the place the last bits of their code say.
+    pub once: Vec<u32> = [],
     /// The texts of whole numbers that were asked for lately: the number and its text, in the place its last bits say. Emptied at every cleaning up.
     pub counted: Vec<(u32, u32)> = [],
     pub lent_units: Vec<u16> = [],
@@ -864,9 +868,13 @@ pub struct Marker {
     pub far: Vec<u32> = [],
 }
 
+/// Between the marking and the sweeping: whether a thing was reached.
+@inline
+pub fn Heap.marked(h: Heap, id: u32) -> bool { h.thing_marks[id.to_u64()] }
+
 pub fn Heap.mark(mut h: Heap, mut m: Marker, v: Val) {
     match v {
-        .Obj(id) => { if id != NOTHING && !h.things[id.to_u64()].mark { h.things[id.to_u64()].mark = true; m.todo.push(id) } },
+        .Obj(id) => { if id != NOTHING && !h.thing_marks[id.to_u64()] { h.thing_marks[id.to_u64()] = true; m.todo.push(id) } },
         .Str(id) => h.mark_text(id),
         .Big(id) => h.big_marks[id.to_u64()] = true,
         .Cell(id) => h.mark_cell(mut m, id),
@@ -875,14 +883,14 @@ pub fn Heap.mark(mut h: Heap, mut m: Marker, v: Val) {
 }
 
 fn Heap.mark_text(mut h: Heap, id: u32) {
-    if h.texts[id.to_u64()].mark { return }
-    h.texts[id.to_u64()].mark = true
+    if h.text_marks[id.to_u64()] { return }
+    h.text_marks[id.to_u64()] = true
     if h.texts[id.to_u64()].left == NOTHING { return }
     let todo: Vec<u32> = [id]
     loop {
         let next: Option<u32> = try todo.pop()
         let .Some(k) = next else { return }
-        for x in [h.texts[k.to_u64()].left, if h.texts[k.to_u64()].is_piece() { NOTHING } else { h.texts[k.to_u64()].right }] { if x != NOTHING && !h.texts[x.to_u64()].mark { h.texts[x.to_u64()].mark = true; if h.texts[x.to_u64()].left != NOTHING { todo.push(x) } } }
+        for x in [h.texts[k.to_u64()].left, if h.texts[k.to_u64()].is_piece() { NOTHING } else { h.texts[k.to_u64()].right }] { if x != NOTHING && !h.text_marks[x.to_u64()] { h.text_marks[x.to_u64()] = true; if h.texts[x.to_u64()].left != NOTHING { todo.push(x) } } }
     }
 }
 
@@ -893,8 +901,8 @@ pub fn Heap.mark_cell(mut h: Heap, mut m: Marker, id: u32) { if !h.cell_marks[id
 pub fn Heap.mark_all(mut h: Heap, mut m: Marker, list: [Val]) {
     for v in list {
         match v {
-            .Obj(id) => { if id != NOTHING && !h.things[id.to_u64()].mark { h.things[id.to_u64()].mark = true; m.todo.push(id) } },
-            .Str(id) => if !h.texts[id.to_u64()].mark { h.mark_text(id) },
+            .Obj(id) => { if id != NOTHING && !h.thing_marks[id.to_u64()] { h.thing_marks[id.to_u64()] = true; m.todo.push(id) } },
+            .Str(id) => if !h.text_marks[id.to_u64()] { h.mark_text(id) },
             .Cell(id) => if !h.cell_marks[id.to_u64()] { h.cell_marks[id.to_u64()] = true; m.cells.push(id) },
             .Big(id) => h.big_marks[id.to_u64()] = true,
             _ => {},
@@ -903,6 +911,8 @@ pub fn Heap.mark_all(mut h: Heap, mut m: Marker, list: [Val]) {
 }
 
 pub fn Heap.start_marks(mut h: Heap, mut m: Marker) {
+    h.thing_marks = Vec.filled<bool>(h.things.len(), false)
+    h.text_marks = Vec.filled<bool>(h.texts.len(), false)
     h.cell_marks = Vec.filled<bool>(h.cells.len(), false)
     h.big_marks = Vec.filled<bool>(h.bigs.len(), false)
     for k in 0..h.names.len() { let id: u32 = h.names[k]; h.mark_text(id) }
@@ -922,7 +932,7 @@ pub fn Heap.follow(mut h: Heap, mut m: Marker) {
             let .Some(id) = next else { break }
             let i: u64 = id.to_u64()
             let proto: u32 = h.things[i].proto
-            if proto != NOTHING && !h.things[proto.to_u64()].mark { h.mark(mut m, .Obj(proto)) }
+            if proto != NOTHING && !h.thing_marks[proto.to_u64()] { h.mark(mut m, .Obj(proto)) }
             // Taken out for a moment, so that the heap can be written to.
             if h.things[i].slots.len() > 0 { let list: Vec<Val> = std.mem.take(mut h.things[i].slots); h.mark_all(mut m, list); h.things[i].slots = move list }
             if h.things[i].items.len() > 0 { let list: Vec<Val> = std.mem.take(mut h.things[i].items); h.mark_all(mut m, list); h.things[i].items = move list }
@@ -942,8 +952,8 @@ pub fn Heap.follow(mut h: Heap, mut m: Marker) {
             if one is .Table(p) {
                 let t: u64 = p.to_u64()
                 for k in 0..h.tables[t].keys.len() {
-                    let live: bool = match h.tables[t].keys[k] { .Obj(o) => h.things[o.to_u64()].mark, .Sym(_) => true, _ => false }
-                    if live { let v: Val = h.tables[t].values[k]; if v is .Obj(x) && !h.things[x.to_u64()].mark { found = true }; h.mark(mut m, v) }
+                    let live: bool = match h.tables[t].keys[k] { .Obj(o) => h.thing_marks[o.to_u64()], .Sym(_) => true, _ => false }
+                    if live { let v: Val = h.tables[t].values[k]; if v is .Obj(x) && !h.thing_marks[x.to_u64()] { found = true }; h.mark(mut m, v) }
                 }
             }
             h.more[more] = move one
@@ -986,8 +996,8 @@ pub fn Heap.sweep(mut h: Heap) {
         let given: Map<u32, (u64, Option<u64>)> = std.mem.replace(mut h.given, Map.new())
         h.elastic_of = Map.new()
         for x in old {
-            if !h.things[x.buffer.to_u64()].mark { continue }
-            let views: Vec<u32> = [v for v in x.views if h.things[v.to_u64()].mark]
+            if !h.thing_marks[x.buffer.to_u64()] { continue }
+            let views: Vec<u32> = [v for v in x.views if h.thing_marks[v.to_u64()]]
             for v in views { if (try given.get(v)) is .Ok(g) { h.given.insert(v, g) } }
             h.elastic_of.insert(x.buffer, h.elastic.len().to_u32())
             h.elastic.push(Elastic { buffer: x.buffer, most: x.most, views })
@@ -997,17 +1007,17 @@ pub fn Heap.sweep(mut h: Heap) {
         let k: u64 = id.to_u64()
         let more: u64 = h.things[k].more.to_u64()
         let one: More = std.mem.replace(mut h.more[more], .None)
-        if one is .Value(v) && v is .Obj(o) && !h.things[o.to_u64()].mark { one = .Value(.Undef) }
+        if one is .Value(v) && v is .Obj(o) && !h.thing_marks[o.to_u64()] { one = .Value(.Undef) }
         if one is .Table(p) {
             let t: Table = std.mem.replace(mut h.tables[p.to_u64()], Table {})
             let out: Table = Table {}
-            for i in 0..t.keys.len() { if t.keys[i] is .Sym(_) || (t.keys[i] is .Obj(o) && h.things[o.to_u64()].mark) { out.put(t.keys[i], t.hashes[i], t.values[i]) } }
+            for i in 0..t.keys.len() { if t.keys[i] is .Sym(_) || (t.keys[i] is .Obj(o) && h.thing_marks[o.to_u64()]) { out.put(t.keys[i], t.hashes[i], t.values[i]) } }
             h.tables[p.to_u64()] = move out
         }
         h.more[more] = move one
     }
     for k in 0..h.things.len() {
-        if h.things[k].mark { h.things[k].mark = false; kept += 160 + 16 * (h.things[k].slots.len() + h.things[k].items.len()); continue }
+        if h.thing_marks[k] { kept += 160 + 16 * (h.things[k].slots.len() + h.things[k].items.len()); continue }
         if h.things[k].kind == .Free { continue }
         let (dict, more): (u32, u32) = (h.things[k].dict, h.things[k].more)
         if dict != NOTHING { h.dicts[dict.to_u64()] = Dict {}; h.free_dicts.push(dict) }
@@ -1021,7 +1031,7 @@ pub fn Heap.sweep(mut h: Heap) {
         h.free_things.push(k.to_u32())
     }
     for k in 0..h.texts.len() {
-        if h.texts[k].mark { h.texts[k].mark = false; kept += 80 + h.texts[k].narrow.len(); if h.texts[k].wide != NOTHING { kept += 2 * h.texts[k].len.to_u64() }; continue }
+        if h.text_marks[k] { kept += 80 + h.texts[k].narrow.len(); if h.texts[k].wide != NOTHING { kept += 2 * h.texts[k].len.to_u64() }; continue }
         if !h.texts[k].used { continue }
         let wide: u32 = h.texts[k].wide
         if wide != NOTHING { h.wides[wide.to_u64()] = []; h.free_wides.push(wide) }
