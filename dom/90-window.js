@@ -104,6 +104,8 @@ function timer(f, ms, again, args) {
   return t.id;
 }
 // Those before `first` are done with.
+// Whether a timer is due by now.
+const isTimerDue = () => timers.length > first && timers[first].at <= n.clock() + 1;
 function putTimer(t) { let k = timers.length; while (k > first && timers[k - 1].at > t.at) k--; if (k === timers.length) timers.push(t); else timers.splice(k, 0, t); }
 // A function that a script took from one window and calls on another belongs to that other one: many take a clean `setTimeout` from a frame they put in and out.
 S.calls ??= new WeakMap();
@@ -508,7 +510,7 @@ function readFar(x, go) {
   if (!y || !y.isConnected || !(y.compareDocumentPosition(x) & 4)) return go();
   coming.add(x); behindOf.set(x, y); whenRead(x, () => { coming.delete(x); readFar(x, go); atEnd(); });
 }
-function lookAtFiles() { films?.look(); for (const x of files.keys()) { const own = x.localName === 'style'; if ((x.localName === 'iframe' || x.localName === 'link') && !n.here(x)) { files.delete(x); continue; } const s = own ? waitsIn(sheetOf(x)) ? 0 : lacksImport(sheetOf(x)) ? 2 : 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && x.localName !== 'image' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; if (x.localName === 'iframe' && S.tree) { const w = tree().of(n.frameOf(x)); if (w) w.loads = false; } x[WAIT] = s === 1 ? 'load' : 'error'; readFar(x, () => { coming.delete(x); if (x.localName === 'iframe') tellLoaded(x); else fire(x, x[WAIT]); }); } if (unstyled) unstyled(); atEnd(); }
+function lookAtFiles() { films?.look(); for (const x of files.keys()) { const own = x.localName === 'style'; if ((x.localName === 'iframe' || x.localName === 'link') && !n.here(x)) { files.delete(x); continue; } const s = own ? waitsIn(sheetOf(x)) ? 0 : lacksImport(sheetOf(x)) ? 2 : 1 : n.fileState(x); if (s === 0 || (s === 1 && x.localName !== 'img' && x.localName !== 'image' && waitsIn(sheetOf(x)))) continue; files.delete(x); if (s !== 1 && x.localName === 'img' && lostAgain(x)) continue; if (x.localName === 'iframe' && S.tree) { const w = tree().of(n.frameOf(x)); if (w) w.loads = false; } x[WAIT] = s === 1 ? 'load' : 'error'; if (x.localName === 'link') n.sheetCame(); readFar(x, () => { coming.delete(x); if (x.localName === 'iframe') tellLoaded(x); else fire(x, x[WAIT]); }); } if (unstyled) unstyled(); atEnd(); }
 // A script waits for the sheets that stand before it, and one that runs at the end for all of them.
 let unstyled = null;
 function whenStyled(x, go, early = null) {
@@ -537,8 +539,9 @@ function stopAll() {
 let rested = true;
 function atEnd() {
   if (loaded || state === 'loading' || opened !== null || holds > 0) return;
-  for (const x of coming) if (n.here(x) && !isLazy(x) && n.homeOf(x) === document) return;
-  for (const x of files.keys()) if (n.here(x) && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
+  // A picture that a script made holds it up as well, on the page or not.
+  for (const x of coming) if ((n.here(x) || x.localName === 'img') && !isLazy(x) && n.homeOf(x) === document) return;
+  for (const x of files.keys()) if ((n.here(x) || (x.localName === 'img' && n.homeOf(x) === document)) && !((x.localName === 'img' || x.localName === 'iframe') && x.getAttribute('loading') === 'lazy')) return;
   if (n.owesLooks()) return;
   // Pictures take their time in a browser: timers set at the end of the page, as those of jQuery for `$(…)`, run before `load`.
   // Whoever else asks meanwhile has to wait as well.
@@ -634,9 +637,11 @@ function begin(still) {
   // A script with `async` whose file is there goes before `DOMContentLoaded`: between the last scripts of a page a browser finds time for it.
   const quickFirst = end => { if (!due.size) return end(); holds++; later(() => { holds--; end(); }); };
   seekExpected();
-  run(first, () => { framesAwait = null; atLast = null; tellRead(null); const turns = aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => quickFirst(() => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); })); // A sheet that came by `preload` and is put to use in its `load` is there before scripts and handlers that wait for the end of the page, as it was read long ago. WP Rocket does that with all sheets.
+  const over = () => { framesAwait = null; atLast = null; tellRead(null); const turns = aheadOfRead.some(x => /^style$/i.test(x.getAttribute('as') ?? '')); setState('interactive'); rested = n.thisFrame() !== 0 || !n.find(document, 'img[src]').length; if (mapped) ways(); const go = () => run(after, () => quickFirst(() => { stamp('domContentLoadedEventStart'); fire(document, 'DOMContentLoaded', { bubbles: true }); stamp('domContentLoadedEventEnd'); aimWords ||= aimSaid; toPlace(false, comesBack()); if (!autoDone) flushAutofocus(); later(() => lookAtFonts(true)); later(atEnd); })); // A sheet that came by `preload` and is put to use in its `load` is there before scripts and handlers that wait for the end of the page, as it was read long ago. WP Rocket does that with all sheets.
     // The end of the page is not looked for before that.
-    if (turns || [...midway].some(f => files.has(f))) { holds++; later(() => whenStyled(null, () => { holds--; go(); }, midway)); } else go(); });
+    if (turns || [...midway].some(f => files.has(f))) { holds++; later(() => whenStyled(null, () => { holds--; go(); }, midway)); } else go(); };
+  // Timers that scripts set while the page is read, and that are due, run before its end: a browser finds time for them in between.
+  run(first, () => { if (!isTimerDue()) return over(); holds++; setTimeout(() => later(() => { holds--; over(); })); });
 }
 
 // `window.find`: picks the next place behind the selection, or before it, that has this text. Only text that is shown counts, and none goes over the edge of a block.
