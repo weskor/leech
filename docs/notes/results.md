@@ -325,3 +325,7 @@ Random spellings of values for 61 properties, set by a script and read back (4,0
 Random cards like those of shops (`elk.py`, every box beside Chromium), fresh seeds: of 2,100 pages 35 differed and 28 do now, after widths that follow from heights went through blocks without an element, nested rows and columns (2 January 2027). With items of grids going by their rows as well, and boxes with a ratio counting like pictures: 48 before all of this and 38 after it on three other seeds (931 to 933) that nothing was mended by.
 
 Third exam of 50 sites never tried before, rules and order written beforehand, each graded once (2 January 2027): 42 right (84%): shops 15 of 18, newspapers 11 of 16, others 16 of 16. Without the ten that differ between two runs of Chromium 33 of 40. Pages of under 100 elements were passed over this time. The exams before gave 44 and 40 of 50.
+
+The references of the 392 saved sites were made again on 2 January 2027, as a setting had kept Chromium from sharing pictures; six that never come to an end kept their old ones. Against the new ones 348 were right before lazy pictures shared their files and late sheets were in `document.styleSheets`, and 357 after it, none lost.
+
+Random pages for the order of loading (scripts of all kinds, sheets, fonts, pictures; only what is the same in four runs of Chromium counts), 40 pages of one seed on 2 January 2027: pairs of events the other way around 174 before `document.fonts.ready` waited for `load`, 59 after it.

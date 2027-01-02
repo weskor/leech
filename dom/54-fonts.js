@@ -78,7 +78,7 @@ function facesFor(font, text, wanted) {
 }
 const fontSet = make(FontFaceSet.prototype);
 fontSet[LISTS] = new Set(); fontSet[WAIT] = false; fontSet[STOP] = Promise.withResolvers();
-// `ready` waits until the page is read, as scripts in the `<head>` measure right after it.
+// `ready` waits until the page has said `load`, or until the first fonts that were asked for before that are there, as in Chromium.
 let fontsHeld = true;
 class FontFaceSetLoadEvent extends Event { constructor(type, o = {}) { super(type, o); this[OF].fontfaces = [...(o?.fontfaces ?? [])]; } get fontfaces() { return this[OF].fontfaces; } }
 
@@ -87,10 +87,10 @@ function lookAtFonts(now) {
   const done = [];
   for (const f of wantsFont) { const s = n.fontState(f[IN], false); if (s) { wantsFont.delete(f); settleFace(f, s); done.push(f); } }
   const wait = wantsFont.size > 0 || n.fontsWaiting(now === true) > 0;
-  if (fontsHeld && (!('document' in G) || document.readyState !== 'loading')) { fontsHeld = false; if (!wait && !fontSet[WAIT]) fontSet[STOP].resolve(fontSet); }
+  if (fontsHeld && (!('document' in G) || full)) { fontsHeld = false; if (!wait && !fontSet[WAIT]) fontSet[STOP].resolve(fontSet); }
   if (wait === fontSet[WAIT]) return;
   fontSet[WAIT] = wait;
   if (wait) { if (!fontsHeld) fontSet[STOP] = Promise.withResolvers(); later(() => send(fontSet, trust(new FontFaceSetLoadEvent('loading')), false)); }
-  else { if (!fontsHeld) fontSet[STOP].resolve(fontSet); later(() => send(fontSet, trust(new FontFaceSetLoadEvent('loadingdone', { fontfaces: done.filter(f => f[WAIT] === 'loaded') })), false)); }
+  else { fontsHeld = false; fontSet[STOP].resolve(fontSet); later(() => send(fontSet, trust(new FontFaceSetLoadEvent('loadingdone', { fontfaces: done.filter(f => f[WAIT] === 'loaded') })), false)); }
 }
 const fontClasses = { FontFace, FontFaceSet, FontFaceSetLoadEvent };

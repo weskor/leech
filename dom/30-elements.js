@@ -257,8 +257,8 @@ element('Image', 'img', 'alt src@ srcset sizes crossOrigin useMap isMap? referre
   get naturalWidth() { return Math.floor(Math.fround(natural(this, 0))); }
   get naturalHeight() { return Math.floor(Math.fround(natural(this, 1))); }
   // Without a choice it is `src`. (A look at the choice brings the page up to the tree.)
-  get currentSrc() { if (n.here(this) && this.loading === 'lazy' && !this.complete) return ''; if (!this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') { const v = this.getAttribute('src'); return v === null ? '' : address(v) ?? v; } const u = n.fileName(this); return u && (address(u) ?? u); }
-  get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT]; }
+  get currentSrc() { if (n.here(this) && this.loading === 'lazy' && !this.complete && !this.naturalWidth) return ''; if (!this.hasAttribute('srcset') && this.parentNode?.localName !== 'picture') { const v = this.getAttribute('src'); return v === null ? '' : address(v) ?? v; } const u = n.fileName(this); return u && (address(u) ?? u); }
+  get complete() { return !this.getAttribute('src') && !this.getAttribute('srcset') || !!this[WAIT] || n.hasPicture(this); }
   decode() { return decoded(this); }
 });
 element('Script', 'script', 'src@ type noModule? defer? crossOrigin integrity referrerPolicy fetchPriority=auto,high,low charset event htmlFor', class extends HTMLElement {

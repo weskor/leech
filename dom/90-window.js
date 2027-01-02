@@ -429,6 +429,8 @@ function watchFile(x, added = false) {
   if (!src && !(tag === 'img' && (x.getAttribute('srcset') || (x.parentNode?.localName === 'picture' && x.currentSrc)))) { if (tag === 'img' && src === '' && n.homeOf(x) === document) { x[WAIT] = undefined; later(() => { if (x.getAttribute('src') === '' && !x[WAIT]) { x[WAIT] = 'error'; fire(x, 'error'); } }); } return; }
   x[WAIT] = undefined;
   if (tag === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(x.getAttribute('rel'))) {
+    // A picture that was fetched ahead is there for the lazy ones too; nobody else needs it before its turn.
+    if (/preload/i.test(x.getAttribute('rel')) && lowered(x.getAttribute('as') ?? '') === 'image' && document.querySelector('img[loading=lazy i]')) n.fileState(x);
     // A browser says so in a task of its own, while the page is still being read behind it: what stands further on may define the handler.
     if (state === 'loading' && opened === null && /preload/i.test(x.getAttribute('rel'))) aheadOfRead.push(x);
     else later(() => { x[WAIT] = 'load'; fire(x, 'load'); });
@@ -544,7 +546,7 @@ function atEnd() {
   loaded = true;
   early.clear();
   // Whoever looks at the page saw it before this.
-  later(() => { n.settleMoves(); scrollBack(); drawingsCame(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; n.isWhole(); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); if (isGone()) return; fire(G, 'pageshow', { bubbles: true, cancelable: true, persisted: false }, kinds.PageTransitionEvent); if (refreshing) refresh(); });
+  later(() => { n.settleMoves(); scrollBack(); drawingsCame(); setState('complete'); stamp('loadEventStart'); send(G, trust(new Event('load')), false); stamp('loadEventEnd'); full = true; setTimeout(() => later(lookAtFonts)); n.isWhole(); if (n.thisFrame() > 0) n.tellHolder(n.thisFrame(), 'frameLoaded'); if (isGone()) return; fire(G, 'pageshow', { bubbles: true, cancelable: true, persisted: false }, kinds.PageTransitionEvent); if (refreshing) refresh(); });
 }
 // A drawing and its parts say `load` too, before the window does; only those that have it written are told.
 function drawingsCame() { if (n.heard('load')) for (const x of n.find(document, 'svg[onload], svg [onload]')) if (x instanceof SVGElement && !/^(image|script|style)$/.test(x.localName)) fire(x, 'load'); }
@@ -591,7 +593,6 @@ function begin(still) {
   const list = writtenScripts(), first = [], after = atLast = [], quick = [], before = [];
   standing = new Set(list); sourced = [...list];
   const keep = x => asRead.set(x, [kindOf(x), scriptAt(x), ownText(x)]);
-  if (n.find(document, 'img[loading=lazy i]').length) n.lookAhead();
   // Fonts a page asks for ahead of its sheets are there when its scripts measure text, as in browsers.
   for (const x of n.find(document, 'link[rel~=preload i][as=font i][href]')) n.fontState(n.fontFiles(`url(${quoted(x.getAttribute('href'))})`), true);
 
