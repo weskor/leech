@@ -130,6 +130,10 @@ function requestIdleCallback(f, o) { const w = callsOf(this); if (w) return w.re
 let idling = [];
 function cancelIdleCallback(id) { idle = idle.filter(x => x.id !== id); for (const x of idling) if (x.id === id) x.gone = true; }
 let looks = false;
+// A frame of another origin that is out of sight gets no frames of its own, until it is seen. Its timers go on, and who looks for what comes in sight is told.
+// The first one it does get, with all that belongs to it.
+let idleAt = -1, isIdle = false, enclosed = null, framed = false;
+function idles(seen) { if (!enclosed || !framed) return false; if (seen !== idleAt) { idleAt = seen; isIdle = n.isIdle(); } return isIdle; }
 // What `<link rel=expect blocking=render>` waits for. No frame comes before all of it was read, and one comes right then.
 let framesAwait = null;
 // What it waits for, which is a place in this very page.
@@ -203,9 +207,12 @@ function turn() {
   for (const x of n.shifted() ?? []) later(() => fire(x, 'scroll', { bubbles: x === document }));
   meetActs();
   const seen = n.seen(), swings = swingsAt(), reveals = !revealed && state !== 'loading' && n.heard('pagereveal'), wants = !held && !framesAwait && (frames.length > 0 || (slid && last.here) || reveals || stirs(t0) || (swings >= 0 && swings <= t0) || (swaps && swaps.due()) || (focused && seen !== lastSeen) || (lookers.size > 0 && (looks || seen !== lastSeen)));
+  if (enclosed === null) { enclosed = n.isInner(); if (enclosed) lastFrame = Math.max(lastFrame, 0); }
+  const far = wants && idles(seen);
+  if (far && t0 >= lastFrame + 16) { lastFrame = t0; looks = false; lastSeen = seen; if (lookers.size) { n.remember(); for (const x of [...lookers]) x[NOW](); } }
   // The same sum as below, or by its rounding the frame is due and never comes.
-  if (wants && t0 >= lastFrame + 16) {
-    lastFrame = t0; looks = false; lastSeen = seen;
+  if (wants && !far && t0 >= lastFrame + 16) {
+    lastFrame = t0; looks = false; lastSeen = seen; framed = true;
     // Also when the last frame showed something else than the one before. No frame comes for that alone, as in Chromium.
     if (slid || (underStale && last.here)) restOver();
     underStale = seen !== shownLast; shownLast = seen;
@@ -229,10 +236,11 @@ function turn() {
   if (soon.length) { const t = n.clock(); return t >= t0 + TURN_MOST ? t : t0; }
   let next = timers.length > first ? timers[first].at : -1;
   if (idle.length) next = next < 0 ? restful : Math.min(next, restful);
-  if (!(swaps && swaps.held) && !framesAwait && (frames.length || (!revealed && state !== 'loading' && n.heard('pagereveal')) || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
-  const move = motion && !(swaps && swaps.held) ? motion.due() : -1;
+  const rests = far && isIdle;
+  if (!rests && !(swaps && swaps.held) && !framesAwait && (frames.length || (!revealed && state !== 'loading' && n.heard('pagereveal')) || (lookers.size && looks) || (swaps && swaps.due()))) next = next < 0 ? lastFrame + 16 : Math.min(next, lastFrame + 16);
+  const move = motion && !rests && !(swaps && swaps.held) ? motion.due() : -1;
   if (move >= 0) { const at = Math.max(move, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
-  const swing = held ? -1 : swingsAt();
+  const swing = held || rests ? -1 : swingsAt();
   if (swing >= 0) { const at = Math.max(swing, lastFrame + 16); next = next < 0 ? at : Math.min(next, at); }
   return next < 0 ? -1 : Math.max(next, t0);
 }
