@@ -109,7 +109,15 @@ classes.SVGElement = SVGElement; n.pair(SVGElement.prototype, 'className', funct
 // What stands for an attribute is made at the first look; which class has which is in `DRAWN_PARTS`.
 n.drawnParts(classes, (el, k, kind, usual) => { const all = el[DRAWN] ??= make(null); return all[k] ??= inDrawings().of(el, k, kind, 'NI'.includes(kind) ? +usual : usual || undefined); }, n);
 
-// later: n G refuse bad define listed tagged make named matrixOf document getComputedStyle DOMPoint DOMRect SVGElement NodeList OF WAIT classes
+// Scripts ask for these before there is a drawing, to find out whether filters are there.
+const constants = (K, start, names, from = 0) => names.split(' ').forEach((k, i) => { for (const x of [K, K.prototype]) define(x, start + k, { value: from + i, enumerable: true }); });
+for (const s of [
+  'Gradient SVG_SPREADMETHOD_ UNKNOWN PAD REFLECT REPEAT', 'TextContent LENGTHADJUST_ UNKNOWN SPACING SPACINGANDGLYPHS', 'TextPath TEXTPATH_METHODTYPE_ UNKNOWN ALIGN STRETCH', 'TextPath TEXTPATH_SPACINGTYPE_ UNKNOWN AUTO EXACT', 'TextPath TEXTPATH_SIDETYPE_ UNKNOWN LEFT RIGHT', 'Marker SVG_MARKERUNITS_ UNKNOWN USERSPACEONUSE STROKEWIDTH', 'Marker SVG_MARKER_ORIENT_ UNKNOWN AUTO ANGLE AUTO_START_REVERSE',
+  'FEBlend SVG_FEBLEND_MODE_ UNKNOWN NORMAL MULTIPLY SCREEN DARKEN LIGHTEN OVERLAY COLOR_DODGE COLOR_BURN HARD_LIGHT SOFT_LIGHT DIFFERENCE EXCLUSION HUE SATURATION COLOR LUMINOSITY', 'FEColorMatrix SVG_FECOLORMATRIX_TYPE_ UNKNOWN MATRIX SATURATE HUEROTATE LUMINANCETOALPHA', 'ComponentTransferFunction SVG_FECOMPONENTTRANSFER_TYPE_ UNKNOWN IDENTITY TABLE DISCRETE LINEAR GAMMA',
+  'FEComposite SVG_FECOMPOSITE_OPERATOR_ UNKNOWN OVER IN OUT ATOP XOR ARITHMETIC LIGHTER', 'FEConvolveMatrix SVG_EDGEMODE_ UNKNOWN DUPLICATE WRAP NONE', 'FEGaussianBlur SVG_EDGEMODE_ UNKNOWN DUPLICATE WRAP NONE', 'FEDisplacementMap SVG_CHANNEL_ UNKNOWN R G B A', 'FEMorphology SVG_MORPHOLOGY_OPERATOR_ UNKNOWN ERODE DILATE', 'FETurbulence SVG_TURBULENCE_TYPE_ UNKNOWN FRACTALNOISE TURBULENCE', 'FETurbulence SVG_STITCHTYPE_ UNKNOWN STITCH NOSTITCH', 'SVG SVG_ZOOMANDPAN_ UNKNOWN DISABLE MAGNIFY', 'View SVG_ZOOMANDPAN_ UNKNOWN DISABLE MAGNIFY',
+]) { const [k, start, ...l] = s.split(' '); constants(classes[`SVG${k}Element`], start, l.join(' ')); }
+
+// later: n G constants refuse bad define listed tagged make named matrixOf document getComputedStyle DOMPoint DOMRect SVGElement NodeList OF WAIT classes
 function makeDrawings() {
   const secret = v => { if (v !== WAIT) refuse('Illegal constructor'); }, finite = v => { v = +v; return isFinite(Math.fround(v)) ? v : refuse('this takes a number'); };
   const word = v => { const a = Math.abs(v); return v === 0 ? '0' : Number.isInteger(v) && a < 1e15 ? String(v) : String(+v.toPrecision(Math.max(6, Math.ceil(Math.log10(a)) || 0))).replace('e+', 'e'); };
@@ -128,7 +136,6 @@ function makeDrawings() {
     for (const k of new Set([...Object.keys(o), ...Object.keys(sets)])) n.pair(K.prototype, k, function () { return o[k](own(this)); }, sets[k] && function (v) { const s = own(this); fixed(s); sets[k](s, v); said(s); });
     OWN[name] = own; return K;
   };
-  const constants = (K, start, names, from = 0) => names.split(' ').forEach((k, i) => { for (const x of [K, K.prototype]) define(x, start + k, { value: from + i, enumerable: true }); });
   const simple = s => { s.put = v => { s.v = v; }; return s; };
 
   // ── numbers, lengths and angles ──
@@ -290,11 +297,6 @@ function makeDrawings() {
   }
   C.SVGUnitTypes = { SVGUnitTypes: class { constructor() { refuse('Illegal constructor'); } } }.SVGUnitTypes; constants(C.SVGUnitTypes, 'SVG_UNIT_TYPE_', 'UNKNOWN USERSPACEONUSE OBJECTBOUNDINGBOX');
   for (const k of Object.keys(C)) tagged(listed(C[k]));
-  for (const s of [
-    'Gradient SVG_SPREADMETHOD_ UNKNOWN PAD REFLECT REPEAT', 'TextContent LENGTHADJUST_ UNKNOWN SPACING SPACINGANDGLYPHS', 'TextPath TEXTPATH_METHODTYPE_ UNKNOWN ALIGN STRETCH', 'TextPath TEXTPATH_SPACINGTYPE_ UNKNOWN AUTO EXACT', 'TextPath TEXTPATH_SIDETYPE_ UNKNOWN LEFT RIGHT', 'Marker SVG_MARKERUNITS_ UNKNOWN USERSPACEONUSE STROKEWIDTH', 'Marker SVG_MARKER_ORIENT_ UNKNOWN AUTO ANGLE AUTO_START_REVERSE',
-    'FEBlend SVG_FEBLEND_MODE_ UNKNOWN NORMAL MULTIPLY SCREEN DARKEN LIGHTEN OVERLAY COLOR_DODGE COLOR_BURN HARD_LIGHT SOFT_LIGHT DIFFERENCE EXCLUSION HUE SATURATION COLOR LUMINOSITY', 'FEColorMatrix SVG_FECOLORMATRIX_TYPE_ UNKNOWN MATRIX SATURATE HUEROTATE LUMINANCETOALPHA', 'ComponentTransferFunction SVG_FECOMPONENTTRANSFER_TYPE_ UNKNOWN IDENTITY TABLE DISCRETE LINEAR GAMMA',
-    'FEComposite SVG_FECOMPOSITE_OPERATOR_ UNKNOWN OVER IN OUT ATOP XOR ARITHMETIC LIGHTER', 'FEConvolveMatrix SVG_EDGEMODE_ UNKNOWN DUPLICATE WRAP NONE', 'FEGaussianBlur SVG_EDGEMODE_ UNKNOWN DUPLICATE WRAP NONE', 'FEDisplacementMap SVG_CHANNEL_ UNKNOWN R G B A', 'FEMorphology SVG_MORPHOLOGY_OPERATOR_ UNKNOWN ERODE DILATE', 'FETurbulence SVG_TURBULENCE_TYPE_ UNKNOWN FRACTALNOISE TURBULENCE', 'FETurbulence SVG_STITCHTYPE_ UNKNOWN STITCH NOSTITCH', 'SVG SVG_ZOOMANDPAN_ UNKNOWN DISABLE MAGNIFY', 'View SVG_ZOOMANDPAN_ UNKNOWN DISABLE MAGNIFY',
-  ]) { const [k, start, ...l] = s.split(' '); constants(classes[`SVG${k}Element`], start, l.join(' ')); }
 
   Object.assign(classes.SVGMarkerElement.prototype, { setOrientToAuto() { this.setAttribute('orient', 'auto'); }, setOrientToAngle(a) { this.setAttribute('orient', kinds.angle.write(OWN.SVGAngle(a))); } });
 

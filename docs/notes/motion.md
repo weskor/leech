@@ -10,7 +10,7 @@ Transitions, animations, animations by scrolling, view transitions.
 - `Page.moved` lets one look at what moves; `lend_moving` and `give_moving` move the whole layout record twice, so those are for changes only.
 - An animation that is over is passed by at every frame as long as its place, rate and start are those of the last time (`isOver`, `lively` in `dom/56-motion.js`). Whatever newly wakes one has to change one of those or go through `put`.
 - Nothing sets off from how a page looked before its sheets were there (`Watch.seen`), as nobody has seen that. A sheet that gives everything a `transition` had Coolblue measure its page with margins that were on their way out.
-- Without motion an animation that sets off anew each time it ends gets its own time after eight rounds (`tireless` in `dom/56-motion.js`), or a carousel moved at every frame.
+- Without motion an animation that sets off anew each time it ends gets its own time after eight rounds (`tireless` in `dom/56-motion.js`), or a carousel moved at every frame. One of two seconds or more has its time from the start if the page listens for `animationend`.
 - `x`, `y`, `cx`, `cy`, `r`, `rx`, `ry` and `d` go from one value to another each by itself (`spot_met` in `between.blood`).
 - `Move.Skew` says in `by` whether it was `skew()`, `skewX()` or `skewY()`: they do not go over into each other. `perspective(none)` is `Near` without an end. `accumulate` puts one turn after the other (`mixed_solid`). A matrix that cannot be undone draws nothing (`has_way_back`).
 - Without a report: an animation that still waits (`animation-delay`) does not make its box stand apart and `transform-box` that moves reads as `view-box`.

@@ -340,9 +340,11 @@ function makeMotion() {
   }
   // Without motion it is at its end at once.
   // One that sets off anew each time it ends, as a carousel that goes on by itself does, gets its time after eight rounds, or it would set off at every frame.
+  // What a page does at the end of a long one, as going to the next picture of a carousel, is not to happen at once either.
   const chains = new Map();
   function tireless(s) {
     if (s.slow !== undefined) return s.slow;
+    if (s.css?.kind === 'a' && isHeard('animationend')) { const e = endOf(s); if (e >= 2000 && e !== Infinity) return true; }
     const at = s.effect?.[S]?.at; if (!at) return false;
     if (chains.size > 1000) chains.clear();
     let r = chains.get(at); if (!r || time - r.time > 100) chains.set(at, r = { time, count: 0 });
