@@ -70,7 +70,7 @@ function faultsOf(at) {
   if (type === 'hidden' || type === 'submit' || type === 'image' || type === 'reset' || type === 'button') return o;
   const v = at.value;
   if (type !== 'range' && type !== 'color') o.valueMissing = asks && v === '' && !n.off(at) && !at.hasAttribute('readonly');
-  if (v === '') { if (dater && isDated(at)) o.badInput = dater.partly(at); return o; }
+  if (v === '') { if (dater && isDated(at)) o.badInput = dater.partly(at); else if (type === 'number') o.badInput = typedText(at) !== ''; return o; }
   if (type === 'email') o.typeMismatch = !(at.hasAttribute('multiple') ? v.split(',') : [v]).every(x => EMAIL.test(x));
   if (type === 'url') o.typeMismatch = !URL.canParse(v);
   if (type === 'textarea' || TEXTS[type]) {
@@ -89,7 +89,7 @@ const SAYS = { customError: '', valueMissing: 'Please fill out this field.', typ
 class Checked {
   get validity() { return this[VALID] ??= new ValidityState(WAIT, () => faultsOf(this)); }
   get willValidate() { return willCheck(this); }
-  get validationMessage() { if (!willCheck(this)) return ''; if (this[WAIT]) return this[WAIT]; const o = faultsOf(this); for (const k in o) if (o[k]) return SAYS[k]; return ''; }
+  get validationMessage() { if (!willCheck(this)) return ''; if (this[WAIT]) return this[WAIT]; const o = faultsOf(this); if (o.badInput && this.localName === 'input' && n.type(this) === 'number') return 'Please enter a number.'; for (const k in o) if (o[k]) return SAYS[k]; return ''; }
   setCustomValidity(s) { if (!arguments.length) refuse('`setCustomValidity` takes a text'); this[WAIT] = String(s).replace(/\r\n?/g, '\n'); n.owe(); }
   checkValidity() { return !willCheck(this) || this.validity.valid || (fire(this, 'invalid', { cancelable: true }), false); }
   reportValidity() { const ok = this.checkValidity(); if (!ok) focusOn(this, true); return ok; }
@@ -125,21 +125,25 @@ class Typed {
     if (how === 'select') { from = a; to = end; } else if (how === 'start') from = to = a; else if (how === 'end') from = to = end; else { from = from > b ? from + by : from > a ? a : from; to = to > b ? to + by : to > a ? end : to; }
     picked(this, from, to);
   }
-  select() { if (focused !== this) focusOn(this, false); if (this.localName === 'input' && !canPick(this)) { if (modeOf(n.type(this)) === 3) return; return; } picked(this, 0, this.value.length); }
+  // A number and an address keep what is picked to themselves, but `select()` picks in them too.
+  select() { if (focused !== this) focusOn(this, false); if (isField(this)) { picked(this, 0, typedText(this).length); showCaret(this, typedText(this).length); } }
 }
 define(Typed.prototype, 'textLength', { get() { return this.value.length; }, configurable: true, enumerable: true });
 const PICKS = new Set(['text', 'search', 'url', 'tel', 'password']);
 const canPick = at => at.localName === 'textarea' || PICKS.has(n.type(at)), mustPick = at => { if (!canPick(at)) bad('nothing can be picked in this kind of field', 'InvalidStateError'); };
 const aimless = at => { if (at[QUIET] !== undefined) at[QUIET] = 'none'; };
 // The text may have become shorter since.
-const caretOf = at => { const [a, b] = n.caret(at) ?? [0, 0], len = b ? at.value.length : 0; return [Math.min(a, len), Math.min(b, len)]; };
+// What stands in a field: a number or address that is not finished yet stays as typed, whatever `value` says of it.
+const typedText = at => (at.localName === 'input' && (n.type(at) === 'number' || n.type(at) === 'email') && n.hasValue(at) ? n.value(at) : at.value);
+const caretOf = at => { const [a, b] = n.caret(at) ?? [0, 0], len = b ? typedText(at).length : 0; return [Math.min(a, len), Math.min(b, len)]; };
 // What is picked in a field from here on; it says so when that is something else than before.
 function picked(at, a, b, way, hand) {
-  const len = at.value.length, was = caretOf(at), how = at[QUIET] || 'none';
+  const len = typedText(at).length, was = caretOf(at), how = at[QUIET] || 'none';
   b = Math.min(b, len); a = Math.min(a, b);
   way = way === 'forward' || way === 'backward' ? way : 'none';
   if (way === 'none') aimless(at); else at[QUIET] = way;
   n.setCaret(at, a, b); n.redraw(); line.upper = false;
+  if (at === focused && selection[BESIDE] !== at) selection[STOOD](at);
   if (was[0] === a && was[1] === b && how === way) return;
   // Which way a caret looks is not told of.
   if (was[0] !== a || was[1] !== b || a !== b) pickedSoon(at);

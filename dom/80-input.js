@@ -53,7 +53,7 @@ function focusOn(x, keys, o, always) {
   const old = focused;
   if (old === x) return;
   if (nav) nav.focused = true;
-  if (old) { if (n.menu() === old) n.closeMenu(); if (dater && picksFrom(old)) { if (dater.isOpen() === old) dater.close(); if (isDated(old)) dater.leave(old); } if (n.canType(old) && old.localName === 'input') n.showCaret(old, 0); }
+  if (old) { if (n.menu() === old) n.closeMenu(); if (dater && picksFrom(old)) { if (dater.isOpen() === old) dater.close(); if (isDated(old)) dater.leave(old); } if (n.canType(old) && old.localName === 'input') showCaret(old, 0); }
   // While the old one is told that it lost the focus nothing has it. Who gives it to another one there has the last word.
   focused = null;
   if (old) {
@@ -86,7 +86,7 @@ function pickedNow() {
   if (!r || (r.collapsed && !(at && n.edited(at) && at.contains(r.startContainer)))) return n.pickNow(null);
   n.pickNow(r.startContainer, r.startOffset, r.endContainer, r.endOffset, false, line.upper);
 }
-function focusSeen(x, o, keys = false) { if (focused === x) return; focusOn(x, keys, o); if (focused === x && x && !o?.preventScroll) intoView(x, NEEDED); }
+function focusSeen(x, o, keys = false) { if (focused === x) return; focusOn(x, keys, o); if (focused === x && x && !o?.preventScroll) intoView(x, NEEDED); if (focused === x && !keys && isField(x)) { const [a, b] = caretOf(x); showCaret(x, x[QUIET] === 'backward' ? a : b); } }
 // What has the focus is gone or cannot have it any more. One that was taken out hears of it as if it still stood where it was: `stoodIn` has what was around it.
 let lastField = null, stoodIn = [];
 function lostFocus() {
@@ -244,7 +244,7 @@ function toPointer(kind, x, y, button, mods) {
   if (kind === 'enter') return;
   const way = upFrom(found);
   let at = found;
-  if (kind === 'move') { tellPointer(at, 'pointermove', { ...o, ...POINTER, button: -1 }); at = stillThere(way); if (!tap?.quiet && !mute) mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed?.list && last.buttons & 1) dragOption(pressed.list, at); else if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && n.here(pressed.field)) { const r = pressed.field.getBoundingClientRect(), k = y < r.top ? 0 : y > r.bottom ? pressed.field.value.length : n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { pickBy(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); n.showCaret(pressed.field, k); } } } return; }
+  if (kind === 'move') { tellPointer(at, 'pointermove', { ...o, ...POINTER, button: -1 }); at = stillThere(way); if (!tap?.quiet && !mute) mouse(at, 'mousemove', o); const g = pressed && last.buttons & 1 && pressed.grab; if (g && farEnough(g, x, y)) { pressed.grab = null; pressed.pick = null; if (lift(g, mods, at)) return; } if (pressed?.list && last.buttons & 1) dragOption(pressed.list, at); else if (pressed && last.buttons & 1) { drag(at, x); if (picking) pickTo(x, y); else if (pressed.from !== undefined && n.here(pressed.field)) { const r = pressed.field.getBoundingClientRect(), k = y < r.top ? 0 : y > r.bottom ? pressed.field.value.length : n.letterAt(pressed.field, x, y), a = pressed.from; if (k !== a || caretOf(pressed.field)[0] !== caretOf(pressed.field)[1]) { pickBy(pressed.field, Math.min(a, k), Math.max(a, k), k < a ? 'backward' : 'forward'); showCaret(pressed.field, k); } } } return; }
   if (kind === 'down') {
     if (at.localName !== 'iframe') takeKeys();
     pressedLast = at;
@@ -376,7 +376,7 @@ function pickTo(x, y) {
   if (selection.focusNode !== node || selection.focusOffset !== k || selection.anchorNode !== from[0] || selection.anchorOffset !== from[1]) selection.setBaseAndExtent(from[0], from[1], node, k);
 }
 function pickAll() { const at = focused; if (isDated(at)) return; if (isField(at)) allOf(at); else { const h = at && n.edited(at) ? edits().hostOf(at) : null; if (h) edits().pickAll(h); else pickPage(); } }
-function allOf(at) { if (fire(at, 'selectstart', { bubbles: true, cancelable: true })) pickBy(at, 0, at.value.length); }
+function allOf(at) { if (fire(at, 'selectstart', { bubbles: true, cancelable: true })) pickBy(at, 0, typedText(at).length); }
 // The texts, controls and pictures there are to see, in their order.
 function shownParts() {
   const l = [];
@@ -477,7 +477,7 @@ function listKey(at, k, m, text) {
   toldList(at); return true;
 }
 // Anything but these keys puts someone at the start of the line below.
-function putCaret(at, x, y, count, had) { if (!n.canType(at) && !(at.localName === 'input' && TEXTS[n.type(at)])) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return pickBy(at, 0, v.length); if (count === 2) { const [a, b] = wordAt(v, k); return pickBy(at, a, b); } if (last.mods.shiftKey && had) { const [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? b : a; pickBy(at, Math.min(from, k), Math.max(from, k), k < from ? 'backward' : 'forward'); pressed.from = from; return; } pickBy(at, k, k); pressed.from = k; }
+function putCaret(at, x, y, count, had) { if (!n.canType(at) && !isField(at)) return; const k = n.letterAt(at, x, y), v = at.value; if (count === 3) return pickBy(at, 0, v.length); if (count === 2) { const [a, b] = wordAt(v, k); return pickBy(at, a, b); } if (last.mods.shiftKey && had) { const [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? b : a; pickBy(at, Math.min(from, k), Math.max(from, k), k < from ? 'backward' : 'forward'); pressed.from = from; return; } pickBy(at, k, k); pressed.from = k; }
 // `quiet` is when a frame in here had nothing left to scroll, `fixed` when this page does not scroll by hand.
 // Whether somebody on the way may keep the wheel from scrolling: else the event says that it cannot be stopped.
 function holdsWheel(at) {
@@ -541,35 +541,35 @@ function doKey(at, k, m, text) {
   if (types && (tag === 'textarea' || TEXTS[type] || type === 'number')) {
     if (k === 'Delete' && m.shiftKey && !m.ctrlKey) return copyOut(true);
     if (m.ctrlKey || m.metaKey) {
-      const key = k.toLowerCase(), v = at.value, [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? a : b, other = from === a ? b : a;
+      const key = k.toLowerCase(), v = typedText(at), [a, b] = caretOf(at), from = at[QUIET] === 'backward' ? a : b, other = from === a ? b : a;
       if (key === 'a') { allOf(at); return true; }
       if (key === 'c' || key === 'x') return copyOut(key === 'x');
       if (key === 'z' || key === 'y') { edits().turnBack(key === 'y' || m.shiftKey); return true; }
-      if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Home' || k === 'End') { const to = k === 'Home' ? 0 : k === 'End' ? v.length : n.wordFrom(v, from, k === 'ArrowLeft'); m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to); n.showCaret(at, to); return true; }
+      if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Home' || k === 'End') { const to = k === 'Home' ? 0 : k === 'End' ? v.length : n.wordFrom(v, from, k === 'ArrowLeft'); m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to); showCaret(at, to); return true; }
       if ((k === 'Backspace' || k === 'Delete') && !at.readOnly) { const to = a === b ? n.wordFrom(v, a, k === 'Backspace') : b, from = a; type_in(at, '', a !== b ? k === 'Delete' ? 'deleteContentForward' : 'deleteContentBackward' : k === 'Delete' ? 'deleteWordForward' : 'deleteWordBackward', false, [Math.min(from, to), Math.max(from, to)]); return true; }
       return false;
     }
     if (text) { type_in(at, k, 'insertText'); return true; }
-    const v = at.value, a = n.caret(at)?.[0] ?? v.length, b = n.caret(at)?.[1] ?? v.length;
+    const v = typedText(at), a = n.caret(at)?.[0] ?? v.length, b = n.caret(at)?.[1] ?? v.length;
     switch (k) {
       case 'Enter': if (tag === 'textarea') { type_in(at, '\n', 'insertLineBreak'); return true; } break;
       case 'Backspace': if (a !== b) type_in(at, '', 'deleteContentBackward'); else { const w = a && [...new Intl_segments(v.slice(0, a))].at(-1).length; type_in(at, '', 'deleteContentBackward', false, [a - w, a]); } return true;
       case 'Delete': if (a !== b) type_in(at, '', 'deleteContentForward'); else type_in(at, '', 'deleteContentForward', false, [b, b + (b < v.length ? [...new Intl_segments(v.slice(b))][0].length : 0)]); return true;
-      case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = (at[QUIET] || 'none') === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else pickBy(at, to, to); n.showCaret(at, to); return true; }
+      case 'ArrowLeft': case 'ArrowRight': { const back = k === 'ArrowLeft', from = (at[QUIET] || 'none') === 'backward' ? a : b, other = from === a ? b : a; let to = from; if (a !== b && !m.shiftKey) to = back ? a : b; else if (back && from > 0) to = from - (v.codePointAt(from - 2) > 0xFFFF ? 2 : 1); else if (!back && from < v.length) to = from + (v.codePointAt(from) > 0xFFFF ? 2 : 1); if (m.shiftKey) pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward'); else pickBy(at, to, to); showCaret(at, to); return true; }
       case 'PageUp': case 'PageDown': {
         if (tag !== 'textarea') break;
         const back = (at[QUIET] || 'none') === 'backward', other = back ? b : a, lines = Math.max(1, Math.floor(at.clientHeight * 0.875 / (parseFloat(getComputedStyle(at).lineHeight) || parseFloat(getComputedStyle(at).fontSize) * 1.2)));
         let to = back ? a : b;
         for (let i = 0; i < lines; i++) { const [k2, x, end] = n.lineMove(at, to, k === 'PageUp' ? -1 : 1, line.column, line.upper); line.column = x; line.upper = end; if (k2 === to) break; to = k2; }
         m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to);
-        n.showCaret(at, to, line.upper); return true;
+        showCaret(at, to, line.upper); return true;
       }
       case 'Home': case 'End': case 'ArrowUp': case 'ArrowDown': {
         if (/^A/.test(k) && tag !== 'textarea') { if (type === 'number') break; }
         const back = (at[QUIET] || 'none') === 'backward', from = back ? a : b, other = back ? b : a, [to, x, end] = n.lineMove(at, from, { Home: -2, End: 2, ArrowUp: -1, ArrowDown: 1 }[k], line.column, line.upper || (a !== b && !back));
         if (/^A/.test(k)) line.column = x;
         m.shiftKey ? pickBy(at, Math.min(to, other), Math.max(to, other), to < other ? 'backward' : 'forward') : pickBy(at, to, to);
-        line.upper = end; n.showCaret(at, to, end); return true;
+        line.upper = end; showCaret(at, to, end); return true;
       }
     }
   }
@@ -579,7 +579,7 @@ function doKey(at, k, m, text) {
     if (at.value !== was) { fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); }
     return true;
   }
-  if ((type === 'number' || type === 'range') && !at.readOnly) { const by = { ArrowUp: 1, ArrowDown: -1, ArrowRight: type === 'range' ? 1 : 0, ArrowLeft: type === 'range' ? -1 : 0 }[k]; if (by) { const was = at.value; stepBy(at, by); if (at.value !== was && type === 'number') { const now = at.value; n.setValue(at, was); if (!fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: now }, InputEvent) || focused !== at) return true; n.setValue(at, now); at[IN] = true; n.showCaret(at, now.length, now.length); } if (at.value !== was) { n.setBit(at, 2048, true); fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } return true; } }
+  if ((type === 'number' || type === 'range') && !at.readOnly) { const by = { ArrowUp: 1, ArrowDown: -1, ArrowRight: type === 'range' ? 1 : 0, ArrowLeft: type === 'range' ? -1 : 0 }[k]; if (by) { const was = at.value; stepBy(at, by); if (at.value !== was && type === 'number') { const now = at.value; n.setValue(at, was); if (!fire(at, 'beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: now }, InputEvent) || focused !== at) return true; n.setValue(at, now); at[IN] = true; showCaret(at, now.length, now.length); } if (at.value !== was) { n.setBit(at, 2048, true); fire(at, 'input', { bubbles: true, composed: true }); fire(at, 'change', { bubbles: true }); } return true; } }
   if (type === 'radio' && /^Arrow/.test(k)) { const g = n.group(at).filter(x => !n.off(x)), i = g.indexOf(at), to = g[(i + (k === 'ArrowUp' || k === 'ArrowLeft' ? g.length - 1 : 1)) % g.length]; if (to && to !== at) { focusOn(to, true); keyClick(to, m); } return true; }
   if (standsOpen(at) && listKey(at, k, m, text)) return true;
   if (tag === 'select' && !standsOpen(at)) { if (opensList(at) && ((k === ' ' && n.clock() - soughtAt > 1000) || k === 'F4' || (m.altKey && (k === 'ArrowDown' || k === 'ArrowUp')))) { n.openMenu(at); return true; } const i = at.selectedIndex, to = optionBy(at, i, k, text); if (to >= 0 && to !== i) choose(at, to); return to >= 0; }
@@ -603,6 +603,22 @@ function doKey(at, k, m, text) {
 const MOVES = { ArrowLeft: [['left', 'character'], ['left', 'word']], ArrowRight: [['right', 'character'], ['right', 'word']], ArrowUp: [['backward', 'line'], ['backward', 'paragraph']], ArrowDown: [['forward', 'line'], ['forward', 'paragraph']], Home: [['backward', 'lineboundary'], ['backward', 'documentboundary']], End: [['forward', 'lineboundary'], ['forward', 'documentboundary']] };
 // What someone sees as one letter, near enough: accents and what is joined to it go along.
 class Intl_segments { constructor(s) { this.s = s; } *[Symbol.iterator]() { let at = ''; for (const c of this.s) { if (at && (/^[\p{M}\u200d\ufe0f\u{1f3fb}-\u{1f3ff}]$/u.test(c) || at.endsWith('\u200d'))) at += c; else { if (at) yield at; at = c; } } if (at) yield at; } }
+// A field that had to scroll for the caret to be seen says so, once a turn.
+const scrolledFields = new Set();
+function showCaret(at, i, upper) { if (!n.showCaret(at, i, upper) || scrolledFields.has(at)) return; scrolledFields.add(at); later(() => { scrolledFields.delete(at); fire(at, 'scroll'); }); }
+// What a number field takes of what is typed between `left` and `right`: what can still become a number, as in Chromium.
+function numberLetters(s, left, right) {
+  let out = '';
+  for (const c of s.replace(/[^\d.eE+-]/g, '')) {
+    const e = /e/i.test(left + right), afterE = /e$/i.test(left);
+    if (c === '.' ? left.includes('.') || right.includes('.') || /e/i.test(left) || /(^|[^e])[+-]/i.test(right)
+      : c === 'e' || c === 'E' ? e || right.includes('.')
+      : c === '+' || c === '-' ? /[+-].*[+-]/.test(left + right) || (e && left !== '' && !afterE) || /^[+-]/.test(right) || (c === '+' && e && left === '')
+      : /^[+-]/.test(right) && (left === '' || afterE)) continue;
+    left += c; out += c;
+  }
+  return out;
+}
 // `span`: from where to where it goes in place of what is there, when that is not what is picked.
 function type_in(at, s, how, quiet, span) {
   if (isDated(at)) { dates().take(at, s, how === 'insertText'); return; }
@@ -611,14 +627,14 @@ function type_in(at, s, how, quiet, span) {
   const o = { bubbles: true, composed: true, inputType: how, data: how === 'insertText' || how === 'insertFromPaste' || how === 'insertFromDrop' ? s : null };
   if (!quiet && !fire(at, 'beforeinput', { ...o, cancelable: true }, InputEvent)) return;
   if (at.readOnly) return;
-  if (at.localName === 'input' && n.type(at) === 'number' && s) { s = s.replace(/[^\d.,eE+-]/g, ''); if (!s) return; }
   aimless(at);
-  const v = at.value, was = n.caret(at) ?? [v.length, v.length], [a, b] = span ?? was, most = parseInt(at.getAttribute('maxlength'), 10);
+  const v = typedText(at), was = n.caret(at) ?? [v.length, v.length], [a, b] = span ?? was, most = parseInt(at.getAttribute('maxlength'), 10);
   if (most >= 0) s = s.slice(0, Math.max(0, most - (v.length - (b - a))));
+  if (at.localName === 'input' && n.type(at) === 'number' && s) { s = numberLetters(s, v.slice(0, a), v.slice(b)); if (!s) return; }
   if (at.localName !== 'textarea') s = s.replace(/[\r\n]/g, '');
   if (!s && a === b) return;
   // A number that is not finished yet stays as it is typed.
-  n.setValue(at, v.slice(0, a) + s + v.slice(b)); n.setCaret(at, a + s.length, a + s.length); at[IN] = true; if (was[0] !== a + s.length || was[1] !== a + s.length) pickedSoon(at); n.showCaret(at, a + s.length); line.upper = false;
+  n.setValue(at, v.slice(0, a) + s + v.slice(b)); n.setCaret(at, a + s.length, a + s.length); at[IN] = true; if (was[0] !== a + s.length || was[1] !== a + s.length) pickedSoon(at); showCaret(at, a + s.length); line.upper = false;
   edits().typed(at, v, was, how === 'insertText' && s.length < 3 || how === 'insertLineBreak' ? 1 : /^delete(Content|Word)/.test(how) ? 2 : 0);
   fire(at, 'input', o, InputEvent);
 }
@@ -636,10 +652,18 @@ function nextFocus(back) {
   let mark = -1;
   const go = r => { for (const x of n.kidElements(r)) { if (x === startAt) mark = list.length; const t = x.getAttribute('tabindex'); if ((canFocus(x) || (t === null && rollsOver(x) && x !== document.documentElement && x !== document.body && canTake(x) && !holdsFocusable(x))) && !(parseInt(t, 10) < 0) && n.measure(x, 6) && (x === focused || !(x.localName === 'input' && n.type(x) === 'radio') || inTurn(x, back))) list.push(x); if (x.hasAttribute('inert')) continue; const s = n.shadowOf(x); if (s) go(s); go(x); } };
   go(from);
-  const order = list.map((x, i) => [Math.max(0, parseInt(x.getAttribute('tabindex'), 10) || 0) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);
+  const rank = x => Math.max(0, parseInt(x?.getAttribute?.('tabindex'), 10) || 0);
+  const order = list.map((x, i) => [rank(x) || Infinity, i, x]).sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]).map(x => x[2]);
   const i = order.indexOf(focused);
-  // From what was only clicked, or let go of the focus, it goes on in the order of the page.
-  const to = i >= 0 ? order[back ? i - 1 : i + 1] : mark < 0 ? order.at(back ? -1 : 0) : back ? list[mark - 1] : list[mark + (list[mark] === startAt ? 1 : 0)];
+  const to = i >= 0 ? order[back ? i - 1 : i + 1] : mark < 0 ? order.at(back ? -1 : 0) : fromPlace();
+  // From what was only clicked it goes on in the order of the page. From what took the focus and let go of it, as from something with its `tabindex`.
+  function fromPlace() {
+    if (!(startAt.nodeType === 1 && canFocus(startAt)) || parseInt(startAt.getAttribute('tabindex'), 10) < 0) return list[back ? mark - 1 : mark + (list[mark] === startAt ? 1 : 0)];
+    const k = rank(startAt), same = back ? list.slice(0, mark).findLast(x => rank(x) === k) : list.slice(mark + (list[mark] === startAt ? 1 : 0)).find(x => rank(x) === k);
+    if (same) return same;
+    if (back) return order.findLast(x => rank(x) && (!k || rank(x) < k));
+    return k ? order.find(x => rank(x) > k) ?? list.find(x => !rank(x)) : undefined;
+  }
   if (!to) {
     // Past the last one in a frame comes what is after the frame, and past the last one of the page what the host has.
     focusOn(null, true); startAt = null;
@@ -648,7 +672,7 @@ function nextFocus(back) {
   }
   if (to.localName === 'iframe' && n.frameOf(to) >= 0) { focused = to; n.tellFrame(n.frameOf(to), 'tabIn', back); return true; }
   focusSeen(to, null, true);
-  if (to.localName === 'input' && isField(to)) { n.setCaret(to, 0, to.value.length); if (to.value && focused === to) fire(to, 'select', { bubbles: true }); }
+  if (to.localName === 'input' && isField(to)) { n.setCaret(to, 0, typedText(to).length); if (typedText(to) && focused === to) fire(to, 'select', { bubbles: true }); }
   intoView(to, { block: 'nearest' });
   return true;
 }

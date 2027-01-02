@@ -285,6 +285,7 @@ const placeFrom = (d, x, y) => {
   if (at && (at.localName === 'textarea' || (at.localName === 'input' && TEXTS[n.type(at)]))) return [at, n.letterAt(at, x, y)];
   return n.placeAt(x, y) ?? (at ? [at, 0] : null);
 };
+const BESIDE = Symbol();
 class CaretPosition {
   constructor(key, p) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = p; }
   get offsetNode() { return this[OF][0]; } get offset() { return this[OF][1]; }
@@ -292,13 +293,15 @@ class CaretPosition {
 }
 listed(CaretPosition);
 // A field with letters picked in it: the page's own selection stays empty before it, but says that it is a range.
-function pickedInField() { if (!isField(focused)) return false; const [a, b] = caretOf(focused); return a !== b; }
+// The field the page's selection stands before keeps speaking for it, also once it let go of the focus.
+const standingBy = () => { const x = selection[BESIDE]; return x && isField(x) && n.here(x) ? x : null; };
+function pickedInField() { const x = standingBy(); if (!x) return false; const [a, b] = caretOf(x); return a !== b; }
 class Selection {
   constructor(key) { if (key !== WAIT) refuse('Illegal constructor'); this[OF] = null; this[IN] = false; }
   get rangeCount() { return this[NOW]() ? 1 : 0; }
   get isCollapsed() { return !this[NOW]() || this[OF].collapsed; }
   get type() { return !this[NOW]() ? 'None' : this[OF].collapsed && !pickedInField() ? 'Caret' : 'Range'; }
-  get direction() { const f = this[NOW]() && pickedInField(); return f ? focused[QUIET] === 'backward' ? 'backward' : 'forward' : !this[NOW]() || this[OF].collapsed ? 'none' : this[IN] ? 'backward' : 'forward'; }
+  get direction() { const f = this[NOW]() && pickedInField(); return f ? standingBy()[QUIET] === 'backward' ? 'backward' : 'forward' : !this[NOW]() || this[OF].collapsed ? 'none' : this[IN] ? 'backward' : 'forward'; }
   get anchorNode() { const r = this[NOW](); return r ? this[IN] ? r.endContainer : r.startContainer : null; }
   get anchorOffset() { const r = this[NOW](); return r ? this[IN] ? r.endOffset : r.startOffset : 0; }
   get baseNode() { return this.anchorNode; }
@@ -309,9 +312,9 @@ class Selection {
   get focusOffset() { const r = this[NOW](); return r ? this[IN] ? r.startOffset : r.endOffset : 0; }
   // A range that is not on the page selects nothing.
   [NOW]() { return this[OF] && n.here(this[OF].startContainer) ? this[OF] : null; }
-  [STOP](r, back = false) { this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
+  [STOP](r, back = false) { this[BESIDE] = null; this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
   // A field has the focus: for the page the caret stands where that is. A field for text tells of that itself, the document is told by `tell`.
-  [STOOD](x, tell) { let y = x; for (let q; n.isShadow(q = n.root(y, false));) y = q.host; const up = y.parentNode; if (!up || n.root(y, true) !== document) return; const r = new Range(); r.setStart(up, [...n.kids(up)].indexOf(y)); r.collapse(true); this[OF] = r; this[IN] = false; const now = [up, r.startOffset, up, r.startOffset]; if (tell) tellPick(now); else toldPick = now; }
+  [STOOD](x, tell) { let y = x; for (let q; n.isShadow(q = n.root(y, false));) y = q.host; const up = y.parentNode; if (!up || n.root(y, true) !== document) return; const r = new Range(); r.setStart(up, [...n.kids(up)].indexOf(y)); r.collapse(true); this[OF] = r; this[IN] = false; this[BESIDE] = x; const now = [up, r.startOffset, up, r.startOffset]; if (tell) tellPick(now); else toldPick = now; }
   getRangeAt(k) { if (!arguments.length) refuse(FEW); if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
   addRange(r) { if (!(r instanceof Range)) refuse('`addRange` takes a range'); if (!this[NOW]() && n.root(r.startContainer, true) === document) this[STOP](r); }
   removeRange(r) { if (!(r instanceof Range)) refuse('`removeRange` takes a range'); if (this[OF] !== r) bad('that range is not selected', 'NotFoundError'); this.removeAllRanges(); }
@@ -326,7 +329,7 @@ class Selection {
   containsNode(x, part = false) { if (!arguments.length) refuse(FEW); if (!isNode(x)) refuse('`containsNode` takes a node'); const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
   getComposedRanges() { const r = this[NOW](); return r ? [new StaticRange(r)] : []; }
   modify(alter, way, by) { if (this[NOW]()) edits().modify(String(alter), way, by); }
-  toString() { if (isField(focused)) { const s = focused.value.slice(...caretOf(focused)); return focused.localName === 'input' && n.type(focused) === 'password' ? '\u2022'.repeat(s.length) : s; } const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
+  toString() { const x = standingBy(); if (x) { const s = typedText(x).slice(...caretOf(x)); return x.localName === 'input' && n.type(x) === 'password' ? '\u2022'.repeat(s.length) : s; } const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }
 }
 Selection.prototype.empty = Selection.prototype.removeAllRanges; Selection.prototype.setPosition = Selection.prototype.collapse;
 listed(Selection);

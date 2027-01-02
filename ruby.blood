@@ -1,0 +1,172 @@
+/// Ruby: the words of an `<rt>` stand over what is before them in their `<ruby>`. Each such pair is a box of its own in the line, made of two
+/// rows, so that the line itself is set as any other.
+namespace fleam
+
+/// Takes what is in a `<ruby>` together in pairs. What has no `<rt>` behind it stays in the line as it is.
+@inline(never)
+priv fn stack_ruby(d: Dom, mut f: Flow, id: u32, kids: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let base: Vec<u32> = []
+    for k in kids {
+        let node: u32 = f.frames[k.to_u64()].node
+        if node != NO_NODE && d.nodes[node.to_u64()].tag == "rt" && f.look(k).display == "ruby-text" && !f.frames[k.to_u64()].out {
+            // White space at the start of a pair parts it from what is before, and stays in the line.
+            let from: u64 = 0
+            while from < base.len() && f.frames[base[from].to_u64()].what == .Text && f.frames[base[from].to_u64()].text.trim() == "" { out.push(base[from]); from += 1 }
+            let rest: Vec<u32> = [base[i] for i in from..base.len()]
+            // So does a space before the words of the pair, which would be lost at the start of their row.
+            if rest.len() > 0 && f.frames[rest[0].to_u64()].what == .Text && f.frames[rest[0].to_u64()].text.len() > 0 && is_space(f.frames[rest[0].to_u64()].text.byte(0)) && !(f.look(rest[0]).text.space is "preserve" | "break-spaces") {
+                let space: u32 = add_frame(mut f, NO_NODE, .Text, f.frames[rest[0].to_u64()].style, id)
+                f.frames[space.to_u64()].text = " "
+                out.push(space)
+            }
+            out.push(ruby_pair(d, mut f, id, move rest, k))
+            base.clear()
+        } else { base.push(k) }
+    }
+    for k in base { out.push(k) }
+    out
+}
+
+/// One pair, its rows in the order they are seen. Where they stand in the line waits for their widths: see `place_ruby`.
+priv fn ruby_pair(d: Dom, mut f: Flow, id: u32, move base: Vec<u32>, rt: u32) -> u32 {
+    let t: TextStyle = f.look(id).text.clone()
+    t.align = "center"
+    let under: bool = f.look(rt).text.ruby_under()
+    let whole: Style = plain_box("ruby", t.clone())
+    // The line goes through the letters of the base, which for a note below is the first row.
+    if under { whole.open_split(); whole.split[0].base_from = "first" }
+    let pair: u32 = add_frame(mut f, NO_NODE, .Atom, add_style(mut f, move whole), id)
+    let row_style: u32 = add_style(mut f, plain_box("block", t))
+    let row: u32 = add_frame(mut f, NO_NODE, .Block, row_style, pair)
+    for k in base.view_of() { f.frames[k.to_u64()].up = row }
+    f.frames[row.to_u64()].kids = move base
+    f.frames[rt.to_u64()].up = pair
+    f.frames[pair.to_u64()].kids = if under { [row, rt] } else { [rt, row] }
+    // The rows are brought to where the squares of the two touch.
+    let note: u32 = f.frames[rt.to_u64()].style
+    let (_, _, over, sunk) = ruby_reach(f, row_style)
+    let (_, _, high, low) = ruby_reach(f, note)
+    let (above, below) = line_reach(f, row_style)
+    let (top, bottom) = line_reach(f, note)
+    if under { f.styles[note.to_u64()].margin[0] = px(sunk + high - top - below) }
+    else { f.styles[row_style.to_u64()].margin[0] = px(over + low - bottom - above) }
+    pair
+}
+
+/// How a font reaches in a line and in the square of its size, above and below the baseline: four lengths.
+priv fn ruby_reach(f: Flow, style: u32) -> (f64, f64, f64, f64) {
+    let size: f64 = f.styles[style.to_u64()].text.size
+    let (up, down, _) = font_reach(f, style)
+    let part: f64 = if f.fonts.len() > 0 && type_at(f.fonts, f.faces[style.to_u64()].to_u64()).own.em > 0.0 { type_at(f.fonts, f.faces[style.to_u64()].to_u64()).own.em } else if up + down > 0.0 { up / (up + down) } else { 0.8 }
+    (up, down, up - std.f64.floor(std.f64.max(0.0, up - part * size)), down - std.f64.floor(std.f64.max(0.0, down - (1.0 - part) * size)))
+}
+
+/// Sets the margins of the pair at cell `i` of block `id`, as Chromium places ruby: the square of the note sits on that of the base, whatever the
+/// height of the lines, and takes what room the line before leaves, or the margin above a first line, before it makes a line higher. A note that
+/// is wider than its base hangs over the letters beside it by half the size of its own.
+@inline(never)
+priv fn place_ruby(mut f: Flow, id: u32, i: u64, cw: f64) {
+    let pair: u32 = f.frames[id.to_u64()].cells[i].frame
+    let kids: Vec<u32> = f.frames[pair.to_u64()].kids.clone()
+    if kids.len() != 2 { return }
+    let under: bool = f.look(kids[1]).display == "ruby-text"
+    let (row, rt): (u32, u32) = if under { (kids[0], kids[1]) } else { (kids[1], kids[0]) }
+    let base: u32 = f.frames[row.to_u64()].style
+    let note: u32 = f.frames[rt.to_u64()].style
+    let (_, _, over, sunk) = ruby_reach(f, base)
+    let (_, _, high, low) = ruby_reach(f, note)
+    let (above, below) = line_reach(f, base)
+    let (top, bottom) = line_reach(f, note)
+    let row_style: u64 = base.to_u64()
+    let whole: u64 = f.frames[pair.to_u64()].style.to_u64()
+    if under { f.styles[whole].margin[2] = px(low - bottom) }
+    else {
+        let spare: f64 = if on_first_line(f, id, i, cw) { margin_above(f, id, cw) } else { std.f64.max(0.0, below - sunk) }
+        f.styles[whole].margin[0] = px(std.f64.max(over + high + low - spare, above) - (top + over + low))
+    }
+    // How far the note may hang over what is beside it.
+    let (wide, noted): (f64, f64) = (words_wide(f, row), words_wide(f, rt))
+    let (start, end): (f64, f64) = (0.0, 0.0)
+    if noted > wide + 0.01 && !f.look(id).text.rtl {
+        let last: u32 = 0
+        let gaps: u64 = gaps_in(f, row, mut last)
+        let most: f64 = std.f64.min((noted - wide) / (gaps + 1).to_f64() / 2.0, f.styles[note.to_u64()].text.size / 2.0)
+        start = std.f64.min(most, beside_ruby(f, id, i, false, f.styles[row_style].text.size) / 2.0)
+        end = std.f64.min(most, beside_ruby(f, id, i, true, f.styles[row_style].text.size) / 2.0)
+    }
+    f.styles[whole].margin[3] = px(-start)
+    f.styles[whole].margin[1] = px(-end)
+}
+
+/// The margin right above the first line of a block: its own, that of what it is the first thing in, and that below what is before them.
+priv fn margin_above(f: Flow, id: u32, cw: f64) -> f64 {
+    let out: f64 = 0.0
+    let k: u32 = id
+    while k != NO_NODE {
+        let e: Edges = edges(f.look(k), cw)
+        if e.t > 0.0 { break }
+        out = std.f64.max(out, e.mt)
+        let up: u32 = f.frames[k.to_u64()].up
+        if up == NO_NODE || up == k { break }
+        let before: u32 = NO_NODE
+        for x in f.frames[up.to_u64()].kids {
+            if x == k { break }
+            if !f.frames[x.to_u64()].out && f.look(x).float == "none" { before = x }
+        }
+        if before != NO_NODE { return std.f64.max(out, edges(f.look(before), cw).mb) }
+        k = up
+    }
+    out
+}
+
+/// Whether the pair at cell `i` still fits on the first line, going by what is before it.
+priv fn on_first_line(f: Flow, id: u32, i: u64, cw: f64) -> bool {
+    let all: f64 = f.frames[f.frames[id.to_u64()].cells[i].frame.to_u64()].w
+    for k in 0..i {
+        let c: Cell = f.frames[id.to_u64()].cells[k]
+        if c.kind == .Newline { return false }
+        all += if c.kind == .Atom { f.frames[c.frame.to_u64()].w } else { c.w }
+    }
+    all <= cw + 0.01
+}
+
+/// How wide the one line of words in a row of a pair is.
+priv fn words_wide(f: Flow, id: u32) -> f64 {
+    let out: f64 = 0.0
+    for c in f.frames[id.to_u64()].cells { out += if c.kind == .Atom { f.frames[c.frame.to_u64()].w } else { c.w } }
+    out
+}
+
+/// How wide the run of letters of one element right before or behind cell `i` is. 0 when there is something else there, or they are larger than `size`.
+priv fn beside_ruby(f: Flow, id: u32, i: u64, behind: bool, size: f64) -> f64 {
+    let n: u64 = f.frames[id.to_u64()].cells.len()
+    let k: u64 = i
+    let frame: u32 = NO_NODE
+    let out: f64 = 0.0
+    while if behind { k + 1 < n } else { k > 0 } {
+        k = if behind { k + 1 } else { k - 1 }
+        let c: Cell = f.frames[id.to_u64()].cells[k]
+        if c.kind is .Open | .Close | .Wall && frame == NO_NODE { continue }
+        if !(c.kind is .Glyph | .Space) || (frame != NO_NODE && c.frame != frame) || f.look(c.frame).text.size > size { break }
+        frame = c.frame
+        out += c.w
+    }
+    out
+}
+
+/// How many places in the words of a base take up room that is left, as between two ideographs. `last` is the letter before.
+priv fn gaps_in(f: Flow, id: u32, mut last: u32) -> u64 {
+    let out: u64 = 0
+    if f.frames[id.to_u64()].what == .Text {
+        for ch in f.frames[id.to_u64()].text.chars() {
+            let c: u32 = ch + 0
+            if last != 0 && (c == ' ' || ideograph(c) || ideograph(last)) { out += 1 }
+            last = c
+        }
+    }
+    for k in f.frames[id.to_u64()].kids { out += gaps_in(f, k, mut last) }
+    out
+}
+
+priv fn ideograph(c: u32) -> bool { (c >= 0x2E80 && c < 0xA000) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF00 && c < 0xFF61) }

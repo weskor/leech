@@ -230,16 +230,18 @@ function makeDates() {
   }
   // The pointer while something is open: true when it is on it. `down` elsewhere closes it, as a menu does.
   let held = null;
+  // A press beside what is open closes it and goes on to the page, as in Chromium, but not one that would open it again.
+  function away(x, y) { const { at, type } = card; close(); return n.at(x, y) === at && (type === 'color' || n.partAt(at, x) === -2); }
   function point(kind, x, y) {
     const c = card, on = n.cardAt(x, y);
     if (c.type === 'color') {
-      if (kind === 'down') { if (!on) { close(); return true; } held = on === true ? null : on[0]; if (/^n/.test(held)) { c.ring = 2 + +held[1]; c.typed = ''; return draw(), true; } }
+      if (kind === 'down') { if (!on) return away(x, y); held = on === true ? null : on[0]; if (/^n/.test(held)) { c.ring = 2 + +held[1]; c.typed = ''; return draw(), true; } }
       const drags = held && (kind === 'down' || kind === 'move') ? n.cardAt(x, y, held) : null;
       if (drags) { const [, a, b] = drags; if (held === 'sv') { c.ring = 0; c.s = clamp(a, 0, 1); c.v = 1 - clamp(b, 0, 1); paint(c); } if (held === 'hue') { c.ring = 1; c.h = Math.min(359.9, clamp(a, 0, 1) * 360); paint(c); } if (card) draw(); }
       if (kind === 'up') held = null;
       return !!on || !!drags || kind !== 'move';
     }
-    if (kind === 'down') { if (!on) { close(); return true; } held = on === true ? '' : on[0]; return true; }
+    if (kind === 'down') { if (!on) return away(x, y); held = on === true ? '' : on[0]; return true; }
     const key = on && on !== true && !on[0].startsWith('col') ? on[0] : '';
     if (kind === 'move') { if (key !== c.lit) { c.lit = key; draw(); } return !!on; }
     const was = held; held = null;

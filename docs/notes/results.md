@@ -335,3 +335,5 @@ Every CSS property that has to do with layout (220) with every keyword and some 
 Twenty sites never opened before, graded once (2 January 2027): 16 right; 12 of 14 without the six that differ between two runs of Chromium. Two faults of Fleam were among the four, both mended since; the other two go by which file comes first, in Chromium as well.
 
 Sections of pages like those of real sites at 375, 768 and 1200 wide (`fuzz2.py`), boxes and scroll sizes beside Chromium: of 10,000 random ones 327 differed and 47 do now. Random pairs of properties (`fuzz.py`): 128 of 10,000, from 514 (2 January 2027).
+
+Another round of sites never opened before, list and rules written beforehand, graded once (2 January 2027): 21 of 21 right, four of which differ between two runs of Chromium. Of the 36 on the list 15 fell away before Fleam opened any: refused, too slow to save, only a gate, or not finished by Chromium either. Shops, regional newspapers, cities and museums, mostly European. So small a number says at least some 87%, not 100%.
