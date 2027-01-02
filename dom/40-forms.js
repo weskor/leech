@@ -183,7 +183,7 @@ function ranged(at, v) {
   return String(x);
 }
 const modeOf = t => t === 'hidden' || t === 'submit' || t === 'image' || t === 'reset' || t === 'button' ? 0 : t === 'checkbox' || t === 'radio' ? 1 : t === 'file' ? 2 : 3;
-element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 defaultValue defaultChecked? dirName disabled? formEnctype formMethod formNoValidate? formTarget max maxLength#! min minLength#! multiple? name pattern placeholder readOnly? required? size#>20 src@ step popoverTargetAction align useMap', class extends HTMLElement {
+element('Input', 'input', 'accept alt alpha? webkitdirectory? incremental? colorSpace=limited-srgb,display-p3 defaultValue defaultChecked? dirName disabled? formEnctype formMethod formNoValidate? formTarget max maxLength#! min minLength#! multiple? name pattern placeholder readOnly? required? size#>20 src@ step popoverTargetAction align useMap', class extends HTMLElement {
   get type() { return n.type(this); }
   set type(v) { const kind = n.type(this), picks = canPick(this), was = modeOf(kind), old = was === 3 ? this.value : ''; this.setAttribute('type', v); const now = modeOf(n.type(this)); if (was === 3 && now < 2 && old !== '') this.setAttribute('value', old); if (was !== 3 && now === 3) n.setValue(this, null);
     if (n.type(this) === kind) return;
@@ -214,13 +214,14 @@ element('Input', 'input', 'accept alt alpha? colorSpace=limited-srgb,display-p3 
   get indeterminate() { return n.bit(this, 8192); }
   set indeterminate(v) { n.setBit(this, 8192, !!v); }
   get files() { return n.type(this) === 'file' ? this[OF] || (this[OF] = fixed([], FileList)) : null; }
+  get webkitEntries() { return []; }
   set files(v) { if (v === null || v === undefined) return; if (!(v instanceof FileList)) refuse('`files` takes a `FileList`'); if (n.type(this) === 'file') this[OF] = v; }
   get list() { const id = this.getAttribute('list'); const l = id ? idIn(n.root(this, false), id) : null; return l && l.localName === 'datalist' ? l : null; }
   get valueAsNumber() { const t = n.type(this); return STEPS[t] ? toNumber(t, this.value) : NaN; }
   set valueAsNumber(x) { const t = n.type(this); x = +x; if (Math.abs(x) === Infinity) refuse('that is no number a field can have'); if (!STEPS[t]) bad('this field holds no number', 'InvalidStateError'); this.value = Number.isNaN(x) ? '' : fromNumber(t, x); }
   get valueAsDate() { const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) return null; const x = toNumber(t, this.value); return Number.isNaN(x) ? null : new Date(t === 'month' ? Date.UTC(1970, x) : x); }
-  set valueAsDate(d) { const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) bad('this field holds no day', 'InvalidStateError'); if (d !== null && !(d instanceof Date)) refuse('`valueAsDate` takes a `Date`'); this.value = d === null || Number.isNaN(+d) ? '' : t === 'month' ? fromNumber(t, (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : t === 'time' ? fromNumber(t, ((+d % DAY) + DAY) % DAY) : fromNumber(t, +d); }
-  get width() { return sideOf(this, 'width'); } set width(v) { this.setAttribute('width', toInt(v, 32) >>> 0); } get height() { return sideOf(this, 'height'); } set height(v) { this.setAttribute('height', toInt(v, 32) >>> 0); }
+  set valueAsDate(d) { if (d !== null && d !== undefined && typeof d !== 'object') refuse('`valueAsDate` takes a `Date`'); const t = n.type(this); if (!['date', 'month', 'week', 'time'].includes(t)) bad('this field holds no day', 'InvalidStateError'); if (d !== null && !(d instanceof Date)) refuse('`valueAsDate` takes a `Date`'); this.value = d === null || Number.isNaN(+d) ? '' : t === 'month' ? fromNumber(t, (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : t === 'time' ? fromNumber(t, ((+d % DAY) + DAY) % DAY) : fromNumber(t, +d); }
+  get width() { return sideOf(this, 'width'); } set width(v) { sizeSet(this, 'width', v); } get height() { return sideOf(this, 'height'); } set height(v) { sizeSet(this, 'height', v); }
   stepUp(k = 1) { stepBy(this, k); } stepDown(k = 1) { stepBy(this, -k); }
   showPicker() {
     const t = n.type(this);
@@ -313,10 +314,10 @@ element('TextArea', 'textarea', 'cols#~20 dirName disabled? maxLength#! minLengt
   get value() { return n.value(this).replace(/\r\n?/g, '\n'); }
   set value(v) { v = v === null ? '' : String(v).replace(/\r\n?/g, '\n'); const old = this.value; n.setValue(this, v); if (old !== v) { const [a, b] = caretOf(this); n.setCaret(this, v.length, v.length); aimless(this); if (n.here(this) && (a !== v.length || b !== v.length)) pickedSoon(this); } }
   get defaultValue() { return ownText(this); }
-  set defaultValue(v) { this.textContent = v; }
+  set defaultValue(v) { this.textContent = String(v); }
 });
 element('Button', 'button', 'disabled? formEnctype formMethod formNoValidate? formTarget name value popoverTargetAction', class extends HTMLElement { get type() { const t = lowered(this.getAttribute('type') ?? ''); return t === 'submit' || t === 'reset' || t === 'button' ? t : this.hasAttribute('command') || this.hasAttribute('commandfor') ? 'button' : 'submit'; } set type(v) { this.setAttribute('type', v); } get command() { const v = this.getAttribute('command') ?? '', w = lowered(v); return v.startsWith('--') ? v : ['toggle-popover', 'show-popover', 'hide-popover', 'close', 'request-close', 'show-modal'].includes(w) ? w : ''; } set command(v) { this.setAttribute('command', v); } get popoverTargetElement() { return byRef(this, 'popovertarget'); } set popoverTargetElement(x) { setRef(this, 'popovertarget', x); } get commandForElement() { return byRef(this, 'commandfor'); } set commandForElement(x) { setRef(this, 'commandfor', x); } });
-element('Output', 'output', 'name', class extends HTMLElement { get type() { return 'output'; } get value() { return this.textContent; } set value(v) { if (this[OF] === undefined) this[OF] = this.textContent; this.textContent = v; } get defaultValue() { return this[OF] ?? this.textContent; } set defaultValue(v) { if (this[OF] === undefined) this.textContent = v; else this[OF] = String(v); } get htmlFor() { return wordsOf(this, 'for'); } set htmlFor(v) { wordsOf(this, 'for').value = v; } });
+element('Output', 'output', 'name', class extends HTMLElement { get type() { return 'output'; } get value() { return this.textContent; } set value(v) { if (this[OF] === undefined) this[OF] = this.textContent; this.textContent = String(v); } get defaultValue() { return this[OF] ?? this.textContent; } set defaultValue(v) { if (this[OF] === undefined) this.textContent = String(v); else this[OF] = String(v); } get htmlFor() { return wordsOf(this, 'for'); } set htmlFor(v) { wordsOf(this, 'for').value = v; } });
 element('FieldSet', 'fieldset', 'disabled? name', class extends HTMLElement { get type() { return 'fieldset'; } get elements() { const all = this[LISTS] || (this[LISTS] = make(null)); return all.elements ??= n.list(() => n.find(this, '*').filter(x => n.canForm(x) && !(x.localName === 'input' && n.type(x) === 'image')), HTMLCollection.prototype, true); } });
 element('Legend', 'legend', 'align', class extends HTMLElement { get form() { const f = this.parentNode; return f && f.localName === 'fieldset' ? n.form(f) : null; } });
 element('DataList', 'datalist', '', class extends HTMLElement { get options() { return asKept(this, 'options', () => n.tagged(this, 'option')); } });
@@ -328,7 +329,7 @@ element('Label', 'label', 'htmlFor', class extends HTMLElement {
 element('Option', 'option', 'disabled? defaultSelected?', class extends HTMLElement {
   get label() { return this.getAttributeNS(null, 'label') ?? this.text; } set label(v) { this.setAttribute('label', v); }
   get value() { return this.getAttributeNS(null, 'value') ?? this.text; } set value(v) { this.setAttribute('value', v); }
-  get text() { return strip(shownText(this)).replace(/[\t\n\f\r ]+/g, ' '); } set text(v) { this.textContent = v; }
+  get text() { return strip(shownText(this)).replace(/[\t\n\f\r ]+/g, ' '); } set text(v) { this.textContent = String(v); }
   get selected() { return n.ticked(this); }
   set selected(v) { n.setTicked(this, !!v); }
   get index() { const s = this.closest('select'); return s ? n.options(s).indexOf(this) : 0; }
@@ -386,8 +387,9 @@ function fillWords(at) {
   return l.length ? '' : all;
 }
 for (const k of ['Input', 'TextArea', 'Select']) define(classes[`HTML${k}Element`].prototype, 'autocomplete', { get() { return fillWords(this); }, set(v) { this.setAttribute('autocomplete', v); }, enumerable: true, configurable: true });
-const HTMLFormElement = element('Form', 'form', 'acceptCharset action@ autocomplete=on,off encoding enctype method=get,post,dialog name noValidate? target rel', class extends HTMLElement {
+const HTMLFormElement = element('Form', 'form', 'acceptCharset rel action@ autocomplete=on,off encoding enctype method=get,post,dialog name noValidate? target rel', class extends HTMLElement {
   get elements() { return fieldList(this); }
+  get relList() { return wordsOf(this, 'rel'); } set relList(v) { this.relList.value = v; }
   get length() { return fieldList(this).length; }
   submit() { sendForm(this, null); }
   requestSubmit(by) { if (by !== undefined && by !== null) mustSend(by, this); submitForm(this, by ?? null); }
@@ -484,10 +486,10 @@ class FormData {
   }
   append(k, v, as) { if (arguments.length < 2) refuse('`append` takes a name and a value'); this[OF].push(entryOf(k, v, as, arguments.length > 2)); }
   set(k, v, as) { if (arguments.length < 2) refuse('`set` takes a name and a value'); const x = entryOf(k, v, as, arguments.length > 2), i = this[OF].findIndex(y => y[0] === x[0]); if (i < 0) this[OF].push(x); else { this[OF] = this[OF].filter((y, j) => j <= i || y[0] !== x[0]); this[OF][i] = x; } }
-  delete(k) { this[OF] = this[OF].filter(x => x[0] !== String(k)); }
-  get(k) { const x = this[OF].find(x => x[0] === String(k)); return x ? x[1] : null; }
-  getAll(k) { return this[OF].filter(x => x[0] === String(k)).map(x => x[1]); }
-  has(k) { return this[OF].some(x => x[0] === String(k)); }
+  delete(k) { if (!arguments.length) refuse(FEW); this[OF] = this[OF].filter(x => x[0] !== String(k)); }
+  get(k) { if (!arguments.length) refuse(FEW); const x = this[OF].find(x => x[0] === String(k)); return x ? x[1] : null; }
+  getAll(k) { if (!arguments.length) refuse(FEW); return this[OF].filter(x => x[0] === String(k)).map(x => x[1]); }
+  has(k) { if (!arguments.length) refuse(FEW); return this[OF].some(x => x[0] === String(k)); }
   forEach(f, self) { for (const [k, v] of this) f.call(self, v, k, this); }
   entries() { return walkOf(this, x => [x[0], x[1]]); }
   keys() { return walkOf(this, x => x[0]); }

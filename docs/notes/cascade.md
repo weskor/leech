@@ -105,3 +105,4 @@ Reading CSS, matching, inheritance, custom properties, and what is kept from one
 - `-var(--a)` is a function of another name: a value with only such ones is not valid (`fits_refs`), but for a custom property.
 - `:is()` and `:where()` behind `::before` and the like are valid in Chromium and match nothing, whatever is in them; `:not()` there takes the whole rule along. The sheet of Gravity Forms hangs on that.
 - `CSS.supports('selector(...)')` is false as soon as anything in it was left out of an `:is()`, also an empty one; `Selector.odd` is a space then, as nobody has to be told. `selectorText` leaves such parts out (`pardoned` in `dom/52-sheets.js`).
+- Chromium passes over `-webkit-text-decoration`, `-webkit-backdrop-filter`, `-webkit-hyphens` and a few more (`is_foreign`): they do nothing and are not reported.

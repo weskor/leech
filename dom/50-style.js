@@ -6,12 +6,12 @@ class CSSStyleDeclaration {
   set cssText(s) { n.setStyleText(this, String(s)); }
   get length() { return n.styleNames(this).length; }
   get parentRule() { return this[OF]?.[MAKES] ?? null; }
-  item(k) { return n.styleNames(this)[k >>> 0] ?? ''; }
+  item(k) { if (!arguments.length) refuse(FEW); return n.styleNames(this)[k >>> 0] ?? ''; }
   // jQuery asks for `boxSizing`, which is no name here: that needs no layout.
-  getPropertyValue(k) { const low = cased(k); return low !== k && !(low in this) ? '' : n.styleGet(this, low); }
-  getPropertyPriority(k) { return n.styleLoud(this, cased(k)); }
-  setProperty(k, v, loud = '') { n.styleSet(this, cased(k), v === null ? '' : String(v), String(loud).toLowerCase() === 'important'); }
-  removeProperty(k) { k = cased(k); const old = n.styleGet(this, k); n.styleSet(this, k, '', false); return old; }
+  getPropertyValue(k) { if (!arguments.length) refuse(FEW); const low = cased(k); return low !== k && !(low in this) ? '' : n.styleGet(this, low); }
+  getPropertyPriority(k) { if (!arguments.length) refuse(FEW); return n.styleLoud(this, cased(k)); }
+  setProperty(k, v, loud = '') { if (arguments.length < 2) refuse(FEW); n.styleSet(this, cased(k), v === null ? '' : String(v), String(loud).toLowerCase() === 'important'); }
+  removeProperty(k) { if (!arguments.length) refuse(FEW); k = cased(k); const old = n.styleGet(this, k); n.styleSet(this, k, '', false); return old; }
   [Symbol.iterator]() { return n.styleNames(this).values(); }
 }
 listed(CSSStyleDeclaration);
@@ -37,6 +37,6 @@ class MediaQueryList extends EventTarget {
 }
 n.slots(MediaQueryList.prototype, 'media'); handlers(MediaQueryList.prototype, 'change');
 let medias = [];
-function matchMedia(q) { const w = callsOf(this); if (w) return w.matchMedia(q); const m = new MediaQueryList(WAIT, String(q)); medias.push(new WeakRef(m)); return m; }
+function matchMedia(q) { if (!arguments.length) refuse(FEW); const w = callsOf(this); if (w) return w.matchMedia(q); const m = new MediaQueryList(WAIT, String(q)); medias.push(new WeakRef(m)); return m; }
 function resized() { fire(G, 'resize'); fire(ownViewport, 'resize'); medias = medias.filter(r => r.deref()); for (const r of medias) { const m = r.deref(), now = m.matches; if (now !== m[OF].was) { m[OF].was = now; fire(m, 'change', { media: m.media, matches: now }, kinds.MediaQueryListEvent); } } }
 

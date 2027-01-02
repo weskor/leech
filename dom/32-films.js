@@ -4,11 +4,11 @@
 // One that is not muted begins only after someone did something on the page, as in browsers; its sound is not heard. Others than H.264 are refused. Read when a page first has a film.
 let films = null;
 const inFilms = () => films ??= makeFilms();
-lazily(inFilms, 'TimeRanges MediaError TextTrackCue VTTCue TextTrackCueList TextTrack TextTrackList');
+lazily(inFilms, 'VideoPlaybackQuality TimeRanges MediaError TextTrackCue VTTCue TextTrackCueList TextTrack TextTrackList');
 kind('TrackEvent', 'Event', { track: null });
 // The page hears `load` only once its films know what they can play.
 function holdLoad(by) { holds += by; if (holds === 0) later(atEnd); }
-// later: unasked n refuse bad later fire define listed tagged handlers make kinds document address askFile lowered finite documentOf holdLoad matchMedia hidden OF WAIT EventTarget DOMException HTMLElement HTMLMediaElement TextDecoder URL queueMicrotask setTimeout hasActed IntersectionObserver
+// later: unasked n out requestAnimationFrame refuse bad later fire define listed tagged handlers make kinds document address askFile lowered finite documentOf holdLoad matchMedia hidden OF WAIT EventTarget DOMException HTMLElement HTMLMediaElement TextDecoder URL queueMicrotask setTimeout hasActed IntersectionObserver
 function makeFilms() {
   const usual = { subtitles: 1, captions: 1, descriptions: 1, chapters: 1, metadata: 1 }, isFilm = x => x instanceof HTMLMediaElement, of = x => x[OF] ??= {}, isSource = x => x.localName === 'source' && x instanceof HTMLElement;
   class TimeRanges {
@@ -41,7 +41,7 @@ function makeFilms() {
       f.seeks = false;
       for (const type of said) task(x, () => { if (type === 'playing') { if (f.beat !== beat) return; fire(x, type); const l = f.plays ?? []; f.plays = []; for (const p of l) p.ok(); } else fire(x, type); });
       f.on = true; f.since = n.clock(); n.filmRun(x, f.name, f.start, f.rate ?? 1); f.told = f.since;
-      pulse(x, beat);
+      pulse(x, beat); watch(x);
     };
     begin();
   }
@@ -139,13 +139,13 @@ function makeFilms() {
     say('canplay');
     task(x, () => {
       const asked = (f.plays?.length ?? 0) > 0;
-      if (!asked && !(x.autoplay && !f.ruled && (f.paused ?? true) && !loud(x))) { fire(x, 'canplaythrough'); return; }
+      if (!asked && !(x.autoplay && !f.ruled && (f.paused ?? true) && !loud(x))) { fire(x, 'canplaythrough'); watch(x); return; }
       const can = n.filmRun(x, f.name, f.start ?? 0, 0) !== null;
       // One that is not played here still takes the size of its film then.
       if (!can) n.missing('films other than H.264 in MP4');
       f.still = !can;
       if (asked) { if (can) { run(x, 'playing', 'canplaythrough'); return; } fire(x, 'canplaythrough'); f.paused = true; fire(x, 'pause'); refused(x, 'NotAllowedError'); return; }
-      fire(x, 'canplaythrough');
+      fire(x, 'canplaythrough'); watch(x);
       if (x.muted || !(x.volume > 0)) onSight(x); else begin(x);
     });
   }
@@ -155,7 +155,37 @@ function makeFilms() {
     f.start = Math.min(Math.max(to, 0), f.lasts);
     for (const type of on ? ['seeking', 'waiting', 'timeupdate', 'seeked'] : ['seeking', 'timeupdate', 'seeked']) task(x, () => fire(x, type));
     if (on) { f.seeks = true; run(x, 'canplay', 'playing', 'canplaythrough'); } else n.filmRun(x, f.name, f.start, 0);
+    watch(x);
   }
+  // Those that ask to hear of the next picture. A film that stands still shows no new one, so after a few frames nothing is waited for.
+  let shotId = 0;
+  function watch(x) {
+    const f = of(x);
+    if (f.watching || !f.shots?.size || !f.ready) return;
+    f.watching = true;
+    let idle = 0;
+    const look = now => {
+      if (!f.shots.size) { f.watching = false; return; }
+      let s = n.filmShot(x), there = true;
+      // One that stands still has no player yet, and its bytes may be on the way.
+      if (s === null && !f.on) { there = n.filmRun(x, f.name, f.start ?? 0, 0) === true; s = n.filmShot(x); }
+      if (s === null || s[0] === f.presented) { if (f.on || ++idle < (there && s !== null ? 4 : 120)) requestAnimationFrame(look); else f.watching = false; return; }
+      f.presented = s[0];
+      const due = [...f.shots.values()], data = { presentationTime: now, expectedDisplayTime: now, width: x.videoWidth, height: x.videoHeight, mediaTime: s[1], presentedFrames: s[0], processingDuration: 0 };
+      f.shots.clear(); f.watching = false;
+      for (const g of due) out(g, undefined, now, { ...data });
+    };
+    requestAnimationFrame(look);
+  }
+  function onShot(x, g) { const f = of(x); (f.shots ??= new Map()).set(++shotId, g); watch(x); return shotId; }
+  class VideoPlaybackQuality {
+    constructor(k, frames) { if (k !== WAIT) refuse('Illegal constructor'); this[OF] = [frames, n.clock()]; }
+    get totalVideoFrames() { return this[OF][0]; }
+    get droppedVideoFrames() { return 0; }
+    get corruptedVideoFrames() { return 0; }
+    get creationTime() { return this[OF][1]; }
+  }
+  const quality = x => new VideoPlaybackQuality(WAIT, n.filmShot(x)?.[0] ?? 0);
   // A page that tries the same file again at every `error` would go on for ever.
   function fail(x, url) {
     const f = of(x), end = () => { f.error = new MediaError(WAIT); f.net = 3; refused(x); fire(x, 'error'); settled(x); };
@@ -416,9 +446,9 @@ function makeFilms() {
     return top;
   }
 
-  for (const C of [TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList]) { listed(C); tagged(C); }
+  for (const C of [VideoPlaybackQuality, TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList]) { listed(C); tagged(C); }
   return {
-    TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList, play, pause, load, came, went, read, can, seek, timeOf, paced: (x, v) => { const f = of(x); halt(x); f.rate = v; f.on = true; f.since = n.clock(); n.filmRun(x, f.name, f.start, v); pulse(x, f.beat); },
+    VideoPlaybackQuality, onShot, quality, TimeRanges, MediaError, TextTrackCue, VTTCue, TextTrackCueList, TextTrack, TextTrackList, play, pause, load, came, went, read, can, seek, timeOf, paced: (x, v) => { const f = of(x); halt(x); f.rate = v; f.on = true; f.since = n.clock(); n.filmRun(x, f.name, f.start, v); pulse(x, f.beat); },
     look: () => { for (const f of [...waiting]) f(); },
     stretches: (x, played) => new TimeRanges(WAIT, played ? Math.max(of(x).most ?? 0, of(x).on ? timeOf(x) : 0) : of(x).lasts), trackOf: x => x[OF] ??= new TextTrack(WAIT, x), stateOf: x => x.track[LINES].state,
     tracksIn: film => { const l = of(film).tracks ??= new TextTrackList(WAIT, film); return numbered(l, () => tracksOf(l)); },

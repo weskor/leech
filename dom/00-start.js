@@ -26,6 +26,7 @@ function setOn(at, name, value, enumerable) {
 // How many scripts are at work around this one. After the last the promises get their turn.
 // What the windows of a page share, this among it.
 const S = n.shared();
+{ let deep = 10; define(Error, 'stackTraceLimit', { get: () => deep, set(v) { deep = v; n.traceDepth(typeof v === 'number' ? v : 0); }, enumerable: true, configurable: true }); }
 S.busy ??= 0;
 const asJob = queueMicrotask;
 // What wants to run when the promises have had their turn.
@@ -79,6 +80,9 @@ function complain(e) {
 }
 
 function refuse(text) { throw new TypeError(text); }
+const FEW = 'this takes more arguments';
+// What is asked for with names has to be an object, or nothing at all.
+function opts(o) { if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') refuse('this takes an object with options'); }
 const bad = (text, name) => { throw new DOMException(text, name); };
 const tagged = (C, name) => { n.tag(C.prototype, name || C.name); return C; };
 // Getters and methods the way browsers have them: they can be listed.

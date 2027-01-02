@@ -190,6 +190,7 @@ class EventTarget {
   }
   removeEventListener(type, f, o) {
     if (arguments.length < 2) refuse('`removeEventListener` takes a type and a function');
+    if (f !== null && f !== undefined && typeof f !== 'function' && typeof f !== 'object') refuse('the listener is no function');
     const me = this ?? G, capture = o !== null && typeof o === 'object' ? !!o.capture : !!o, list = me[HEARS] && me[HEARS][type = String(type)];
     if (!list) return;
     for (let i = 0; i < list.length; i++) if (list[i].f === f && list[i].capture === capture && !list[i].on) { list[i].gone = true; me[HEARS][type] = list.toSpliced(i, 1); return; }
@@ -270,7 +271,7 @@ function send(target, ev, act) {
 }
 
 // The names some events had before they were agreed on.
-const OLDER = { animationend: 'webkitAnimationEnd', animationiteration: 'webkitAnimationIteration', animationstart: 'webkitAnimationStart', transitionend: 'webkitTransitionEnd' };
+const OLDER = { animationend: 'webkitAnimationEnd', animationiteration: 'webkitAnimationIteration', animationstart: 'webkitAnimationStart', transitionend: 'webkitTransitionEnd', wheel: 'mousewheel' };
 const isHeard = type => n.heard(type) || (OLDER[type] !== undefined && n.heard(OLDER[type]));
 let hearing;
 define(G, 'event', { get() { return hearing; }, set(v) { setOn(this, 'event', v, true); }, enumerable: true, configurable: true });
@@ -315,7 +316,7 @@ function callHandler(f, at, ev) {
 
 // `onclick` and the like: what a script sets, and what is written in the page.
 // Not those of touching: sites take `'ontouchstart' in window` for a screen without a pointer.
-const HANDLERS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforetoggle blur cancel canplay canplaythrough change click close command contextlost contextmenu contextrestored copy cuechange cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel';
+const HANDLERS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforetoggle blur cancel canplay canplaythrough change click close command contextlost contextmenu contextrestored copy cuechange cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup mousewheel paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting webkitAnimationEnd webkitAnimationIteration webkitAnimationStart webkitTransitionEnd wheel';
 const WINDOWS = 'afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pagereveal pageshow pageswap popstate rejectionhandled storage unhandledrejection unload', BOTH = 'blur error focus load resize scroll';
 const ofWindow = new Set([...WINDOWS.split(' '), ...BOTH.split(' ')]);
 // What a `<body>` has of these belongs to the window.

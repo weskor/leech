@@ -5,7 +5,7 @@ const inLines = () => lined ??= makeLines();
 lazily(inLines, 'FileReader WebSocket EventSource');
 // What the host says of a line, by the number it was asked for with: `open`, `text`, `bytes` or `close`.
 function feed(id, what, data) { const f = openLines.get(id); if (!f) return; if (what === 'close') openLines.delete(id); f(what, data); }
-// later: n G refuse bad listed tagged handlers steady OF IN ask waiting openLines mimeOf bytesOf usv document asLatin blobOf fire deliver later copied headerIn kinds EventTarget Blob TextDecoder URL setTimeout clearTimeout
+// later: opts n G refuse bad listed tagged handlers steady OF IN ask waiting openLines mimeOf bytesOf usv document asLatin blobOf fire deliver later copied headerIn kinds EventTarget Blob TextDecoder URL setTimeout clearTimeout
 function makeLines() {
   // A mark at the start says what a text is in, whatever was asked for.
   const markedAs = x => x[0] === 0xfe && x[1] === 0xff ? 'utf-16be' : x[0] === 0xff && x[1] === 0xfe ? 'utf-16le' : x[0] === 0xef && x[1] === 0xbb && x[2] === 0xbf ? 'utf-8' : '';
@@ -73,7 +73,7 @@ function makeLines() {
 
   // ── a file that goes on and on ──
   class EventSource extends EventTarget {
-    constructor(to, o) { if (!arguments.length) refuse('an `EventSource` needs an address'); super(); const url = URL.parse(usv(to), document.baseURI) ?? bad(`\`${to}\` is not an address`, 'SyntaxError'); this[OF] = { url: url.href, readyState: 0, withCredentials: !!o?.withCredentials, id: 0, last: '', wait: 3000, timer: 0 }; dial(this, url.origin); }
+    constructor(to, o) { if (!arguments.length) refuse('an `EventSource` needs an address'); opts(o); super(); const url = URL.parse(usv(to), document.baseURI) ?? bad(`\`${to}\` is not an address`, 'SyntaxError'); this[OF] = { url: url.href, readyState: 0, withCredentials: !!o?.withCredentials, id: 0, last: '', wait: 3000, timer: 0 }; dial(this, url.origin); }
     close() { const s = this[OF]; if (s.readyState === 2) return; s.readyState = 2; clearTimeout(s.timer); if (openLines.delete(s.id)) { waiting.delete(s.id); n.tell(s.id, 'shut', '', s.url, null); } }
   }
   function dial(x, origin) {

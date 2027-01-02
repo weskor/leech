@@ -110,8 +110,8 @@ function putTimer(t) { let k = timers.length; while (k > first && timers[k - 1].
 // A function that a script took from one window and calls on another belongs to that other one: many take a clean `setTimeout` from a frame they put in and out.
 S.calls ??= new WeakMap();
 const callsOf = w => w === undefined || w === null || w === G ? undefined : S.calls.get(w);
-function setTimeout(f, ms, ...args) { const w = callsOf(this); return w ? w.timer(f, ms, false, args) : timer(f, ms, false, args); }
-function setInterval(f, ms, ...args) { const w = callsOf(this); return w ? w.timer(f, ms, true, args) : timer(f, ms, true, args); }
+function setTimeout(f, ms, ...args) { if (!arguments.length) refuse(FEW); const w = callsOf(this); return w ? w.timer(f, ms, false, args) : timer(f, ms, false, args); }
+function setInterval(f, ms, ...args) { if (!arguments.length) refuse(FEW); const w = callsOf(this); return w ? w.timer(f, ms, true, args) : timer(f, ms, true, args); }
 function clearTimeout(id) { const w = callsOf(this); if (w) w.untimed(id); else untimed(id); }
 function clearInterval(id) { const w = callsOf(this); if (w) w.untimed(id); else untimed(id); }
 function untimed(id) { const k = timers.findIndex(t => t?.id === id); if (k >= first) timers.splice(k, 1); else if (now && now.id === id) now.again = false; }
@@ -696,6 +696,7 @@ class Navigator {
   sendBeacon(to, b = null) { if (!arguments.length) refuse('an address was expected'); if (!/^https?:/.test(address(String(to)) ?? '')) refuse(`\`${to}\` is no address of the web`); const q = new Request(to, { method: 'POST', body: b ?? '', keepalive: true, credentials: 'include' }), kind = (q.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase(); fetch(new Request(q, { mode: ['', 'text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data'].includes(kind) ? 'no-cors' : 'cors' })).catch(() => {}); return true; }
   vibrate() { return false; }
   javaEnabled() { return false; }
+  getGamepads() { return [null, null, null, null]; }
 }
 // Nothing is plugged in, so both are empty.
 class PluginArray { item(k) { return this[k >>> 0] ?? null; } namedItem() { return null; } refresh() {} }
@@ -703,7 +704,8 @@ class MimeTypeArray { item(k) { return this[k >>> 0] ?? null; } namedItem() { re
 for (const C of [PluginArray, MimeTypeArray]) { long(C); define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true }); }
 listed(Navigator);
 for (const k of ['clipboard', 'permissions', 'locks', 'storage', 'userActivation', 'geolocation']) n.pair(Navigator.prototype, k, () => inKeepers()[k]);
-const navigator = row(Navigator, { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Fleam/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Fleam/0.1', product: 'Gecko', productSub: '20030107', platform: 'Linux x86_64', vendor: '', vendorSub: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false });
+for (const k of ['userAgentData', 'connection', 'mediaSession', 'credentials', 'mediaCapabilities']) n.pair(Navigator.prototype, k, () => inDevice()[k]);
+const navigator = row(Navigator, { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Fleam/0.1', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Fleam/0.1', product: 'Gecko', productSub: '20030107', platform: 'Linux x86_64', vendor: '', vendorSub: '', language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: true, hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false, deviceMemory: 8 });
 n.slots(Navigator.prototype, Object.keys(navigator[OF]).join(' '));
 class ScreenOrientation extends EventTarget {
   get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }
@@ -744,7 +746,7 @@ const shown = {
   ...classes, ...kinds, DOMException, QuotaExceededError, HTMLDocument, XMLDocument, Window, Location, History, Storage, AbortController, AbortSignal, DOMImplementation, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator, AbstractRange, StaticRange, Range, Selection,
   DOMRect, DOMRectReadOnly, DOMRectList, DOMPoint, DOMPointReadOnly, ValidityState, FileList, CaretPosition, DataTransfer, DataTransferItem, DataTransferItemList, FormData, ElementInternals, CustomStateSet, CSSStyleDeclaration, ...sheetClasses, ...fontClasses, ...drawings, CSS, MediaQueryList,
   CustomElementRegistry, MutationObserver, MutationRecord, ResizeObserver, IntersectionObserver, URL, URLSearchParams, TextEncoder, TextDecoder, Blob, File, WebSocket, EventSource, MessagePort, MessageChannel, BroadcastChannel, Image, Option, Audio,
-  WebKitMutationObserver: MutationObserver, Performance, Navigator, PluginArray, MimeTypeArray, Screen, ScreenOrientation, ResizeObserverEntry, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
+  WebKitMutationObserver: MutationObserver, Performance, Navigator, PluginArray, MimeTypeArray, Screen, ScreenOrientation, ResizeObserverEntry, ResizeObserverSize, IntersectionObserverEntry, Worker, SharedWorker, Crypto, IdleDeadline,
 };
 for (const [name, C] of Object.entries(shown)) if (typeof C === 'function' && C.prototype && !Object.hasOwn(C.prototype, Symbol.toStringTag)) tagged(C, name);
 n.openly(shown);

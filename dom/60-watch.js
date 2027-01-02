@@ -192,7 +192,7 @@ class CustomElementRegistry {
     if (me.scoped) wakeScoped(this, d); else wakeAll(d);
     me.waits.get(name)?.ok(C);
   }
-  get(name) { return this[REC].kinds.get(String(name))?.C; }
+  get(name) { if (!arguments.length) refuse(FEW); return this[REC].kinds.get(String(name))?.C; }
   getName(C) { if (typeof C !== 'function') refuse('`getName` takes a class'); return this[REC].classes.get(C)?.name ?? null; }
   whenDefined(name) {
     name = String(name);
@@ -358,6 +358,8 @@ function changed(came, went, set, changes) {
 
 const lookers = new Set();
 class ResizeObserverEntry {} class IntersectionObserverEntry {}
+class ResizeObserverSize { constructor() { refuse('Illegal constructor'); } }
+n.slots(ResizeObserverSize.prototype, 'inlineSize blockSize');
 rows(ResizeObserverEntry, 'target contentRect contentBoxSize borderBoxSize devicePixelContentBoxSize'); rows(IntersectionObserverEntry, 'target isIntersecting isVisible intersectionRatio boundingClientRect intersectionRect rootBounds time');
 class ResizeObserver {
   constructor(f) { if (typeof f !== 'function') refuse('a `ResizeObserver` takes a function'); this[OF] = f; this[IN] = new Map(); }
@@ -385,7 +387,7 @@ class ResizeObserver {
       high = Math.min(high, deep);
       o.was = now;
       const up = at.isConnected && getComputedStyle(at).writingMode.startsWith('v');
-      const size = (a, b) => [up ? { inlineSize: b, blockSize: a } : { inlineSize: a, blockSize: b }];
+      const size = (a, b) => [row(ResizeObserverSize, up ? { inlineSize: b, blockSize: a } : { inlineSize: a, blockSize: b })];
       list.push(row(ResizeObserverEntry, { target: at, contentRect: new DOMRect(pl, pt, w, h), contentBoxSize: size(w, h), borderBoxSize: size(bw, bh), devicePixelContentBoxSize: size(w, h) }));
     }
     if (list.length) out(this[OF], this, list, this);

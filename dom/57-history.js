@@ -5,7 +5,7 @@
 const tree = () => S.tree ??= makeTree();
 let mine = null;
 const me = () => mine ??= tree().of(n.thisFrame()), at = () => { const w = me(); return w.all[w.at]; };
-// later: n G later
+// later: FEW n G later
 function makeTree() {
   // A window: `all` has its places and `at` which of them it shows. `blank` is one with the empty page it began with, which leaves no place behind.
   // `came` says how the page in it came there. The outermost has the `step` where all of them are.
@@ -117,8 +117,8 @@ class History {
   set scrollRestoration(v) { stillHere(); v = String(v); if (v === 'auto' || v === 'manual') at().rest = v; }
   get length() { stillHere(); return S.tree ? tree().length(me()) : 1; }
   get state() { stillHere(); return S.tree ? stateOf(at()) : null; }
-  pushState(s, _, to) { pushed('push', s, to); }
-  replaceState(s, _, to) { pushed('replace', s, to); }
+  pushState(s, _, to) { if (arguments.length < 2) refuse(FEW); pushed('push', s, to); }
+  replaceState(s, _, to) { if (arguments.length < 2) refuse(FEW); pushed('replace', s, to); }
   go(k = 0) { const w = this !== history && S.calls.get(this); if (w) return w.go(k); stillHere(); goBy(Math.trunc(k) || 0); }
   back() { History.prototype.go.call(this, -1); }
   forward() { History.prototype.go.call(this, 1); }

@@ -244,7 +244,7 @@ function makeStreams() {
   const pipeOptions = o => { o = dict(o, 'what goes with it'); const r = { abort: !!o.preventAbort, cancel: !!o.preventCancel, close: !!o.preventClose, signal: o.signal }; if (r.signal !== undefined && !(r.signal instanceof AbortSignal)) refuse('`signal` is no signal'); return r; };
   class ReadableStream {
     constructor(source, how) {
-      if (source !== undefined && !isObject(source)) refuse('a source is an object');
+      if (source === null) refuse('a source is an object');
       const st = strategy(how), o = source ?? {};
       let auto = o.autoAllocateChunkSize; if (auto !== undefined) { auto = Math.trunc(+auto); if (!(auto >= 0 && auto <= Number.MAX_SAFE_INTEGER)) refuse('`autoAllocateChunkSize` is no such number'); }
       const cancel = fn(o, 'cancel'), pullF = fn(o, 'pull'), start = fn(o, 'start'); let kind = o.type;
@@ -451,7 +451,7 @@ function makeStreams() {
   }
   class WritableStream {
     constructor(to, how) {
-      if (to !== undefined && !isObject(to)) refuse('a sink is an object');
+      if (to === null) refuse('a sink is an object');
       const st = strategy(how), o = to ?? {}, abort = fn(o, 'abort'), close = fn(o, 'close'), start = fn(o, 'start'); if (o.type !== undefined) throw out('`type` is not in use yet');
       const writeF = fn(o, 'write'), w = {}; some2(this, w);
       sink(w, () => start === undefined ? undefined : Reflect.apply(start, to, [w.c.me]), writeF === undefined ? nothing : v => call(writeF, to, v, w.c.me), close === undefined ? nothing : () => call(close, to), abort === undefined ? nothing : why => call(abort, to, why), high(st, 1), st.size === undefined ? () => 1 : v => (0, st.size)(v));
@@ -502,7 +502,7 @@ function makeStreams() {
   }
   class TransformStream {
     constructor(by, how1, how2) {
-      if (by !== undefined && !isObject(by)) refuse('what changes a stream is an object');
+      if (by === null) refuse('what changes a stream is an object');
       const a = strategy(how1), b = strategy(how2), o = by ?? {}, cancel = fn(o, 'cancel'), flush = fn(o, 'flush'), kind1 = o.readableType, start = fn(o, 'start'), step = fn(o, 'transform'), kind2 = o.writableType;
       if (kind1 !== undefined || kind2 !== undefined) throw out('there are no types here yet');
       const h2 = high(b, 0), h1 = high(a, 1), one = f => f === undefined ? () => 1 : v => (0, f)(v), t = {}; some2(this, t);

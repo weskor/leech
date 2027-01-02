@@ -915,6 +915,10 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     else if s.shadows.len() > 0 { broken_shadows(mut p, s, r, round, first, last) }
     let inner: Rect = inset(r, edge)
     let boxes: Boxes = boxes_for(s, r, edge, round)
+    if s.count_edging() == 0 { boxes.under = hidden_edge(s, edge, round) }
+    // Where the element goes on there is no padding either.
+    if !first { boxes.content.w += boxes.content.x - boxes.padding.x; boxes.content.x = boxes.padding.x }
+    if !last { boxes.content.w = boxes.padding.x + boxes.padding.w - boxes.content.x }
     let clip: str = if s.ground.len() > 0 { last_clip(s.ground[0].back) } else { "border-box" }
     // One whose parts mix with each other is put together on a canvas of its own.
     let apart: bool = mixes_inside(s)
@@ -931,10 +935,31 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
         if !no_area(a) { merge(mut p.cv, ground, a, 1.0, "normal") }
         hand_back(mut p, move ground, a)
     }
-    for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inner, shrunk(round, edge)) } }
+    // What is parted over lines has its inner shadows and border picture as one long box, of which each piece shows its part.
+    let sliced: bool = long.w != box.w && !s.repeats && (s.count_edging() > 0 || has_inset(s))
+    if !sliced { for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inner, shrunk(round, edge)) } } }
+    else if has_inset(s) {
+        let all: Rect = Rect { x: long.x, w: long.w, ..r }
+        let under: svg.Canvas = fresh(mut p)
+        std.mem.swap(mut p.cv, mut under)
+        for k in 0..s.shadows.len() { let x: Shadow = s.shadows[s.shadows.len() - 1 - k]; if x.inset { inner_shadow(mut p, x, inset(all, s.border), shrunk(corners(s, all), s.border)) } }
+        std.mem.swap(mut p.cv, mut under)
+        set_piece(mut p, move under, reach_of(p, r), reach_of(p, grown(all, 1.0)))
+    }
     // Shared table borders are drawn by the table.
-    if (s.text.collapse() == "collapse" && s.display is "table" | "inline-table" | "table-cell") { return }
-    if s.count_edging() > 0 && paint_edging(mut p, d, mut f, id, s, r, edge) { return }
+    if (s.text.collapse() == "collapse" && s.display is "table" | "inline-table") || (s.display == "table-cell" && shares_borders(f, id)) { return }
+    if s.count_edging() > 0 {
+        if !sliced { if paint_edging(mut p, d, mut f, id, s, r, edge) { return } } else {
+            // It can stand out of the box, but not where the box goes on.
+            let far: f64 = 1000.0
+            let under: svg.Canvas = fresh(mut p)
+            std.mem.swap(mut p.cv, mut under)
+            let drawn: bool = paint_edging(mut p, d, mut f, id, s, Rect { x: long.x, w: long.w, ..r }, s.border)
+            std.mem.swap(mut p.cv, mut under)
+            set_piece(mut p, move under, reach_of(p, Rect { x: r.x - (if first { far } else { 0.0 }), y: r.y - far, w: r.w + (if first { far } else { 0.0 }) + (if last { far } else { 0.0 }), h: r.h + 2.0 * far }), Area { x0: 0, y0: 0, x1: p.w, y1: p.h })
+            if drawn { return }
+        }
+    }
     let gap: u32 = f.frames[id.to_u64()].legend()
     if gap == NO_NODE { border(mut p, d, mut f, id, s, r, round, edge); return }
     // The border stops for the legend.
@@ -954,9 +979,24 @@ priv fn decorate(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, box: Re
     hand_back(mut p, move old, all)
 }
 
+/// Lays the part `a` of a layer on the canvas and gives the layer back, of which `drawn` may be used.
+priv fn set_piece(mut p: Painter, move layer: svg.Canvas, a: Area, drawn: Area) {
+    if !no_area(a) { merge(mut p.cv, layer, a, 1.0, "normal") }
+    if no_area(drawn) { p.spare.push(move layer) } else { hand_back(mut p, move layer, drawn) }
+}
+
+priv fn has_inset(s: Style) -> bool { for x in s.shadows.view_of() { if x.inset { return true } }; false }
+
+/// Whether the table a cell is in has borders that cells share. A cell that asks for that itself keeps its own.
+priv fn shares_borders(f: Flow, id: u32) -> bool {
+    let k: u32 = id
+    while k != NO_NODE && !is_table(f, k) { k = f.frames[k.to_u64()].up }
+    k != NO_NODE && f.look(k).text.collapse() == "collapse"
+}
+
 /// Borders that look raised or sunk, and double ones: an outer and an inner one, each of plain colours.
 @inline(never)
-priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4]) {
+priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4], ringing: bool) {
     let node: u32 = f.frames[id.to_u64()].node
     let in_table: bool = node != NO_NODE && d.nodes[node.to_u64()].tag is "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" && (s.display.starts_with("table") || s.display == "inline-table")
     let (out, inn): (Style, Style) = (s.clone(), s.clone())
@@ -976,7 +1016,7 @@ priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: 
         }
         let c: Color = ink_color(s.border_color()[k], s.text.color)
         // Without a colour of its own such a border is made from a light grey, whatever the text has, but for the parts of a table, as in Chromium.
-        if s.border_color()[k] == .Auto && !in_table { c = Color { r: 0.9333, g: 0.9333, b: 0.9333, a: 1.0 } }
+        if s.border_color()[k] == .Auto && !in_table && !ringing { c = Color { r: 0.9333, g: 0.9333, b: 0.9333, a: 1.0 } }
         if kind is "groove" | "ridge" && w < 2.0 { continue }
         let (low, up): (Color, Color) = (sunk(c), raised_color(c))
         let sinks: bool = (k == 0 || k == 3) == (kind is "inset" | "groove")
@@ -984,7 +1024,8 @@ priv fn border_twice(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: 
         inn.open_sides()
         out.sides[0].border_color[k] = .Is(if sinks { low } else { up })
         inn.sides[0].border_color[k] = .Is(if sinks { up } else { low })
-        if kind is "groove" | "ridge" { far[k] = std.f64.ceil(w / 2.0); near[k] = w - far[k]; skip[k] = far[k] }
+        // Of an odd width an outline gives the middle pixel to the dark half of a groove and the light one of a ridge.
+        if kind is "groove" | "ridge" { far[k] = if ringing && sinks != (kind == "groove") { std.f64.floor(w / 2.0) } else { std.f64.ceil(w / 2.0) }; near[k] = w - far[k]; skip[k] = far[k] }
     }
     border(mut p, d, mut f, id, out, r, round, far)
     if near[0] + near[1] + near[2] + near[3] > 0.0 { border(mut p, d, mut f, id, inn, inset(r, skip), shrunk(round, skip), near) }
@@ -1010,7 +1051,7 @@ priv fn raised_color(c: Color) -> Color {
 
 priv fn border(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, round: Corners, edge: [f64; 4]) {
     if edge[0] + edge[1] + edge[2] + edge[3] <= 0.0 { return }
-    for k in 0..4 { if edge[k] > 0.0 && s.border_style[k] is "double" | "groove" | "ridge" | "inset" | "outset" { border_twice(mut p, d, mut f, id, s, r, round, edge); return } }
+    for k in 0..4 { if edge[k] > 0.0 && s.border_style[k] is "double" | "groove" | "ridge" | "inset" | "outset" { border_twice(mut p, d, mut f, id, s, r, round, edge, false); return } }
     let color: [Color; 4] = [Color { a: 0.0 }, Color { a: 0.0 }, Color { a: 0.0 }, Color { a: 0.0 }]
     let one: Option<Color> = .None
     let same: bool = true
@@ -1020,6 +1061,18 @@ priv fn border(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r: Rect, 
         if edge[k] <= 0.0 { continue }
         if one is .Some(c) { if c != color[k] { same = false } } else { one = .Some(color[k]) }
         if s.border_style[k] is "dashed" | "dotted" { broken = true } else if s.border_style[k] != "solid" { report(mut f, d, id, "`border-style: ${s.border_style[k]}` is drawn as `solid`") }
+    }
+    // Where dashes of two sides lie over each other a colour that lets see is not laid on twice.
+    if broken && same && one is .Some(c) && c.a < 1.0 {
+        let solid: Color = Color { a: 1.0, ..c }
+        let under: svg.Canvas = fresh(mut p)
+        std.mem.swap(mut p.cv, mut under)
+        dashes(mut p, s, r, round, edge, [solid, solid, solid, solid])
+        std.mem.swap(mut p.cv, mut under)
+        let a: Area = reach_of(p, r)
+        if !no_area(a) { merge(mut p.cv, under, a, c.a, "normal") }
+        if no_area(a) { p.spare.push(move under) } else { hand_back(mut p, move under, a) }
+        return
     }
     if broken { dashes(mut p, s, r, round, edge, color); return }
     let ring: svg.PathBuf = ring_of(r, round, inset(r, edge), shrunk(round, edge))
@@ -1237,6 +1290,57 @@ priv fn ring_around(mut p: Painter, own: Vec<Rect>, far: f64, near: f64, past: C
     hand_back(mut p, move within, a)
 }
 
+/// An outline of another style than the plain one around several boxes, side by side of the line around them, without round corners.
+@inline(never)
+priv fn styled_rims(mut p: Painter, s: Style, own: Vec<Rect>, color: Color) {
+    let (kind, w, off): (str, f64, f64) = (s.outline_style().to_owned(), s.outline, s.outline_offset())
+    if kind == "double" {
+        let third: f64 = std.f64.round(w / 3.0)
+        if w <= 2.0 { ring_around(mut p, own, off + w, off, Corners {}, Corners {}, color); return }
+        ring_around(mut p, own, off + w, off + w - third, Corners {}, Corners {}, color)
+        ring_around(mut p, own, off + third, off, Corners {}, Corners {}, color)
+        return
+    }
+    for line in rims_of([grown(set_off_by(r, off), w) for r in own]) {
+        let m: u64 = line.len()
+        if kind is "dashed" | "dotted" {
+            // Each side by itself, as the top or the left one of a box.
+            let one: Style = s.clone()
+            one.open_sides()
+            for k in 0..4 { one.border_style[k] = kind.clone() }
+            for i in 0..m {
+                let (a, b): ((f64, f64), (f64, f64)) = (line[i], line[(i + 1) % m])
+                let flat: bool = a.1 == b.1
+                // What is inside is at the right hand.
+                let x: f64 = std.f64.min(a.0, b.0) - (if !flat && b.1 < a.1 { 0.0 } else if !flat { w } else { 0.0 })
+                let y: f64 = std.f64.min(a.1, b.1) - (if flat && b.0 < a.0 { w } else { 0.0 })
+                let side: Rect = Rect { x, y, w: if flat { (b.0 - a.0).abs() } else { w }, h: if flat { w } else { (b.1 - a.1).abs() } }
+                dashes(mut p, one, side, Corners {}, if flat { [w, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, w] }, [color, color, color, color])
+            }
+            continue
+        }
+        let two: bool = kind is "groove" | "ridge" && w >= 2.0
+        let bands: u64 = if two { 2 } else { 1 }
+        for n in 0..bands {
+            let (far, near): (f64, f64) = if !two { (0.0, w) } else if n == 0 { (0.0, std.f64.ceil(w / 2.0)) } else { (std.f64.ceil(w / 2.0), w) }
+            let (outer, inner): (Vec<(f64, f64)>, Vec<(f64, f64)>) = (moved_in(line, far), moved_in(line, near))
+            for i in 0..m {
+                let j: u64 = (i + 1) % m
+                let first: bool = line[j].0 > line[i].0 || line[j].1 < line[i].1
+                let sinks: bool = first == ((kind is "inset" | "groove") == (n == 0))
+                let path: svg.PathBuf = svg.path_buf_new(8)
+                path.move_to(outer[i].0, outer[i].1)
+                path.line_to(outer[j].0, outer[j].1)
+                path.line_to(inner[j].0, inner[j].1)
+                path.line_to(inner[i].0, inner[i].1)
+                path.close()
+                // The light side is the colour itself here, as in Chromium.
+                fill(mut p, path, if sinks { sunk(color) } else { color })
+            }
+        }
+    }
+}
+
 /// The edges of boxes as if they were one: the corners of every line around them, with what is inside at the right hand.
 @inline(never)
 priv fn rims_of(boxes: Vec<Rect>) -> Vec<Vec<(f64, f64)>> {
@@ -1434,7 +1538,8 @@ priv fn styled_outline(mut p: Painter, d: Dom, mut f: Flow, id: u32, s: Style, r
     let one: Style = s.clone()
     one.open_sides()
     for k in 0..4 { one.border_style[k] = s.outline_style().to_owned(); one.sides[0].border_color[k] = s.outline_color(); one.border[k] = s.outline }
-    border(mut p, d, mut f, id, one, grown(set_off_by(r, s.outline_offset()), s.outline), widened(native_round(d, f, id, s, r), wide), one.border)
+    let (all, round): (Rect, Corners) = (grown(set_off_by(r, s.outline_offset()), s.outline), widened(native_round(d, f, id, s, r), wide))
+    if s.outline_style() is "groove" | "ridge" { border_twice(mut p, d, mut f, id, one, all, round, one.border, true) } else { border(mut p, d, mut f, id, one, all, round, one.border) }
 }
 
 /// A blurred box. The middle of a large one is the same all over, so it is left out: past `mid`, `cut`
@@ -1663,7 +1768,9 @@ priv fn text_path(p: Painter, d: Dom, mut f: Flow, id: u32) -> svg.PathBuf {
 
 priv fn trace_text(mut p: Painter, f: Flow, id: u32, only: u32, mut out: svg.PathBuf) {
     let one: view Frame = f.frames[id.to_u64()]
-    for c in one.cells {
+    // Only what is in its lines: a piece of an inline element is given one of them.
+    for line in one.lines.view_of() { for n in line.from..line.to {
+        let c: Cell = one.cells[n]
         if c.kind != .Glyph || c.gone { continue }
         let k: u32 = c.frame
         while k != only && k != id && k != NO_NODE { k = f.frames[k.to_u64()].up }
@@ -1672,7 +1779,7 @@ priv fn trace_text(mut p: Painter, f: Flow, id: u32, only: u32, mut out: svg.Pat
         if s.text.visibility != "visible" { continue }
         if is_dyed(f, c.font) && p.words == .Drawn { if stamp_glyph(mut p, f, c, one.x + c.x, one.y + c.y, s.text.size, leans(f, c, s), Color {}) is .Some(at) { trace_stamp(p.art.stamps[0].all[at.0], at.1, at.2, mut out); continue } }
         add_glyph(p, f, c, one.x + c.x, one.y + c.y, s.text.size, leans(f, c, s), extra_weight(f, c, s), mut out)
-    }
+    } }
     // The number of an item is part of its text.
     if only == NO_NODE && one.mark() != NO_NODE && one.mark_text() != "" && one.mark_box() != NO_NODE {
         let s: view Style = f.styles[one.mark().to_u64()]
@@ -2043,7 +2150,7 @@ priv fn paint_piece(mut p: Painter, d: Dom, mut f: Flow, id: u32, cells: Vec<Cel
     let i: u64 = id.to_u64()
     let s: Style = settled_style(f, q.frame)
     let at: Rect = snapped(Rect { x: f.frames[i].x + q.x, y: f.frames[i].y + q.y, w: q.w, h: q.h })
-    let long: Rect = if s.repeats || one.whole == q.w || s.count_back() == 0 { at } else { Rect { x: at.x - one.before, w: one.whole, ..at } }
+    let long: Rect = if s.repeats || one.whole == q.w || s.count_back() == 0 && s.count_edging() == 0 && !has_inset(s) { at } else { Rect { x: at.x - one.before, w: one.whole, ..at } }
     // For `text` its letters are found through the frame, which has to have its cells and this one line for a moment.
     let text: bool = s.ground.len() > 0 && s.ground[0].back.clips.contains("text")
     if text { f.frames[i].cells = cells.clone(); f.frames[i].lines = [line]; f.frames[i].parts = [Part { row: 0, ..z } for z in parts if z.row == q.row] }
@@ -2093,10 +2200,10 @@ priv fn outline_parts(mut p: Painter, d: Dom, mut f: Flow, id: u32, parts: Vec<P
         if s.outline_style() != "auto" { s.open_ring(); s.ring[0].outline_color = .Is(color) }
         if own.len() == 1 { outline(mut p, d, mut f, q.frame, s, own[0]); continue }
         if !has_outline(s) || s.text.visibility != "visible" { continue }
-        if !(s.outline_style() is "solid" | "auto") { report(mut f, d, q.frame, "`outline-style: ${s.outline_style()}` is drawn as `solid`") }
         if s.outline_style() == "auto" { focus_around(mut p, s, own); continue }
         let round: Corners = if s.corners.len() == 0 { Corners {} } else { corners(s, own[0]) }
         if is_bent(round) { round = Corners {} }
+        if s.outline_style() != "solid" { styled_rims(mut p, s, own, color); continue }
         ring_around(mut p, own, s.outline_offset() + s.outline, s.outline_offset(), widened(round, s.outline_offset() + s.outline), widened(round, s.outline_offset()), color)
     }
 }
@@ -2420,7 +2527,7 @@ priv fn underline_as(mut p: Painter, f: Flow, home: u32, id: u32, s: Style, cell
             }
             at = std.f64.max(at, to)
         }
-        if !(shape is "solid" | "double") { let line: svg.PathBuf = drawn_line(shape, if shape == "wavy" { x0 } else { std.f64.floor(x0) }, if shape == "wavy" { x1 } else { std.f64.floor(x1) }, y, if shape == "wavy" { raw } else { thick }, if kind == "line-through" { 0.0 } else { next }); if p.trail.len() > 0 { for _ in 0..2 { for c in line.cmds { p.trail[0].cmds.push(c) } }; continue }; fill_within(mut p, line, all, Rect { x: x0 - 1.0, y: y - high * 2.0, w: x1 - x0 + 2.0, h: high * 5.0 }, color, s.text.shadows); continue }
+        if !(shape is "solid" | "double") { let line: svg.PathBuf = drawn_line(shape, if shape == "wavy" { x0 } else { std.f64.floor(x0) }, if shape == "wavy" { x1 } else { std.f64.floor(x1) }, y, raw, if kind == "line-through" { 0.0 } else { next }); if p.trail.len() > 0 { for _ in 0..2 { for c in line.cmds { p.trail[0].cmds.push(c) } }; continue }; fill_within(mut p, line, all, Rect { x: x0 - 1.0, y: y - high * 2.0, w: x1 - x0 + 2.0, h: high * 5.0 }, color, s.text.shadows); continue }
         // Twice, so that letters whose outline runs the other way make no holes in it.
         if p.trail.len() > 0 { for _ in 0..2 { for c in all.cmds { p.trail[0].cmds.push(c) } }; continue }
         if s.text.shadows.len() > 0 { let there: svg.PathBuf = all.clone(); bend(mut there, 0, p.tf); for k in 0..s.text.shadows.len() { cast_text(mut p, there, s.text.shadows[s.text.shadows.len() - 1 - k], 1.0) } }
@@ -2450,14 +2557,17 @@ priv fn drawn_line(shape: str, x0: f64, x1: f64, y: f64, thick: f64, next: f64) 
         return out
     }
     let dot: bool = shape == "dotted"
-    let (dash, step): (f64, f64) = dash_steps(dot, long, thick)
+    // The stroke is as thick as the text asks, about the middle of a pixel, and its dashes are counted in whole pixels.
+    let whole: f64 = std.f64.max(1.0, std.f64.round(thick))
+    let top: f64 = std.f64.floor(y + std.f64.max(thick / 2.0, 0.5)) + (if whole % 2.0 == 1.0 { 0.5 } else { 0.0 }) - thick / 2.0
+    let (dash, step): (f64, f64) = dash_steps(dot, long, whole)
     // Small dots keep their distance, whatever is left at the end.
-    if dot && thick <= 3.0 { step = 2.0 * thick }
-    let round: f64 = if dot && thick > 3.0 { thick / 2.0 } else { 0.0 }
+    if dot && whole <= 3.0 { step = 2.0 * whole }
+    let round: f64 = if dot && whole > 3.0 { thick / 2.0 } else { 0.0 }
     for k in 0..20_000 {
         let x: f64 = x0 + k.to_f64() * step
         if x >= x1 - 1e-9 { break }
-        add_box(mut out, Rect { x, y, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
+        add_box(mut out, Rect { x, y: top, w: std.f64.min(dash, x1 - x), h: thick }, Corners { x: [round, round, round, round], y: [round, round, round, round] })
     }
     out
 }

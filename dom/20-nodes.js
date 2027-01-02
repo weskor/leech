@@ -26,10 +26,11 @@ class Node extends EventTarget {
   get childNodes() { const all = this[LISTS] || (this[LISTS] = make(null)); return all.childNodes || (all.childNodes = n.list(() => n.kids(this), NodeList.prototype)); }
   get ownerDocument() { return this.nodeType === 9 ? null : documentOf(this); }
   get baseURI() { return (this.ownerDocument ?? document).baseURI; }
-  getRootNode(o) { return n.root(this, !!(o && o.composed)); }
-  isSameNode(x) { return this === x; }
+  getRootNode(o) { opts(o); return n.root(this, !!(o && o.composed)); }
+  isSameNode(x) { if (x !== null && !isNode(x) || !arguments.length) refuse('`isSameNode` takes a node'); return this === x; }
   cloneNode(deep) { if (n.isShadow(this)) bad('a shadow cannot be copied', 'NotSupportedError'); return copyFor(this, !!deep, customs.size === 0 && !S.stray && !S.scoped ? document : S.stray && this.nodeType !== 9 ? documentOf(this) : n.isInert(this) ? null : document); }
   lookupNamespaceURI(before) {
+    if (!arguments.length) refuse(FEW);
     before = before === undefined || before === '' ? null : before === null ? null : String(before);
     let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
     if (before === 'xml') return x ? XML : null;
@@ -38,12 +39,13 @@ class Node extends EventTarget {
     return null;
   }
   lookupPrefix(space) {
+    if (!arguments.length) refuse(FEW);
     if (space === null || space === undefined || space === '') return null;
     let x = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.nodeType === 2 ? this.ownerElement : this.nodeType > 9 ? null : this.parentElement;
     for (; x; x = x.parentElement) { if (x.namespaceURI === space && x.prefix !== null) return x.prefix; for (const k of x.getAttributeNames()) if (k.startsWith('xmlns:') && x.getAttribute(k) === space) return k.slice(6); }
     return null;
   }
-  isDefaultNamespace(s) { return (s || null) === this.lookupNamespaceURI(null); }
+  isDefaultNamespace(s) { if (!arguments.length) refuse(FEW); return (s || null) === this.lookupNamespaceURI(null); }
 }
 listed(Node);
 steady(Node, 'ELEMENT_NODE ATTRIBUTE_NODE TEXT_NODE CDATA_SECTION_NODE ENTITY_REFERENCE_NODE ENTITY_NODE PROCESSING_INSTRUCTION_NODE COMMENT_NODE DOCUMENT_NODE DOCUMENT_TYPE_NODE DOCUMENT_FRAGMENT_NODE NOTATION_NODE', 1);
@@ -83,13 +85,13 @@ class HTMLOptionsCollection extends HTMLCollection { get length() { return n.len
 class HTMLFormControlsCollection extends HTMLCollection { namedItem(name) { const l = [...this].filter(x => x.id === name || x.getAttribute('name') === name); return l.length < 2 ? l[0] ?? null : n.list(() => [...this].filter(x => x.id === name || x.getAttribute('name') === name), RadioNodeList.prototype); } }
 class RadioNodeList extends NodeList { get value() { const x = [...this].find(x => x.type === 'radio' && x.checked); return x ? x.value : ''; } set value(v) { for (const x of this) if (x.type === 'radio' && x.value === String(v)) { x.checked = true; break; } } }
 class NamedNodeMap {
-  item(k) { return this[k >>> 0] ?? null; }
-  getNamedItem(name) { return this[OF].getAttributeNode(name); }
+  item(k) { if (!arguments.length) refuse(FEW); return this[k >>> 0] ?? null; }
+  getNamedItem(name) { if (!arguments.length) refuse(FEW); return this[OF].getAttributeNode(name); }
   getNamedItemNS(space, name) { return this[OF].getAttributeNodeNS(space, name); }
   setNamedItem(a) { return this[OF].setAttributeNode(a); }
   setNamedItemNS(a) { return this.setNamedItem(a); }
   removeNamedItemNS(space, name) { const a = this[OF].getAttributeNodeNS(space, name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
-  removeNamedItem(name) { const a = this[OF].getAttributeNode(name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
+  removeNamedItem(name) { if (!arguments.length) refuse(FEW); const a = this[OF].getAttributeNode(name); if (!a) bad('no such attribute', 'NotFoundError'); return this[OF].removeAttributeNode(a); }
 }
 const AP = Array.prototype;
 for (const C of [NodeList, HTMLCollection, NamedNodeMap]) define(C.prototype, Symbol.iterator, { value: AP[Symbol.iterator], writable: true, configurable: true });
@@ -147,12 +149,12 @@ class DOMTokenList {
   get length() { return n.words(this[OF], this[IN]).length; }
   get value() { return this[OF].getAttribute(this[IN]) ?? ''; }
   set value(v) { this[OF].setAttribute(this[IN], v); }
-  item(k) { return n.words(this[OF], this[IN])[k >>> 0] ?? null; }
-  contains(w) { return n.hasWord(this[OF], this[IN], String(w)); }
+  item(k) { if (!arguments.length) refuse(FEW); return n.words(this[OF], this[IN])[k >>> 0] ?? null; }
+  contains(w) { if (!arguments.length) refuse(FEW); w = String(w); return !/[ \t\n\f\r]/.test(w) && n.hasWord(this[OF], this[IN], w); }
   add(...list) { n.setWords(this[OF], this[IN], goodWords(list), true); }
   remove(...list) { n.setWords(this[OF], this[IN], goodWords(list), false); }
-  toggle(w, want) { w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
-  replace(a, b) { a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
+  toggle(w, want) { if (!arguments.length) refuse(FEW); w = String(w); const has = n.hasWord(this[OF], this[IN], w); const yes = want === undefined ? !has : !!want; goodWords([w]); if (yes !== has) n.setWords(this[OF], this[IN], [w], yes); return yes; }
+  replace(a, b) { if (arguments.length < 2) refuse(FEW); a = String(a); b = String(b); if (a === '' || b === '') bad('an empty word', 'SyntaxError'); goodWords([a, b]); const list = n.words(this[OF], this[IN]), at = list.indexOf(a); if (at < 0) return false; list[at] = b; this.value = [...new Set(list)].join(' '); return true; }
   supports(w) { return this[IN] === 'blocking' ? String(w).toLowerCase() === 'render' : this[IN] === 'rel' ? (this[OF].localName === 'a' || this[OF].localName === 'area' ? ['noreferrer', 'noopener', 'opener'] : ['stylesheet', 'icon', 'preload', 'modulepreload', 'prefetch', 'noopener', 'noreferrer', 'alternate']).includes(String(w).toLowerCase()) : this[IN] === 'sandbox' ? ['allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-forms', 'allow-popups', 'allow-modals'].includes(String(w).replace(/[A-Z]/g, c => c.toLowerCase())) : refuse('this list has no words of its own'); }
   toString() { return this.value; }
 }
@@ -175,12 +177,12 @@ class Parents {
     n.fill(this, x);
   }
   querySelectorAll(s) { if (!arguments.length) refuse('`querySelectorAll` takes a selector'); return fixed(n.find(this, String(s))); }
-  moveBefore(x, before) { staysOpen = true; try { this.insertBefore(x, before); } finally { staysOpen = false; } }
+  moveBefore(x, before) { if (arguments.length < 2) refuse(FEW); staysOpen = true; try { this.insertBefore(x, before); } finally { staysOpen = false; } }
 }
 class Finders {
-  getElementsByTagName(tag) { tag = String(tag); return asKept(this, 'tag ' + tag, () => n.tagged(this, tag)); }
-  getElementsByTagNameNS(space, tag) { space = space === '' ? null : space; tag = String(tag); return asKept(this, `in ${space} ${tag}`, () => n.tagged(this, '*').filter(x => (space === '*' || x.namespaceURI === space) && (tag === '*' || x.localName === tag))); }
-  getElementsByClassName(names) { names = String(names); return asKept(this, 'class ' + names, () => n.classed(this, names)); }
+  getElementsByTagName(tag) { if (!arguments.length) refuse(FEW); tag = String(tag); return asKept(this, 'tag ' + tag, () => n.tagged(this, tag)); }
+  getElementsByTagNameNS(space, tag) { if (arguments.length < 2) refuse(FEW); space = space === '' ? null : space; tag = String(tag); return asKept(this, `in ${space} ${tag}`, () => n.tagged(this, '*').filter(x => (space === '*' || x.namespaceURI === space) && (tag === '*' || x.localName === tag))); }
+  getElementsByClassName(names) { if (!arguments.length) refuse(FEW); names = String(names); return asKept(this, 'class ' + names, () => n.classed(this, names)); }
 }
 class Siblings {
   before(...list) { const up = this.parentNode; if (!up) return; let at = this.previousSibling; while (at && list.includes(at)) at = at.previousSibling; const x = together(list); up.insertBefore(x, at ? at.nextSibling : up.firstChild); }
@@ -213,7 +215,7 @@ class Element extends Node {
     if (!all.attributes) { all.attributes = n.list(() => n.attrKeys(this).map(k => attrOf(this, k)), NamedNodeMap.prototype, true); all.attributes[OF] = this; }
     return all.attributes;
   }
-  getAttributeNode(name) { const k = n.attrKey(this, String(name)); return k === null ? null : attrOf(this, k); }
+  getAttributeNode(name) { if (!arguments.length) refuse(FEW); const k = n.attrKey(this, String(name)); return k === null ? null : attrOf(this, k); }
   setAttributeNode(a) {
     if (!(a instanceof Attr)) refuse('that is no attribute');
     const on = a.ownerElement, space = a.namespaceURI ?? '';
@@ -228,19 +230,19 @@ class Element extends Node {
   removeAttributeNode(a) { if (!(a instanceof Attr)) refuse('that is no attribute'); if (a.ownerElement !== this) bad('the attribute is not on this element', 'NotFoundError'); const o = a[OF]; o.at = null; n.attrCut(this, o.key); return a; }
   getAttributeNodeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); return k === null ? null : attrOf(this, k); }
   setAttributeNodeNS(a) { return this.setAttributeNode(a); }
-  getAttributeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); return k === null ? null : n.attrAt(this, k); }
-  hasAttributeNS(space, name) { return n.attrIn(this, String(space ?? ''), String(name)) !== null; }
+  getAttributeNS(space, name) { if (arguments.length < 2) refuse(FEW); const k = n.attrIn(this, String(space ?? ''), String(name)); return k === null ? null : n.attrAt(this, k); }
+  hasAttributeNS(space, name) { if (arguments.length < 2) refuse(FEW); return n.attrIn(this, String(space ?? ''), String(name)) !== null; }
   setAttributeNS(space, name, v) { if (arguments.length < 3) refuse('`setAttributeNS` takes a namespace, a name and a value'); space = nameIn(space, name = String(name), true); n.attrSet(this, space ?? '', name, String(v)); }
-  removeAttributeNS(space, name) { const k = n.attrIn(this, String(space ?? ''), String(name)); if (k !== null) n.attrCut(this, k); }
+  removeAttributeNS(space, name) { if (arguments.length < 2) refuse(FEW); const k = n.attrIn(this, String(space ?? ''), String(name)); if (k !== null) n.attrCut(this, k); }
   set innerHTML(s) { const to = innerOf(this); n.fill(to, readFor(this, s === null ? '' : String(s), false, false)); if (to === this) wokenIn(this); }
   // In a document of XML it is written as XML.
   get outerHTML() { return S.stray && isXml(this.ownerDocument) ? writeXml(this) : n.markup(this); }
   set outerHTML(s) { const up = this.parentNode; if (!up) return; if (up.nodeType === 9) bad('the top of a page cannot be written over', 'NoModificationAllowedError'); const prev = this.previousSibling, next = this.nextSibling; up.replaceChild(readFor(up.nodeType === 1 ? up : n.element('body', 0), s === null ? '' : String(s), false, false), this); joinTexts(prev, next); }
-  setHTMLUnsafe(s) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); putShady(this, String(s)); }
-  getHTML(o) { return htmlOf(this, o); }
+  setHTMLUnsafe(s, o) { if (!arguments.length) refuse('`setHTMLUnsafe` takes a text'); opts(o); putShady(this, String(s)); }
+  getHTML(o) { opts(o); return htmlOf(this, o); }
   insertAdjacentElement(where, x) { if (x?.nodeType !== 1) refuse('`insertAdjacentElement` takes an element'); return beside(this, where, x) ? x : null; }
-  insertAdjacentText(where, s) { beside(this, where, n.text(String(s))); }
-  insertAdjacentHTML(where, s) { where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, readFor(around, String(s), false, false, around.nodeType === 1 && around.localName !== 'html' ? around : n.element('body', 0))); wokenIn(around); }
+  insertAdjacentText(where, s) { if (arguments.length < 2) refuse(FEW); beside(this, where, n.text(String(s))); }
+  insertAdjacentHTML(where, s) { if (arguments.length < 2) refuse(FEW); where = String(where).toLowerCase(); const around = where === 'beforebegin' || where === 'afterend' ? this.parentNode : this; if (!around || around.nodeType === 9) bad('there is nothing around it', 'NoModificationAllowedError'); beside(this, where, readFor(around, String(s), false, false, around.nodeType === 1 && around.localName !== 'html' ? around : n.element('body', 0))); wokenIn(around); }
   attachShadow(o) {
     if (!o || !['open', 'closed'].includes(String(o.mode))) refuse('`attachShadow` takes a mode, `open` or `closed`');
     if (o.slotAssignment !== undefined && !['named', 'manual'].includes(String(o.slotAssignment))) refuse('`slotAssignment` is `named` or `manual`');
@@ -271,6 +273,7 @@ class Element extends Node {
   scrollIntoView(o) { return moved(() => intoView(this, o)); }
   scrollIntoViewIfNeeded(mid = true) { intoView(this, mid ? NEEDED : { block: 'nearest', inline: 'nearest' }); }
   checkVisibility(o) {
+    opts(o);
     if (!n.here(this) || !n.rect(this) || n.isSkipped(this, !!o?.contentVisibilityAuto)) return false;
     if ((o?.visibilityProperty || o?.checkVisibilityCSS) && n.measure(this, 6) !== 1) return false;
     if (o?.opacityProperty || o?.checkOpacity) for (const x of upFrom(this)) if (x.nodeType === 1 && G.getComputedStyle(x).opacity === '0') return false;
@@ -279,11 +282,11 @@ class Element extends Node {
   webkitRequestFullscreen() { this.requestFullscreen().catch(() => {}); }
   webkitRequestFullScreen() { this.requestFullscreen().catch(() => {}); }
   requestFullscreen() { return Promise.reject(new TypeError('there is no full screen here')); }
-  setPointerCapture(id) { holdOn(this, id); }
-  releasePointerCapture(id) { letGoOf(this, id); }
-  hasPointerCapture(id) { return isHolding(this, id); }
-  animate(frames, o) { return inMotion().animate(this, frames, o); }
-  getAnimations(o) { return motionsOf(this, o); }
+  setPointerCapture(id) { if (!arguments.length) refuse(FEW); holdOn(this, id); }
+  releasePointerCapture(id) { if (!arguments.length) refuse(FEW); letGoOf(this, id); }
+  hasPointerCapture(id) { if (!arguments.length) refuse(FEW); return isHolding(this, id); }
+  animate(frames, o) { if (!arguments.length) refuse(FEW); return inMotion().animate(this, frames, o); }
+  getAnimations(o) { opts(o); return motionsOf(this, o); }
   computedStyleMap() { return mapOf(this, () => inTyped().computed(this)); }
 }
 listed(Element);

@@ -96,7 +96,8 @@ class CSSRule {
   get parentStyleSheet() { return this[SPACED] ?? null; }
   get parentRule() { return this[QUIET] ?? null; }
 }
-steady(CSSRule, 'UNKNOWN_RULE STYLE_RULE CHARSET_RULE IMPORT_RULE MEDIA_RULE FONT_FACE_RULE PAGE_RULE KEYFRAMES_RULE KEYFRAME_RULE MARGIN_RULE NAMESPACE_RULE COUNTER_STYLE_RULE SUPPORTS_RULE DOCUMENT_RULE FONT_FEATURE_VALUES_RULE');
+steady(CSSRule, 'STYLE_RULE CHARSET_RULE IMPORT_RULE MEDIA_RULE FONT_FACE_RULE PAGE_RULE KEYFRAMES_RULE KEYFRAME_RULE MARGIN_RULE NAMESPACE_RULE COUNTER_STYLE_RULE SUPPORTS_RULE', 1);
+steady(CSSRule, 'FONT_FEATURE_VALUES_RULE', 14);
 const CSSRuleList = long(class CSSRuleList { constructor() { refuse('Illegal constructor'); } item(k) { return this[k >>> 0] ?? null; } });
 CSSRuleList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 const rulesOf = x => { const all = x[FACE] || (x[FACE] = make(null)); return all.rules ??= n.list(() => x instanceof CSSStyleSheet ? listIn(x) : readRule(x)[LISTS], CSSRuleList.prototype); };
@@ -335,7 +336,7 @@ function inPlace(all, s) {
 function baseOf(s) { const up = []; for (let x = s; x?.[HEARS]; x = x[HEARS][0][SPACED]) up.push(x[HEARS][1]); return [s[HEARS] ? s[HEARS][1] : s[OF]?.localName === 'link' ? s[OF].getAttribute('href') ?? '' : '', up]; }
 const isMade = s => !s[OF] && !s[HEARS];
 class CSSStyleSheet extends StyleSheet {
-  constructor(o) { return sheetWith(null, o); }
+  constructor(o) { opts(o); return sheetWith(null, o); }
   get ownerRule() { const r = this[HEARS]?.[0]; return r && r[SPACED] ? r : null; }
   get cssRules() { return rulesOf(this); }
   get rules() { return this.cssRules; }

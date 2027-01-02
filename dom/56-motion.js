@@ -179,6 +179,7 @@ function makeMotion() {
   function aimAt(e, p) { e.part = null; if (!isPart(p)) { e.code = pseudoOf(p); return; } e.part = String(p); const at = e.at === document.documentElement ? swapNode(e.part) : null; if (at) { e.at = at; e.code = 0; } else e.code = -1; }
   class KeyframeEffect extends AnimationEffect {
     constructor(target, frames, o) {
+      if (!arguments.length) throw new TypeError('`KeyframeEffect` takes an element');
       super(KEY);
       if (target instanceof KeyframeEffect) { const e = target[S]; this[S] = { ...e, t: { ...e.t }, by: null, own: new Set(), css: null }; return; }
       const s = typeof o === 'object' && o !== null ? o : {};

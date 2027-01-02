@@ -171,3 +171,5 @@
 - `heard` can run scripts and so a cleanup, and on a heavy page (`charged`) that throws away every node without an object. What a native made has to have its object before `heard` is called; `dom_tool` writes it so for natives that give nodes. To look for others like it: have `charged` clean up every time and run `live_tests.blood` and a few sites.
 - In a text field of one line `clientWidth`, `clientLeft` and `scrollWidth` are about its text, so without the padding beside it (`measure_upright`); `clientHeight` does have the padding.
 - `hidden = true` takes the focus away at once, also before the next layout. Chromium does so for `setAttribute('hidden', …)` and `toggleAttribute` too, which here go straight to Blood and do not.
+- `dom/89-device.js`: what a browser tells of the machine (`navigator.userAgentData`, `connection`, media session, credentials). There is nobody's machine behind it: the values are fixed, and nothing is stored or played.
+- A method refuses too few arguments (`FEW`) and options that are no object (`opts`) with a `TypeError`, as pages probe for that. `requestVideoFrameCallback` goes by the player's count of pictures (`.filmShot`).

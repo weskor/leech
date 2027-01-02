@@ -83,6 +83,10 @@ class Document extends Node {
   clear() {}
   get pointerLockElement() { return null; }
   get pictureInPictureElement() { return null; }
+  exitPictureInPicture() { return Promise.reject(new DOMException('nothing is in a picture of its own', 'InvalidStateError')); }
+  exitPointerLock() {}
+  hasStorageAccess() { return Promise.resolve(true); }
+  requestStorageAccess() { return Promise.resolve(); }
   get designMode() { return this === document && n.design() ? 'on' : 'off'; }
   set designMode(v) { v = String(v).toLowerCase(); if (this === document && (v === 'on' || v === 'off')) { const was = n.design(); if (was !== (v === 'on')) n.design(!was); if (!was && v === 'on') selection.collapse(this, 0); } }
   // One without a window has none.
@@ -96,6 +100,7 @@ class Document extends Node {
   get customElementRegistry() { return regOf(this); }
   hasFocus() { return this === document && n.isAbove(n.typedIn()); }
   createElement(tag, o) {
+    if (!arguments.length) refuse(FEW);
     tag = String(tag);
     const type = this[IN]?.type;
     if (type && type !== 'text/html') { if (tag.includes(':') && /^:|:$/.test(tag)) bad(`\`${tag}\` cannot be the name of an element`, 'InvalidCharacterError'); if (!S.scoped && this === document) return ownedBy(this, type === 'application/xhtml+xml' ? n.element(tag, 0, true) : elementIn(null, tag)); }
@@ -105,26 +110,28 @@ class Document extends Node {
     return ownedBy(this, d && !d.tag ? made(d) : n.element(tag, 0));
   }
   createElementNS(space, name, o) {
+    if (arguments.length < 2) refuse(FEW);
     space = nameIn(space, name = String(name));
     const cut = name.indexOf(':'), before = cut < 0 ? null : name.slice(0, cut);
     if (S.scoped || o?.customElementRegistry !== undefined) { const el = madeScoped(this, space === SPACES[0] ? name.slice(cut + 1) : null, o, () => space === SPACES[0] && (before || /[A-Z]/.test(name)) ? n.element(name.slice(cut + 1), 0, true) : elementIn(space, name)); return space === SPACES[0] && before ? withPrefix(el, before) : el; }
     if (space === SPACES[0]) { if (typeof o === 'object' && o !== null && o.is !== undefined) return madeAs(name, String(o.is)); const d = customs.size > 0 && customs.get(name.slice(cut + 1)); if (d && !d.tag) return before ? withPrefix(made(d), before) : made(d); if (before) return ownedBy(this, withPrefix(n.element(name.slice(cut + 1), 0, true), before)); if (/[A-Z]/.test(name)) return ownedBy(this, n.element(name, 0, true)); }
     return ownedBy(this, elementIn(space, name));
   }
-  createTextNode(s) { return ownedBy(this, n.text(String(s))); }
-  createComment(s) { return ownedBy(this, n.comment(String(s))); }
-  createCDATASection(s) { s = String(s); if (this.contentType === 'text/html') bad('not on a page of HTML', 'NotSupportedError'); if (s.includes(']]>')) bad('`]]>` ends it', 'InvalidCharacterError'); return ownedBy(this, n.rawText(s)); }
-  createProcessingInstruction(to, s) { to = String(to); s = String(s); if (!/^[\p{L}_:][\p{L}\p{N}_:.\u00B7-]*$/u.test(to) || s.includes('?>')) bad(`\`${to}\` cannot be told anything`, 'InvalidCharacterError'); return ownedBy(this, n.told(to, s)); }
+  createTextNode(s) { if (!arguments.length) refuse(FEW); return ownedBy(this, n.text(String(s))); }
+  createComment(s) { if (!arguments.length) refuse(FEW); return ownedBy(this, n.comment(String(s))); }
+  createCDATASection(s) { if (!arguments.length) refuse(FEW); s = String(s); if (this.contentType === 'text/html') bad('not on a page of HTML', 'NotSupportedError'); if (s.includes(']]>')) bad('`]]>` ends it', 'InvalidCharacterError'); return ownedBy(this, n.rawText(s)); }
+  createProcessingInstruction(to, s) { if (arguments.length < 2) refuse(FEW); to = String(to); s = String(s); if (!/^[\p{L}_:][\p{L}\p{N}_:.\u00B7-]*$/u.test(to) || s.includes('?>')) bad(`\`${to}\` cannot be told anything`, 'InvalidCharacterError'); return ownedBy(this, n.told(to, s)); }
   createDocumentFragment() { return ownedBy(this, n.piece()); }
-  createAttribute(name) { name = String(name); if (/^$|[\0\t\n\f\r />=]/.test(name)) bad(`\`${name}\` cannot be the name of an attribute`, 'InvalidCharacterError'); if (this.contentType === 'text/html') name = lowered(name); return new Attr(WAIT, name, null, name); }
-  createAttributeNS(space, name) { space = nameIn(space, name = String(name), true); return new Attr(WAIT, name, space, space === null ? name : name.slice(name.indexOf(':') + 1)); }
-  createEvent(name) { const k = EVENTS[String(name).toLowerCase()]; if (!k) bad(`no event \`${name}\``, 'NotSupportedError'); const ev = new kinds[k](''); ev[OF].ready = false; return ev; }
+  createAttribute(name) { if (!arguments.length) refuse(FEW); name = String(name); if (/^$|[\0\t\n\f\r />=]/.test(name)) bad(`\`${name}\` cannot be the name of an attribute`, 'InvalidCharacterError'); if (this.contentType === 'text/html') name = lowered(name); return new Attr(WAIT, name, null, name); }
+  createAttributeNS(space, name) { if (arguments.length < 2) refuse(FEW); space = nameIn(space, name = String(name), true); return new Attr(WAIT, name, space, space === null ? name : name.slice(name.indexOf(':') + 1)); }
+  createEvent(name) { if (!arguments.length) refuse(FEW); const k = EVENTS[String(name).toLowerCase()]; if (!k) bad(`no event \`${name}\``, 'NotSupportedError'); const ev = new kinds[k](''); ev[OF].ready = false; return ev; }
   createRange() { const r = new Range(); if (this !== document) { r.setStart(this, 0); r.collapse(true); } return r; }
   createTreeWalker(root, what, filter) { return new TreeWalker(WAIT, root, what, filter); }
   createNodeIterator(root, what, filter) { return new NodeIterator(WAIT, root, what, filter); }
   static parseHTMLUnsafe(s) { if (!arguments.length) refuse('`parseHTMLUnsafe` takes a text'); const d = n.page(String(s), true, true); d[IN] = { away: true }; strayMade(); seeShades(d, true); return d; }
   importNode(x, deep) { if (x.nodeType === 9 || n.isShadow(x)) bad('this cannot be brought into another document', 'NotSupportedError'); if (x.nodeType === 2) return x.cloneNode(); const o = typeof deep === 'object' && deep ? deep : null, other = S.scoped || o?.customElementRegistry !== undefined ? askedReg(this, o) : undefined; if (o?.customElementRegistry === null) refuse('`importNode` takes a registry that is there'); return copyFor(x, o ? !o.selfOnly : !!deep, this, true, other); }
   adoptNode(x) {
+    if (!isNode(x)) refuse('`adoptNode` takes a node');
     if (x.nodeType === 9) bad('a document stays where it is', 'NotSupportedError');
     if (n.isShadow(x)) bad('a shadow stays with its host', 'HierarchyRequestError');
     if (x instanceof Attr) { if (x.ownerElement) x.ownerElement.removeAttributeNode(x); return x; }
@@ -137,19 +144,19 @@ class Document extends Node {
     if (S.adopts) { for (const y of [x, ...n.tagged(x, '*')]) if (y[MAKES]?.on.adoptedCallback) movedHome(y, this); tellOwn(); }
     return x;
   }
-  getElementsByName(name) { name = String(name); return n.list(() => n.find(this, '[name]').filter(x => isHtml(x) && x.getAttribute('name') === name), NodeList.prototype); }
+  getElementsByName(name) { if (!arguments.length) refuse(FEW); name = String(name); return n.list(() => n.find(this, '[name]').filter(x => isHtml(x) && x.getAttribute('name') === name), NodeList.prototype); }
   elementFromPoint(x, y) { return pointed(this, x, y); }
   elementsFromPoint(x, y) { return allPointed(this, x, y); }
   caretRangeFromPoint(x, y) { const p = placeFrom(this, x ?? 0, y ?? 0); if (!p) return null; const r = new Range(); r.setStart(p[0], p[1]); r.collapse(true); return r; }
   caretPositionFromPoint(x, y) { const p = placeFrom(this, x, y); return p && new CaretPosition(WAIT, p); }
   getSelection() { return this === document ? selection : this.defaultView?.getSelection() ?? null; }
   getAnimations() { return motionsOf(this); }
-  execCommand(name, ui, value) { if (this !== document) return false; const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); return edits().command(typing(), name, value); }
-  queryCommandSupported(name) { return edits().query.supported(name); }
-  queryCommandEnabled(name) { return this === document && edits().query.enabled(typing(), name); }
-  queryCommandState(name) { return this === document && edits().query.state(name); }
+  execCommand(name, ui, value) { if (!arguments.length) refuse(FEW); if (this !== document) return false; const k = String(name).toLowerCase(); if (k === 'copy' || k === 'cut') return copyOut(k === 'cut'); return edits().command(typing(), name, value); }
+  queryCommandSupported(name) { if (!arguments.length) refuse(FEW); return edits().query.supported(name); }
+  queryCommandEnabled(name) { if (!arguments.length) refuse(FEW); return this === document && edits().query.enabled(typing(), name); }
+  queryCommandState(name) { if (!arguments.length) refuse(FEW); return this === document && edits().query.state(name); }
   queryCommandIndeterm() { return false; }
-  queryCommandValue(name) { return this === document ? edits().query.value(name) : ''; }
+  queryCommandValue(name) { if (!arguments.length) refuse(FEW); return this === document ? edits().query.value(name) : ''; }
   exitFullscreen() { return Promise.resolve(); }
   startViewTransition(f) { return inSwaps().start(f); }
   get activeViewTransition() { return swaps && this === document ? swaps.now : null; }
@@ -176,7 +183,7 @@ function writeAway(d, s) {
 // What is at a point of the window, as it is seen from a document or a shadow.
 function pointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); const k = from !== document && from.nodeType === 9 ? null : n.at(x, y); return k && seenAs(k, from); }
 function allPointed(from, x, y) { x = +x; y = +y; if (!Number.isFinite(x) || !Number.isFinite(y)) refuse('a point takes two numbers'); return from !== document && from.nodeType === 9 ? [] : [...new Set(n.allAt(x, y).map(k => seenAs(k, from)))]; }
-n.lend(HEARING, Document.prototype); handlers(Document.prototype, 'readystatechange visibilitychange'); handlers(Document.prototype, FULL);
+n.lend(HEARING, Document.prototype); handlers(Document.prototype, 'readystatechange visibilitychange freeze resume pointerlockchange pointerlockerror'); handlers(Document.prototype, FULL);
 // The colours that `<body>` says in attributes.
 for (const [k, of] of [['fgColor', 'text'], ['linkColor', 'link'], ['vlinkColor', 'vLink'], ['alinkColor', 'aLink'], ['bgColor', 'bgColor']]) define(Document.prototype, k, { get() { return this.body?.[of] ?? ''; }, set(v) { if (this.body) this.body[of] = v; }, enumerable: true, configurable: true });
 class HTMLDocument extends Document { constructor() { refuse('Illegal constructor'); } }

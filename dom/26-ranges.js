@@ -1,6 +1,6 @@
 // ── walks over the tree ──
 
-const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048 };
+const NodeFilter = Object.assign(function NodeFilter() { refuse('Illegal constructor'); }, { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048 });
 function walkFrom(x, key, root, what, filter) { if (key !== WAIT) refuse('Illegal constructor'); if (!isNode(root)) refuse('a walk starts at a node'); x[OF] = { root, whatToShow: what === undefined ? 0xFFFFFFFF : what >>> 0, filter: filter ?? null, busy: false }; }
 // What the filter of a walk says of a node.
 function sifted(x) {
@@ -103,6 +103,7 @@ function replaceIn(x, at, count, s) {
 }
 CharacterData.prototype.replaceData = function replaceData(offset, count, data) { if (arguments.length < 3) refuse('`replaceData` takes three things'); replaceIn(this, offset, count, String(data)); };
 Text.prototype.splitText = function splitText(at) {
+  if (!arguments.length) refuse(FEW);
   at >>>= 0;
   const d = this.data;
   if (at > d.length) bad('past the end of the text', 'IndexSizeError');
@@ -170,8 +171,8 @@ const upFor = x => { if (!isNode(x)) refuse('a range stands at nodes'); const up
 class Range extends AbstractRange {
   constructor() { super(WAIT); goAlong(this); }
   get commonAncestorContainer() { const o = this[OF]; let x = o.a; while (!x.contains(o.b)) x = x.parentNode; return x; }
-  setStart(x, k) { k = placeIn(x, k); const o = this[OF]; glowMoved(); o.a = x; o.i = k; if (rootOf(x) !== rootOf(o.b) || compare(x, k, o.b, o.j) > 0) { o.b = x; o.j = k; } }
-  setEnd(x, k) { k = placeIn(x, k); const o = this[OF]; glowMoved(); o.b = x; o.j = k; if (rootOf(x) !== rootOf(o.a) || compare(o.a, o.i, x, k) > 0) { o.a = x; o.i = k; } }
+  setStart(x, k) { if (arguments.length < 2) refuse(FEW); k = placeIn(x, k); const o = this[OF]; glowMoved(); o.a = x; o.i = k; if (rootOf(x) !== rootOf(o.b) || compare(x, k, o.b, o.j) > 0) { o.b = x; o.j = k; } }
+  setEnd(x, k) { if (arguments.length < 2) refuse(FEW); k = placeIn(x, k); const o = this[OF]; glowMoved(); o.b = x; o.j = k; if (rootOf(x) !== rootOf(o.a) || compare(o.a, o.i, x, k) > 0) { o.a = x; o.i = k; } }
   setStartBefore(x) { this.setStart(upFor(x), placeOf(x)); }
   setStartAfter(x) { this.setStart(upFor(x), placeOf(x) + 1); }
   setEndBefore(x) { this.setEnd(upFor(x), placeOf(x)); }
@@ -181,10 +182,11 @@ class Range extends AbstractRange {
   selectNodeContents(x) { placeIn(x, 0); this[OF] = { a: x, i: 0, b: x, j: sizeOf(x) }; glowMoved(); }
   cloneRange() { const r = new Range(); r[OF] = { ...this[OF] }; return r; }
   detach() {}
-  comparePoint(x, k) { const o = this[OF]; if (!isNode(x)) refuse('a range stands at nodes'); if (rootOf(x) !== rootOf(o.a)) bad('it is in another tree', 'WrongDocumentError'); k = placeIn(x, k); return compare(x, k, o.a, o.i) < 0 ? -1 : compare(x, k, o.b, o.j) > 0 ? 1 : 0; }
-  isPointInRange(x, k) { if (!isNode(x)) refuse('a range stands at nodes'); return rootOf(x) === rootOf(this[OF].a) && this.comparePoint(x, k) === 0; }
+  comparePoint(x, k) { if (arguments.length < 2) refuse(FEW); const o = this[OF]; if (!isNode(x)) refuse('a range stands at nodes'); if (rootOf(x) !== rootOf(o.a)) bad('it is in another tree', 'WrongDocumentError'); k = placeIn(x, k); return compare(x, k, o.a, o.i) < 0 ? -1 : compare(x, k, o.b, o.j) > 0 ? 1 : 0; }
+  isPointInRange(x, k) { if (arguments.length < 2) refuse(FEW); if (!isNode(x)) refuse('a range stands at nodes'); return rootOf(x) === rootOf(this[OF].a) && this.comparePoint(x, k) === 0; }
   intersectsNode(x) { if (!isNode(x)) refuse('a range stands at nodes'); const o = this[OF], up = x.parentNode; if (rootOf(x) !== rootOf(o.a)) return false; if (!up) return true; const k = placeOf(x); return compare(up, k, o.b, o.j) < 0 && compare(up, k + 1, o.a, o.i) > 0; }
   compareBoundaryPoints(how, r) {
+    if (arguments.length < 2) refuse(FEW);
     how &= 0xFFFF;
     if (how > 3) bad('there are four ways to compare', 'NotSupportedError');
     const o = this[OF], q = r[OF];
@@ -308,18 +310,18 @@ class Selection {
   [STOP](r, back = false) { this[OF] = r; this[IN] = back; line.upper = false; line.column = null; selected(); if (r) hostTakes(r); }
   // A field has the focus: for the page the caret stands where that is, which nobody is told of.
   [STOOD](x) { let y = x; for (let q; n.isShadow(q = n.root(y, false));) y = q.host; const up = y.parentNode; if (!up || n.root(y, true) !== document) return; const r = new Range(); r.setStart(up, [...n.kids(up)].indexOf(y)); r.collapse(true); this[OF] = r; this[IN] = false; toldPick = [up, r.startOffset, up, r.startOffset]; }
-  getRangeAt(k) { if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
+  getRangeAt(k) { if (!arguments.length) refuse(FEW); if (k >>> 0 !== 0 || !this[NOW]()) bad('nothing is selected', 'IndexSizeError'); return this[OF]; }
   addRange(r) { if (!(r instanceof Range)) refuse('`addRange` takes a range'); if (!this[NOW]() && n.root(r.startContainer, true) === document) this[STOP](r); }
   removeRange(r) { if (!(r instanceof Range)) refuse('`removeRange` takes a range'); if (this[OF] !== r) bad('that range is not selected', 'NotFoundError'); this.removeAllRanges(); }
   removeAllRanges() { if (this[OF]) this[STOP](null); }
-  collapse(x, k = 0) { if (x === null || x === undefined) return this.removeAllRanges(); k = placeIn(x, k); if (n.root(x, true) !== document) return; const r = new Range(); r.setStart(x, k); r.collapse(true); this[STOP](r); }
+  collapse(x, k = 0) { if (!arguments.length) refuse(FEW); if (x === null || x === undefined) return this.removeAllRanges(); k = placeIn(x, k); if (n.root(x, true) !== document) return; const r = new Range(); r.setStart(x, k); r.collapse(true); this[STOP](r); }
   collapseToStart() { const r = this[NOW](); if (!r) bad('nothing is selected', 'InvalidStateError'); this.collapse(r.startContainer, r.startOffset); }
   collapseToEnd() { const r = this[NOW](); if (!r) bad('nothing is selected', 'InvalidStateError'); this.collapse(r.endContainer, r.endOffset); }
   extend(x, k = 0) { if (!isNode(x)) refuse('`extend` takes a node'); if (n.root(x, true) !== document) return; if (!this[NOW]()) bad('nothing is selected', 'InvalidStateError'); this.setBaseAndExtent(this.anchorNode, this.anchorOffset, x, k); }
   setBaseAndExtent(a, i, b, j) { i = placeIn(a, i); j = placeIn(b, j); if (n.root(a, true) !== document || n.root(b, true) !== document) return; const r = new Range(), back = compare(a, i, b, j) > 0; if (back) { r.setStart(b, j); r.setEnd(a, i); } else { r.setStart(a, i); r.setEnd(b, j); } this[STOP](r, back); }
   selectAllChildren(x) { if (!isNode(x)) refuse('`selectAllChildren` takes a node'); if (x.nodeType === 10) bad('a doctype has nothing in it', 'InvalidNodeTypeError'); this.setBaseAndExtent(x, 0, x, n.kids(x).length); }
   deleteFromDocument() { this[NOW]()?.deleteContents(); }
-  containsNode(x, part = false) { const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
+  containsNode(x, part = false) { if (!arguments.length) refuse(FEW); if (!isNode(x)) refuse('`containsNode` takes a node'); const r = this[NOW](); return !!r && rootOf(x) === rootOf(r.startContainer) && (part ? r.intersectsNode(x) : !x.parentNode || inWhole(x, r[OF])); }
   getComposedRanges() { const r = this[NOW](); return r ? [new StaticRange(r)] : []; }
   modify(alter, way, by) { if (this[NOW]()) edits().modify(String(alter), way, by); }
   toString() { if (isField(focused)) return focused.value.slice(...caretOf(focused)); const r = this[NOW](); return r && !r.collapsed ? n.pickedText(r.startContainer, r.startOffset, r.endContainer, r.endOffset) : ''; }

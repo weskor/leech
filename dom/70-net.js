@@ -7,10 +7,10 @@ const plainAddress = v => URL.parse(v, document.baseURI)?.href ?? null;
 const address = v => URL.parse(writtenIn ? n.addressBy(String(v), writtenIn) : v, document.baseURI)?.href ?? null;
 class URL {
   constructor(text, base) { const p = n.url(String(text), base === undefined ? null : String(base)); if (!p) throw new TypeError(`\`${text}\` is not an address`); this[OF] = p; }
-  static parse(text, base = undefined) { try { return new URL(text, base); } catch (_) { return null; } }
+  static parse(text, base = undefined) { if (!arguments.length) refuse(FEW); try { return new URL(text, base); } catch (_) { return null; } }
   static canParse(text, base = undefined) { if (!arguments.length) refuse('`canParse` takes an address'); return URL.parse(text, base) !== null; }
   static createObjectURL(b) { if (kindIn(b) !== 'Blob' && kindIn(b) !== 'File') refuse('`createObjectURL` takes a `Blob`'); const key = 'blob:' + G.location.origin + '/' + crypto.randomUUID(); S.blobs.set(key, b); return key; }
-  static revokeObjectURL(key) { key = String(key); S.blobs.delete(key); }
+  static revokeObjectURL(key) { if (!arguments.length) refuse(FEW); key = String(key); S.blobs.delete(key); }
   get href() { return this[OF][8]; }
   set href(v) { const p = n.url(String(v), null); if (!p) throw new TypeError(`\`${v}\` is not an address`); this[OF] = p; this[IN]?.[NOW](p[6].slice(1)); }
   get origin() { return this[OF][9]; }
@@ -44,12 +44,12 @@ class URLSearchParams {
   [NOW](s) { this[LISTS] = s === '' ? [] : s.split('&').filter(Boolean).map(p => { const k = p.indexOf('='); return k < 0 ? [plus(p), ''] : [plus(p.slice(0, k)), plus(p.slice(k + 1))]; }); }
   [WAIT]() { const u = this[OF]; if (u) { const s = this.toString(); u[STOP]('search', s); } }
   get size() { return this[LISTS].length; }
-  append(k, v) { this[LISTS].push([usv(k), usv(v)]); this[WAIT](); }
-  delete(k, v) { k = usv(k); if (v !== undefined) v = usv(v); this[LISTS] = this[LISTS].filter(x => x[0] !== k || (v !== undefined && x[1] !== v)); this[WAIT](); }
-  get(k) { k = usv(k); return this[LISTS].find(x => x[0] === k)?.[1] ?? null; }
-  getAll(k) { k = usv(k); return this[LISTS].filter(x => x[0] === k).map(x => x[1]); }
-  has(k, v) { k = usv(k); if (v !== undefined) v = usv(v); return this[LISTS].some(x => x[0] === k && (v === undefined || x[1] === v)); }
-  set(k, v) { k = usv(k); v = usv(v); let done = false; this[LISTS] = this[LISTS].filter(x => { if (x[0] !== k) return true; if (done) return false; done = true; x[1] = v; return true; }); if (!done) this[LISTS].push([k, v]); this[WAIT](); }
+  append(k, v) { if (arguments.length < 2) refuse(FEW); this[LISTS].push([usv(k), usv(v)]); this[WAIT](); }
+  delete(k, v) { if (!arguments.length) refuse(FEW); k = usv(k); if (v !== undefined) v = usv(v); this[LISTS] = this[LISTS].filter(x => x[0] !== k || (v !== undefined && x[1] !== v)); this[WAIT](); }
+  get(k) { if (!arguments.length) refuse(FEW); k = usv(k); return this[LISTS].find(x => x[0] === k)?.[1] ?? null; }
+  getAll(k) { if (!arguments.length) refuse(FEW); k = usv(k); return this[LISTS].filter(x => x[0] === k).map(x => x[1]); }
+  has(k, v) { if (!arguments.length) refuse(FEW); k = usv(k); if (v !== undefined) v = usv(v); return this[LISTS].some(x => x[0] === k && (v === undefined || x[1] === v)); }
+  set(k, v) { if (arguments.length < 2) refuse(FEW); k = usv(k); v = usv(v); let done = false; this[LISTS] = this[LISTS].filter(x => { if (x[0] !== k) return true; if (done) return false; done = true; x[1] = v; return true; }); if (!done) this[LISTS].push([k, v]); this[WAIT](); }
   sort() { this[LISTS].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); this[WAIT](); }
   forEach(f, self) { for (const [k, v] of this) f.call(self, v, k, this); }
   // Goes on where it was, also when something is taken out on the way.
@@ -171,7 +171,7 @@ handlers(BroadcastChannel.prototype, 'message messageerror');
 
 const kindIn = x => x === null || typeof x !== 'object' ? '' : n.kindOf(x) || String(x[Symbol.toStringTag] ?? '');
 const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, ...(typeof Float16Array === 'function' ? { Float16Array } : {}) };
-function structuredClone(v, o) { const w = callsOf(this); if (w) return w.structuredClone(v, o); if (!arguments.length) refuse('`structuredClone` takes what to copy'); return copied(v, Array.isArray(o) ? o : o?.transfer)[0]; }
+function structuredClone(v, o) { const w = callsOf(this); if (w) return w.structuredClone(v, o); if (!arguments.length) refuse('`structuredClone` takes what to copy'); opts(o); return copied(v, Array.isArray(o) ? o : o?.transfer)[0]; }
 // A copy made of the classes of this window, whichever one `v` is from. `moved` has the ports that go along, and gets what they become.
 function cloned(v, moved) {
   const seen = new Map();
